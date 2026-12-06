@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JARVIS AI Assistant</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#07111f;color:white;
+ font-family:Arial,sans-serif;text-align:center;
+ padding:25px 15px;
+}
+h1{color:#00d9ff;font-size:32px}
+.panel{
+ max-width:500px;margin:30px auto;
+ padding:25px;background:#12243a;
+ border-radius:20px;
+ border:1px solid #00bfff;
+}
+.circle{
+ width:130px;height:130px;border-radius:50%;
+ border:3px solid #00d9ff;
+ margin:25px auto;display:grid;
+ place-items:center;font-size:45px;
+ box-shadow:0 0 25px #00bfff;
+}
+input{
+ width:100%;padding:15px;border-radius:10px;
+ border:none;font-size:16px;margin:15px 0;
+}
+button{
+ padding:13px 22px;border:0;border-radius:10px;
+ background:#00c8ff;color:#00111c;
+ font-size:16px;font-weight:bold;margin:6px;
+}
+#reply{margin-top:20px;color:#00eaff;line-height:1.6}
+</style>
+</head>
+<body>
+<h1>J.A.R.V.I.S</h1>
+<p>Personal AI Assistant</p>
+
+<div class="panel">
+ <div class="circle">🤖</div>
+ <h2 id="status">JARVIS Ready</h2>
+ <p>आपका Personal Voice Assistant</p>
+
+ <input id="command" placeholder="अपना कमांड लिखें...">
+
+ <button onclick="sendCommand()">Send</button>
+ <button onclick="startVoice()">🎤 बोलें</button>
+
+ <div id="reply">नमस्ते! मैं आपकी सहायता के लिए तैयार हूँ।</div>
+</div>
+
+<script>
+function speak(text){
+ if('speechSynthesis' in window){
+  speechSynthesis.cancel();
+  let msg=new SpeechSynthesisUtterance(text);
+  msg.lang='hi-IN';
+  speechSynthesis.speak(msg);
+ }
+}
+
+function sendCommand(){
+ let cmd=document.getElementById('command').value.trim();
+ if(!cmd)return;
+ document.getElementById('status').innerText='Working...';
+ let answer='आपका कमांड मिला: '+cmd+
+ '. यह शुरुआती वर्जन है। AI कनेक्शन अगले चरण में जोड़ा जाएगा।';
+ document.getElementById('reply').innerText=answer;
+ document.getElementById('status').innerText='JARVIS Ready';
+ speak(answer);
+}
+
+function startVoice(){
+ const SR=window.SpeechRecognition||
+ window.webkitSpeechRecognition;
+ if(!SR){
+  alert('Voice recognition इस ब्राउज़र में उपलब्ध नहीं है।');
+  return;
+ }
+ const recognition=new SR();
+ recognition.lang='hi-IN';
+ recognition.onstart=()=>{
+  document.getElementById('status').innerText='Listening...';
+ };
+ recognition.onresult=(event)=>{
+  document.getElementById('command').value=
+  event.results[0][0].transcript;
+  sendCommand();
+ };
+ recognition.onerror=()=>{
+  document.getElementById('status').innerText='Try Again';
+ };
+ recognition.onend=()=>{
+  document.getElementById('status').innerText='JARVIS Ready';
+ };
+ recognition.start();
+}
+</script>
+</body>
+</html>

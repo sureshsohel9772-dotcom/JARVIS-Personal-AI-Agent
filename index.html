@@ -68,6 +68,11 @@ function speak(text){
 async function sendCommand(){
   let cmd = document.getElementById('command').value.trim();
   if(!cmd) return;
+ const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
+
+if (nameMatch) {
+  saveJarvisProfile("नाम", nameMatch[1].trim());
+}
  const previousMemory = getJarvisMemory();
 saveJarvisMemory("User", cmd);
 
@@ -81,10 +86,13 @@ saveJarvisMemory("User", cmd);
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-  message: "Previous conversation:\n" + previousMemory +
+        
+body: JSON.stringify({
+  message: "User Profile:\n" + getJarvisProfile() +
+  "\nPrevious conversation:\n" + previousMemory +
   "\nUser: " + cmd
 })
+       
       }
     );
 
@@ -159,6 +167,27 @@ function getJarvisMemory() {
     .map(item => item.role + ": " + item.message)
     .join("\n");
 }
+// JARVIS PERSONAL PROFILE MEMORY
+
+let jarvisProfile = JSON.parse(
+  localStorage.getItem("jarvisProfile") || "{}"
+);
+
+function saveJarvisProfile(key, value) {
+  jarvisProfile[key] = value;
+
+  localStorage.setItem(
+    "jarvisProfile",
+    JSON.stringify(jarvisProfile)
+  );
+}
+
+function getJarvisProfile() {
+  return Object.entries(jarvisProfile)
+    .map(([key, value]) => key + ": " + value)
+    .join("\n");
+}
+ 
  
 </script>
 </body>

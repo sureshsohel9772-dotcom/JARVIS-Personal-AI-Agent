@@ -64,16 +64,42 @@ function speak(text){
  }
 }
 
-function sendCommand(){
- let cmd=document.getElementById('command').value.trim();
- if(!cmd)return;
- document.getElementById('status').innerText='Working...';
- let answer='आपका कमांड मिला: '+cmd+
- '. यह शुरुआती वर्जन है। AI कनेक्शन अगले चरण में जोड़ा जाएगा।';
- document.getElementById('reply').innerText=answer;
- document.getElementById('status').innerText='JARVIS Ready';
- speak(answer);
+
+async function sendCommand(){
+  let cmd = document.getElementById('command').value.trim();
+  if(!cmd) return;
+
+  document.getElementById('status').innerText = 'JARVIS सोच रहा है...';
+
+  try {
+    const response = await fetch(
+      'https://jarvis-ai-backen.sureshsohel9772.workers.dev',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ message: cmd })
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || 'AI connection failed');
+    }
+
+    const answer = data.reply || 'मुझे जवाब नहीं मिला।';
+    document.getElementById('reply').innerText = answer;
+    document.getElementById('status').innerText = 'JARVIS Ready';
+    speak(answer);
+
+  } catch(error) {
+    document.getElementById('reply').innerText = 'Error: ' + error.message;
+    document.getElementById('status').innerText = 'Connection Error';
+  }
 }
+ 
 
 function startVoice(){
  const SR=window.SpeechRecognition||

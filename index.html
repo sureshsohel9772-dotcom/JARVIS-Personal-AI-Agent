@@ -261,6 +261,7 @@ function getYoutubeMemory() {
   <button onclick="pauseJarvisTask()">⏸ Pause</button>
   <button onclick="resumeJarvisTask()">▶ Resume</button>
   <button onclick="stopJarvisTask()">⏹ Stop</button>
+ <button onclick="runProgressTest()">▶ Test Progress</button>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
 </div>
@@ -289,6 +290,34 @@ function stopJarvisTask() {
   document.getElementById("progressText").innerText = "Progress: 0%";
   document.getElementById("taskLog").innerText = "Task stopped.";
 }
+  async function runProgressTest() {
+  jarvisTaskStopped = false;
+  jarvisTaskPaused = false;
+
+  const status = document.getElementById("taskStatus");
+  const progress = document.getElementById("taskProgress");
+  const progressText = document.getElementById("progressText");
+  const log = document.getElementById("taskLog");
+
+  status.innerText = "Status: Running";
+  log.innerText = "Demo task started.";
+
+  for (let i = 0; i <= 100; i += 10) {
+    while (jarvisTaskPaused && !jarvisTaskStopped) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+
+    if (jarvisTaskStopped) return;
+
+    progress.style.width = i + "%";
+    progressText.innerText = "Progress: " + i + "%";
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+
+  status.innerText = "Status: Completed";
+  log.innerText = "Demo task completed successfully.";
+  }
  </script>
 </body>
 </html>

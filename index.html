@@ -89,12 +89,11 @@ saveJarvisMemory("User", cmd);
         
 body: JSON.stringify({
   message: "YouTube Production Instructions:\n" + getYoutubeMemory() +
-"\nUser Profile:\n" + getJarvisProfile() +
-"\nPrevious conversation:\n" + previousMemory +
-"\nUser: " + cmd
+  "\nUser Profile:\n" + getJarvisProfile() +
   "\nPrevious conversation:\n" + previousMemory +
   "\nUser: " + cmd
 })
+       
        
       }
     );

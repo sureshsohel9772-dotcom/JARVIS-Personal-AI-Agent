@@ -88,7 +88,10 @@ saveJarvisMemory("User", cmd);
         },
         
 body: JSON.stringify({
-  message: "User Profile:\n" + getJarvisProfile() +
+  message: "YouTube Production Instructions:\n" + getYoutubeMemory() +
+"\nUser Profile:\n" + getJarvisProfile() +
+"\nPrevious conversation:\n" + previousMemory +
+"\nUser: " + cmd
   "\nPrevious conversation:\n" + previousMemory +
   "\nUser: " + cmd
 })
@@ -187,6 +190,61 @@ function getJarvisProfile() {
     .map(([key, value]) => key + ": " + value)
     .join("\n");
 }
+// JARVIS YOUTUBE PRODUCTION MEMORY
+
+const youtubeMemory = {
+  tools: {
+    chatgpt: [
+      "Analyze complete video script",
+      "Create scene-wise image prompts",
+      "Create animation prompts"
+    ],
+    metaAI: [
+      "Generate images from prompts",
+      "Download and organize images"
+    ],
+    googleFlow: [
+      "Generate videos from images",
+      "Use 4, 6 or 8 second durations",
+      "Download generated video clips"
+    ],
+    vnEditor: [
+      "Import all video clips",
+      "Sync voiceover with video",
+      "Ken Burns zoom and pan",
+      "Add Hindi subtitles and sound effects",
+      "Export 1080p MP4",
+      "Play and verify final video"
+    ]
+  },
+
+  animationRules: [
+    "No human voice",
+    "No background music",
+    "Sound effects only",
+    "Reveal elements progressively",
+    "Use only script-relevant elements",
+    "Clear complete page at the end"
+  ],
+
+  imageRules: [
+    "16:9 widescreen",
+    "4K Ultra HD",
+    "Clean professional infographic style",
+    "Different visual composition for each scene",
+    "No unnecessary characters"
+  ]
+};
+
+localStorage.setItem(
+  "jarvisYoutubeMemory",
+  JSON.stringify(youtubeMemory)
+);
+
+function getYoutubeMemory() {
+  return JSON.stringify(youtubeMemory);
+}
+ 
  
  
 </script>

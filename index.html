@@ -247,5 +247,48 @@ function getYoutubeMemory() {
  
  
 </script>
+ 
+<!-- JARVIS LIVE TASK DASHBOARD -->
+
+<div id="taskDashboard" style="background:#101827;color:white;padding:18px;border-radius:15px;margin:15px 0;font-family:Arial;">
+  <h2>⚡ JARVIS LIVE DASHBOARD</h2>
+  <p id="taskStatus">Status: Waiting for task</p>
+  <h3 id="taskName">No active task</h3>
+  <div style="background:#334155;height:12px;border-radius:10px;overflow:hidden;">
+    <div id="taskProgress" style="background:#06b6d4;width:0%;height:12px;"></div>
+  </div>
+  <p id="progressText">Progress: 0%</p>
+  <button onclick="pauseJarvisTask()">⏸ Pause</button>
+  <button onclick="resumeJarvisTask()">▶ Resume</button>
+  <button onclick="stopJarvisTask()">⏹ Stop</button>
+  <h3>LIVE Activity</h3>
+  <div id="taskLog">JARVIS is ready.</div>
+</div>
+ <script>
+let jarvisTaskPaused = false;
+let jarvisTaskStopped = false;
+
+function pauseJarvisTask() {
+  jarvisTaskPaused = true;
+  document.getElementById("taskStatus").innerText = "Status: Paused";
+  document.getElementById("taskLog").innerText = "Task paused.";
+}
+
+function resumeJarvisTask() {
+  if (jarvisTaskStopped) return;
+  jarvisTaskPaused = false;
+  document.getElementById("taskStatus").innerText = "Status: Ready";
+  document.getElementById("taskLog").innerText = "Task resumed.";
+}
+
+function stopJarvisTask() {
+  jarvisTaskStopped = true;
+  jarvisTaskPaused = false;
+  document.getElementById("taskStatus").innerText = "Status: Stopped";
+  document.getElementById("taskProgress").style.width = "0%";
+  document.getElementById("progressText").innerText = "Progress: 0%";
+  document.getElementById("taskLog").innerText = "Task stopped.";
+}
+ </script>
 </body>
 </html>

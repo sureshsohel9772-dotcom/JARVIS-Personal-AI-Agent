@@ -85,7 +85,23 @@ if (/youtube|यूट्यूब/i.test(cmd)) {
 
   return;
 }
+// JARVIS ACTION: Open Google
+if (/google|गूगल/i.test(cmd)) {
 
+  document.getElementById('taskName').innerText = "Google खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "Google खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = "Google खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("Google खोल रहा हूँ।");
+  window.open("https://www.google.com", "_blank");
+
+  return;
+}
   const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
 
   if (nameMatch) {

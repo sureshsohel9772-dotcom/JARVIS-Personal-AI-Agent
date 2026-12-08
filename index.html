@@ -87,6 +87,48 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
 }
  // JARVIS ACTION: YouTube Search
  // JARVIS ACTION: Open Websites
+ // JARVIS ACTION: Time and Date
+
+if (/समय|टाइम|कितने बजे|time|date|तारीख|आज कौन सा दिन|आज कौन-सा दिन/i.test(cmd)) {
+
+  const now = new Date();
+
+  const time = now.toLocaleTimeString("hi-IN", {
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+
+  const date = now.toLocaleDateString("hi-IN", {
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  });
+
+  const day = now.toLocaleDateString("hi-IN", {
+    weekday: "long"
+  });
+
+  let answer = "अभी समय है " + time;
+
+  if (/date|तारीख/i.test(cmd)) {
+    answer = "आज की तारीख " + date + " है।";
+  } else if (/दिन|day/i.test(cmd)) {
+    answer = "आज " + day + " है।";
+  }
+
+  document.getElementById('taskName').innerText = "Time & Date";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "समय और तारीख की जानकारी तैयार है।";
+
+  document.getElementById('reply').innerText = answer;
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak(answer);
+
+  return;
+}
 
 const websites = {
   "facebook": "https://www.facebook.com",

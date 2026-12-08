@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+⁷<!DOCTYPE html>
 <html lang="hi">
 <head>
 <meta charset="UTF-8">
@@ -93,6 +93,9 @@ async function sendCommand(){
   taskProgress.style.width = "10%";
   progressText.innerText = "Progress: 10%";
   taskLog.innerText = "कमांड Gemini को भेजी जा रही है...";
+ taskProgress.style.width = "40%";
+progressText.innerText = "Progress: 40%";
+taskLog.innerText = "Gemini से संपर्क किया जा रहा है...";
 
   document.getElementById('status').innerText = 'JARVIS सोच रहा है...';
 
@@ -116,6 +119,7 @@ async function sendCommand(){
     taskProgress.style.width = "80%";
     progressText.innerText = "Progress: 80%";
     taskLog.innerText = "Gemini से जवाब मिल गया।";
+   await new Promise(resolve => setTimeout(resolve, 1500));
 
     const data = await response.json();
 

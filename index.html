@@ -86,6 +86,36 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
   return;
 }
  // JARVIS ACTION: YouTube Search
+ // JARVIS ACTION: Open Websites
+
+const websites = {
+  "facebook": "https://www.facebook.com",
+  "instagram": "https://www.instagram.com",
+  "chatgpt": "https://chatgpt.com",
+  "gmail": "https://mail.google.com"
+};
+
+const websiteMatch = cmd.match(
+  /(?:open|खोलो|खोल दो)\s+(facebook|instagram|chatgpt|gmail)|^(facebook|instagram|chatgpt|gmail)\s+खोलो$/i
+);
+
+if (websiteMatch) {
+  const site = (websiteMatch[1] || websiteMatch[2]).toLowerCase();
+
+  document.getElementById('taskName').innerText = site + " खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = site + " खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = site + " खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak(site + " खोल रहा हूँ।");
+  window.open(websites[site], "_blank");
+
+  return;
+}
 const ytSearchMatch = cmd.match(/youtube|यूट्यूब/i)
   ? cmd.match(/(?:youtube|यूट्यूब)(?:\s+पर)?\s+(.+?)\s+(?:सर्च करो|खोजो|search करो|search|ढूंढो)/i)
   : null;

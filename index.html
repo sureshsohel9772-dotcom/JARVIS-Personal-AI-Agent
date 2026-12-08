@@ -68,6 +68,24 @@ function speak(text){
 async function sendCommand(){
   let cmd = document.getElementById('command').value.trim();
   if(!cmd) return;
+ // JARVIS ACTION: Open YouTube
+if (/youtube|यूट्यूब/i.test(cmd) &&
+    /खोल|open|चलाओ|chalao/i.test(cmd)) {
+
+  document.getElementById('taskName').innerText = "YouTube खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "YouTube खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = "YouTube खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("YouTube खोल रहा हूँ।");
+  window.open("https://www.youtube.com", "_blank");
+
+  return;
+}
 
   const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
 

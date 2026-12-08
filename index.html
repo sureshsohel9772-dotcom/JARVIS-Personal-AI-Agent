@@ -654,6 +654,49 @@ async function saveYoutubeProject() {
     status.innerText = "❌ Project सेव नहीं हुआ।";
   }
 }
+  // JARVIS YOUTUBE PROJECT RESTORE SYSTEM
+function restoreYoutubeProject() {
+  const saved = localStorage.getItem("jarvisYoutubeProject");
+
+  if (!saved) return;
+
+  try {
+    const project = JSON.parse(saved);
+
+    document.getElementById("youtubeScript").value =
+      project.script || "";
+
+    if (project.voiceData) {
+      fetch(project.voiceData)
+        .then(response => response.blob())
+        .then(blob => {
+          const voiceFile = new File(
+            [blob],
+            project.voiceName || "voiceover.mp3",
+            { type: project.voiceType || "audio/mpeg" }
+          );
+
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(voiceFile);
+
+          document.getElementById("youtubeVoice").files =
+            dataTransfer.files;
+
+          document.getElementById("projectStatus").innerText =
+            "✅ पुराना Project Restore हो गया!";
+        })
+        .catch(() => {
+          document.getElementById("projectStatus").innerText =
+            "Script Restore हुई, Audio Restore नहीं हो पाया।";
+        });
+    }
+  } catch (error) {
+    document.getElementById("projectStatus").innerText =
+      "Project Restore नहीं हो पाया।";
+  }
+}
+
+restoreYoutubeProject();
  </script>
 </body>
 </html>

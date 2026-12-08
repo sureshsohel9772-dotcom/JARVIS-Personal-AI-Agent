@@ -69,8 +69,7 @@ async function sendCommand(){
   let cmd = document.getElementById('command').value.trim();
   if(!cmd) return;
  // JARVIS ACTION: Open YouTube
-if (/youtube|यूट्यूब/i.test(cmd) &&
-    /खोल|open|चलाओ|chalao/i.test(cmd)) {
+if (/youtube|यूट्यूब/i.test(cmd)) {
 
   document.getElementById('taskName').innerText = "YouTube खोलना";
   document.getElementById('taskStatus').innerText = "Status: Completed";

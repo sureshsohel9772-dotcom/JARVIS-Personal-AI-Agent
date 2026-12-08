@@ -86,7 +86,7 @@ if (/youtube|यूट्यूब/i.test(cmd)) {
   return;
 }
 // JARVIS ACTION: Open Google
-if (/google|गूगल/i.test(cmd)) {
+if (/^(?:(?:open)\s+)?(?:google|गूगल)(?:\s*(?:खोलो|खोल दो|open))?$/i.test(cmd.trim())) {
 
   document.getElementById('taskName').innerText = "Google खोलना";
   document.getElementById('taskStatus').innerText = "Status: Completed";

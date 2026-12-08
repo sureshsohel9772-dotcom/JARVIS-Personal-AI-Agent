@@ -30,9 +30,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: true
-                - name: Accept Android SDK Licenses
+
+      - name: Accept Android SDK Licenses
         run: yes | sdkmanager --licenses
 
       - name: Build APK

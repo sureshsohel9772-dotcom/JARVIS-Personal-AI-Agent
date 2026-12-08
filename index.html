@@ -102,6 +102,30 @@ if (/google|गूगल/i.test(cmd)) {
 
   return;
 }
+ // JARVIS ACTION: Google Search
+const searchMatch = cmd.match(/(?:google|गूगल)(?:\s+पर)?\s+(.+?)\s+(?:सर्च करो|खोजो|search करो|search|ढूंढो)/i);
+
+if (searchMatch) {
+  const query = searchMatch[1].trim();
+
+  document.getElementById('taskName').innerText = "Google Search: " + query;
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "Google पर खोज की जा रही है।";
+
+  document.getElementById('reply').innerText = query + " Google पर खोज रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("Google पर खोज रहा हूँ।");
+
+  window.open(
+    "https://www.google.com/search?q=" + encodeURIComponent(query),
+    "_blank"
+  );
+
+  return;
+}
   const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
 
   if (nameMatch) {

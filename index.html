@@ -68,6 +68,36 @@ function speak(text){
 async function sendCommand(){
   let cmd = document.getElementById('command').value.trim();
   if(!cmd) return;
+ // JARVIS ACTION: Recall Last 5 Commands
+if (/पिछली.*कमांड|पुरानी.*कमांड|last commands|previous commands/i.test(cmd)) {
+  const memoryRecords = getJarvisMemory();
+
+  const lastCommands = memoryRecords
+    .filter(item => item.role === "User")
+    .slice(-5)
+    .reverse();
+
+  let answer = "";
+
+  if (lastCommands.length === 0) {
+    answer = "अभी कोई पुरानी कमांड सेव नहीं है।";
+  } else {
+    answer = "तुम्हारी पिछली कमांड हैं:\n" +
+      lastCommands.map((item, index) =>
+        (index + 1) + ". " + item.message
+      ).join("\n");
+  }
+
+  document.getElementById('taskName').innerText = "Memory Recall";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "पिछली कमांड Memory से निकाली गईं।";
+  document.getElementById('reply').innerText = answer;
+  document.getElementById('status').innerText = "JARVIS Ready";
+  speak(answer);
+  return;
+}
  // JARVIS ACTION: Open YouTube
 if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|खोल दो|open))?$/i.test(cmd.trim())) {
 
@@ -354,6 +384,7 @@ function saveJarvisMemory(role, message) {
 }
 
 function getJarvisMemory() {
+
   return jarvisMemory
     .map(item => item.role + ": " + item.message)
     .join("\n");

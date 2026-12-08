@@ -85,6 +85,32 @@ if (/youtube|यूट्यूब/i.test(cmd)) {
 
   return;
 }
+ // JARVIS ACTION: YouTube Search
+const ytSearchMatch = cmd.match(/youtube|यूट्यूब/i)
+  ? cmd.match(/(?:youtube|यूट्यूब)(?:\s+पर)?\s+(.+?)\s+(?:सर्च करो|खोजो|search करो|search|ढूंढो)/i)
+  : null;
+
+if (ytSearchMatch) {
+  const query = ytSearchMatch[1].trim();
+
+  document.getElementById('taskName').innerText = "YouTube Search: " + query;
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "YouTube पर खोज की जा रही है।";
+
+  document.getElementById('reply').innerText = query + " YouTube पर खोज रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("YouTube पर खोज रहा हूँ।");
+
+  window.open(
+    "https://www.youtube.com/results?search_query=" + encodeURIComponent(query),
+    "_blank"
+  );
+
+  return;
+}
 // JARVIS ACTION: Open Google
 if (/^(?:(?:open)\s+)?(?:google|गूगल)(?:\s*(?:खोलो|खोल दो|open))?$/i.test(cmd.trim())) {
 

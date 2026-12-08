@@ -68,13 +68,31 @@ function speak(text){
 async function sendCommand(){
   let cmd = document.getElementById('command').value.trim();
   if(!cmd) return;
- const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
 
-if (nameMatch) {
-  saveJarvisProfile("नाम", nameMatch[1].trim());
-}
- const previousMemory = getJarvisMemory();
-saveJarvisMemory("User", cmd);
+  const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
+
+  if (nameMatch) {
+    saveJarvisProfile("नाम", nameMatch[1].trim());
+  }
+
+  const previousMemory = getJarvisMemory();
+  saveJarvisMemory("User", cmd);
+
+  // Dashboard शुरू
+  jarvisTaskStopped = false;
+  jarvisTaskPaused = false;
+
+  const taskName = document.getElementById('taskName');
+  const taskStatus = document.getElementById('taskStatus');
+  const taskProgress = document.getElementById('taskProgress');
+  const progressText = document.getElementById('progressText');
+  const taskLog = document.getElementById('taskLog');
+
+  taskName.innerText = "JARVIS कमांड: " + cmd;
+  taskStatus.innerText = "Status: Running";
+  taskProgress.style.width = "10%";
+  progressText.innerText = "Progress: 10%";
+  taskLog.innerText = "कमांड Gemini को भेजी जा रही है...";
 
   document.getElementById('status').innerText = 'JARVIS सोच रहा है...';
 
@@ -86,17 +104,18 @@ saveJarvisMemory("User", cmd);
         headers: {
           'Content-Type': 'application/json'
         },
-        
-body: JSON.stringify({
-  message: "YouTube Production Instructions:\n" + getYoutubeMemory() +
-  "\nUser Profile:\n" + getJarvisProfile() +
-  "\nPrevious conversation:\n" + previousMemory +
-  "\nUser: " + cmd
-})
-       
-       
+        body: JSON.stringify({
+          message: "YouTube Production Instructions:\n" + getYoutubeMemory() +
+          "\nUser Profile:\n" + getJarvisProfile() +
+          "\nPrevious conversation:\n" + previousMemory +
+          "\nUser: " + cmd
+        })
       }
     );
+
+    taskProgress.style.width = "80%";
+    progressText.innerText = "Progress: 80%";
+    taskLog.innerText = "Gemini से जवाब मिल गया।";
 
     const data = await response.json();
 
@@ -105,14 +124,25 @@ body: JSON.stringify({
     }
 
     const answer = data.reply || 'मुझे जवाब नहीं मिला।';
-   saveJarvisMemory("JARVIS", answer);
+
+    saveJarvisMemory("JARVIS", answer);
+
     document.getElementById('reply').innerText = answer;
     document.getElementById('status').innerText = 'JARVIS Ready';
+
     speak(answer);
+
+    taskProgress.style.width = "100%";
+    progressText.innerText = "Progress: 100%";
+    taskStatus.innerText = "Status: Completed";
+    taskLog.innerText = "JARVIS का जवाब तैयार है।";
 
   } catch(error) {
     document.getElementById('reply').innerText = 'Error: ' + error.message;
     document.getElementById('status').innerText = 'Connection Error';
+
+    taskStatus.innerText = "Status: Error";
+    taskLog.innerText = "Error: " + error.message;
   }
 }
  

@@ -318,6 +318,50 @@ function stopJarvisTask() {
   status.innerText = "Status: Completed";
   log.innerText = "Demo task completed successfully.";
   }
+  
+async function runJarvisTask(taskName) {
+  jarvisTaskStopped = false;
+  jarvisTaskPaused = false;
+
+  const status = document.getElementById("taskStatus");
+  const name = document.getElementById("taskName");
+  const progress = document.getElementById("taskProgress");
+  const progressText = document.getElementById("progressText");
+  const log = document.getElementById("taskLog");
+
+  name.innerText = taskName;
+  status.innerText = "Status: Running";
+  progress.style.width = "0%";
+  progressText.innerText = "Progress: 0%";
+  log.innerText = "Task started: " + taskName;
+
+  const steps = [
+    "Task received",
+    "Task analysis",
+    "Preparing action",
+    "Processing task",
+    "Task completed"
+  ];
+
+  for (let i = 0; i < steps.length; i++) {
+    while (jarvisTaskPaused && !jarvisTaskStopped) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+
+    if (jarvisTaskStopped) return;
+
+    const percent = (i + 1) * 20;
+    progress.style.width = percent + "%";
+    progressText.innerText = "Progress: " + percent + "%";
+    log.innerText = steps[i];
+
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+
+  status.innerText = "Status: Completed";
+  log.innerText = "Task completed successfully.";
+}
+  
  </script>
 </body>
 </html>

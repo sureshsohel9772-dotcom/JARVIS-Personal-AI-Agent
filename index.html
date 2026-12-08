@@ -607,7 +607,50 @@ async function runJarvisTask(taskName) {
   status.innerText = "Status: Completed";
   log.innerText = "Task completed successfully.";
 }
-  
+  // JARVIS YOUTUBE PROJECT SAVE SYSTEM
+async function saveYoutubeProject() {
+  const script = document.getElementById("youtubeScript").value.trim();
+  const voiceFile = document.getElementById("youtubeVoice").files[0];
+
+  const status = document.getElementById("projectStatus");
+
+  if (!script) {
+    status.innerText = "पहले अपनी Script डालो।";
+    return;
+  }
+
+  if (!voiceFile) {
+    status.innerText = "पहले Voice-over Audio चुनो।";
+    return;
+  }
+
+  try {
+    const audioData = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(voiceFile);
+    });
+
+    const project = {
+      name: "My YouTube Project",
+      script: script,
+      voiceName: voiceFile.name,
+      voiceType: voiceFile.type,
+      voiceData: audioData,
+      savedAt: new Date().toISOString()
+    };
+
+    localStorage.setItem(
+      "jarvisYoutubeProject",
+      JSON.stringify(project)
+    );
+
+    status.innerText = "✅ Script और Voice-over सेव हो गए!";
+  } catch (error) {
+    status.innerText = "❌ Project सेव नहीं हुआ।";
+  }
+}
  </script>
 </body>
 </html>

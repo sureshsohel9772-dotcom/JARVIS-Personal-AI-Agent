@@ -6,7 +6,9 @@ on:
   push:
     paths:
       - 'app/**'
+      - 'index.html'
       - '*.gradle'
+      - 'gradle/wrapper/**'
       - 'settings.gradle'
       - '.github/workflows/android.yml'
 
@@ -26,25 +28,12 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Decode release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jarvis-release-key.jks"
-
-      - name: Build Debug and signed Release APKs
-        env:
-          JARVIS_KEYSTORE_PATH: ${{ runner.temp }}/jarvis-release-key.jks
-          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
-          JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
-          JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
-        run: gradle assembleDebug assembleRelease
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -52,7 +41,20 @@ jobs:
           name: JARVIS-debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Decode release keystore and build Release APK
+        if: ${{ secrets.JARVIS_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
+          JARVIS_KEYSTORE_PATH: ${{ runner.temp }}/jarvis-release-key.jks
+          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+          JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
+          JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
+          ./gradlew assembleRelease
+
       - name: Upload Signed Release APK
+        if: ${{ secrets.JARVIS_KEYSTORE_BASE64 != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-release-APK

@@ -1,4 +1,4 @@
-⁷<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="hi">
 <head>
 <meta charset="UTF-8">
@@ -84,6 +84,20 @@ style="width:100%;padding:14px;background:#00c8f5;color:#001525;border:0;border-
 </button>
 </div>
 <script>
+function openJarvisTarget(target, query, fallbackUrl) {
+ if (window.JarvisAndroid && typeof window.JarvisAndroid.postMessage === "function") {
+  window.JarvisAndroid.postMessage(JSON.stringify({
+   action: "openTarget",
+   target: target,
+   query: query || ""
+  }));
+ } else if (window.JarvisAndroid && typeof window.JarvisAndroid.openTarget === "function") {
+  window.JarvisAndroid.openTarget(target, query || "");
+ } else {
+  window.open(fallbackUrl, "_blank");
+ }
+}
+
 function speak(text){
  if('speechSynthesis' in window){
   speechSynthesis.cancel();
@@ -140,11 +154,7 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
   document.getElementById('status').innerText = "JARVIS Ready";
 
   speak("YouTube खोल रहा हूँ।");
-  if (window.JarvisAndroid && typeof window.JarvisAndroid.openTarget === "function") {
-  window.JarvisAndroid.openTarget("youtube", "");
-} else {
-  window.open("https://www.youtube.com", "_blank");
-  }
+  openJarvisTarget("youtube", "", "https://www.youtube.com");
 
   return;
 }
@@ -217,7 +227,7 @@ if (websiteMatch) {
   document.getElementById('status').innerText = "JARVIS Ready";
 
   speak(site + " खोल रहा हूँ।");
-  window.open(websites[site], "_blank");
+  openJarvisTarget(site, "", websites[site]);
 
   return;
 }
@@ -239,9 +249,10 @@ if (ytSearchMatch) {
 
   speak("YouTube पर खोज रहा हूँ।");
 
-  window.open(
-    "https://www.youtube.com/results?search_query=" + encodeURIComponent(query),
-    "_blank"
+  openJarvisTarget(
+    "youtube_search",
+    query,
+    "https://www.youtube.com/results?search_query=" + encodeURIComponent(query)
   );
 
   return;
@@ -259,7 +270,7 @@ if (/^(?:(?:open)\s+)?(?:google|गूगल)(?:\s*(?:खोलो|खोल द
   document.getElementById('status').innerText = "JARVIS Ready";
 
   speak("Google खोल रहा हूँ।");
-  window.open("https://www.google.com", "_blank");
+  openJarvisTarget("google", "", "https://www.google.com");
 
   return;
 }
@@ -280,9 +291,10 @@ if (searchMatch) {
 
   speak("Google पर खोज रहा हूँ।");
 
-  window.open(
-    "https://www.google.com/search?q=" + encodeURIComponent(query),
-    "_blank"
+  openJarvisTarget(
+    "google_search",
+    query,
+    "https://www.google.com/search?q=" + encodeURIComponent(query)
   );
 
   return;

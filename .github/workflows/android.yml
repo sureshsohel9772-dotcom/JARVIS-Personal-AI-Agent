@@ -1,3 +1,4 @@
+
 name: Build JARVIS Android APK
 
 on:
@@ -31,13 +32,28 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jarvis-release-key.jks"
 
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Build Debug and signed Release APKs
+        env:
+          JARVIS_KEYSTORE_PATH: ${{ runner.temp }}/jarvis-release-key.jks
+          JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+          JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
+          JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
+        run: gradle assembleDebug assembleRelease
 
-      - name: Upload APK
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Signed Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-release-APK
+          path: app/build/outputs/apk/release/app-release.apk

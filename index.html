@@ -140,7 +140,11 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
   document.getElementById('status').innerText = "JARVIS Ready";
 
   speak("YouTube खोल रहा हूँ।");
+  if (window.JarvisAndroid && typeof window.JarvisAndroid.openTarget === "function") {
+  window.JarvisAndroid.openTarget("youtube", "");
+} else {
   window.open("https://www.youtube.com", "_blank");
+  }
 
   return;
 }

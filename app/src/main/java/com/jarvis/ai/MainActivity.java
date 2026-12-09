@@ -30,17 +30,28 @@ public class MainActivity extends Activity {
         layout.addView(accessibilityButton);
 
         webView = new WebView(this);
+
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
 
         webView.setWebViewClient(new WebViewClient());
-        webView.loadUrl("https://sureshsohel9772-dotcom.github.io/JARVIS-Personal-AI-Agent/");
+
+        // Connect Android Bridge with JARVIS Dashboard
+        webView.addJavascriptInterface(
+            new JarvisBridge(this),
+            "JarvisAndroid"
+        );
+
+        webView.loadUrl(
+            "https://sureshsohel9772-dotcom.github.io/JARVIS-Personal-AI-Agent/"
+        );
 
         layout.addView(webView,
             new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                0, 1
+                0,
+                1
             )
         );
 

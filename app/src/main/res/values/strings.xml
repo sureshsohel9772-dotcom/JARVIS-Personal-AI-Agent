@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">JARVIS</string>
-    <string name="accessibility_service_description">JARVIS को स्क्रीन पर सहायक क्रियाएँ (क्लिक, स्क्रॉल और टेक्स्ट इनपुट) करने की अनुमति देता है। उपयोगकर्ता इसे Android Settings में स्वयं चालू या बंद कर सकते हैं।</string>
+    <string name="accessibility_service_description">JARVIS उपयोगकर्ता की अनुमति से केवल चुनिंदा ऐप्स (ChatGPT, Chrome और Android File Picker) में स्क्रीन नेविगेशन, क्लिक, स्क्रॉल और टेक्स्ट सहायता प्रदान करता है। यह पासवर्ड या अन्य निजी ऐप्स का डेटा नहीं पढ़ता और इसे Settings से कभी भी बंद किया जा सकता है।</string>
     <string name="accessibility_status_enabled">✅ JARVIS Accessibility: चालू है (Enabled)</string>
     <string name="accessibility_status_enabled_connecting">✅ JARVIS Accessibility: Enabled (Connecting…)</string>
     <string name="accessibility_status_disabled">⚠️ JARVIS Accessibility: बंद है (Disabled)</string>

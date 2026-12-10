@@ -87,10 +87,18 @@ public class JarvisAccessibilityServiceTest {
             "com.verified.meta.pkg", "meta_ai", "com.verified.meta.pkg", ""
         ));
 
+        // CONFIRMED_TARGET_PACKAGES must strictly match XML packageNames
+        assertEquals(4, JarvisAccessibilityService.getConfirmedTargetPackages().size());
+        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.openai.chatgpt"));
+        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.chrome"));
+        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.google.android.documentsui"));
+        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.documentsui"));
+
         // Disallowed or malformed packages cannot be registered
         assertFalse(JarvisAccessibilityService.isValidAndroidPackageFormat("not_a_package"));
         assertTrue(JarvisAccessibilityService.isValidAndroidPackageFormat("com.example.editor"));
         assertTrue(JarvisAccessibilityService.isDisallowedPackage("com.jarvis.ai"));
+        assertTrue(JarvisAccessibilityService.isDisallowedPackage("com.jarvis.ai.diagnostic"));
         assertTrue(JarvisAccessibilityService.isDisallowedPackage("com.android.settings"));
     }
 

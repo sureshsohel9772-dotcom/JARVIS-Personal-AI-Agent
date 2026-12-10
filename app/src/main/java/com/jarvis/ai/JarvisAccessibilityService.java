@@ -81,6 +81,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         Set<String> disallowed = new HashSet<>();
         disallowed.add("com.jarvis.ai");
+        disallowed.add("com.jarvis.ai.diagnostic");
         disallowed.add("com.android.settings");
         disallowed.add("com.android.systemui");
         disallowed.add("com.google.android.packageinstaller");
@@ -94,6 +95,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         aliases.put("chrome", setOf(PKG_CHROME));
         aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE, PKG_DOCUMENTS_UI_AOSP));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
+    }
+
+    public static Set<String> getConfirmedTargetPackages() {
+        return CONFIRMED_TARGET_PACKAGES;
     }
 
     private static Set<String> setOf(String... values) {
@@ -302,7 +307,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Collects only window state/windows changes to track active target package status.
+     * Collects only window state changes to track active target package status.
      * Never reads or logs text, notifications, or screen contents from events.
      */
     @Override
@@ -310,9 +315,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (event == null) {
             return;
         }
-        int eventType = event.getEventType();
-        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            || eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkg = event.getPackageName();
             if (pkg != null) {
                 activeWindowPackage = pkg.toString();

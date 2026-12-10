@@ -105,6 +105,18 @@ function openJarvisTarget(target, query, fallbackUrl) {
  function updateDashboardStatusBanner(data) {
   const statusEl = document.getElementById("a11yBridgeStatus");
   if (!statusEl || !data) return;
+  if (data.registered === false || data.status === "NOT_REGISTERED_DIAGNOSTIC" || data.code === "SERVICE_NOT_REGISTERED") {
+   statusEl.innerText = "🚫 Diagnostic Build: इस APK में Accessibility Service उपलब्ध नहीं है।";
+   statusEl.style.color = "#f87171";
+   const actionBtns = document.querySelectorAll("#a11yDashboardPanel button");
+   actionBtns.forEach(function(btn) {
+    if (btn.textContent && btn.textContent.indexOf("Status") === -1) {
+     btn.disabled = true;
+     btn.style.opacity = "0.5";
+    }
+   });
+   return;
+  }
   const active = data.activePackage ? (" | Active: " + data.activePackage) : "";
   if (data.connected && !data.interrupted) {
    statusEl.innerText = "✅ Accessibility: Connected" + active;
@@ -221,7 +233,12 @@ async function executeDashboardAccessibilityTask(taskLabel, actionPromise) {
   if (replyEl) replyEl.innerText = "✅ " + detailText;
  } else {
   const codeInfo = res && res.code ? (res.code + ": ") : "";
-  if (taskStatusEl) taskStatusEl.innerText = "Status: Error";
+  const isUnregistered = res && res.code === "SERVICE_NOT_REGISTERED";
+  if (taskStatusEl) {
+   taskStatusEl.innerText = isUnregistered
+    ? "Status: Unavailable (Diagnostic Build)"
+    : "Status: Error";
+  }
   if (taskProgressEl) taskProgressEl.style.width = "0%";
   if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
   if (taskLogEl) taskLogEl.innerText = "⚠️ " + codeInfo + detailText;

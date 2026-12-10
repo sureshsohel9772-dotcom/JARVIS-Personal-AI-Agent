@@ -2,6 +2,8 @@ package com.jarvis.ai;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -49,6 +51,11 @@ public class JarvisBridge {
     public static final String ACTION_ACCESSIBILITY_SWIPE = "accessibilitySwipe";
     public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
     public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
+
+    public static final String STATUS_DIAGNOSTIC_UNAVAILABLE = "NOT_REGISTERED_DIAGNOSTIC";
+    public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
+    static final String DIAGNOSTIC_UNAVAILABLE_DETAIL =
+        "Accessibility Service इस diagnostic APK में उपलब्ध नहीं है (Play Protect install जांच के लिए Manifest registration हटाई गई है)।";
 
     private static final Set<String> SUPPORTED_ACTIONS;
     private static final Map<String, String> PACKAGES = new HashMap<>();
@@ -143,7 +150,35 @@ public class JarvisBridge {
         return usingLegacyFallback;
     }
 
+    public static boolean isAccessibilityServiceRegistered(Context context) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            if (pm == null) {
+                return false;
+            }
+            pm.getServiceInfo(new ComponentName(context, JarvisAccessibilityService.class), 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    static boolean isAccessibilityAutomationAllowed(boolean serviceRegistered) {
+        return serviceRegistered;
+    }
+
     public void notifyAccessibilityStatusChanged(JarvisAccessibilityService.ServiceSnapshot snapshot) {
+        if (!isAccessibilityServiceRegistered(activity)) {
+            dispatchToDashboard(buildDiagnosticUnavailablePayload(
+                "jarvis_accessibility_status",
+                "",
+                ACTION_GET_ACCESSIBILITY_STATUS
+            ));
+            return;
+        }
         if (snapshot == null) {
             return;
         }
@@ -151,6 +186,7 @@ public class JarvisBridge {
         try {
             payload.put("type", "jarvis_accessibility_status");
             payload.put("action", ACTION_GET_ACCESSIBILITY_STATUS);
+            payload.put("registered", true);
             payload.put("ok", true);
             payload.put("detail", snapshot.connected
                 ? "Accessibility Service connected."
@@ -160,6 +196,32 @@ public class JarvisBridge {
         } catch (JSONException ignored) {
         }
         dispatchToDashboard(payload);
+    }
+
+    private JSONObject buildDiagnosticUnavailablePayload(
+        String type,
+        String requestId,
+        String action
+    ) {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("type", type);
+            payload.put("action", action != null ? action : "");
+            if (requestId != null && !requestId.isEmpty()) {
+                payload.put("requestId", requestId);
+            }
+            payload.put("registered", false);
+            payload.put("enabled", false);
+            payload.put("connected", false);
+            payload.put("interrupted", false);
+            payload.put("status", STATUS_DIAGNOSTIC_UNAVAILABLE);
+            payload.put("activePackage", "");
+            payload.put("ok", false);
+            payload.put("code", CODE_SERVICE_NOT_REGISTERED);
+            payload.put("detail", DIAGNOSTIC_UNAVAILABLE_DETAIL);
+        } catch (JSONException ignored) {
+        }
+        return payload;
     }
 
     public static boolean isTrustedDashboardUri(Uri uri) {
@@ -287,6 +349,18 @@ public class JarvisBridge {
                 return;
             }
 
+            if (!ACTION_OPEN_TARGET.equals(action)
+                && !isAccessibilityAutomationAllowed(isAccessibilityServiceRegistered(activity))) {
+                String eventType = ACTION_GET_ACCESSIBILITY_STATUS.equals(action)
+                    ? "jarvis_accessibility_status"
+                    : "jarvis_bridge_response";
+                deliverResponse(
+                    replyProxy,
+                    buildDiagnosticUnavailablePayload(eventType, requestId, action)
+                );
+                return;
+            }
+
             switch (action) {
                 case ACTION_OPEN_TARGET: {
                     String target = json.optString("target", "");
@@ -311,6 +385,7 @@ public class JarvisBridge {
                     if (!requestId.isEmpty()) {
                         payload.put("requestId", requestId);
                     }
+                    payload.put("registered", true);
                     payload.put("ok", true);
                     payload.put("code", snapshot.connected
                         ? "CONNECTED"

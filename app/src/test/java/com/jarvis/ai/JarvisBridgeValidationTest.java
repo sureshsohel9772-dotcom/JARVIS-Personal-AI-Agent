@@ -53,4 +53,12 @@ public class JarvisBridgeValidationTest {
         assertEquals("abc", JarvisBridge.boundText("abcdef", 3));
         assertEquals("", JarvisBridge.boundText(null, 10));
     }
+
+    @Test
+    public void diagnosticUnregisteredStateDisallowsAutomationAndExposesConstants() {
+        assertFalse(JarvisBridge.isAccessibilityAutomationAllowed(false));
+        assertTrue(JarvisBridge.isAccessibilityAutomationAllowed(true));
+        assertEquals("NOT_REGISTERED_DIAGNOSTIC", JarvisBridge.STATUS_DIAGNOSTIC_UNAVAILABLE);
+        assertEquals("SERVICE_NOT_REGISTERED", JarvisBridge.CODE_SERVICE_NOT_REGISTERED);
+    }
 }

@@ -335,6 +335,18 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (!JarvisBridge.isAccessibilityServiceRegistered(this)) {
+            accessibilityBanner.setBackgroundColor(Color.parseColor("#FFEBEE"));
+            accessibilityBanner.setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12));
+            accessibilityStatusText.setTextColor(Color.parseColor("#B71C1C"));
+            accessibilityStatusText.setText(R.string.accessibility_status_diagnostic_unavailable);
+            accessibilityInfoText.setTextColor(Color.parseColor("#7F1D1D"));
+            accessibilityInfoText.setText(R.string.accessibility_diagnostic_info);
+            accessibilityInfoText.setVisibility(View.VISIBLE);
+            accessibilitySettingsButton.setVisibility(View.GONE);
+            return;
+        }
+
         JarvisAccessibilityService.ServiceSnapshot snapshot =
             JarvisAccessibilityService.getStatusSnapshot(this);
 
@@ -355,6 +367,11 @@ public class MainActivity extends Activity {
             accessibilityStatusText.setTextColor(Color.parseColor("#663C00"));
             accessibilityStatusText.setText(R.string.accessibility_status_disabled);
             accessibilityInfoText.setTextColor(Color.parseColor("#4E342E"));
+            accessibilityInfoText.setText(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ? R.string.accessibility_setup_info_restricted
+                    : R.string.accessibility_setup_info
+            );
             accessibilityInfoText.setVisibility(View.VISIBLE);
             accessibilitySettingsButton.setVisibility(View.VISIBLE);
         }

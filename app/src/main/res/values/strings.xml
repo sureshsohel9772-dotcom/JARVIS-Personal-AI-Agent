@@ -9,4 +9,6 @@
     <string name="accessibility_setup_info_restricted">ऑटोमेशन के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें। (Android 13+ पर जरूरत होने पर App Info → ⋮ → Allow restricted settings चालू करें।)</string>
     <string name="accessibility_open_settings">Accessibility Settings खोलें</string>
     <string name="accessibility_settings_unavailable">इस डिवाइस पर Accessibility Settings सीधे नहीं खोली जा सकी।</string>
+    <string name="accessibility_status_diagnostic_unavailable">🚫 Diagnostic Build: Accessibility Service उपलब्ध नहीं है</string>
+    <string name="accessibility_diagnostic_info">यह Play Protect installation जांच के लिए बिना Accessibility Service वाला diagnostic APK है। Automation commands अभी बंद हैं।</string>
 </resources>

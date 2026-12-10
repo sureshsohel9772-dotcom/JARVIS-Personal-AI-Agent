@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.webkit.JavaScriptReplyProxy;
@@ -11,12 +12,15 @@ import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.io.UnsupportedEncodingException;
+import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -27,20 +31,50 @@ public class JarvisBridge {
     public static final String DASHBOARD_URL = TRUSTED_ASSET_ORIGIN + "/assets/index.html";
     public static final String BRIDGE_OBJECT_NAME = "JarvisAndroid";
 
-    private static final int MAX_MESSAGE_LENGTH = 2048;
-    private static final int MAX_QUERY_LENGTH = 300;
-    private static final String ACTION_OPEN_TARGET = "openTarget";
+    static final int MAX_MESSAGE_LENGTH = 8192;
+    static final int MAX_QUERY_LENGTH = 300;
+    static final int MAX_SELECTOR_LENGTH = 300;
+    static final int MAX_INPUT_TEXT_LENGTH = 4000;
+    static final int MAX_REQUEST_ID_LENGTH = 64;
 
+    public static final String ACTION_OPEN_TARGET = "openTarget";
+    public static final String ACTION_GET_ACCESSIBILITY_STATUS = "getAccessibilityStatus";
+    public static final String ACTION_OPEN_ACCESSIBILITY_SETTINGS = "openAccessibilitySettings";
+    public static final String ACTION_ACCESSIBILITY_INSPECT = "accessibilityInspect";
+    public static final String ACTION_ACCESSIBILITY_CLICK = "accessibilityClick";
+    public static final String ACTION_ACCESSIBILITY_SET_TEXT = "accessibilitySetText";
+    public static final String ACTION_ACCESSIBILITY_SCROLL = "accessibilityScroll";
+    public static final String ACTION_ACCESSIBILITY_BACK = "accessibilityBack";
+    public static final String ACTION_ACCESSIBILITY_SWIPE = "accessibilitySwipe";
+
+    private static final Set<String> SUPPORTED_ACTIONS;
     private static final Map<String, String> PACKAGES = new HashMap<>();
     private static final Map<String, String> URLS = new HashMap<>();
 
     static {
+        Set<String> actions = new HashSet<>();
+        actions.add(ACTION_OPEN_TARGET);
+        actions.add(ACTION_GET_ACCESSIBILITY_STATUS);
+        actions.add(ACTION_OPEN_ACCESSIBILITY_SETTINGS);
+        actions.add(ACTION_ACCESSIBILITY_INSPECT);
+        actions.add(ACTION_ACCESSIBILITY_CLICK);
+        actions.add(ACTION_ACCESSIBILITY_SET_TEXT);
+        actions.add(ACTION_ACCESSIBILITY_SCROLL);
+        actions.add(ACTION_ACCESSIBILITY_BACK);
+        actions.add(ACTION_ACCESSIBILITY_SWIPE);
+        SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
+
         PACKAGES.put("youtube", "com.google.android.youtube");
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
         PACKAGES.put("facebook", "com.facebook.katana");
         PACKAGES.put("instagram", "com.instagram.android");
         PACKAGES.put("chatgpt", "com.openai.chatgpt");
         PACKAGES.put("gmail", "com.google.android.gm");
+        PACKAGES.put("chrome", "com.android.chrome");
+        PACKAGES.put("meta_ai", "com.meta.ai");
+        PACKAGES.put("metaai", "com.meta.ai");
+        PACKAGES.put("vn_editor", "com.frontrow.vlog");
+        PACKAGES.put("vn", "com.frontrow.vlog");
 
         URLS.put("youtube", "https://www.youtube.com");
         URLS.put("google", "https://www.google.com");
@@ -48,9 +82,17 @@ public class JarvisBridge {
         URLS.put("instagram", "https://www.instagram.com");
         URLS.put("chatgpt", "https://chatgpt.com");
         URLS.put("gmail", "https://mail.google.com");
+        URLS.put("chrome", "https://www.google.com");
+        URLS.put("meta_ai", "https://www.meta.ai");
+        URLS.put("metaai", "https://www.meta.ai");
+        URLS.put("google_flow", "https://labs.google/fx/tools/flow");
+        URLS.put("flow", "https://labs.google/fx/tools/flow");
+        URLS.put("vn_editor", "https://play.google.com/store/apps/details?id=com.frontrow.vlog");
+        URLS.put("vn", "https://play.google.com/store/apps/details?id=com.frontrow.vlog");
     }
 
     private final Activity activity;
+    private WeakReference<WebView> attachedWebView = new WeakReference<>(null);
     private boolean usingLegacyFallback = false;
 
     public JarvisBridge(Activity activity) {
@@ -67,6 +109,7 @@ public class JarvisBridge {
         if (webView == null) {
             return false;
         }
+        attachedWebView = new WeakReference<>(webView);
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(
@@ -86,14 +129,38 @@ public class JarvisBridge {
     }
 
     public void detachFromWebView(WebView webView) {
-        if (webView != null && usingLegacyFallback) {
-            webView.removeJavascriptInterface(BRIDGE_OBJECT_NAME);
-            usingLegacyFallback = false;
+        if (webView != null) {
+            if (usingLegacyFallback) {
+                webView.removeJavascriptInterface(BRIDGE_OBJECT_NAME);
+                usingLegacyFallback = false;
+            }
+            if (attachedWebView.get() == webView) {
+                attachedWebView.clear();
+            }
         }
     }
 
     public boolean isUsingLegacyFallback() {
         return usingLegacyFallback;
+    }
+
+    public void notifyAccessibilityStatusChanged(JarvisAccessibilityService.ServiceSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        JSONObject payload = snapshot.toJson();
+        try {
+            payload.put("type", "jarvis_accessibility_status");
+            payload.put("action", ACTION_GET_ACCESSIBILITY_STATUS);
+            payload.put("ok", true);
+            payload.put("detail", snapshot.connected
+                ? "Accessibility Service connected."
+                : (snapshot.enabledInSettings
+                    ? "Accessibility Service is enabled but disconnected/connecting."
+                    : "Accessibility Service is disabled in Settings."));
+        } catch (JSONException ignored) {
+        }
+        dispatchToDashboard(payload);
     }
 
     public static boolean isTrustedDashboardUri(Uri uri) {
@@ -119,6 +186,53 @@ public class JarvisBridge {
             && origin.getPort() == -1;
     }
 
+    static boolean isSupportedAction(String action) {
+        return action != null && SUPPORTED_ACTIONS.contains(action.trim());
+    }
+
+    static boolean isAllowedTargetKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        String normalized = key.trim().toLowerCase(Locale.ROOT);
+        return URLS.containsKey(normalized)
+            || "youtube_search".equals(normalized)
+            || "google_search".equals(normalized);
+    }
+
+    static String sanitizeRequestId(String requestId) {
+        if (requestId == null) {
+            return "";
+        }
+        String trimmed = requestId.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        int limit = Math.min(trimmed.length(), MAX_REQUEST_ID_LENGTH);
+        for (int i = 0; i < limit; i++) {
+            char c = trimmed.charAt(i);
+            if ((c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '-') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    static String boundText(String value, int maxLength) {
+        if (value == null) {
+            return "";
+        }
+        if (value.length() <= maxLength) {
+            return value;
+        }
+        return value.substring(0, maxLength);
+    }
+
     private void handleWebMessage(
         WebMessageCompat message,
         Uri sourceOrigin,
@@ -126,51 +240,314 @@ public class JarvisBridge {
         JavaScriptReplyProxy replyProxy
     ) {
         if (!isMainFrame || !isTrustedOriginUri(sourceOrigin)) {
-            sendReply(replyProxy, false, "Untrusted origin or subframe rejected");
+            sendReply(
+                replyProxy,
+                buildErrorPayload("", "", "SECURITY_REJECTED", "Untrusted origin or subframe rejected")
+            );
             return;
         }
         if (message == null || message.getType() != WebMessageCompat.TYPE_STRING) {
-            sendReply(replyProxy, false, "Invalid message type");
+            sendReply(
+                replyProxy,
+                buildErrorPayload("", "", "INVALID_ARGUMENT", "Invalid message type")
+            );
             return;
         }
-        BridgeResult result = processJsonPayload(message.getData());
-        sendReply(replyProxy, result.ok, result.detail);
+        processJsonPayload(message.getData(), replyProxy);
     }
 
-    private void sendReply(JavaScriptReplyProxy replyProxy, boolean ok, String detail) {
-        if (replyProxy == null) {
-            return;
-        }
-        try {
-            JSONObject json = new JSONObject();
-            json.put("ok", ok);
-            json.put("detail", detail);
-            replyProxy.postMessage(json.toString());
-        } catch (JSONException ignored) {
-        }
-    }
-
-    private BridgeResult processJsonPayload(String rawJson) {
+    private void processJsonPayload(String rawJson, JavaScriptReplyProxy replyProxy) {
         if (rawJson == null) {
-            return BridgeResult.error("Empty message");
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload("", "", "INVALID_ARGUMENT", "Empty message")
+            );
+            return;
         }
         String trimmed = rawJson.trim();
         if (trimmed.isEmpty() || trimmed.length() > MAX_MESSAGE_LENGTH) {
-            return BridgeResult.error("Message size out of bounds");
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload("", "", "INVALID_ARGUMENT", "Message size out of bounds")
+            );
+            return;
         }
 
         try {
             JSONObject json = new JSONObject(trimmed);
             String action = json.optString("action", "").trim();
-            if (!ACTION_OPEN_TARGET.equals(action)) {
-                return BridgeResult.error("Unsupported action");
+            String requestId = sanitizeRequestId(json.optString("requestId", ""));
+
+            if (!isSupportedAction(action)) {
+                deliverResponse(
+                    replyProxy,
+                    buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "Unsupported action")
+                );
+                return;
             }
-            String target = json.optString("target", "");
-            String query = json.optString("query", "");
-            return openValidatedTarget(target, query);
+
+            switch (action) {
+                case ACTION_OPEN_TARGET: {
+                    String target = json.optString("target", "");
+                    String query = json.optString("query", "");
+                    BridgeResult result = openValidatedTarget(target, query);
+                    JSONObject payload = buildSimplePayload(
+                        requestId,
+                        action,
+                        result.ok,
+                        result.ok ? "SUCCESS" : "INVALID_ARGUMENT",
+                        result.detail
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_GET_ACCESSIBILITY_STATUS: {
+                    JarvisAccessibilityService.ServiceSnapshot snapshot =
+                        JarvisAccessibilityService.getStatusSnapshot(activity);
+                    JSONObject payload = snapshot.toJson();
+                    payload.put("type", "jarvis_bridge_response");
+                    payload.put("action", action);
+                    if (!requestId.isEmpty()) {
+                        payload.put("requestId", requestId);
+                    }
+                    payload.put("ok", true);
+                    payload.put("code", snapshot.connected
+                        ? "CONNECTED"
+                        : (snapshot.enabledInSettings
+                            ? (snapshot.interrupted ? "DISCONNECTED" : "CONNECTING")
+                            : "SERVICE_DISABLED"));
+                    payload.put("detail", snapshot.connected
+                        ? "Accessibility Service is connected and ready."
+                        : (snapshot.enabledInSettings
+                            ? "Accessibility Service is enabled in Settings but not connected."
+                            : "Accessibility Service is disabled in Android Settings."));
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_OPEN_ACCESSIBILITY_SETTINGS: {
+                    activity.runOnUiThread(this::openAccessibilitySettingsOnUiThread);
+                    deliverResponse(
+                        replyProxy,
+                        buildSimplePayload(
+                            requestId,
+                            action,
+                            true,
+                            "SUCCESS",
+                            "Opening Android Accessibility Settings."
+                        )
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_INSPECT: {
+                    String targetApp = boundText(
+                        json.optString("targetApp", ""),
+                        MAX_SELECTOR_LENGTH
+                    );
+                    JarvisAccessibilityService.inspectVisibleElements(
+                        activity,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_CLICK: {
+                    String viewId = boundText(json.optString("viewId", ""), MAX_SELECTOR_LENGTH);
+                    String contentDesc =
+                        boundText(json.optString("contentDesc", ""), MAX_SELECTOR_LENGTH);
+                    String text = boundText(json.optString("text", ""), MAX_SELECTOR_LENGTH);
+                    String targetApp =
+                        boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH);
+                    JarvisAccessibilityService.clickElement(
+                        activity,
+                        viewId,
+                        contentDesc,
+                        text,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_SET_TEXT: {
+                    String viewId = boundText(json.optString("viewId", ""), MAX_SELECTOR_LENGTH);
+                    String contentDesc =
+                        boundText(json.optString("contentDesc", ""), MAX_SELECTOR_LENGTH);
+                    String text = boundText(json.optString("text", ""), MAX_SELECTOR_LENGTH);
+                    String inputText = json.has("inputText")
+                        ? boundText(json.optString("inputText", ""), MAX_INPUT_TEXT_LENGTH)
+                        : null;
+                    String targetApp =
+                        boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH);
+                    JarvisAccessibilityService.setText(
+                        activity,
+                        viewId,
+                        contentDesc,
+                        text,
+                        inputText,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_SCROLL: {
+                    String direction = boundText(json.optString("direction", "forward"), 32);
+                    String targetApp =
+                        boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH);
+                    JarvisAccessibilityService.scroll(
+                        activity,
+                        direction,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_BACK: {
+                    String targetApp =
+                        boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH);
+                    JarvisAccessibilityService.goBack(
+                        activity,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                case ACTION_ACCESSIBILITY_SWIPE: {
+                    String direction = boundText(json.optString("direction", ""), 32);
+                    Float startX = readOptionalFloat(json, "startX");
+                    Float startY = readOptionalFloat(json, "startY");
+                    Float endX = readOptionalFloat(json, "endX");
+                    Float endY = readOptionalFloat(json, "endY");
+                    Integer durationMs = json.has("durationMs") ? json.optInt("durationMs", 350) : null;
+                    String targetApp =
+                        boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH);
+                    JarvisAccessibilityService.performSwipe(
+                        activity,
+                        direction,
+                        startX,
+                        startY,
+                        endX,
+                        endY,
+                        durationMs,
+                        targetApp,
+                        result -> deliverActionResult(replyProxy, requestId, action, result)
+                    );
+                    return;
+                }
+                default:
+                    deliverResponse(
+                        replyProxy,
+                        buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "Unsupported action")
+                    );
+            }
         } catch (JSONException e) {
-            return BridgeResult.error("Malformed JSON payload");
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload("", "", "INVALID_ARGUMENT", "Malformed JSON payload")
+            );
         }
+    }
+
+    private static Float readOptionalFloat(JSONObject json, String key) {
+        if (!json.has(key) || json.isNull(key)) {
+            return null;
+        }
+        double value = json.optDouble(key, Double.NaN);
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            return null;
+        }
+        return (float) value;
+    }
+
+    private void deliverActionResult(
+        JavaScriptReplyProxy replyProxy,
+        String requestId,
+        String action,
+        JarvisAccessibilityService.ActionResult result
+    ) {
+        JSONObject payload = result.toJson();
+        try {
+            payload.put("type", "jarvis_bridge_response");
+            payload.put("action", action);
+            if (!requestId.isEmpty()) {
+                payload.put("requestId", requestId);
+            }
+        } catch (JSONException ignored) {
+        }
+        deliverResponse(replyProxy, payload);
+    }
+
+    private void deliverResponse(JavaScriptReplyProxy replyProxy, JSONObject payload) {
+        if (replyProxy != null) {
+            sendReply(replyProxy, payload);
+        } else {
+            dispatchToDashboard(payload);
+        }
+    }
+
+    private void sendReply(JavaScriptReplyProxy replyProxy, JSONObject payload) {
+        if (replyProxy == null || payload == null) {
+            return;
+        }
+        try {
+            replyProxy.postMessage(payload.toString());
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void dispatchToDashboard(JSONObject payload) {
+        if (payload == null || activity == null) {
+            return;
+        }
+        final WebView webView = attachedWebView.get();
+        if (webView == null) {
+            return;
+        }
+        final String serialized = payload.toString();
+        activity.runOnUiThread(() -> {
+            WebView current = attachedWebView.get();
+            if (current == null) {
+                return;
+            }
+            String currentUrl = current.getUrl();
+            Uri parsed = currentUrl != null ? Uri.parse(currentUrl) : null;
+            if (!isTrustedDashboardUri(parsed)) {
+                return;
+            }
+            String js = "window.__jarvisOnBridgeMessage && window.__jarvisOnBridgeMessage("
+                + JSONObject.quote(serialized)
+                + ");";
+            current.evaluateJavascript(js, null);
+        });
+    }
+
+    private JSONObject buildSimplePayload(
+        String requestId,
+        String action,
+        boolean ok,
+        String code,
+        String detail
+    ) {
+        JSONObject json = new JSONObject();
+        try {
+            json.put("type", "jarvis_bridge_response");
+            json.put("action", action != null ? action : "");
+            if (requestId != null && !requestId.isEmpty()) {
+                json.put("requestId", requestId);
+            }
+            json.put("ok", ok);
+            json.put("code", code != null ? code : "");
+            json.put("detail", detail != null ? detail : "");
+        } catch (JSONException ignored) {
+        }
+        return json;
+    }
+
+    private JSONObject buildErrorPayload(
+        String requestId,
+        String action,
+        String code,
+        String detail
+    ) {
+        return buildSimplePayload(requestId, action, false, code, detail);
     }
 
     private BridgeResult openValidatedTarget(String target, String query) {
@@ -179,9 +556,7 @@ public class JarvisBridge {
         }
 
         final String key = target.trim().toLowerCase(Locale.ROOT);
-        if (!URLS.containsKey(key)
-            && !"youtube_search".equals(key)
-            && !"google_search".equals(key)) {
+        if (!isAllowedTargetKey(key)) {
             return BridgeResult.error("Target not allowed");
         }
 
@@ -224,6 +599,17 @@ public class JarvisBridge {
         }
     }
 
+    private void openAccessibilitySettingsOnUiThread() {
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (ActivityNotFoundException ignored) {
+            }
+        }
+    }
+
     private void openUrl(String url) {
         if (url == null) {
             return;
@@ -236,6 +622,69 @@ public class JarvisBridge {
     }
 
     /**
+     * Lightweight, trusted-origin Dashboard connector script injected in MainActivity.onPageFinished.
+     * Connects window.jarvisAccessibility Promises and live status events to JarvisAndroid
+     * without altering index.html layout or Cloudflare Worker behavior.
+     */
+    public static String getDashboardConnectorScript() {
+        return "(function(){"
+            + "if(window.jarvisAccessibility&&window.jarvisAccessibility.__initialized){return;}"
+            + "var pending={};"
+            + "var seq=0;"
+            + "function handleMsg(raw){"
+            + "var data=raw;"
+            + "if(typeof raw==='string'){try{data=JSON.parse(raw);}catch(e){return;}}"
+            + "if(!data||typeof data!=='object'){return;}"
+            + "if(data.requestId&&pending[data.requestId]){"
+            + "var cb=pending[data.requestId];delete pending[data.requestId];"
+            + "clearTimeout(cb.timer);cb.resolve(data);"
+            + "}"
+            + "if(data.type==='jarvis_accessibility_status'||data.action==='getAccessibilityStatus'){"
+            + "window.__jarvisAccessibilityStatus=data;"
+            + "window.dispatchEvent(new CustomEvent('jarvis:accessibility-status',{detail:data}));"
+            + "}else if(data.action&&data.action.indexOf('accessibility')===0){"
+            + "var logEl=document.getElementById('taskLog');"
+            + "if(logEl&&data.detail){logEl.innerText=(data.ok?'✅ ':'⚠️ ')+data.detail;}"
+            + "window.dispatchEvent(new CustomEvent('jarvis:accessibility-result',{detail:data}));"
+            + "}"
+            + "}"
+            + "window.__jarvisOnBridgeMessage=handleMsg;"
+            + "if(window.JarvisAndroid&&typeof window.JarvisAndroid.onmessage!=='function'){"
+            + "try{window.JarvisAndroid.onmessage=function(ev){handleMsg(ev&&ev.data);};}catch(e){}"
+            + "}"
+            + "function callBridge(action,params){"
+            + "return new Promise(function(resolve){"
+            + "var reqId='a11y_'+(++seq)+'_'+Date.now();"
+            + "var payload=Object.assign({},params||{},{action:action,requestId:reqId});"
+            + "if(!window.JarvisAndroid||typeof window.JarvisAndroid.postMessage!=='function'){"
+            + "resolve({ok:false,code:'BRIDGE_UNAVAILABLE',detail:'Android bridge is not attached.'});return;"
+            + "}"
+            + "var timer=setTimeout(function(){"
+            + "if(pending[reqId]){delete pending[reqId];"
+            + "resolve({ok:false,code:'TIMEOUT',detail:'Accessibility action timed out.'});}"
+            + "},8000);"
+            + "pending[reqId]={resolve:resolve,timer:timer};"
+            + "try{window.JarvisAndroid.postMessage(JSON.stringify(payload));}"
+            + "catch(err){clearTimeout(timer);delete pending[reqId];"
+            + "resolve({ok:false,code:'BRIDGE_ERROR',detail:String(err)});}"
+            + "});"
+            + "}"
+            + "window.jarvisAccessibility={"
+            + "__initialized:true,"
+            + "getStatus:function(){return callBridge('getAccessibilityStatus');},"
+            + "openSettings:function(){return callBridge('openAccessibilitySettings');},"
+            + "inspect:function(targetApp){return callBridge('accessibilityInspect',{targetApp:targetApp||''});},"
+            + "click:function(opts){return callBridge('accessibilityClick',opts);},"
+            + "setText:function(opts){return callBridge('accessibilitySetText',opts);},"
+            + "scroll:function(direction,targetApp){return callBridge('accessibilityScroll',{direction:direction||'forward',targetApp:targetApp||''});},"
+            + "back:function(targetApp){return callBridge('accessibilityBack',{targetApp:targetApp||''});},"
+            + "swipe:function(opts){return callBridge('accessibilitySwipe',opts);},"
+            + "openTarget:function(target,query){return callBridge('openTarget',{target:target,query:query||''});}"
+            + "};"
+            + "})();";
+    }
+
+    /**
      * Fallback bridge for older WebView implementations without WEB_MESSAGE_LISTENER.
      * Note: @JavascriptInterface cannot verify caller frame/origin on its own; security
      * relies on MainActivity's WebViewClient blocking all untrusted pages and subframes.
@@ -243,7 +692,7 @@ public class JarvisBridge {
     private final class LegacyFallbackBridge {
         @JavascriptInterface
         public void postMessage(String rawJson) {
-            processJsonPayload(rawJson);
+            processJsonPayload(rawJson, null);
         }
 
         @JavascriptInterface

@@ -1,16 +1,13 @@
 package com.jarvis.ai;
 
 import android.Manifest;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -52,6 +49,7 @@ public class MainActivity extends Activity {
     private Button accessibilitySettingsButton;
     private AccessibilityManager accessibilityManager;
     private AccessibilityManager.AccessibilityStateChangeListener accessibilityStateListener;
+    private JarvisAccessibilityService.StatusListener serviceStatusListener;
 
     private WebView webView;
     private JarvisBridge jarvisBridge;
@@ -71,7 +69,20 @@ public class MainActivity extends Activity {
         applySystemBarInsets(layout);
 
         accessibilityManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
-        accessibilityStateListener = enabled -> runOnUiThread(this::refreshAccessibilityStatus);
+        accessibilityStateListener = enabled -> runOnUiThread(() -> {
+            refreshAccessibilityStatus();
+            if (jarvisBridge != null) {
+                jarvisBridge.notifyAccessibilityStatusChanged(
+                    JarvisAccessibilityService.getStatusSnapshot(MainActivity.this)
+                );
+            }
+        });
+        serviceStatusListener = snapshot -> runOnUiThread(() -> {
+            refreshAccessibilityStatus();
+            if (jarvisBridge != null) {
+                jarvisBridge.notifyAccessibilityStatusChanged(snapshot);
+            }
+        });
 
         accessibilityBanner = buildAccessibilityBanner();
         layout.addView(accessibilityBanner);
@@ -121,6 +132,20 @@ public class MainActivity extends Activity {
                     return;
                 }
                 super.onPageStarted(view, url, favicon);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                Uri parsed = url != null ? Uri.parse(url) : null;
+                if (JarvisBridge.isTrustedDashboardUri(parsed)) {
+                    view.evaluateJavascript(JarvisBridge.getDashboardConnectorScript(), null);
+                    if (jarvisBridge != null) {
+                        jarvisBridge.notifyAccessibilityStatusChanged(
+                            JarvisAccessibilityService.getStatusSnapshot(MainActivity.this)
+                        );
+                    }
+                }
             }
 
             @Override
@@ -253,16 +278,23 @@ public class MainActivity extends Activity {
         if (accessibilityManager != null && accessibilityStateListener != null) {
             accessibilityManager.addAccessibilityStateChangeListener(accessibilityStateListener);
         }
+        JarvisAccessibilityService.addStatusListener(serviceStatusListener);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshAccessibilityStatus();
+        if (jarvisBridge != null) {
+            jarvisBridge.notifyAccessibilityStatusChanged(
+                JarvisAccessibilityService.getStatusSnapshot(this)
+            );
+        }
     }
 
     @Override
     protected void onStop() {
+        JarvisAccessibilityService.removeStatusListener(serviceStatusListener);
         if (accessibilityManager != null && accessibilityStateListener != null) {
             accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateListener);
         }
@@ -306,15 +338,15 @@ public class MainActivity extends Activity {
             return;
         }
 
-        boolean enabled = isJarvisAccessibilityEnabled();
-        boolean serviceRunning = JarvisAccessibilityService.isServiceRunning();
+        JarvisAccessibilityService.ServiceSnapshot snapshot =
+            JarvisAccessibilityService.getStatusSnapshot(this);
 
-        if (enabled) {
+        if (snapshot.enabledInSettings) {
             accessibilityBanner.setBackgroundColor(Color.parseColor("#E8F5E9"));
             accessibilityBanner.setPadding(dpToPx(14), dpToPx(10), dpToPx(14), dpToPx(10));
             accessibilityStatusText.setTextColor(Color.parseColor("#1B5E20"));
             accessibilityStatusText.setText(
-                serviceRunning
+                snapshot.connected && !snapshot.interrupted
                     ? R.string.accessibility_status_enabled
                     : R.string.accessibility_status_enabled_connecting
             );
@@ -329,62 +361,6 @@ public class MainActivity extends Activity {
             accessibilityInfoText.setVisibility(View.VISIBLE);
             accessibilitySettingsButton.setVisibility(View.VISIBLE);
         }
-    }
-
-    private boolean isJarvisAccessibilityEnabled() {
-        ComponentName expectedComponent = new ComponentName(this, JarvisAccessibilityService.class);
-
-        if (accessibilityManager != null) {
-            List<AccessibilityServiceInfo> enabledServices =
-                accessibilityManager.getEnabledAccessibilityServiceList(
-                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK
-                );
-            if (enabledServices != null) {
-                for (AccessibilityServiceInfo info : enabledServices) {
-                    if (info == null) {
-                        continue;
-                    }
-                    if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null) {
-                        ServiceInfo si = info.getResolveInfo().serviceInfo;
-                        if (expectedComponent.getPackageName().equals(si.packageName)
-                            && expectedComponent.getClassName().equals(si.name)) {
-                            return true;
-                        }
-                    }
-                    String id = info.getId();
-                    if (id != null) {
-                        ComponentName parsedId = ComponentName.unflattenFromString(id);
-                        if (expectedComponent.equals(parsedId)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-
-        try {
-            int accessibilityEnabled = Settings.Secure.getInt(
-                getContentResolver(),
-                Settings.Secure.ACCESSIBILITY_ENABLED,
-                0
-            );
-            if (accessibilityEnabled == 1) {
-                String enabledList = Settings.Secure.getString(
-                    getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                );
-                if (matchesEnabledServicesSetting(
-                    enabledList,
-                    expectedComponent.getPackageName(),
-                    expectedComponent.getClassName()
-                )) {
-                    return true;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-
-        return false;
     }
 
     static boolean matchesEnabledServicesSetting(

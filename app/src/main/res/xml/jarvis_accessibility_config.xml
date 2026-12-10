@@ -8,4 +8,4 @@
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
-    android:packageNames="com.openai.chatgpt,com.android.chrome,com.google.android.youtube" />
+    android:settingsActivity="com.jarvis.ai.MainActivity" />

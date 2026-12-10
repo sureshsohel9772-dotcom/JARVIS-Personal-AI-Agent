@@ -1,4 +1,3 @@
-
 name: Build JARVIS Android APK
 
 on:
@@ -32,6 +31,13 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Prepare debug keystore and Gradle wrapper
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+          chmod +x ./gradlew
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
@@ -42,7 +48,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Decode release keystore and build Release APK
-        if: ${{ secrets.JARVIS_KEYSTORE_BASE64 != '' }}
+        id: release_build
         env:
           KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
           JARVIS_KEYSTORE_PATH: ${{ runner.temp }}/jarvis-release-key.jks
@@ -50,11 +56,17 @@ jobs:
           JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
           JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
-          ./gradlew assembleRelease
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
+            ./gradlew assembleRelease
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Release APK build because JARVIS_KEYSTORE_BASE64 secret is not configured."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Signed Release APK
-        if: ${{ secrets.JARVIS_KEYSTORE_BASE64 != '' }}
+        if: steps.release_build.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-release-APK

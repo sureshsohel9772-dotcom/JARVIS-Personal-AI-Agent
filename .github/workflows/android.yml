@@ -59,7 +59,7 @@ jobs:
           name: JARVIS-debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Decode release keystore and build Release APK
+      - name: Decode release keystore, build, and verify Release APK signature
         id: release_build
         env:
           KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
@@ -68,14 +68,60 @@ jobs:
           JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
           JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
-            ./gradlew assembleRelease
-            echo "built=true" >> "$GITHUB_OUTPUT"
-          else
+          cleanup() {
+            rm -f "$JARVIS_KEYSTORE_PATH"
+          }
+          trap cleanup EXIT
+
+          if [ -z "$KEYSTORE_BASE64" ]; then
             echo "Skipping Release APK build because JARVIS_KEYSTORE_BASE64 secret is not configured."
             echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          if [ -z "$JARVIS_KEYSTORE_PASSWORD" ] || [ -z "$JARVIS_KEY_ALIAS" ] || [ -z "$JARVIS_KEY_PASSWORD" ]; then
+            echo "Error: Release keystore base64 is set, but password or alias secret is missing."
+            exit 1
+          fi
+
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
+          ./gradlew assembleRelease
+
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "Error: Expected signed release APK not found at $RELEASE_APK"
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "Error: apksigner tool not found under $SDK_DIR/build-tools"
+            exit 1
+          fi
+
+          APK_VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$RELEASE_APK")"
+          APK_SHA256="$(echo "$APK_VERIFY_OUT" | grep -m 1 "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$APK_SHA256" ]; then
+            echo "Error: Failed to extract Release APK signer SHA-256 digest."
+            exit 1
+          fi
+
+          RELEASE_KEY_SHA256="$(keytool -list -v -keystore "$JARVIS_KEYSTORE_PATH" -alias "$JARVIS_KEY_ALIAS" -storepass:env JARVIS_KEYSTORE_PASSWORD | grep -m 1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          DEBUG_KEY_SHA256="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -m 1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$RELEASE_KEY_SHA256" ] || [ "$APK_SHA256" != "$RELEASE_KEY_SHA256" ]; then
+            echo "Error: Release APK certificate SHA-256 does not match the release keystore."
+            exit 1
+          fi
+
+          if [ -n "$DEBUG_KEY_SHA256" ] && [ "$APK_SHA256" = "$DEBUG_KEY_SHA256" ]; then
+            echo "Error: Release APK was signed with the debug keystore instead of the release keystore."
+            exit 1
+          fi
+
+          echo "Verified Release APK signing certificate SHA-256: $APK_SHA256"
+          echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK
         if: steps.release_build.outputs.built == 'true'

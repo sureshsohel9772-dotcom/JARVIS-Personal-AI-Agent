@@ -1,9 +1,10 @@
 package com.jarvis.ai;
 
+import android.text.InputType;
 import com.jarvis.ai.JarvisAccessibilityService.MatchOutcome;
 import com.jarvis.ai.JarvisAccessibilityService.NodeCandidate;
+import com.jarvis.ai.JarvisAccessibilityService.TextVerificationOutcome;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import org.junit.Test;
 
@@ -40,32 +41,107 @@ public class JarvisAccessibilityServiceTest {
     }
 
     @Test
-    public void approvedTargetPackagesCoverAutomationAppsAndRejectSensitiveOnes() {
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.openai.chatgpt"));
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.chrome"));
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.youtube"));
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.frontrow.vlog"));
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.meta.ai"));
+    public void allowlistIsStrictlyScopedAndDoesNotGuessUnverifiedApps() {
+        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.openai.chatgpt", "", ""));
+        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.chrome", "", ""));
+        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.documentsui", "", ""));
+        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.documentsui", "", ""));
 
-        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.jarvis.ai"));
-        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.android.settings"));
-        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.example.bank"));
-        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage(""));
-        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage(null));
+        // Social/email/unnecessary apps and unverified guessed packages must be rejected by default
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.facebook.katana", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.instagram.android", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.gm", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.youtube", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.meta.ai", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.frontrow.vlog", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.jarvis.ai", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.android.settings", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.example.bank", "", ""));
     }
 
     @Test
-    public void matchesRequestedTargetSupportsChatGptMetaAiGoogleFlowAndVnEditor() {
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.openai.chatgpt", "chatgpt"));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.android.chrome", "chatgpt"));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.meta.ai", "meta_ai"));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.android.chrome", "meta_ai"));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.android.chrome", "google_flow"));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.frontrow.vlog", "vn_editor"));
+    public void verifiedPackagesWorkOnlyAfterExplicitDeviceRegistration() {
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.openai.chatgpt", "chatgpt", "", ""
+        ));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.android.chrome", "google_flow", "", ""
+        ));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.android.chrome", "meta_ai", "", ""
+        ));
 
-        assertFalse(JarvisAccessibilityService.matchesRequestedTarget("com.google.android.youtube", "chatgpt"));
-        assertFalse(JarvisAccessibilityService.matchesRequestedTarget("com.jarvis.ai", "chatgpt"));
-        assertFalse(JarvisAccessibilityService.isKnownTargetFilter("com.unknown.malicious"));
+        // Without device-verified VN package, VN Editor automation target is rejected
+        assertFalse(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.verified.vn.pkg", "vn_editor", "", ""
+        ));
+
+        // Once explicitly verified on device, that package and file picker are allowed
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.verified.vn.pkg", "vn_editor", "", "com.verified.vn.pkg"
+        ));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.google.android.documentsui", "vn_editor", "", "com.verified.vn.pkg"
+        ));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.verified.meta.pkg", "meta_ai", "com.verified.meta.pkg", ""
+        ));
+
+        // Disallowed or malformed packages cannot be registered
+        assertFalse(JarvisAccessibilityService.isValidAndroidPackageFormat("not_a_package"));
+        assertTrue(JarvisAccessibilityService.isValidAndroidPackageFormat("com.example.editor"));
+        assertTrue(JarvisAccessibilityService.isDisallowedPackage("com.jarvis.ai"));
+        assertTrue(JarvisAccessibilityService.isDisallowedPackage("com.android.settings"));
+    }
+
+    @Test
+    public void setTextVerificationComparesActualEnteredTextAndRejectsMismatchesOrHints() {
+        TextVerificationOutcome exact =
+            JarvisAccessibilityService.verifyEnteredText("Hello JARVIS", "Hello JARVIS", false);
+        assertTrue(exact.verified);
+        assertEquals("exact", exact.matchType);
+
+        TextVerificationOutcome eol =
+            JarvisAccessibilityService.verifyEnteredText("Line1\r\nLine2", "Line1\nLine2", false);
+        assertTrue(eol.verified);
+
+        TextVerificationOutcome nonEmptyMismatch =
+            JarvisAccessibilityService.verifyEnteredText("Hello JARVIS", "Different text", false);
+        assertFalse(nonEmptyMismatch.verified);
+        assertEquals("mismatch", nonEmptyMismatch.matchType);
+
+        TextVerificationOutcome emptyActual =
+            JarvisAccessibilityService.verifyEnteredText("Hello JARVIS", "", false);
+        assertFalse(emptyActual.verified);
+
+        TextVerificationOutcome hintText =
+            JarvisAccessibilityService.verifyEnteredText("Ask anything", "Ask anything", true);
+        assertFalse(hintText.verified);
+
+        TextVerificationOutcome cleared =
+            JarvisAccessibilityService.verifyEnteredText("", "", false);
+        assertTrue(cleared.verified);
+        assertFalse(JarvisAccessibilityService.verifyEnteredText("", "still here", false).verified);
+    }
+
+    @Test
+    public void passwordInputTypesAreDetectedAsSensitive() {
+        assertTrue(JarvisAccessibilityService.isPasswordInputType(
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+        ));
+        assertTrue(JarvisAccessibilityService.isPasswordInputType(
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        ));
+        assertTrue(JarvisAccessibilityService.isPasswordInputType(
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        ));
+        assertTrue(JarvisAccessibilityService.isPasswordInputType(
+            InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        ));
+        assertFalse(JarvisAccessibilityService.isPasswordInputType(
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        ));
+        assertFalse(JarvisAccessibilityService.isPasswordInputType(0));
     }
 
     @Test
@@ -116,27 +192,15 @@ public class JarvisAccessibilityServiceTest {
             new NodeCandidate("", "Send", "Send", true, true, false)
         );
 
-        MatchOutcome hiddenById = JarvisAccessibilityService.selectCandidateByPriority(
-            candidates,
-            "id_hidden",
-            null,
-            null
-        );
-        assertNull(hiddenById);
-
-        MatchOutcome passwordSkipped = JarvisAccessibilityService.selectCandidateByPriority(
-            candidates,
-            "id_pwd",
-            "Password",
-            null
-        );
-        assertNull(passwordSkipped);
+        assertNull(JarvisAccessibilityService.selectCandidateByPriority(
+            candidates, "id_hidden", null, null
+        ));
+        assertNull(JarvisAccessibilityService.selectCandidateByPriority(
+            candidates, "id_pwd", "Password", null
+        ));
 
         MatchOutcome exactPreferred = JarvisAccessibilityService.selectCandidateByPriority(
-            candidates,
-            "",
-            "Send",
-            null
+            candidates, "", "Send", null
         );
         assertNotNull(exactPreferred);
         assertEquals(3, exactPreferred.index);
@@ -169,6 +233,5 @@ public class JarvisAccessibilityServiceTest {
         assertEquals(100, JarvisAccessibilityService.clampDuration(10));
         assertEquals(2000, JarvisAccessibilityService.clampDuration(9999));
         assertEquals(350, JarvisAccessibilityService.clampDuration(null));
-        assertEquals(0, Collections.emptyList().size());
     }
 }

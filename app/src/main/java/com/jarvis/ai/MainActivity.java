@@ -138,13 +138,10 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 Uri parsed = url != null ? Uri.parse(url) : null;
-                if (JarvisBridge.isTrustedDashboardUri(parsed)) {
-                    view.evaluateJavascript(JarvisBridge.getDashboardConnectorScript(), null);
-                    if (jarvisBridge != null) {
-                        jarvisBridge.notifyAccessibilityStatusChanged(
-                            JarvisAccessibilityService.getStatusSnapshot(MainActivity.this)
-                        );
-                    }
+                if (JarvisBridge.isTrustedDashboardUri(parsed) && jarvisBridge != null) {
+                    jarvisBridge.notifyAccessibilityStatusChanged(
+                        JarvisAccessibilityService.getStatusSnapshot(MainActivity.this)
+                    );
                 }
             }
 

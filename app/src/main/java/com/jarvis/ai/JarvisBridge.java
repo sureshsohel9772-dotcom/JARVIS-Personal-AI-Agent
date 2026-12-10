@@ -3,6 +3,7 @@ package com.jarvis.ai;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
@@ -46,6 +47,8 @@ public class JarvisBridge {
     public static final String ACTION_ACCESSIBILITY_SCROLL = "accessibilityScroll";
     public static final String ACTION_ACCESSIBILITY_BACK = "accessibilityBack";
     public static final String ACTION_ACCESSIBILITY_SWIPE = "accessibilitySwipe";
+    public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
+    public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
 
     private static final Set<String> SUPPORTED_ACTIONS;
     private static final Map<String, String> PACKAGES = new HashMap<>();
@@ -62,19 +65,17 @@ public class JarvisBridge {
         actions.add(ACTION_ACCESSIBILITY_SCROLL);
         actions.add(ACTION_ACCESSIBILITY_BACK);
         actions.add(ACTION_ACCESSIBILITY_SWIPE);
+        actions.add(ACTION_VERIFY_TARGET_PACKAGES);
+        actions.add(ACTION_CONFIRM_TARGET_PACKAGE);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
 
         PACKAGES.put("youtube", "com.google.android.youtube");
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
         PACKAGES.put("facebook", "com.facebook.katana");
         PACKAGES.put("instagram", "com.instagram.android");
-        PACKAGES.put("chatgpt", "com.openai.chatgpt");
+        PACKAGES.put("chatgpt", JarvisAccessibilityService.PKG_CHATGPT);
         PACKAGES.put("gmail", "com.google.android.gm");
-        PACKAGES.put("chrome", "com.android.chrome");
-        PACKAGES.put("meta_ai", "com.meta.ai");
-        PACKAGES.put("metaai", "com.meta.ai");
-        PACKAGES.put("vn_editor", "com.frontrow.vlog");
-        PACKAGES.put("vn", "com.frontrow.vlog");
+        PACKAGES.put("chrome", JarvisAccessibilityService.PKG_CHROME);
 
         URLS.put("youtube", "https://www.youtube.com");
         URLS.put("google", "https://www.google.com");
@@ -87,8 +88,6 @@ public class JarvisBridge {
         URLS.put("metaai", "https://www.meta.ai");
         URLS.put("google_flow", "https://labs.google/fx/tools/flow");
         URLS.put("flow", "https://labs.google/fx/tools/flow");
-        URLS.put("vn_editor", "https://play.google.com/store/apps/details?id=com.frontrow.vlog");
-        URLS.put("vn", "https://play.google.com/store/apps/details?id=com.frontrow.vlog");
     }
 
     private final Activity activity;
@@ -196,6 +195,8 @@ public class JarvisBridge {
         }
         String normalized = key.trim().toLowerCase(Locale.ROOT);
         return URLS.containsKey(normalized)
+            || "vn_editor".equals(normalized)
+            || "vn".equals(normalized)
             || "youtube_search".equals(normalized)
             || "google_search".equals(normalized);
     }
@@ -295,7 +296,7 @@ public class JarvisBridge {
                         requestId,
                         action,
                         result.ok,
-                        result.ok ? "SUCCESS" : "INVALID_ARGUMENT",
+                        result.code,
                         result.detail
                     );
                     deliverResponse(replyProxy, payload);
@@ -336,6 +337,22 @@ public class JarvisBridge {
                             "Opening Android Accessibility Settings."
                         )
                     );
+                    return;
+                }
+                case ACTION_VERIFY_TARGET_PACKAGES: {
+                    deliverResponse(replyProxy, buildTargetVerificationPayload(requestId, action));
+                    return;
+                }
+                case ACTION_CONFIRM_TARGET_PACKAGE: {
+                    String alias = boundText(json.optString("alias", ""), 32);
+                    String packageName = boundText(json.optString("packageName", ""), 160);
+                    JarvisAccessibilityService.ActionResult result =
+                        JarvisAccessibilityService.confirmVerifiedTargetPackage(
+                            activity,
+                            alias,
+                            packageName
+                        );
+                    deliverActionResult(replyProxy, requestId, action, result);
                     return;
                 }
                 case ACTION_ACCESSIBILITY_INSPECT: {
@@ -446,6 +463,40 @@ public class JarvisBridge {
         }
     }
 
+    private JSONObject buildTargetVerificationPayload(String requestId, String action) {
+        PackageManager pm = activity != null ? activity.getPackageManager() : null;
+        boolean chatGptInstalled = pm != null
+            && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHATGPT) != null;
+        String verifiedMetaAi = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
+        String verifiedVn = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "vn_editor");
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("type", "jarvis_bridge_response");
+            payload.put("action", action);
+            if (!requestId.isEmpty()) {
+                payload.put("requestId", requestId);
+            }
+            payload.put("ok", true);
+            payload.put("code", "SUCCESS");
+            payload.put("chatGptPackage", JarvisAccessibilityService.PKG_CHATGPT);
+            payload.put("chatGptLaunchable", chatGptInstalled);
+            payload.put("chromePackage", JarvisAccessibilityService.PKG_CHROME);
+            payload.put("metaAiVerifiedPackage", verifiedMetaAi);
+            payload.put("vnEditorVerifiedPackage", verifiedVn);
+            payload.put(
+                "detail",
+                "ChatGPT (" + JarvisAccessibilityService.PKG_CHATGPT + "): "
+                    + (chatGptInstalled ? "detected" : "not detected via PackageManager")
+                    + " | Chrome (" + JarvisAccessibilityService.PKG_CHROME + "): used for Google Flow & Meta AI web"
+                    + " | Meta AI app: " + (verifiedMetaAi.isEmpty() ? "unverified (uses Chrome web)" : verifiedMetaAi)
+                    + " | VN Editor: " + (verifiedVn.isEmpty() ? "unverified (check App Info on device to verify package ID)" : verifiedVn)
+            );
+        } catch (JSONException ignored) {
+        }
+        return payload;
+    }
+
     private static Float readOptionalFloat(JSONObject json, String key) {
         if (!json.has(key) || json.isNull(key)) {
             return null;
@@ -552,12 +603,24 @@ public class JarvisBridge {
 
     private BridgeResult openValidatedTarget(String target, String query) {
         if (target == null) {
-            return BridgeResult.error("Missing target");
+            return BridgeResult.error("INVALID_ARGUMENT", "Missing target");
         }
 
         final String key = target.trim().toLowerCase(Locale.ROOT);
         if (!isAllowedTargetKey(key)) {
-            return BridgeResult.error("Target not allowed");
+            return BridgeResult.error("TARGET_APP_UNAVAILABLE", "Target not allowed");
+        }
+
+        if ("vn_editor".equals(key) || "vn".equals(key)) {
+            String verifiedVn = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "vn_editor");
+            if (verifiedVn.isEmpty()) {
+                return BridgeResult.error(
+                    "TARGET_APP_UNAVAILABLE",
+                    "VN Editor package ID is unverified on this device. Open VN Editor App Info to check its real package ID and confirm it via Verify Target Package."
+                );
+            }
+            activity.runOnUiThread(() -> launchVerifiedPackage(verifiedVn, null));
+            return BridgeResult.success("Dispatched verified VN Editor package: " + verifiedVn);
         }
 
         String safeQuery = query == null ? "" : query.trim();
@@ -570,6 +633,20 @@ public class JarvisBridge {
         return BridgeResult.success("Dispatched " + key);
     }
 
+    private void launchVerifiedPackage(String packageName, String fallbackUrl) {
+        try {
+            Intent launch = activity.getPackageManager().getLaunchIntentForPackage(packageName);
+            if (launch != null) {
+                activity.startActivity(launch);
+                return;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        if (fallbackUrl != null) {
+            openUrl(fallbackUrl);
+        }
+    }
+
     private void launchTargetOnUiThread(String key, String finalQuery) {
         try {
             if ("youtube_search".equals(key) || "google_search".equals(key)) {
@@ -578,6 +655,17 @@ public class JarvisBridge {
                     ? "https://www.youtube.com/results?search_query="
                     : "https://www.google.com/search?q=";
                 openUrl(base + encoded);
+                return;
+            }
+
+            if ("meta_ai".equals(key) || "metaai".equals(key)) {
+                String verifiedMeta =
+                    JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
+                if (!verifiedMeta.isEmpty()) {
+                    launchVerifiedPackage(verifiedMeta, URLS.get("meta_ai"));
+                    return;
+                }
+                openUrl(URLS.get("meta_ai"));
                 return;
             }
 
@@ -622,69 +710,6 @@ public class JarvisBridge {
     }
 
     /**
-     * Lightweight, trusted-origin Dashboard connector script injected in MainActivity.onPageFinished.
-     * Connects window.jarvisAccessibility Promises and live status events to JarvisAndroid
-     * without altering index.html layout or Cloudflare Worker behavior.
-     */
-    public static String getDashboardConnectorScript() {
-        return "(function(){"
-            + "if(window.jarvisAccessibility&&window.jarvisAccessibility.__initialized){return;}"
-            + "var pending={};"
-            + "var seq=0;"
-            + "function handleMsg(raw){"
-            + "var data=raw;"
-            + "if(typeof raw==='string'){try{data=JSON.parse(raw);}catch(e){return;}}"
-            + "if(!data||typeof data!=='object'){return;}"
-            + "if(data.requestId&&pending[data.requestId]){"
-            + "var cb=pending[data.requestId];delete pending[data.requestId];"
-            + "clearTimeout(cb.timer);cb.resolve(data);"
-            + "}"
-            + "if(data.type==='jarvis_accessibility_status'||data.action==='getAccessibilityStatus'){"
-            + "window.__jarvisAccessibilityStatus=data;"
-            + "window.dispatchEvent(new CustomEvent('jarvis:accessibility-status',{detail:data}));"
-            + "}else if(data.action&&data.action.indexOf('accessibility')===0){"
-            + "var logEl=document.getElementById('taskLog');"
-            + "if(logEl&&data.detail){logEl.innerText=(data.ok?'✅ ':'⚠️ ')+data.detail;}"
-            + "window.dispatchEvent(new CustomEvent('jarvis:accessibility-result',{detail:data}));"
-            + "}"
-            + "}"
-            + "window.__jarvisOnBridgeMessage=handleMsg;"
-            + "if(window.JarvisAndroid&&typeof window.JarvisAndroid.onmessage!=='function'){"
-            + "try{window.JarvisAndroid.onmessage=function(ev){handleMsg(ev&&ev.data);};}catch(e){}"
-            + "}"
-            + "function callBridge(action,params){"
-            + "return new Promise(function(resolve){"
-            + "var reqId='a11y_'+(++seq)+'_'+Date.now();"
-            + "var payload=Object.assign({},params||{},{action:action,requestId:reqId});"
-            + "if(!window.JarvisAndroid||typeof window.JarvisAndroid.postMessage!=='function'){"
-            + "resolve({ok:false,code:'BRIDGE_UNAVAILABLE',detail:'Android bridge is not attached.'});return;"
-            + "}"
-            + "var timer=setTimeout(function(){"
-            + "if(pending[reqId]){delete pending[reqId];"
-            + "resolve({ok:false,code:'TIMEOUT',detail:'Accessibility action timed out.'});}"
-            + "},8000);"
-            + "pending[reqId]={resolve:resolve,timer:timer};"
-            + "try{window.JarvisAndroid.postMessage(JSON.stringify(payload));}"
-            + "catch(err){clearTimeout(timer);delete pending[reqId];"
-            + "resolve({ok:false,code:'BRIDGE_ERROR',detail:String(err)});}"
-            + "});"
-            + "}"
-            + "window.jarvisAccessibility={"
-            + "__initialized:true,"
-            + "getStatus:function(){return callBridge('getAccessibilityStatus');},"
-            + "openSettings:function(){return callBridge('openAccessibilitySettings');},"
-            + "inspect:function(targetApp){return callBridge('accessibilityInspect',{targetApp:targetApp||''});},"
-            + "click:function(opts){return callBridge('accessibilityClick',opts);},"
-            + "setText:function(opts){return callBridge('accessibilitySetText',opts);},"
-            + "scroll:function(direction,targetApp){return callBridge('accessibilityScroll',{direction:direction||'forward',targetApp:targetApp||''});},"
-            + "back:function(targetApp){return callBridge('accessibilityBack',{targetApp:targetApp||''});},"
-            + "swipe:function(opts){return callBridge('accessibilitySwipe',opts);},"
-            + "openTarget:function(target,query){return callBridge('openTarget',{target:target,query:query||''});}"
-            + "};"
-            + "})();";
-    }
-
-    /**
      * Fallback bridge for older WebView implementations without WEB_MESSAGE_LISTENER.
      * Note: @JavascriptInterface cannot verify caller frame/origin on its own; security
      * relies on MainActivity's WebViewClient blocking all untrusted pages and subframes.
@@ -703,19 +728,21 @@ public class JarvisBridge {
 
     private static final class BridgeResult {
         final boolean ok;
+        final String code;
         final String detail;
 
-        private BridgeResult(boolean ok, String detail) {
+        private BridgeResult(boolean ok, String code, String detail) {
             this.ok = ok;
+            this.code = code;
             this.detail = detail;
         }
 
         static BridgeResult success(String detail) {
-            return new BridgeResult(true, detail);
+            return new BridgeResult(true, "SUCCESS", detail);
         }
 
-        static BridgeResult error(String detail) {
-            return new BridgeResult(false, detail);
+        static BridgeResult error(String code, String detail) {
+            return new BridgeResult(false, code, detail);
         }
     }
 }

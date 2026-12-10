@@ -93,9 +93,142 @@ function openJarvisTarget(target, query, fallbackUrl) {
   }));
  } else if (window.JarvisAndroid && typeof window.JarvisAndroid.openTarget === "function") {
   window.JarvisAndroid.openTarget(target, query || "");
- } else {
+ } else if (fallbackUrl) {
   window.open(fallbackUrl, "_blank");
  }
+}
+
+(function initJarvisAccessibilityBridge() {
+ const pendingRequests = {};
+ let requestSeq = 0;
+
+ function updateDashboardStatusBanner(data) {
+  const statusEl = document.getElementById("a11yBridgeStatus");
+  if (!statusEl || !data) return;
+  const active = data.activePackage ? (" | Active: " + data.activePackage) : "";
+  if (data.connected && !data.interrupted) {
+   statusEl.innerText = "✅ Accessibility: Connected" + active;
+   statusEl.style.color = "#4ade80";
+  } else if (data.enabled) {
+   statusEl.innerText = "⏳ Accessibility: " + (data.interrupted ? "Disconnected/Interrupted" : "Connecting...");
+   statusEl.style.color = "#fbbf24";
+  } else {
+   statusEl.innerText = "⚠️ Accessibility: Disabled (Settings से चालू करें)";
+   statusEl.style.color = "#f87171";
+  }
+ }
+
+ function handleBridgeMessage(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+   try { data = JSON.parse(raw); } catch (e) { return; }
+  }
+  if (!data || typeof data !== "object") return;
+
+  if (data.requestId && pendingRequests[data.requestId]) {
+   const cb = pendingRequests[data.requestId];
+   delete pendingRequests[data.requestId];
+   clearTimeout(cb.timer);
+   cb.resolve(data);
+  }
+
+  if (data.type === "jarvis_accessibility_status" || data.action === "getAccessibilityStatus") {
+   window.__jarvisAccessibilityStatus = data;
+   updateDashboardStatusBanner(data);
+   window.dispatchEvent(new CustomEvent("jarvis:accessibility-status", { detail: data }));
+  } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget")) {
+   window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
+  }
+ }
+
+ window.__jarvisOnBridgeMessage = handleBridgeMessage;
+ if (window.JarvisAndroid && typeof window.JarvisAndroid.onmessage !== "function") {
+  try {
+   window.JarvisAndroid.onmessage = function(ev) {
+    handleBridgeMessage(ev && ev.data);
+   };
+  } catch (e) {}
+ }
+
+ function callBridge(action, params) {
+  return new Promise(function(resolve) {
+   const reqId = "a11y_" + (++requestSeq) + "_" + Date.now();
+   const payload = Object.assign({}, params || {}, { action: action, requestId: reqId });
+   if (!window.JarvisAndroid || typeof window.JarvisAndroid.postMessage !== "function") {
+    resolve({ ok: false, code: "BRIDGE_UNAVAILABLE", detail: "Android bridge इस ब्राउज़र में उपलब्ध नहीं है।" });
+    return;
+   }
+   const timer = setTimeout(function() {
+    if (pendingRequests[reqId]) {
+     delete pendingRequests[reqId];
+     resolve({ ok: false, code: "TIMEOUT", detail: "Accessibility action timed out." });
+    }
+   }, 8000);
+   pendingRequests[reqId] = { resolve: resolve, timer: timer };
+   try {
+    window.JarvisAndroid.postMessage(JSON.stringify(payload));
+   } catch (err) {
+    clearTimeout(timer);
+    delete pendingRequests[reqId];
+    resolve({ ok: false, code: "BRIDGE_ERROR", detail: String(err) });
+   }
+  });
+ }
+
+ window.jarvisAccessibility = {
+  getStatus: function() { return callBridge("getAccessibilityStatus"); },
+  openSettings: function() { return callBridge("openAccessibilitySettings"); },
+  verifyTargets: function() { return callBridge("verifyTargetPackages"); },
+  confirmTarget: function(alias, packageName) {
+   return callBridge("confirmTargetPackage", { alias: alias || "", packageName: packageName || "" });
+  },
+  inspect: function(targetApp) { return callBridge("accessibilityInspect", { targetApp: targetApp || "" }); },
+  click: function(opts) { return callBridge("accessibilityClick", opts); },
+  setText: function(opts) { return callBridge("accessibilitySetText", opts); },
+  scroll: function(direction, targetApp) {
+   return callBridge("accessibilityScroll", { direction: direction || "forward", targetApp: targetApp || "" });
+  },
+  back: function(targetApp) { return callBridge("accessibilityBack", { targetApp: targetApp || "" }); },
+  swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
+  openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); }
+ };
+})();
+
+async function executeDashboardAccessibilityTask(taskLabel, actionPromise) {
+ const taskNameEl = document.getElementById("taskName");
+ const taskStatusEl = document.getElementById("taskStatus");
+ const taskProgressEl = document.getElementById("taskProgress");
+ const progressTextEl = document.getElementById("progressText");
+ const taskLogEl = document.getElementById("taskLog");
+ const replyEl = document.getElementById("reply");
+ const mainStatusEl = document.getElementById("status");
+
+ if (taskNameEl) taskNameEl.innerText = taskLabel;
+ if (taskStatusEl) taskStatusEl.innerText = "Status: Running";
+ if (taskProgressEl) taskProgressEl.style.width = "40%";
+ if (progressTextEl) progressTextEl.innerText = "Progress: 40%";
+ if (taskLogEl) taskLogEl.innerText = "Accessibility Bridge को कमांड भेजी जा रही है...";
+
+ const res = await actionPromise;
+ const detailText = res && res.detail ? res.detail : "No response received.";
+ if (res && res.ok) {
+  if (taskStatusEl) taskStatusEl.innerText = "Status: Completed";
+  if (taskProgressEl) taskProgressEl.style.width = "100%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: 100%";
+  const matchedInfo = res.matchedBy ? (" [" + res.matchedBy + "]") : "";
+  const extraCount = Array.isArray(res.elements) ? (" (" + res.elements.length + " elements)") : "";
+  if (taskLogEl) taskLogEl.innerText = "✅ " + detailText + matchedInfo + extraCount;
+  if (replyEl) replyEl.innerText = "✅ " + detailText;
+ } else {
+  const codeInfo = res && res.code ? (res.code + ": ") : "";
+  if (taskStatusEl) taskStatusEl.innerText = "Status: Error";
+  if (taskProgressEl) taskProgressEl.style.width = "0%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
+  if (taskLogEl) taskLogEl.innerText = "⚠️ " + codeInfo + detailText;
+  if (replyEl) replyEl.innerText = "⚠️ " + codeInfo + detailText;
+ }
+ if (mainStatusEl) mainStatusEl.innerText = "JARVIS Ready";
+ return res;
 }
 
 function speak(text){
@@ -297,6 +430,113 @@ if (searchMatch) {
     "https://www.google.com/search?q=" + encodeURIComponent(query)
   );
 
+  return;
+}
+
+// JARVIS ACTION: Open Meta AI / Google Flow / VN Editor
+if (/^(?:open\s+)?meta\s*ai(?:\s*(?:खोलो|खोल दो|open))?$|^meta\s*ai\s+खोलो$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "Meta AI खोलना",
+    window.jarvisAccessibility.openTarget("meta_ai", "")
+  );
+  speak(res && res.ok ? "Meta AI खोल रहा हूँ।" : "Meta AI नहीं खुल सका।");
+  return;
+}
+if (/^(?:open\s+)?google\s*flow(?:\s*(?:खोलो|खोल दो|open))?$|^google\s*flow\s+खोलो$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "Google Flow खोलना",
+    window.jarvisAccessibility.openTarget("google_flow", "")
+  );
+  speak(res && res.ok ? "Google Flow खोल रहा हूँ।" : "Google Flow नहीं खुल सका।");
+  return;
+}
+if (/^(?:open\s+)?vn\s*(?:editor)?(?:\s*(?:खोलो|खोल दो|open))?$|^vn\s*(?:editor)?\s+खोलो$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "VN Editor खोलना",
+    window.jarvisAccessibility.openTarget("vn_editor", "")
+  );
+  speak(res && res.ok ? "VN Editor खोल रहा हूँ।" : "VN Editor package पहले device पर verify करें।");
+  return;
+}
+
+// JARVIS ACTION: Accessibility Bridge Commands from Dashboard
+if (/^accessibility\s*status$|^accessibility\s*(?:चेक|जांच)\s*(?:करो)?$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "Accessibility Status Check",
+    window.jarvisAccessibility.getStatus()
+  );
+  speak(res && res.detail ? res.detail : "Status जांच पूरी हुई।");
+  return;
+}
+if (/^verify\s*targets?$|^apps?\s*verify(?:\s*करो)?$|^पैकेज\s*वेरिफाई\s*करो$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Verify Target Packages",
+    window.jarvisAccessibility.verifyTargets()
+  );
+  return;
+}
+if (/^inspect\s*screen$|^स्क्रीन\s*देखो$|^elements?\s*(?:दिखाओ|inspect)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Inspect Active Screen",
+    window.jarvisAccessibility.inspect("")
+  );
+  return;
+}
+if (/^(?:scroll\s+(?:down|forward)|(?:नीचे|आगे)\s+स्क्रॉल\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Scroll Forward",
+    window.jarvisAccessibility.scroll("forward", "")
+  );
+  return;
+}
+if (/^(?:scroll\s+(?:up|backward)|(?:ऊपर|पीछे)\s+स्क्रॉल\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Scroll Backward",
+    window.jarvisAccessibility.scroll("backward", "")
+  );
+  return;
+}
+if (/^(?:accessibility\s+back|पीछे\s+जाओ|back\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Accessibility Back",
+    window.jarvisAccessibility.back("")
+  );
+  return;
+}
+const swipeCmdMatch = cmd.match(/^swipe\s+(up|down|left|right)$/i);
+if (swipeCmdMatch) {
+  const dir = swipeCmdMatch[1].toLowerCase();
+  await executeDashboardAccessibilityTask(
+    "Swipe " + dir,
+    window.jarvisAccessibility.swipe({ direction: dir })
+  );
+  return;
+}
+const clickCmdMatch = cmd.match(/^(?:click|क्लिक)\s+(.+)$/i);
+if (clickCmdMatch) {
+  const selector = clickCmdMatch[1].trim();
+  const isViewId = selector.indexOf(":id/") !== -1;
+  await executeDashboardAccessibilityTask(
+    "Click: " + selector,
+    window.jarvisAccessibility.click(
+      isViewId ? { viewId: selector } : { contentDesc: selector, text: selector }
+    )
+  );
+  return;
+}
+const setTextCmdMatch = cmd.match(/^settext\s+([^\s=]+)\s*=\s*(.+)$/i);
+if (setTextCmdMatch) {
+  const fieldSelector = setTextCmdMatch[1].trim();
+  const textVal = setTextCmdMatch[2];
+  const isViewId = fieldSelector.indexOf(":id/") !== -1;
+  await executeDashboardAccessibilityTask(
+    "Set Text: " + fieldSelector,
+    window.jarvisAccessibility.setText(
+      isViewId
+        ? { viewId: fieldSelector, inputText: textVal }
+        : { contentDesc: fieldSelector, text: fieldSelector, inputText: textVal }
+    )
+  );
   return;
 }
   const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
@@ -529,6 +769,32 @@ function getYoutubeMemory() {
  <button onclick="runProgressTest()">▶ Test Progress</button>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
+  <div id="a11yDashboardPanel" style="margin-top:14px;padding-top:12px;border-top:1px solid #334155;">
+    <p id="a11yBridgeStatus" style="margin:6px 0;font-weight:bold;color:#fbbf24;">Accessibility: जांच हो रही है...</p>
+    <div style="margin:6px 0;">
+      <button onclick="checkA11yStatusFromDashboard()">🔄 Status</button>
+      <button onclick="openA11ySettingsFromDashboard()">⚙ Settings</button>
+      <button onclick="inspectScreenFromDashboard()">🔍 Inspect</button>
+      <button onclick="scrollFromDashboard('forward')">⬇ Scroll</button>
+      <button onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
+      <button onclick="backFromDashboard()">⬅ Back</button>
+      <button onclick="verifyTargetsFromDashboard()">✅ Verify Apps</button>
+    </div>
+    <div style="margin-top:8px;">
+      <input id="a11ySelectorInput" placeholder="View ID या Text / Label (Click / Input के लिए)" style="margin:6px 0;padding:10px;">
+      <input id="a11yTextValueInput" placeholder="Set Text के लिए टेक्स्ट लिखें..." style="margin:6px 0;padding:10px;">
+      <button onclick="clickFromDashboard()">👆 Click Element</button>
+      <button onclick="setTextFromDashboard()">⌨ Set Text</button>
+    </div>
+    <div style="margin-top:8px;">
+      <select id="a11yVerifyAlias" style="padding:10px;border-radius:8px;border:0;margin:4px;">
+        <option value="vn_editor">VN Editor</option>
+        <option value="meta_ai">Meta AI App</option>
+      </select>
+      <input id="a11yVerifyPackageInput" placeholder="Device App Info से real package ID लिखें" style="margin:6px 0;padding:10px;">
+      <button onclick="confirmVerifiedPackageFromDashboard()">📌 Confirm Package</button>
+    </div>
+  </div>
 </div>
  <script>
 let jarvisTaskPaused = false;
@@ -712,7 +978,90 @@ function restoreYoutubeProject() {
   }
 }
 
+async function checkA11yStatusFromDashboard() {
+  const res = await executeDashboardAccessibilityTask(
+    "Accessibility Status",
+    window.jarvisAccessibility.getStatus()
+  );
+  return res;
+}
+function openA11ySettingsFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Open Accessibility Settings",
+    window.jarvisAccessibility.openSettings()
+  );
+}
+async function inspectScreenFromDashboard() {
+  const res = await executeDashboardAccessibilityTask(
+    "Inspect Active Screen",
+    window.jarvisAccessibility.inspect("")
+  );
+  if (res && res.ok && Array.isArray(res.elements)) {
+    const preview = res.elements.slice(0, 6).map(function(el, idx) {
+      return (idx + 1) + ". " + (el.viewId || el.contentDesc || el.text || el.className || "node");
+    }).join(" | ");
+    const logEl = document.getElementById("taskLog");
+    if (logEl && preview) {
+      logEl.innerText = "✅ " + res.detail + " → " + preview;
+    }
+  }
+}
+function scrollFromDashboard(direction) {
+  return executeDashboardAccessibilityTask(
+    "Scroll " + direction,
+    window.jarvisAccessibility.scroll(direction, "")
+  );
+}
+function backFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Accessibility Back",
+    window.jarvisAccessibility.back("")
+  );
+}
+function verifyTargetsFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Verify Target Packages",
+    window.jarvisAccessibility.verifyTargets()
+  );
+}
+function clickFromDashboard() {
+  const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
+  const isViewId = sel.indexOf(":id/") !== -1;
+  return executeDashboardAccessibilityTask(
+    "Click Element",
+    window.jarvisAccessibility.click(
+      isViewId ? { viewId: sel } : { contentDesc: sel, text: sel }
+    )
+  );
+}
+function setTextFromDashboard() {
+  const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
+  const val = document.getElementById("a11yTextValueInput").value || "";
+  const isViewId = sel.indexOf(":id/") !== -1;
+  return executeDashboardAccessibilityTask(
+    "Set Text",
+    window.jarvisAccessibility.setText(
+      isViewId
+        ? { viewId: sel, inputText: val }
+        : { contentDesc: sel, text: sel, inputText: val }
+    )
+  );
+}
+function confirmVerifiedPackageFromDashboard() {
+  const alias = document.getElementById("a11yVerifyAlias").value;
+  const pkg = (document.getElementById("a11yVerifyPackageInput").value || "").trim();
+  return executeDashboardAccessibilityTask(
+    "Confirm Verified Package",
+    window.jarvisAccessibility.confirmTarget(alias, pkg)
+  );
+}
+
 restoreYoutubeProject();
+window.addEventListener("load", function() {
+  if (window.jarvisAccessibility) {
+    window.jarvisAccessibility.getStatus();
+  }
+});
  </script>
 </body>
 </html>

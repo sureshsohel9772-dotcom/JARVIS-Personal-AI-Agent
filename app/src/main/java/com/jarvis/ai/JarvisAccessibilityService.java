@@ -7,6 +7,7 @@ import android.annotation.TargetApi;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -15,12 +16,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,8 +39,9 @@ import org.json.JSONObject;
 
 /**
  * JARVIS Accessibility Service for user-authorized cross-app UI inspection and actions.
- * Runs node inspection and UI actions off the main thread, enforces approved target apps,
- * and never logs private screen text or password fields.
+ * Runs node inspection and UI actions off the main thread, limits events to window status/package
+ * detection, enforces strictly approved target apps, verifies entered text against expected input,
+ * and never inspects or logs password or sensitive fields.
  */
 public class JarvisAccessibilityService extends AccessibilityService {
 
@@ -51,45 +53,47 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static final int MAX_SWIPE_DURATION_MS = 2000;
     private static final int DEFAULT_SWIPE_DURATION_MS = 350;
 
+    private static final String PREFS_VERIFIED_TARGETS = "jarvis_a11y_verified_targets";
+    private static final String KEY_VERIFIED_META_AI = "verified_pkg_meta_ai";
+    private static final String KEY_VERIFIED_VN_EDITOR = "verified_pkg_vn_editor";
+
     public static final String STATUS_CONNECTED = "CONNECTED";
     public static final String STATUS_CONNECTING = "CONNECTING";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";
     public static final String STATUS_DISABLED = "DISABLED";
 
-    private static final Set<String> APPROVED_TARGET_PACKAGES;
-    private static final Map<String, Set<String>> TARGET_ALIAS_PACKAGES;
+    public static final String PKG_CHATGPT = "com.openai.chatgpt";
+    public static final String PKG_CHROME = "com.android.chrome";
+    public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
+    public static final String PKG_DOCUMENTS_UI_AOSP = "com.android.documentsui";
+
+    private static final Set<String> CONFIRMED_TARGET_PACKAGES;
+    private static final Set<String> DISALLOWED_PACKAGE_PREFIXES;
+    private static final Map<String, Set<String>> STATIC_TARGET_ALIASES;
 
     static {
-        Set<String> approved = new HashSet<>();
-        approved.add("com.openai.chatgpt");
-        approved.add("com.android.chrome");
-        approved.add("com.chrome.beta");
-        approved.add("com.google.android.youtube");
-        approved.add("com.google.android.googlequicksearchbox");
-        approved.add("com.frontrow.vlog");
-        approved.add("com.meta.ai");
-        approved.add("com.facebook.katana");
-        approved.add("com.instagram.android");
-        approved.add("com.google.android.gm");
-        approved.add("com.google.android.documentsui");
-        approved.add("com.android.documentsui");
-        APPROVED_TARGET_PACKAGES = Collections.unmodifiableSet(approved);
+        Set<String> confirmed = new HashSet<>();
+        confirmed.add(PKG_CHATGPT);
+        confirmed.add(PKG_CHROME);
+        confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
+        confirmed.add(PKG_DOCUMENTS_UI_AOSP);
+        CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
+
+        Set<String> disallowed = new HashSet<>();
+        disallowed.add("com.jarvis.ai");
+        disallowed.add("com.android.settings");
+        disallowed.add("com.android.systemui");
+        disallowed.add("com.google.android.packageinstaller");
+        disallowed.add("com.android.packageinstaller");
+        DISALLOWED_PACKAGE_PREFIXES = Collections.unmodifiableSet(disallowed);
 
         Map<String, Set<String>> aliases = new HashMap<>();
-        aliases.put("chatgpt", setOf("com.openai.chatgpt", "com.android.chrome", "com.chrome.beta"));
-        aliases.put("meta_ai", setOf("com.meta.ai", "com.android.chrome", "com.chrome.beta", "com.facebook.katana"));
-        aliases.put("metaai", setOf("com.meta.ai", "com.android.chrome", "com.chrome.beta", "com.facebook.katana"));
-        aliases.put("google_flow", setOf("com.android.chrome", "com.chrome.beta"));
-        aliases.put("flow", setOf("com.android.chrome", "com.chrome.beta"));
-        aliases.put("vn_editor", setOf("com.frontrow.vlog", "com.google.android.documentsui", "com.android.documentsui"));
-        aliases.put("vn", setOf("com.frontrow.vlog", "com.google.android.documentsui", "com.android.documentsui"));
-        aliases.put("chrome", setOf("com.android.chrome", "com.chrome.beta"));
-        aliases.put("youtube", setOf("com.google.android.youtube", "com.android.chrome", "com.chrome.beta"));
-        aliases.put("google", setOf("com.google.android.googlequicksearchbox", "com.android.chrome", "com.chrome.beta"));
-        aliases.put("facebook", setOf("com.facebook.katana", "com.android.chrome", "com.chrome.beta"));
-        aliases.put("instagram", setOf("com.instagram.android", "com.android.chrome", "com.chrome.beta"));
-        aliases.put("gmail", setOf("com.google.android.gm", "com.android.chrome", "com.chrome.beta"));
-        TARGET_ALIAS_PACKAGES = Collections.unmodifiableMap(aliases);
+        aliases.put("chatgpt", setOf(PKG_CHATGPT, PKG_CHROME));
+        aliases.put("google_flow", setOf(PKG_CHROME));
+        aliases.put("flow", setOf(PKG_CHROME));
+        aliases.put("chrome", setOf(PKG_CHROME));
+        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE, PKG_DOCUMENTS_UI_AOSP));
+        STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
     }
 
     private static Set<String> setOf(String... values) {
@@ -221,9 +225,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
-    /**
-     * Pure-Java descriptor used for deterministic element matching priority tests.
-     */
     static final class NodeCandidate {
         final String viewId;
         final String contentDesc;
@@ -259,6 +260,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    static final class TextVerificationOutcome {
+        final boolean verified;
+        final String matchType;
+
+        TextVerificationOutcome(boolean verified, String matchType) {
+            this.verified = verified;
+            this.matchType = matchType;
+        }
+    }
+
     private static final Object EXECUTOR_LOCK = new Object();
     private static ExecutorService workerExecutor;
     private static volatile Handler mainHandler;
@@ -290,6 +301,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         notifyStatusListeners();
     }
 
+    /**
+     * Collects only window state/windows changes to track active target package status.
+     * Never reads or logs text, notifications, or screen contents from events.
+     */
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) {
@@ -400,12 +415,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
         boolean connected = isServiceRunning();
         boolean interrupted = serviceInterrupted;
         String status = determineStatus(enabledInSettings, connected, interrupted);
+        String reportedPkg = isApprovedTargetPackage(context, activeWindowPackage)
+            ? activeWindowPackage
+            : "";
         return new ServiceSnapshot(
             enabledInSettings,
             connected,
             interrupted,
             status,
-            activeWindowPackage
+            reportedPkg
         );
     }
 
@@ -481,36 +499,184 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    static boolean isApprovedTargetPackage(String packageName) {
-        if (packageName == null || packageName.trim().isEmpty()) {
-            return false;
+    public static String getVerifiedTargetPackage(Context context, String alias) {
+        if (context == null || isBlank(alias)) {
+            return "";
         }
-        return APPROVED_TARGET_PACKAGES.contains(packageName.trim());
+        String key = preferenceKeyForAlias(alias);
+        if (key == null) {
+            return "";
+        }
+        SharedPreferences prefs =
+            context.getSharedPreferences(PREFS_VERIFIED_TARGETS, Context.MODE_PRIVATE);
+        String pkg = prefs.getString(key, "");
+        return isValidAndroidPackageFormat(pkg) && !isDisallowedPackage(pkg) ? pkg : "";
     }
 
-    static boolean matchesRequestedTarget(String activePackage, String requestedTarget) {
-        if (!isApprovedTargetPackage(activePackage)) {
+    public static ActionResult confirmVerifiedTargetPackage(
+        Context context,
+        String alias,
+        String packageName
+    ) {
+        if (context == null) {
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT, "Missing context.", "");
+        }
+        String prefKey = preferenceKeyForAlias(alias);
+        if (prefKey == null) {
+            return ActionResult.error(
+                ResultCode.INVALID_ARGUMENT,
+                "Only 'meta_ai' or 'vn_editor' can be registered as device-verified packages.",
+                ""
+            );
+        }
+        String pkg = packageName != null ? packageName.trim() : "";
+        if (!isValidAndroidPackageFormat(pkg) || isDisallowedPackage(pkg)) {
+            return ActionResult.error(
+                ResultCode.INVALID_ARGUMENT,
+                "Invalid or disallowed Android package identifier. Inspect the real package name in Android App Info first.",
+                ""
+            );
+        }
+        SharedPreferences prefs =
+            context.getSharedPreferences(PREFS_VERIFIED_TARGETS, Context.MODE_PRIVATE);
+        prefs.edit().putString(prefKey, pkg).apply();
+        return ActionResult.success(
+            "Device-verified package saved for " + alias + ": " + pkg,
+            pkg,
+            "verified_target"
+        );
+    }
+
+    static String preferenceKeyForAlias(String alias) {
+        if (isBlank(alias)) {
+            return null;
+        }
+        String norm = alias.trim().toLowerCase(Locale.ROOT);
+        if ("meta_ai".equals(norm) || "metaai".equals(norm)) {
+            return KEY_VERIFIED_META_AI;
+        }
+        if ("vn_editor".equals(norm) || "vn".equals(norm)) {
+            return KEY_VERIFIED_VN_EDITOR;
+        }
+        return null;
+    }
+
+    static boolean isValidAndroidPackageFormat(String packageName) {
+        if (isBlank(packageName)) {
             return false;
         }
-        if (requestedTarget == null || requestedTarget.trim().isEmpty()) {
+        String trimmed = packageName.trim();
+        if (trimmed.length() < 3 || trimmed.length() > 150 || !trimmed.contains(".")) {
+            return false;
+        }
+        return trimmed.matches("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$");
+    }
+
+    static boolean isDisallowedPackage(String packageName) {
+        if (isBlank(packageName)) {
+            return true;
+        }
+        String trimmed = packageName.trim().toLowerCase(Locale.ROOT);
+        return DISALLOWED_PACKAGE_PREFIXES.contains(trimmed);
+    }
+
+    static boolean isApprovedTargetPackage(Context context, String packageName) {
+        return isApprovedTargetPackage(
+            packageName,
+            getVerifiedTargetPackage(context, "meta_ai"),
+            getVerifiedTargetPackage(context, "vn_editor")
+        );
+    }
+
+    static boolean isApprovedTargetPackage(
+        String packageName,
+        String verifiedMetaAiPackage,
+        String verifiedVnEditorPackage
+    ) {
+        if (isBlank(packageName) || isDisallowedPackage(packageName)) {
+            return false;
+        }
+        String trimmed = packageName.trim();
+        if (CONFIRMED_TARGET_PACKAGES.contains(trimmed)) {
+            return true;
+        }
+        if (!isBlank(verifiedMetaAiPackage) && trimmed.equals(verifiedMetaAiPackage.trim())) {
+            return true;
+        }
+        return !isBlank(verifiedVnEditorPackage) && trimmed.equals(verifiedVnEditorPackage.trim());
+    }
+
+    static boolean matchesRequestedTarget(
+        Context context,
+        String activePackage,
+        String requestedTarget
+    ) {
+        return matchesRequestedTarget(
+            activePackage,
+            requestedTarget,
+            getVerifiedTargetPackage(context, "meta_ai"),
+            getVerifiedTargetPackage(context, "vn_editor")
+        );
+    }
+
+    static boolean matchesRequestedTarget(
+        String activePackage,
+        String requestedTarget,
+        String verifiedMetaAiPackage,
+        String verifiedVnEditorPackage
+    ) {
+        if (!isApprovedTargetPackage(activePackage, verifiedMetaAiPackage, verifiedVnEditorPackage)) {
+            return false;
+        }
+        if (isBlank(requestedTarget)) {
             return true;
         }
         String normalized = requestedTarget.trim().toLowerCase(Locale.ROOT);
-        Set<String> aliasSet = TARGET_ALIAS_PACKAGES.get(normalized);
-        if (aliasSet != null) {
-            return aliasSet.contains(activePackage);
+        Set<String> staticSet = STATIC_TARGET_ALIASES.get(normalized);
+        if (staticSet != null) {
+            return staticSet.contains(activePackage);
         }
-        return isApprovedTargetPackage(requestedTarget.trim())
-            && activePackage.equals(requestedTarget.trim());
+        if ("meta_ai".equals(normalized) || "metaai".equals(normalized)) {
+            return PKG_CHROME.equals(activePackage)
+                || (!isBlank(verifiedMetaAiPackage)
+                    && activePackage.equals(verifiedMetaAiPackage.trim()));
+        }
+        if ("vn_editor".equals(normalized) || "vn".equals(normalized)) {
+            if (isBlank(verifiedVnEditorPackage)) {
+                return false;
+            }
+            return activePackage.equals(verifiedVnEditorPackage.trim())
+                || PKG_DOCUMENTS_UI_GOOGLE.equals(activePackage)
+                || PKG_DOCUMENTS_UI_AOSP.equals(activePackage);
+        }
+        return isApprovedTargetPackage(
+            requestedTarget.trim(),
+            verifiedMetaAiPackage,
+            verifiedVnEditorPackage
+        ) && activePackage.equals(requestedTarget.trim());
     }
 
-    static boolean isKnownTargetFilter(String requestedTarget) {
-        if (requestedTarget == null || requestedTarget.trim().isEmpty()) {
+    static boolean isKnownTargetFilter(
+        String requestedTarget,
+        String verifiedMetaAiPackage,
+        String verifiedVnEditorPackage
+    ) {
+        if (isBlank(requestedTarget)) {
             return true;
         }
         String normalized = requestedTarget.trim().toLowerCase(Locale.ROOT);
-        return TARGET_ALIAS_PACKAGES.containsKey(normalized)
-            || APPROVED_TARGET_PACKAGES.contains(requestedTarget.trim());
+        if (STATIC_TARGET_ALIASES.containsKey(normalized)
+            || "meta_ai".equals(normalized)
+            || "metaai".equals(normalized)
+            || "vn_editor".equals(normalized)
+            || "vn".equals(normalized)) {
+            return true;
+        }
+        return isApprovedTargetPackage(
+            requestedTarget.trim(),
+            verifiedMetaAiPackage,
+            verifiedVnEditorPackage
+        );
     }
 
     public static void inspectVisibleElements(
@@ -731,7 +897,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 result = ActionResult.error(
                     ResultCode.ACTION_FAILED,
                     "Accessibility action could not be completed safely.",
-                    activeWindowPackage
+                    ""
                 );
             }
             deliverResult(callback, result);
@@ -778,15 +944,33 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private WindowValidation validateActiveTargetWindow(String requestedTarget) {
-        if (!isKnownTargetFilter(requestedTarget)) {
+        Context appContext = getApplicationContext();
+        String verifiedMeta = getVerifiedTargetPackage(appContext, "meta_ai");
+        String verifiedVn = getVerifiedTargetPackage(appContext, "vn_editor");
+
+        if (!isKnownTargetFilter(requestedTarget, verifiedMeta, verifiedVn)) {
             return WindowValidation.fail(
                 null,
                 ActionResult.error(
                     ResultCode.TARGET_APP_UNAVAILABLE,
-                    "Requested target app is not in JARVIS approved targets.",
+                    "Unsupported target filter. Allowed targets: ChatGPT, Chrome (Google Flow / Meta AI web), File Picker, or a device-verified Meta AI / VN Editor package.",
                     ""
                 )
             );
+        }
+
+        if (!isBlank(requestedTarget)) {
+            String normTarget = requestedTarget.trim().toLowerCase(Locale.ROOT);
+            if (("vn_editor".equals(normTarget) || "vn".equals(normTarget)) && isBlank(verifiedVn)) {
+                return WindowValidation.fail(
+                    null,
+                    ActionResult.error(
+                        ResultCode.TARGET_APP_UNAVAILABLE,
+                        "VN Editor package ID is not yet verified on this device. Open VN Editor App Info to check its package ID and register it via Verify Target Package.",
+                        ""
+                    )
+                );
+            }
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -804,23 +988,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
         activeWindowPackage = pkg;
 
-        if (!isApprovedTargetPackage(pkg)) {
+        if (!isApprovedTargetPackage(pkg, verifiedMeta, verifiedVn)) {
             return WindowValidation.fail(
                 root,
                 ActionResult.error(
                     ResultCode.TARGET_APP_UNAVAILABLE,
-                    "Active screen is outside approved target apps (open ChatGPT, Meta AI, Google Flow, Chrome, YouTube, or VN Editor).",
+                    "Unsupported foreground app (" + pkg + "). Confirmed targets: ChatGPT (" + PKG_CHATGPT
+                        + "), Chrome (" + PKG_CHROME + " for Google Flow / Meta AI), File Picker. "
+                        + "For native Meta AI or VN Editor, verify its real package ID on device first.",
                     pkg
                 )
             );
         }
 
-        if (!matchesRequestedTarget(pkg, requestedTarget)) {
+        if (!matchesRequestedTarget(pkg, requestedTarget, verifiedMeta, verifiedVn)) {
             return WindowValidation.fail(
                 root,
                 ActionResult.error(
                     ResultCode.TARGET_APP_UNAVAILABLE,
-                    "Requested target app is not currently in the foreground.",
+                    "Requested target app '" + requestedTarget + "' is not in foreground (active: " + pkg + ").",
                     pkg
                 )
             );
@@ -850,14 +1036,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
 
                 try {
-                    if (!node.isPassword() && node.isVisibleToUser()) {
+                    if (!isSensitiveNode(node) && node.isVisibleToUser()) {
                         String viewId = safeString(node.getViewIdResourceName());
                         String contentDesc = sanitizePreview(node.getContentDescription());
-                        String visibleText = node.isEditable()
+                        boolean editable = node.isEditable();
+                        String visibleText = editable
                             ? ""
                             : sanitizePreview(node.getText());
                         boolean clickable = node.isClickable();
-                        boolean editable = node.isEditable();
                         boolean scrollable = node.isScrollable();
 
                         if (clickable || editable || scrollable
@@ -875,10 +1061,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 }
                                 if (!visibleText.isEmpty()) {
                                     item.put("text", visibleText);
-                                }
-                                if (editable) {
-                                    CharSequence rawText = node.getText();
-                                    item.put("textLength", rawText != null ? rawText.length() : 0);
                                 }
                                 elements.put(item);
                             } catch (JSONException ignored) {
@@ -911,7 +1093,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         Log.i(TAG, "Inspected UI structure count=" + elements.length());
         return ActionResult.successWithElements(
-            "Inspected " + elements.length() + " visible UI elements.",
+            "Inspected " + elements.length() + " non-sensitive visible UI elements.",
             pkg,
             elements
         );
@@ -966,13 +1148,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
     ) {
         AccessibilityNodeInfo current = matchedNode;
         for (int depth = 0; depth <= MAX_PARENT_TRAVERSAL_DEPTH && current != null; depth++) {
-            if (current.isPassword()) {
+            if (isSensitiveNode(current)) {
                 if (current != root && current != matchedNode) {
                     safeRecycle(current);
                 }
                 return ActionResult.error(
                     ResultCode.SECURITY_REJECTED,
-                    "Password elements cannot be clicked.",
+                    "Password or sensitive elements cannot be clicked.",
                     pkg
                 );
             }
@@ -1032,7 +1214,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (lookup.securityRejected) {
                 return ActionResult.error(
                     ResultCode.SECURITY_REJECTED,
-                    "Password fields cannot be modified.",
+                    "Password or sensitive fields cannot be modified.",
                     pkg
                 );
             }
@@ -1052,10 +1234,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     pkg
                 );
             }
-            if (editableNode.isPassword()) {
+            if (isSensitiveNode(editableNode)) {
                 return ActionResult.error(
                     ResultCode.SECURITY_REJECTED,
-                    "Password fields cannot be modified.",
+                    "Password or sensitive fields cannot be modified.",
                     pkg
                 );
             }
@@ -1090,13 +1272,27 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
 
             editableNode.refresh();
-            CharSequence updated = editableNode.getText();
-            boolean verified = inputText.isEmpty() || (updated != null && updated.length() > 0);
-            Log.i(TAG, "SetText succeeded matchedBy=" + lookup.matchedBy + " verified=" + verified);
+            boolean showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && editableNode.isShowingHintText();
+            CharSequence actualText = editableNode.getText();
+            TextVerificationOutcome verification =
+                verifyEnteredText(inputText, actualText, showingHint);
+
+            if (!verification.verified) {
+                Log.w(TAG, "SetText verification mismatch matchedBy=" + lookup.matchedBy);
+                return ActionResult.error(
+                    ResultCode.ACTION_FAILED,
+                    "Text action ran, but field content did not verify against entered text.",
+                    pkg
+                );
+            }
+
+            Log.i(
+                TAG,
+                "SetText verified matchedBy=" + lookup.matchedBy + " mode=" + verification.matchType
+            );
             return ActionResult.success(
-                verified
-                    ? "Text entered and verified in target field."
-                    : "Text input action accepted by target field.",
+                "Text entered and verified (" + verification.matchType + ").",
                 pkg,
                 lookup.matchedBy
             );
@@ -1110,6 +1306,59 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
             safeRecycle(root);
         }
+    }
+
+    static TextVerificationOutcome verifyEnteredText(
+        String expectedText,
+        CharSequence actualText,
+        boolean showingHintText
+    ) {
+        if (expectedText == null) {
+            return new TextVerificationOutcome(false, "invalid");
+        }
+        String actual = (!showingHintText && actualText != null) ? actualText.toString() : "";
+        if (expectedText.isEmpty()) {
+            return new TextVerificationOutcome(actual.isEmpty(), actual.isEmpty() ? "cleared" : "mismatch");
+        }
+        if (expectedText.equals(actual)) {
+            return new TextVerificationOutcome(true, "exact");
+        }
+        String normExpected = expectedText.replace("\r\n", "\n");
+        String normActual = actual.replace("\r\n", "\n");
+        if (normExpected.equals(normActual)) {
+            return new TextVerificationOutcome(true, "normalized_eol");
+        }
+        if (!normExpected.trim().isEmpty() && normExpected.trim().equals(normActual.trim())) {
+            return new TextVerificationOutcome(true, "trimmed");
+        }
+        return new TextVerificationOutcome(false, "mismatch");
+    }
+
+    static boolean isSensitiveNode(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return false;
+        }
+        if (node.isPassword()) {
+            return true;
+        }
+        return isPasswordInputType(node.getInputType());
+    }
+
+    static boolean isPasswordInputType(int inputType) {
+        if (inputType == 0) {
+            return false;
+        }
+        int inputClass = inputType & InputType.TYPE_MASK_CLASS;
+        int variation = inputType & InputType.TYPE_MASK_VARIATION;
+        if (inputClass == InputType.TYPE_CLASS_TEXT) {
+            return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        }
+        if (inputClass == InputType.TYPE_CLASS_NUMBER) {
+            return variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        }
+        return false;
     }
 
     private AccessibilityNodeInfo resolveEditableNode(
@@ -1132,15 +1381,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     continue;
                 }
                 if (current != matched && current.isVisibleToUser()
-                    && !current.isPassword() && current.isEditable()) {
+                    && !isSensitiveNode(current) && current.isEditable()) {
                     found = current;
                     break;
                 }
-                int childCount = current.getChildCount();
-                for (int i = 0; i < childCount; i++) {
-                    AccessibilityNodeInfo child = current.getChild(i);
-                    if (child != null) {
-                        queue.add(child);
+                if (!isSensitiveNode(current)) {
+                    int childCount = current.getChildCount();
+                    for (int i = 0; i < childCount; i++) {
+                        AccessibilityNodeInfo child = current.getChild(i);
+                        if (child != null) {
+                            queue.add(child);
+                        }
                     }
                 }
                 if (current != root && current != matched) {
@@ -1221,7 +1472,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private ActionResult performGoBack(String targetApp) {
-        if (targetApp != null && !targetApp.trim().isEmpty()) {
+        if (!isBlank(targetApp)) {
             WindowValidation window = validateActiveTargetWindow(targetApp);
             String pkg = window.packageName;
             safeRecycle(window.root);
@@ -1235,12 +1486,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
+        String reportedPkg = isApprovedTargetPackage(getApplicationContext(), activeWindowPackage)
+            ? activeWindowPackage
+            : "";
         return backed
-            ? ActionResult.success("Back navigation performed.", activeWindowPackage, "global_back")
+            ? ActionResult.success("Back navigation performed.", reportedPkg, "global_back")
             : ActionResult.error(
                 ResultCode.ACTION_FAILED,
                 "Global back action failed.",
-                activeWindowPackage
+                reportedPkg
             );
     }
 
@@ -1284,13 +1538,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return NodeLookupResult.notFound();
         }
         AccessibilityNodeInfo chosen = null;
-        boolean sawPassword = false;
+        boolean sawSensitive = false;
         for (AccessibilityNodeInfo candidate : nodes) {
             if (candidate == null) {
                 continue;
             }
-            if (candidate.isPassword()) {
-                sawPassword = true;
+            if (isSensitiveNode(candidate)) {
+                sawSensitive = true;
                 if (candidate != root) {
                     safeRecycle(candidate);
                 }
@@ -1305,7 +1559,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (chosen != null) {
             return NodeLookupResult.found(chosen, "view_id");
         }
-        return sawPassword ? NodeLookupResult.securityRejected() : NodeLookupResult.notFound();
+        return sawSensitive ? NodeLookupResult.securityRejected() : NodeLookupResult.notFound();
     }
 
     private NodeLookupResult findByTreeAttribute(
@@ -1317,7 +1571,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String normalizedQuery = query.toLowerCase(Locale.ROOT);
         AccessibilityNodeInfo exactMatch = null;
         AccessibilityNodeInfo partialMatch = null;
-        boolean sawPasswordMatch = false;
+        boolean sawSensitiveMatch = false;
 
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(root);
@@ -1331,7 +1585,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
                 boolean kept = false;
                 try {
-                    if (node.isVisibleToUser()) {
+                    if (isSensitiveNode(node)) {
+                        CharSequence rawValue = matchContentDesc
+                            ? node.getContentDescription()
+                            : node.getText();
+                        if (rawValue != null
+                            && rawValue.toString().trim().toLowerCase(Locale.ROOT).contains(normalizedQuery)) {
+                            sawSensitiveMatch = true;
+                        }
+                    } else if (node.isVisibleToUser()) {
                         CharSequence rawValue = matchContentDesc
                             ? node.getContentDescription()
                             : node.getText();
@@ -1341,16 +1603,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
                             boolean isPartial = !isExact && candidateStr.contains(normalizedQuery);
 
                             if (isExact || isPartial) {
-                                if (node.isPassword()) {
-                                    sawPasswordMatch = true;
-                                } else if (!preferEditable || node.isEditable() || partialMatch == null) {
-                                    if (isExact && (exactMatch == null || (preferEditable && node.isEditable() && !exactMatch.isEditable()))) {
+                                if (!preferEditable || node.isEditable() || partialMatch == null) {
+                                    if (isExact && (exactMatch == null
+                                        || (preferEditable && node.isEditable() && !exactMatch.isEditable()))) {
                                         if (exactMatch != null && exactMatch != root) {
                                             safeRecycle(exactMatch);
                                         }
                                         exactMatch = node;
                                         kept = true;
-                                    } else if (isPartial && (partialMatch == null || (preferEditable && node.isEditable() && !partialMatch.isEditable()))) {
+                                    } else if (isPartial && (partialMatch == null
+                                        || (preferEditable && node.isEditable() && !partialMatch.isEditable()))) {
                                         if (partialMatch != null && partialMatch != root) {
                                             safeRecycle(partialMatch);
                                         }
@@ -1360,13 +1622,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 }
                             }
                         }
-                    }
 
-                    int childCount = node.getChildCount();
-                    for (int i = 0; i < childCount; i++) {
-                        AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) {
-                            queue.add(child);
+                        int childCount = node.getChildCount();
+                        for (int i = 0; i < childCount; i++) {
+                            AccessibilityNodeInfo child = node.getChild(i);
+                            if (child != null) {
+                                queue.add(child);
+                            }
                         }
                     }
                 } finally {
@@ -1394,12 +1656,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (partialMatch != null) {
             return NodeLookupResult.found(partialMatch, matchedBy);
         }
-        return sawPasswordMatch ? NodeLookupResult.securityRejected() : NodeLookupResult.notFound();
+        return sawSensitiveMatch ? NodeLookupResult.securityRejected() : NodeLookupResult.notFound();
     }
 
-    /**
-     * Pure helper verifying element lookup priority: View ID -> Content Description -> Visible Text.
-     */
     static MatchOutcome selectCandidateByPriority(
         List<NodeCandidate> candidates,
         String viewId,

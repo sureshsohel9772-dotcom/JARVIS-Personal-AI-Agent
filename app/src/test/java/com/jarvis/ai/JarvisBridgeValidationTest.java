@@ -9,7 +9,7 @@ import static org.junit.Assert.assertTrue;
 public class JarvisBridgeValidationTest {
 
     @Test
-    public void supportedBridgeActionsIncludeAccessibilityAndOpenTargetOnly() {
+    public void supportedBridgeActionsIncludeAccessibilityVerificationAndOpenTargetOnly() {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_OPEN_TARGET));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_GET_ACCESSIBILITY_STATUS));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_OPEN_ACCESSIBILITY_SETTINGS));
@@ -19,6 +19,8 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_SCROLL));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_BACK));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_SWIPE));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_TARGET_PACKAGES));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TARGET_PACKAGE));
 
         assertFalse(JarvisBridge.isSupportedAction("execShell"));
         assertFalse(JarvisBridge.isSupportedAction(""));
@@ -50,20 +52,5 @@ public class JarvisBridgeValidationTest {
 
         assertEquals("abc", JarvisBridge.boundText("abcdef", 3));
         assertEquals("", JarvisBridge.boundText(null, 10));
-    }
-
-    @Test
-    public void dashboardConnectorScriptExposesAccessibilityBridgeApi() {
-        String script = JarvisBridge.getDashboardConnectorScript();
-        assertTrue(script.contains("window.jarvisAccessibility"));
-        assertTrue(script.contains("getAccessibilityStatus"));
-        assertTrue(script.contains("accessibilityClick"));
-        assertTrue(script.contains("accessibilitySetText"));
-        assertTrue(script.contains("accessibilityScroll"));
-        assertTrue(script.contains("accessibilityBack"));
-        assertTrue(script.contains("accessibilitySwipe"));
-        assertTrue(script.contains("accessibilityInspect"));
-        assertTrue(script.contains("jarvis:accessibility-status"));
-        assertTrue(script.contains("jarvis:accessibility-result"));
     }
 }

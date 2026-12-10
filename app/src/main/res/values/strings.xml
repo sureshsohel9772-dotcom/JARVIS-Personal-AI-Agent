@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">JARVIS</string>
+    <string name="accessibility_service_description">JARVIS को स्क्रीन पर सहायक क्रियाएँ (क्लिक, स्क्रॉल और टेक्स्ट इनपुट) करने की अनुमति देता है। उपयोगकर्ता इसे Android Settings में स्वयं चालू या बंद कर सकते हैं।</string>
+    <string name="accessibility_status_enabled">✅ JARVIS Accessibility: चालू है (Enabled)</string>
+    <string name="accessibility_status_enabled_connecting">✅ JARVIS Accessibility: Enabled (Connecting…)</string>
+    <string name="accessibility_status_disabled">⚠️ JARVIS Accessibility: बंद है (Disabled)</string>
+    <string name="accessibility_setup_info">ऑटोमेशन और स्क्रीन कंट्रोल के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें।</string>
+    <string name="accessibility_setup_info_restricted">ऑटोमेशन के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें। (Android 13+ पर जरूरत होने पर App Info → ⋮ → Allow restricted settings चालू करें।)</string>
+    <string name="accessibility_open_settings">Accessibility Settings खोलें</string>
+    <string name="accessibility_settings_unavailable">इस डिवाइस पर Accessibility Settings सीधे नहीं खोली जा सकी।</string>
 </resources>

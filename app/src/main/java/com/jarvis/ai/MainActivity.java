@@ -1,17 +1,27 @@
 package com.jarvis.ai;
 
 import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityManager;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -23,6 +33,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.webkit.WebViewAssetLoader;
@@ -33,6 +45,13 @@ public class MainActivity extends Activity {
 
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_RECORD_AUDIO = 1002;
+
+    private LinearLayout accessibilityBanner;
+    private TextView accessibilityStatusText;
+    private TextView accessibilityInfoText;
+    private Button accessibilitySettingsButton;
+    private AccessibilityManager accessibilityManager;
+    private AccessibilityManager.AccessibilityStateChangeListener accessibilityStateListener;
 
     private WebView webView;
     private JarvisBridge jarvisBridge;
@@ -49,14 +68,13 @@ public class MainActivity extends Activity {
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
+        applySystemBarInsets(layout);
 
-        Button accessibilityButton = new Button(this);
-        accessibilityButton.setText("Enable JARVIS Accessibility");
-        accessibilityButton.setOnClickListener(v ->
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        );
+        accessibilityManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        accessibilityStateListener = enabled -> runOnUiThread(this::refreshAccessibilityStatus);
 
-        layout.addView(accessibilityButton);
+        accessibilityBanner = buildAccessibilityBanner();
+        layout.addView(accessibilityBanner);
 
         webView = new WebView(this);
         configureWebSettings(webView.getSettings());
@@ -226,6 +244,217 @@ public class MainActivity extends Activity {
         );
 
         setContentView(layout);
+        refreshAccessibilityStatus();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (accessibilityManager != null && accessibilityStateListener != null) {
+            accessibilityManager.addAccessibilityStateChangeListener(accessibilityStateListener);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshAccessibilityStatus();
+    }
+
+    @Override
+    protected void onStop() {
+        if (accessibilityManager != null && accessibilityStateListener != null) {
+            accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateListener);
+        }
+        super.onStop();
+    }
+
+    private LinearLayout buildAccessibilityBanner() {
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.VERTICAL);
+        banner.setLayoutParams(new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        accessibilityStatusText = new TextView(this);
+        accessibilityStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        accessibilityStatusText.setTypeface(Typeface.DEFAULT_BOLD);
+        banner.addView(accessibilityStatusText);
+
+        accessibilityInfoText = new TextView(this);
+        accessibilityInfoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        accessibilityInfoText.setPadding(0, dpToPx(4), 0, dpToPx(8));
+        accessibilityInfoText.setText(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? R.string.accessibility_setup_info_restricted
+                : R.string.accessibility_setup_info
+        );
+        banner.addView(accessibilityInfoText);
+
+        accessibilitySettingsButton = new Button(this);
+        accessibilitySettingsButton.setText(R.string.accessibility_open_settings);
+        accessibilitySettingsButton.setMinHeight(dpToPx(48));
+        accessibilitySettingsButton.setOnClickListener(v -> openAccessibilitySettings());
+        banner.addView(accessibilitySettingsButton);
+
+        return banner;
+    }
+
+    private void refreshAccessibilityStatus() {
+        if (accessibilityBanner == null || accessibilityStatusText == null) {
+            return;
+        }
+
+        boolean enabled = isJarvisAccessibilityEnabled();
+        boolean serviceRunning = JarvisAccessibilityService.isServiceRunning();
+
+        if (enabled) {
+            accessibilityBanner.setBackgroundColor(Color.parseColor("#E8F5E9"));
+            accessibilityBanner.setPadding(dpToPx(14), dpToPx(10), dpToPx(14), dpToPx(10));
+            accessibilityStatusText.setTextColor(Color.parseColor("#1B5E20"));
+            accessibilityStatusText.setText(
+                serviceRunning
+                    ? R.string.accessibility_status_enabled
+                    : R.string.accessibility_status_enabled_connecting
+            );
+            accessibilityInfoText.setVisibility(View.GONE);
+            accessibilitySettingsButton.setVisibility(View.GONE);
+        } else {
+            accessibilityBanner.setBackgroundColor(Color.parseColor("#FFF8E1"));
+            accessibilityBanner.setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12));
+            accessibilityStatusText.setTextColor(Color.parseColor("#663C00"));
+            accessibilityStatusText.setText(R.string.accessibility_status_disabled);
+            accessibilityInfoText.setTextColor(Color.parseColor("#4E342E"));
+            accessibilityInfoText.setVisibility(View.VISIBLE);
+            accessibilitySettingsButton.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private boolean isJarvisAccessibilityEnabled() {
+        ComponentName expectedComponent = new ComponentName(this, JarvisAccessibilityService.class);
+
+        if (accessibilityManager != null) {
+            List<AccessibilityServiceInfo> enabledServices =
+                accessibilityManager.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+                );
+            if (enabledServices != null) {
+                for (AccessibilityServiceInfo info : enabledServices) {
+                    if (info == null) {
+                        continue;
+                    }
+                    if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null) {
+                        ServiceInfo si = info.getResolveInfo().serviceInfo;
+                        if (expectedComponent.getPackageName().equals(si.packageName)
+                            && expectedComponent.getClassName().equals(si.name)) {
+                            return true;
+                        }
+                    }
+                    String id = info.getId();
+                    if (id != null) {
+                        ComponentName parsedId = ComponentName.unflattenFromString(id);
+                        if (expectedComponent.equals(parsedId)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            int accessibilityEnabled = Settings.Secure.getInt(
+                getContentResolver(),
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            );
+            if (accessibilityEnabled == 1) {
+                String enabledList = Settings.Secure.getString(
+                    getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                );
+                if (matchesEnabledServicesSetting(
+                    enabledList,
+                    expectedComponent.getPackageName(),
+                    expectedComponent.getClassName()
+                )) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return false;
+    }
+
+    static boolean matchesEnabledServicesSetting(
+        String enabledServicesSetting,
+        String packageName,
+        String fullClassName
+    ) {
+        if (enabledServicesSetting == null || enabledServicesSetting.isEmpty()
+            || packageName == null || fullClassName == null) {
+            return false;
+        }
+        String fullEntry = packageName + "/" + fullClassName;
+        String shortEntry = fullClassName.startsWith(packageName + ".")
+            ? packageName + "/" + fullClassName.substring(packageName.length())
+            : fullEntry;
+
+        String[] entries = enabledServicesSetting.split(":");
+        for (String rawEntry : entries) {
+            String entry = rawEntry != null ? rawEntry.trim() : "";
+            if (fullEntry.equals(entry) || shortEntry.equals(entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (ActivityNotFoundException ex) {
+                Toast.makeText(
+                    this,
+                    R.string.accessibility_settings_unavailable,
+                    Toast.LENGTH_LONG
+                ).show();
+            }
+        }
+    }
+
+    private void applySystemBarInsets(View root) {
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets systemBars =
+                    insets.getInsets(WindowInsets.Type.systemBars());
+                view.setPadding(
+                    systemBars.left,
+                    systemBars.top,
+                    systemBars.right,
+                    systemBars.bottom
+                );
+            } else {
+                @SuppressWarnings("deprecation")
+                int left = insets.getSystemWindowInsetLeft();
+                @SuppressWarnings("deprecation")
+                int top = insets.getSystemWindowInsetTop();
+                @SuppressWarnings("deprecation")
+                int right = insets.getSystemWindowInsetRight();
+                @SuppressWarnings("deprecation")
+                int bottom = insets.getSystemWindowInsetBottom();
+                view.setPadding(left, top, right, bottom);
+            }
+            return insets;
+        });
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
     }
 
     @SuppressWarnings("deprecation")

@@ -418,6 +418,53 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationRejectsActionToolbarOnlyCaptureWithEmptyResponse() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_action_toolbar");
+        seedScenes(repo, "proj_action_toolbar");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.captureQueue.add(ActionOutcome.captureFailure(
+            "EMPTY_RESPONSE",
+            "Only action toolbar labels found",
+            "com.openai.chatgpt",
+            Arrays.asList(
+                new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 500, 160, 560, true, true),
+                new ChatGptResponseExtractor.ResponseSegment("Read aloud", "", "Button", 180, 500, 320, 560, true, true),
+                new ChatGptResponseExtractor.ResponseSegment("More actions", "", "ImageButton", 340, 500, 460, 560, true, true)
+            ),
+            1080,
+            2100,
+            1880,
+            false,
+            false
+        ));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 25L, 5L)
+            .execute("proj_action_toolbar", true);
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("EMPTY_RESPONSE", outcome.waitingReason);
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_action_toolbar");
+        assertFalse(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+        String raw = artifacts.optString("chatgptImagePromptsRaw", "");
+        assertFalse(raw.contains("More actions"));
+        assertFalse(raw.contains("Read aloud"));
+        assertFalse(raw.contains("Copy"));
+    }
+
+    @Test
     public void metaAiRequiresPromptsAndVerifiedImportedImagesBeforeCompleting() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_meta");
         seedScenes(repo, "proj_meta");

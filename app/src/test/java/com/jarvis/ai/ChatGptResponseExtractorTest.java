@@ -296,4 +296,56 @@ public class ChatGptResponseExtractorTest {
             )
         );
     }
+
+    @Test
+    public void capturesShortHindiCapitalAnswerAndNeverReturnsMoreActionsCopyOrReadAloud() {
+        String submittedPrompt = "राजस्थान की राजधानी";
+        List<ResponseSegment> segments = Arrays.asList(
+            new ResponseSegment("ChatGPT", "com.openai.chatgpt:id/toolbar_title", "TextView", 120, 40, 420, 110, false, false, -1, 0, 0, 0, 0, false),
+            new ResponseSegment(
+                "राजस्थान की राजधानी क्या है?",
+                "", "TextView", 340, 240, 1020, 320, false, true, 0, 0, 220, 1080, 340, false
+            ),
+            new ResponseSegment(
+                "राजस्थान की राजधानी जयपुर है।",
+                "", "TextView", 56, 380, 740, 460, false, true, 1, 0, 360, 1080, 620, false
+            ),
+            new ResponseSegment("Copy", "", "Button", 60, 500, 160, 560, true, true, 1, 0, 360, 1080, 620, true),
+            new ResponseSegment("Read aloud", "", "Button", 180, 500, 320, 560, true, true, 1, 0, 360, 1080, 620, true),
+            new ResponseSegment("More actions", "", "ImageButton", 340, 500, 460, 560, true, true, 1, 0, 360, 1080, 620, true),
+            new ResponseSegment("Open more actions...", "", "ImageButton", 470, 500, 590, 560, false, true, 1, 0, 360, 1080, 620, true),
+            new ResponseSegment("Ask anything", "", "TextView", 120, 1920, 700, 2020, false, false, -1, 0, 0, 0, 0, false)
+        );
+
+        ExtractionResult res = ChatGptResponseExtractor.extractAssistantResponse(
+            segments,
+            "",
+            submittedPrompt,
+            1080,
+            2100,
+            1880
+        );
+
+        assertEquals("राजस्थान की राजधानी जयपुर है।", res.assistantText);
+        assertFalse(res.assistantText.contains("More actions"));
+        assertFalse(res.assistantText.contains("Copy"));
+        assertFalse(res.assistantText.contains("Read aloud"));
+
+        // Action-toolbar-only or stray token screen must reject with empty assistantText
+        ExtractionResult toolbarOnly = ChatGptResponseExtractor.extractAssistantResponse(
+            Arrays.asList(
+                new ResponseSegment("ChatGPT", "", "TextView", 120, 40, 420, 110, false, false),
+                new ResponseSegment("Copy", "", "Button", 60, 500, 160, 560, true, true),
+                new ResponseSegment("Read aloud", "", "Button", 180, 500, 320, 560, true, true),
+                new ResponseSegment("More actions", "", "ImageButton", 340, 500, 460, 560, true, true)
+            ),
+            "",
+            "",
+            1080,
+            2100,
+            1880
+        );
+        assertEquals("", toolbarOnly.assistantText);
+        assertEquals(0, toolbarOnly.keptSegments);
+    }
 }

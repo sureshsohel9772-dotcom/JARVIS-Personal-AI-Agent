@@ -477,13 +477,14 @@ public final class ChatGptResponseExtractor {
             ResponseSegment seg = filtered.get(i);
             ContainerMeta meta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
             boolean inAssistantActionContainer = meta != null && meta.hasAssistantActionBar;
+            boolean leftAlignedProse = screenWidth > 0 && seg.left > 0 && seg.left <= screenWidth * 0.18f;
 
             boolean matchesPrompt = isSegmentPartOfPrompt(
                 seg.text,
                 normSubmittedFull,
                 firstPromptLine,
                 submittedLines,
-                inAssistantActionContainer
+                inAssistantActionContainer || leftAlignedProse
             );
             if (matchesPrompt) {
                 lastPromptIdx = i;
@@ -525,17 +526,18 @@ public final class ChatGptResponseExtractor {
 
         List<String> keptLines = new ArrayList<>();
         Set<String> seenKept = new LinkedHashSet<>();
+        boolean anyKeptFromAssistantActionContainer = false;
 
         for (int i = startAfterIdx + 1; i < filtered.size(); i++) {
             ResponseSegment seg = filtered.get(i);
             if (seg.containerId >= 0 && userContainerIds.contains(seg.containerId)) {
                 continue;
             }
+            ContainerMeta segMeta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
             if (lastAssistantActionContainerId >= 0 && seg.containerId > lastAssistantActionContainerId) {
-                ContainerMeta trailingMeta = containerMap.get(seg.containerId);
-                if (trailingMeta != null
-                    && !trailingMeta.hasAssistantActionBar
-                    && trailingMeta.nonChromeChars <= 180
+                if (segMeta != null
+                    && !segMeta.hasAssistantActionBar
+                    && segMeta.nonChromeChars <= 180
                     && !looksLikeGeneratedPromptLine(seg.text)) {
                     continue;
                 }
@@ -560,12 +562,20 @@ public final class ChatGptResponseExtractor {
                 }
                 if (seenKept.add(line)) {
                     keptLines.add(line);
+                    if (segMeta != null && segMeta.hasAssistantActionBar) {
+                        anyKeptFromAssistantActionContainer = true;
+                    }
                 }
             }
         }
 
         String joined = joinLines(keptLines).trim();
-        if (joined.isEmpty() || isOnlyUiChrome(joined)) {
+        boolean unconfidentStrayToken = !anyKeptFromAssistantActionContainer
+            && !sawUserMatch
+            && keptLines.size() <= 1
+            && joined.length() < 10
+            && !joined.contains(" ");
+        if (joined.isEmpty() || isOnlyUiChrome(joined) || unconfidentStrayToken) {
             return new ExtractionResult(
                 "",
                 sawPending && !sawUserMatch,
@@ -661,7 +671,7 @@ public final class ChatGptResponseExtractor {
             return false;
         }
         String trimmed = text.trim();
-        String lower = trimmed.toLowerCase(Locale.ROOT);
+        String lower = stripTrailingChromePunctuation(trimmed.toLowerCase(Locale.ROOT));
         return EXACT_CHROME_LABELS.contains(lower)
             || isSubscriptionOrUpgradeBanner(lower)
             || isContextOrLimitBanner(lower)
@@ -674,7 +684,7 @@ public final class ChatGptResponseExtractor {
             return true;
         }
         String trimmed = seg.text.trim();
-        String lower = trimmed.toLowerCase(Locale.ROOT);
+        String lower = stripTrailingChromePunctuation(trimmed.toLowerCase(Locale.ROOT));
         if (isUiChromeText(trimmed, seg.clickable)) {
             return true;
         }
@@ -706,7 +716,7 @@ public final class ChatGptResponseExtractor {
             return trimmed.length() <= 180;
         }
         // Short clickable label directly inside a UI control (never a long paragraph)
-        return seg.clickable && trimmed.length() <= 40 && isShortActionControl(lower);
+        return seg.clickable && trimmed.length() <= 45 && isShortActionControl(lower);
     }
 
     public static boolean isUiChromeText(String text, boolean clickable) {
@@ -714,7 +724,7 @@ public final class ChatGptResponseExtractor {
             return true;
         }
         String trimmed = text.trim();
-        String lower = trimmed.toLowerCase(Locale.ROOT);
+        String lower = stripTrailingChromePunctuation(trimmed.toLowerCase(Locale.ROOT));
         if (EXACT_CHROME_LABELS.contains(lower)) {
             return true;
         }
@@ -730,10 +740,23 @@ public final class ChatGptResponseExtractor {
         if ((lower.startsWith("thought for ") || lower.startsWith("reasoned for ")) && trimmed.length() <= 40) {
             return true;
         }
-        if ((lower.startsWith("more actions") || lower.startsWith("more options")) && trimmed.length() <= 60) {
+        if ((lower.contains("more actions") || lower.contains("more options")) && trimmed.length() <= 60) {
             return true;
         }
-        return clickable && trimmed.length() <= 40 && isShortActionControl(lower);
+        return clickable && trimmed.length() <= 45 && isShortActionControl(lower);
+    }
+
+    private static String stripTrailingChromePunctuation(String lower) {
+        String s = lower.trim();
+        while (!s.isEmpty()) {
+            char last = s.charAt(s.length() - 1);
+            if (last == '.' || last == '…' || last == ':' || last == ',' || last == '!') {
+                s = s.substring(0, s.length() - 1).trim();
+            } else {
+                break;
+            }
+        }
+        return s;
     }
 
     static boolean isContextOrLimitBanner(String lower) {
@@ -915,59 +938,70 @@ public final class ChatGptResponseExtractor {
     }
 
     private static boolean isAssistantActionSignal(String lower) {
-        return ASSISTANT_ACTION_BAR_LABELS.contains(lower);
+        String clean = stripTrailingChromePunctuation(lower);
+        return ASSISTANT_ACTION_BAR_LABELS.contains(clean)
+            || clean.contains("more actions")
+            || clean.contains("more options")
+            || clean.equals("read aloud")
+            || clean.equals("copy message")
+            || clean.equals("copy response")
+            || clean.equals("good response")
+            || clean.equals("bad response");
     }
 
     private static boolean isShortActionControl(String lower) {
-        return lower.equals("copy")
-            || lower.equals("copy code")
-            || lower.equals("copy message")
-            || lower.equals("copy response")
-            || lower.equals("copy text")
-            || lower.equals("copy link")
-            || lower.equals("share")
-            || lower.equals("share chat")
-            || lower.equals("share link")
-            || lower.equals("share response")
-            || lower.equals("more actions")
-            || lower.equals("more options")
-            || lower.equals("more")
-            || lower.equals("actions")
-            || lower.equals("like")
-            || lower.equals("dislike")
-            || lower.equals("thumbs up")
-            || lower.equals("thumbs down")
-            || lower.equals("good response")
-            || lower.equals("bad response")
-            || lower.equals("regenerate")
-            || lower.equals("try again")
-            || lower.equals("retry")
-            || lower.equals("edit")
-            || lower.equals("edit message")
-            || lower.equals("read aloud")
-            || lower.equals("stop reading")
-            || lower.equals("sources")
-            || lower.endsWith(" sources")
-            || lower.equals("scroll to bottom")
-            || lower.equals("upgrade")
-            || lower.equals("get plus")
-            || lower.equals("subscribe")
-            || lower.equals("dismiss")
-            || lower.equals("not now")
-            || lower.equals("maybe later")
-            || lower.equals("show chat limit details")
-            || lower.equals("hide chat limit details")
-            || lower.equals("chat limit details")
-            || lower.equals("show details")
-            || lower.equals("hide details")
-            || lower.equals("view details")
-            || lower.equals("details")
-            || lower.equals("start a new chat")
-            || lower.equals("open a new chat")
-            || lower.equals("close")
-            || lower.equals("expand")
-            || lower.equals("collapse")
-            || lower.equals("download");
+        String clean = stripTrailingChromePunctuation(lower);
+        return clean.equals("copy")
+            || clean.equals("copy code")
+            || clean.equals("copy message")
+            || clean.equals("copy response")
+            || clean.equals("copy text")
+            || clean.equals("copy link")
+            || clean.equals("share")
+            || clean.equals("share chat")
+            || clean.equals("share link")
+            || clean.equals("share response")
+            || clean.contains("more actions")
+            || clean.contains("more options")
+            || clean.equals("more")
+            || clean.equals("actions")
+            || clean.equals("like")
+            || clean.equals("dislike")
+            || clean.equals("thumbs up")
+            || clean.equals("thumbs down")
+            || clean.equals("good response")
+            || clean.equals("bad response")
+            || clean.equals("regenerate")
+            || clean.equals("regenerate response")
+            || clean.equals("try again")
+            || clean.equals("retry")
+            || clean.equals("edit")
+            || clean.equals("edit message")
+            || clean.equals("read aloud")
+            || clean.equals("read aloud message")
+            || clean.equals("stop reading")
+            || clean.equals("sources")
+            || clean.endsWith(" sources")
+            || clean.equals("scroll to bottom")
+            || clean.equals("upgrade")
+            || clean.equals("get plus")
+            || clean.equals("subscribe")
+            || clean.equals("dismiss")
+            || clean.equals("not now")
+            || clean.equals("maybe later")
+            || clean.equals("show chat limit details")
+            || clean.equals("hide chat limit details")
+            || clean.equals("chat limit details")
+            || clean.equals("show details")
+            || clean.equals("hide details")
+            || clean.equals("view details")
+            || clean.equals("details")
+            || clean.equals("start a new chat")
+            || clean.equals("open a new chat")
+            || clean.equals("close")
+            || clean.equals("expand")
+            || clean.equals("collapse")
+            || clean.equals("download");
     }
 
     private static boolean isSegmentPartOfPrompt(

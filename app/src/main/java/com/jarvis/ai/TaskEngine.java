@@ -1,0 +1,806 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.TaskModels.StepOutcome;
+import com.jarvis.ai.TaskModels.StepStatus;
+import com.jarvis.ai.TaskModels.TaskRecord;
+import com.jarvis.ai.TaskModels.TaskSnapshot;
+import com.jarvis.ai.TaskModels.TaskState;
+import com.jarvis.ai.TaskModels.TaskStepRecord;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Real single-thread FIFO native automation engine with durable state persistence,
+ * Pause/Resume/Stop/Cancel controls, WAITING_USER confirmation gates, and bounded retries.
+ */
+public class TaskEngine {
+
+    public static final String TASK_TYPE_YOUTUBE_PRODUCTION = "YOUTUBE_PRODUCTION";
+    private static final long DEFAULT_RETRY_DELAY_MS = 1200L;
+    private static final int MAX_RECENT_HISTORY = 20;
+
+    public interface StepExecutor {
+        StepOutcome execute(TaskRecord task, TaskStepRecord step);
+    }
+
+    public interface TaskListener {
+        void onTaskStateChanged(TaskSnapshot snapshot);
+    }
+
+    private final TaskStateStore stateStore;
+    private final StepExecutor stepExecutor;
+    private final long retryDelayMs;
+    private final Object stateLock = new Object();
+    private final CopyOnWriteArraySet<TaskListener> listeners = new CopyOnWriteArraySet<>();
+    private final ExecutorService workerExecutor;
+
+    private final ArrayDeque<TaskRecord> fifoQueue = new ArrayDeque<>();
+    private final List<TaskRecord> recentHistory = new ArrayList<>();
+    private TaskRecord activeTask;
+    private boolean workerLoopScheduled = false;
+    private boolean shutdownRequested = false;
+
+    public TaskEngine(TaskStateStore stateStore, StepExecutor stepExecutor) {
+        this(stateStore, stepExecutor, DEFAULT_RETRY_DELAY_MS);
+    }
+
+    public TaskEngine(TaskStateStore stateStore, StepExecutor stepExecutor, long retryDelayMs) {
+        if (stateStore == null) {
+            throw new IllegalArgumentException("TaskStateStore is required.");
+        }
+        if (stepExecutor == null) {
+            throw new IllegalArgumentException("StepExecutor is required.");
+        }
+        this.stateStore = stateStore;
+        this.stepExecutor = stepExecutor;
+        this.retryDelayMs = Math.max(0L, retryDelayMs);
+        this.workerExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "jarvis-task-engine");
+            t.setDaemon(true);
+            return t;
+        });
+
+        restorePersistedState();
+    }
+
+    private void restorePersistedState() {
+        TaskStateStore.PersistedState persisted = stateStore.load();
+        synchronized (stateLock) {
+            fifoQueue.clear();
+            recentHistory.clear();
+            activeTask = null;
+
+            if (persisted.historyTasks != null) {
+                recentHistory.addAll(persisted.historyTasks);
+            }
+            if (persisted.queuedTasks != null) {
+                for (TaskRecord queued : persisted.queuedTasks) {
+                    if (queued != null && queued.state == TaskState.QUEUED) {
+                        fifoQueue.addLast(queued);
+                    }
+                }
+            }
+
+            if (persisted.activeTask != null) {
+                TaskRecord restored = persisted.activeTask;
+                if (restored.state == TaskState.RUNNING) {
+                    restored.state = TaskState.PAUSED;
+                    restored.statusMessage = "Recovered after app restart; tap Resume to continue.";
+                    restored.updatedAtMs = System.currentTimeMillis();
+                    TaskStepRecord step = restored.getCurrentStep();
+                    if (step != null && step.status == StepStatus.RUNNING) {
+                        step.status = StepStatus.PENDING;
+                    }
+                    restored.addHistory(formatTimestamp(restored.updatedAtMs)
+                        + " Task recovered as PAUSED after restart.");
+                    activeTask = restored;
+                    persistLocked();
+                } else if (restored.state == TaskState.PAUSED
+                    || restored.state == TaskState.WAITING_USER
+                    || restored.state == TaskState.QUEUED) {
+                    activeTask = restored;
+                }
+            }
+        }
+    }
+
+    public void addListener(TaskListener listener) {
+        if (listener != null) {
+            listeners.add(listener);
+            listener.onTaskStateChanged(getSnapshot());
+        }
+    }
+
+    public void removeListener(TaskListener listener) {
+        if (listener != null) {
+            listeners.remove(listener);
+        }
+    }
+
+    public TaskRecord enqueueYouTubeProductionTask(String rawProjectId) {
+        String projectId = ProjectRepository.normalizeProjectId(rawProjectId);
+        if (projectId == null) {
+            projectId = ProjectRepository.DEFAULT_PROJECT_ID;
+        }
+        List<TaskStepRecord> steps = YouTubeWorkflowPlanner.createYouTubeProductionSteps();
+        return enqueueCustomTask(
+            "YouTube Video Production Workflow",
+            TASK_TYPE_YOUTUBE_PRODUCTION,
+            projectId,
+            steps
+        );
+    }
+
+    public TaskRecord enqueueCustomTask(
+        String taskName,
+        String taskType,
+        String projectId,
+        List<TaskStepRecord> steps
+    ) {
+        if (steps == null || steps.isEmpty()) {
+            throw new IllegalArgumentException("At least one task step is required.");
+        }
+        long now = System.currentTimeMillis();
+        String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String safeName = (taskName == null || taskName.trim().isEmpty())
+            ? "JARVIS Automation Task"
+            : taskName.trim();
+        String safeType = (taskType == null || taskType.trim().isEmpty())
+            ? TASK_TYPE_YOUTUBE_PRODUCTION
+            : taskType.trim();
+
+        List<TaskStepRecord> copiedSteps = new ArrayList<>(steps.size());
+        for (int i = 0; i < steps.size(); i++) {
+            TaskStepRecord s = steps.get(i);
+            copiedSteps.add(new TaskStepRecord(
+                i,
+                s.stepKey,
+                s.label,
+                s.requiresUserConfirmation,
+                s.targetApp,
+                StepStatus.PENDING,
+                "",
+                0,
+                s.maxRetries,
+                0L,
+                0L
+            ));
+        }
+
+        TaskRecord task = new TaskRecord(
+            taskId,
+            safeName,
+            safeType,
+            projectId,
+            TaskState.QUEUED,
+            0,
+            0,
+            "Queued (FIFO position pending).",
+            "",
+            0,
+            "",
+            "",
+            copiedSteps,
+            new ArrayList<>(),
+            now,
+            now
+        );
+        task.addHistory(formatTimestamp(now) + " Enqueued: " + safeName);
+
+        TaskSnapshot snapshotToEmit;
+        synchronized (stateLock) {
+            if (shutdownRequested) {
+                throw new IllegalStateException("TaskEngine has been shut down.");
+            }
+            if (activeTask == null) {
+                activeTask = task;
+                activeTask.state = TaskState.RUNNING;
+                activeTask.statusMessage = "Starting step 1/" + copiedSteps.size() + "...";
+                activeTask.updatedAtMs = System.currentTimeMillis();
+                activeTask.addHistory(formatTimestamp(activeTask.updatedAtMs) + " Task started.");
+            } else {
+                fifoQueue.addLast(task);
+                task.statusMessage = "Queued at position #" + fifoQueue.size();
+            }
+            persistLocked();
+            snapshotToEmit = createSnapshotLocked();
+            scheduleWorkerIfNeededLocked();
+            stateLock.notifyAll();
+        }
+        emitSnapshot(snapshotToEmit);
+        return copyTask(task);
+    }
+
+    public boolean pause() {
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+        synchronized (stateLock) {
+            if (activeTask != null && (activeTask.state == TaskState.RUNNING
+                || activeTask.state == TaskState.QUEUED)) {
+                long now = System.currentTimeMillis();
+                activeTask.state = TaskState.PAUSED;
+                activeTask.statusMessage = "Paused by user.";
+                activeTask.updatedAtMs = now;
+                activeTask.addHistory(formatTimestamp(now) + " Task paused by user.");
+                persistLocked();
+                snapshotToEmit = createSnapshotLocked();
+                stateLock.notifyAll();
+                changed = true;
+            }
+        }
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
+    public boolean resume() {
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+        synchronized (stateLock) {
+            if (shutdownRequested) {
+                return false;
+            }
+            if (activeTask != null && activeTask.state == TaskState.PAUSED) {
+                long now = System.currentTimeMillis();
+                activeTask.state = TaskState.RUNNING;
+                activeTask.statusMessage = "Resumed by user.";
+                activeTask.updatedAtMs = now;
+                activeTask.addHistory(formatTimestamp(now) + " Task resumed by user.");
+                persistLocked();
+                snapshotToEmit = createSnapshotLocked();
+                scheduleWorkerIfNeededLocked();
+                stateLock.notifyAll();
+                changed = true;
+            } else if (activeTask == null && !fifoQueue.isEmpty()) {
+                promoteNextQueuedTaskLocked();
+                persistLocked();
+                snapshotToEmit = createSnapshotLocked();
+                scheduleWorkerIfNeededLocked();
+                stateLock.notifyAll();
+                changed = true;
+            }
+        }
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
+    /**
+     * Stops the currently active task (transitions it to CANCELLED) and keeps any remaining
+     * queued tasks paused in queue until resumed or individually cancelled.
+     */
+    public boolean stop() {
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+        synchronized (stateLock) {
+            if (activeTask != null) {
+                cancelTaskRecordLocked(activeTask, "Stopped by user.");
+                archiveAndClearActiveLocked();
+                persistLocked();
+                snapshotToEmit = createSnapshotLocked();
+                stateLock.notifyAll();
+                changed = true;
+            }
+        }
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
+    /**
+     * Cancels a specific task (either currently active or waiting in FIFO queue).
+     * If the active task is cancelled, advances to the next queued FIFO task.
+     */
+    public boolean cancelTask(String taskId) {
+        if (taskId == null || taskId.trim().isEmpty()) {
+            return stop();
+        }
+        String targetId = taskId.trim();
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+
+        synchronized (stateLock) {
+            if (activeTask != null && targetId.equals(activeTask.taskId)) {
+                cancelTaskRecordLocked(activeTask, "Cancelled by user.");
+                archiveAndClearActiveLocked();
+                promoteNextQueuedTaskLocked();
+                persistLocked();
+                snapshotToEmit = createSnapshotLocked();
+                scheduleWorkerIfNeededLocked();
+                stateLock.notifyAll();
+                changed = true;
+            } else {
+                Iterator<TaskRecord> it = fifoQueue.iterator();
+                while (it.hasNext()) {
+                    TaskRecord queued = it.next();
+                    if (targetId.equals(queued.taskId)) {
+                        it.remove();
+                        cancelTaskRecordLocked(queued, "Cancelled while in queue.");
+                        addToHistoryLocked(queued);
+                        persistLocked();
+                        snapshotToEmit = createSnapshotLocked();
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
+    /**
+     * Explicit user confirmation for steps that paused in WAITING_USER
+     * (e.g., login/CAPTCHA resolved, Accessibility enabled, AI output verified, VN export finished).
+     */
+    public boolean confirmWaitingStep(String userNote) {
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+
+        synchronized (stateLock) {
+            if (shutdownRequested || activeTask == null || activeTask.state != TaskState.WAITING_USER) {
+                return false;
+            }
+            TaskStepRecord step = activeTask.getCurrentStep();
+            long now = System.currentTimeMillis();
+            if (step != null) {
+                step.status = StepStatus.COMPLETED;
+                step.finishedAtMs = now;
+                String note = (userNote != null && !userNote.trim().isEmpty())
+                    ? userNote.trim()
+                    : "Confirmed by user.";
+                step.detail = step.detail.isEmpty() ? note : (step.detail + " | " + note);
+            }
+            activeTask.waitingReason = "";
+            activeTask.waitingActionHint = "";
+            activeTask.lastError = "";
+            activeTask.progressPercent = computeProgressPercentLocked(activeTask);
+            activeTask.updatedAtMs = now;
+            activeTask.addHistory(formatTimestamp(now) + " Step "
+                + (activeTask.currentStepIndex + 1) + " confirmed by user.");
+
+            if (activeTask.currentStepIndex + 1 >= activeTask.steps.size()) {
+                activeTask.state = TaskState.COMPLETED;
+                activeTask.progressPercent = 100;
+                activeTask.statusMessage = "All " + activeTask.steps.size()
+                    + " steps verified and completed.";
+                activeTask.addHistory(formatTimestamp(now) + " Task completed.");
+                archiveAndClearActiveLocked();
+                promoteNextQueuedTaskLocked();
+            } else {
+                activeTask.currentStepIndex += 1;
+                activeTask.state = TaskState.RUNNING;
+                TaskStepRecord nextStep = activeTask.getCurrentStep();
+                activeTask.statusMessage = "Continuing step "
+                    + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
+                    + (nextStep != null ? (": " + nextStep.label) : "");
+            }
+
+            persistLocked();
+            snapshotToEmit = createSnapshotLocked();
+            scheduleWorkerIfNeededLocked();
+            stateLock.notifyAll();
+            changed = true;
+        }
+
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
+    public TaskSnapshot getSnapshot() {
+        synchronized (stateLock) {
+            return createSnapshotLocked();
+        }
+    }
+
+    public void shutdown() {
+        synchronized (stateLock) {
+            shutdownRequested = true;
+            stateLock.notifyAll();
+        }
+        workerExecutor.shutdownNow();
+    }
+
+    private void scheduleWorkerIfNeededLocked() {
+        if (!workerLoopScheduled && !shutdownRequested) {
+            workerLoopScheduled = true;
+            workerExecutor.execute(this::runWorkerLoop);
+        }
+    }
+
+    private void runWorkerLoop() {
+        while (true) {
+            TaskRecord taskToRun;
+            TaskStepRecord stepToRun;
+            int stepIdx;
+
+            synchronized (stateLock) {
+                while (true) {
+                    if (shutdownRequested) {
+                        workerLoopScheduled = false;
+                        return;
+                    }
+                    if (activeTask == null) {
+                        promoteNextQueuedTaskLocked();
+                        if (activeTask != null) {
+                            persistLocked();
+                            emitSnapshotAsyncLocked();
+                        }
+                    }
+                    if (activeTask == null) {
+                        workerLoopScheduled = false;
+                        return;
+                    }
+                    if (activeTask.state == TaskState.PAUSED || activeTask.state == TaskState.WAITING_USER) {
+                        try {
+                            stateLock.wait(500L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            workerLoopScheduled = false;
+                            return;
+                        }
+                        continue;
+                    }
+                    if (activeTask.state != TaskState.RUNNING) {
+                        archiveAndClearActiveLocked();
+                        continue;
+                    }
+                    stepToRun = activeTask.getCurrentStep();
+                    if (stepToRun == null) {
+                        long now = System.currentTimeMillis();
+                        activeTask.state = TaskState.COMPLETED;
+                        activeTask.progressPercent = 100;
+                        activeTask.statusMessage = "Task completed.";
+                        activeTask.updatedAtMs = now;
+                        archiveAndClearActiveLocked();
+                        persistLocked();
+                        emitSnapshotAsyncLocked();
+                        continue;
+                    }
+
+                    long now = System.currentTimeMillis();
+                    stepToRun.status = StepStatus.RUNNING;
+                    if (stepToRun.startedAtMs == 0L) {
+                        stepToRun.startedAtMs = now;
+                    }
+                    activeTask.statusMessage = "Running step "
+                        + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
+                        + ": " + stepToRun.label;
+                    activeTask.updatedAtMs = now;
+                    taskToRun = copyTask(activeTask);
+                    stepIdx = activeTask.currentStepIndex;
+                    persistLocked();
+                    break;
+                }
+            }
+
+            emitSnapshot(getSnapshot());
+
+            StepOutcome outcome;
+            try {
+                TaskStepRecord stepCopy = taskToRun.steps.get(stepIdx);
+                outcome = stepExecutor.execute(taskToRun, stepCopy);
+                if (outcome == null) {
+                    outcome = StepOutcome.fatalError("Step executor returned null outcome.");
+                }
+            } catch (RuntimeException e) {
+                outcome = StepOutcome.fatalError(
+                    "Unexpected step error: " + e.getClass().getSimpleName()
+                );
+            }
+
+            boolean shouldWaitRetry = false;
+            TaskSnapshot snapshotAfterStep = null;
+
+            synchronized (stateLock) {
+                if (shutdownRequested) {
+                    workerLoopScheduled = false;
+                    return;
+                }
+                if (activeTask == null || !taskToRun.taskId.equals(activeTask.taskId)) {
+                    // Task was cancelled or stopped while step ran
+                    continue;
+                }
+
+                // Respect Pause/Stop/Cancel issued while execute() was running
+                if (activeTask.state == TaskState.PAUSED) {
+                    TaskStepRecord liveStep = activeTask.getCurrentStep();
+                    if (liveStep != null && liveStep.status == StepStatus.RUNNING) {
+                        liveStep.status = StepStatus.PENDING;
+                    }
+                    persistLocked();
+                    snapshotAfterStep = createSnapshotLocked();
+                } else if (activeTask.state != TaskState.RUNNING) {
+                    continue;
+                } else {
+                    TaskStepRecord liveStep = activeTask.getCurrentStep();
+                    long now = System.currentTimeMillis();
+                    activeTask.updatedAtMs = now;
+
+                    switch (outcome.type) {
+                        case COMPLETED: {
+                            if (liveStep != null) {
+                                liveStep.status = StepStatus.COMPLETED;
+                                liveStep.detail = outcome.detail;
+                                liveStep.finishedAtMs = now;
+                            }
+                            activeTask.lastError = "";
+                            activeTask.waitingReason = "";
+                            activeTask.waitingActionHint = "";
+                            activeTask.progressPercent = computeProgressPercentLocked(activeTask);
+                            activeTask.addHistory(formatTimestamp(now) + " Completed step "
+                                + (activeTask.currentStepIndex + 1) + ": "
+                                + (liveStep != null ? liveStep.label : ""));
+
+                            if (activeTask.currentStepIndex + 1 >= activeTask.steps.size()) {
+                                activeTask.state = TaskState.COMPLETED;
+                                activeTask.progressPercent = 100;
+                                activeTask.statusMessage = "All " + activeTask.steps.size()
+                                    + " steps completed.";
+                                activeTask.addHistory(formatTimestamp(now) + " Task completed.");
+                                archiveAndClearActiveLocked();
+                                promoteNextQueuedTaskLocked();
+                            } else {
+                                activeTask.currentStepIndex += 1;
+                                activeTask.statusMessage = "Ready for step "
+                                    + (activeTask.currentStepIndex + 1) + "/"
+                                    + activeTask.steps.size();
+                            }
+                            persistLocked();
+                            snapshotAfterStep = createSnapshotLocked();
+                            break;
+                        }
+                        case WAITING_USER: {
+                            if (liveStep != null) {
+                                liveStep.status = StepStatus.WAITING_USER;
+                                liveStep.detail = outcome.detail;
+                            }
+                            activeTask.state = TaskState.WAITING_USER;
+                            activeTask.waitingReason = outcome.waitingReason;
+                            activeTask.waitingActionHint = outcome.waitingActionHint;
+                            activeTask.statusMessage = outcome.detail;
+                            activeTask.addHistory(formatTimestamp(now) + " Waiting for user at step "
+                                + (activeTask.currentStepIndex + 1) + ": " + outcome.waitingReason);
+                            persistLocked();
+                            snapshotAfterStep = createSnapshotLocked();
+                            break;
+                        }
+                        case RETRYABLE_ERROR: {
+                            if (liveStep != null) {
+                                liveStep.attempts += 1;
+                                liveStep.detail = outcome.detail;
+                            }
+                            activeTask.retryCount += 1;
+                            activeTask.lastError = outcome.detail;
+                            int attempts = liveStep != null ? liveStep.attempts : 1;
+                            int maxRetries = liveStep != null ? liveStep.maxRetries : 0;
+
+                            if (attempts <= maxRetries) {
+                                if (liveStep != null) {
+                                    liveStep.status = StepStatus.PENDING;
+                                }
+                                activeTask.statusMessage = "Retrying step "
+                                    + (activeTask.currentStepIndex + 1) + " (" + attempts + "/"
+                                    + maxRetries + "): " + outcome.detail;
+                                activeTask.addHistory(formatTimestamp(now) + " Retry " + attempts
+                                    + "/" + maxRetries + ": " + outcome.detail);
+                                shouldWaitRetry = true;
+                            } else {
+                                if (liveStep != null) {
+                                    liveStep.status = StepStatus.FAILED;
+                                    liveStep.finishedAtMs = now;
+                                }
+                                activeTask.state = TaskState.FAILED;
+                                activeTask.statusMessage = "Failed after " + maxRetries
+                                    + " retries: " + outcome.detail;
+                                activeTask.addHistory(formatTimestamp(now) + " Step failed: "
+                                    + outcome.detail);
+                                archiveAndClearActiveLocked();
+                                promoteNextQueuedTaskLocked();
+                            }
+                            persistLocked();
+                            snapshotAfterStep = createSnapshotLocked();
+                            break;
+                        }
+                        case FATAL_ERROR: {
+                            if (liveStep != null) {
+                                liveStep.status = StepStatus.FAILED;
+                                liveStep.detail = outcome.detail;
+                                liveStep.finishedAtMs = now;
+                            }
+                            activeTask.lastError = outcome.detail;
+                            activeTask.state = TaskState.FAILED;
+                            activeTask.statusMessage = "Failed: " + outcome.detail;
+                            activeTask.addHistory(formatTimestamp(now) + " Task failed: "
+                                + outcome.detail);
+                            archiveAndClearActiveLocked();
+                            promoteNextQueuedTaskLocked();
+                            persistLocked();
+                            snapshotAfterStep = createSnapshotLocked();
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (snapshotAfterStep != null) {
+                emitSnapshot(snapshotAfterStep);
+            }
+
+            if (shouldWaitRetry && retryDelayMs > 0L) {
+                synchronized (stateLock) {
+                    if (!shutdownRequested && activeTask != null
+                        && activeTask.state == TaskState.RUNNING) {
+                        try {
+                            stateLock.wait(retryDelayMs);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            synchronized (stateLock) {
+                                workerLoopScheduled = false;
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void emitSnapshotAsyncLocked() {
+        final TaskSnapshot snap = createSnapshotLocked();
+        emitSnapshot(snap);
+    }
+
+    private void emitSnapshot(TaskSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        for (TaskListener listener : listeners) {
+            try {
+                listener.onTaskStateChanged(snapshot);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void promoteNextQueuedTaskLocked() {
+        if (activeTask != null || fifoQueue.isEmpty()) {
+            return;
+        }
+        TaskRecord next = fifoQueue.removeFirst();
+        long now = System.currentTimeMillis();
+        next.state = TaskState.RUNNING;
+        next.updatedAtMs = now;
+        next.statusMessage = "Starting queued task (" + next.steps.size() + " steps)...";
+        next.addHistory(formatTimestamp(now) + " Dequeued from FIFO and started.");
+        activeTask = next;
+    }
+
+    private void cancelTaskRecordLocked(TaskRecord task, String reason) {
+        long now = System.currentTimeMillis();
+        task.state = TaskState.CANCELLED;
+        task.waitingReason = "";
+        task.waitingActionHint = "";
+        task.statusMessage = reason;
+        task.updatedAtMs = now;
+        for (TaskStepRecord step : task.steps) {
+            if (step.status == StepStatus.PENDING
+                || step.status == StepStatus.RUNNING
+                || step.status == StepStatus.WAITING_USER) {
+                step.status = StepStatus.CANCELLED;
+                step.finishedAtMs = now;
+            }
+        }
+        task.addHistory(formatTimestamp(now) + " " + reason);
+    }
+
+    private void archiveAndClearActiveLocked() {
+        if (activeTask != null) {
+            addToHistoryLocked(activeTask);
+            activeTask = null;
+        }
+    }
+
+    private void addToHistoryLocked(TaskRecord task) {
+        recentHistory.add(copyTask(task));
+        while (recentHistory.size() > MAX_RECENT_HISTORY) {
+            recentHistory.remove(0);
+        }
+    }
+
+    private int computeProgressPercentLocked(TaskRecord task) {
+        if (task == null || task.steps.isEmpty()) {
+            return 0;
+        }
+        int completed = 0;
+        for (TaskStepRecord step : task.steps) {
+            if (step.status == StepStatus.COMPLETED) {
+                completed++;
+            }
+        }
+        return (completed * 100) / task.steps.size();
+    }
+
+    private void persistLocked() {
+        stateStore.save(
+            activeTask,
+            new ArrayList<>(fifoQueue),
+            recentHistory
+        );
+    }
+
+    private TaskSnapshot createSnapshotLocked() {
+        TaskRecord activeCopy = activeTask != null ? copyTask(activeTask) : null;
+        List<TaskRecord> qCopy = new ArrayList<>(fifoQueue.size());
+        for (TaskRecord q : fifoQueue) {
+            qCopy.add(copyTask(q));
+        }
+        List<TaskRecord> hCopy = new ArrayList<>(recentHistory.size());
+        for (TaskRecord h : recentHistory) {
+            hCopy.add(copyTask(h));
+        }
+        return new TaskSnapshot(activeCopy, qCopy, hCopy);
+    }
+
+    private static TaskRecord copyTask(TaskRecord source) {
+        if (source == null) {
+            return null;
+        }
+        List<TaskStepRecord> stepCopies = new ArrayList<>(source.steps.size());
+        for (TaskStepRecord s : source.steps) {
+            stepCopies.add(new TaskStepRecord(
+                s.index,
+                s.stepKey,
+                s.label,
+                s.requiresUserConfirmation,
+                s.targetApp,
+                s.status,
+                s.detail,
+                s.attempts,
+                s.maxRetries,
+                s.startedAtMs,
+                s.finishedAtMs
+            ));
+        }
+        return new TaskRecord(
+            source.taskId,
+            source.taskName,
+            source.taskType,
+            source.projectId,
+            source.state,
+            source.currentStepIndex,
+            source.progressPercent,
+            source.statusMessage,
+            source.lastError,
+            source.retryCount,
+            source.waitingReason,
+            source.waitingActionHint,
+            stepCopies,
+            source.history,
+            source.createdAtMs,
+            source.updatedAtMs
+        );
+    }
+
+    private static String formatTimestamp(long millis) {
+        SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.US);
+        return "[" + sdf.format(new Date(millis)) + "]";
+    }
+}

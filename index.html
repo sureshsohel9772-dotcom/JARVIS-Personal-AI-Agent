@@ -75,12 +75,18 @@ button{
     style="width:100%;padding:10px;"
   >
 
+  <p id="restoredAudioInfo" style="font-size:13px;color:#93c5fd;margin:4px 0;"></p>
+
   <p id="projectStatus">
     Script और Voice-over का इंतजार है।
   </p>
 <button onclick="saveYoutubeProject()"
 style="width:100%;padding:14px;background:#00c8f5;color:#001525;border:0;border-radius:10px;font-size:16px;margin-top:12px;">
 💾 Save Project
+</button>
+<button onclick="startYoutubeWorkflowFromDashboard()"
+style="width:100%;padding:14px;background:#22c55e;color:#042411;border:0;border-radius:10px;font-size:16px;margin-top:8px;">
+🎬 Run 9-Step YouTube Workflow
 </button>
 </div>
 <script>
@@ -148,6 +154,15 @@ function openJarvisTarget(target, query, fallbackUrl) {
    window.__jarvisAccessibilityStatus = data;
    updateDashboardStatusBanner(data);
    window.dispatchEvent(new CustomEvent("jarvis:accessibility-status", { detail: data }));
+  } else if (data.type === "jarvis_task_status") {
+   window.__jarvisLastTaskSnapshot = data;
+   if (typeof window.renderTaskEngineSnapshot === "function") {
+    window.renderTaskEngineSnapshot(data);
+   }
+   window.dispatchEvent(new CustomEvent("jarvis:task-status", { detail: data }));
+  } else if (data.snapshot && typeof window.renderTaskEngineSnapshot === "function") {
+   window.__jarvisLastTaskSnapshot = data.snapshot;
+   window.renderTaskEngineSnapshot(data.snapshot);
   } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget")) {
    window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
   }
@@ -162,7 +177,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
   } catch (e) {}
  }
 
- function callBridge(action, params) {
+ function callBridge(action, params, timeoutMs) {
   return new Promise(function(resolve) {
    const reqId = "a11y_" + (++requestSeq) + "_" + Date.now();
    const payload = Object.assign({}, params || {}, { action: action, requestId: reqId });
@@ -173,9 +188,9 @@ function openJarvisTarget(target, query, fallbackUrl) {
    const timer = setTimeout(function() {
     if (pendingRequests[reqId]) {
      delete pendingRequests[reqId];
-     resolve({ ok: false, code: "TIMEOUT", detail: "Accessibility action timed out." });
+     resolve({ ok: false, code: "TIMEOUT", detail: "Bridge action timed out." });
     }
-   }, 8000);
+   }, timeoutMs || 15000);
    pendingRequests[reqId] = { resolve: resolve, timer: timer };
    try {
     window.JarvisAndroid.postMessage(JSON.stringify(payload));
@@ -185,6 +200,23 @@ function openJarvisTarget(target, query, fallbackUrl) {
     resolve({ ok: false, code: "BRIDGE_ERROR", detail: String(err) });
    }
   });
+ }
+
+ async function uploadAudioBase64Chunked(rawBase64) {
+  const commaIdx = rawBase64.indexOf(",");
+  const cleanB64 = (rawBase64.indexOf("data:") === 0 && commaIdx !== -1 && commaIdx < 128)
+   ? rawBase64.slice(commaIdx + 1)
+   : rawBase64;
+  const uploadId = "up_" + Date.now() + "_" + (++requestSeq);
+  const chunkSize = 48 * 1024;
+  for (let offset = 0; offset < cleanB64.length; offset += chunkSize) {
+   const chunk = cleanB64.slice(offset, offset + chunkSize);
+   const res = await callBridge("saveProjectChunk", { uploadId: uploadId, chunkBase64: chunk }, 20000);
+   if (!res || !res.ok) {
+    return { ok: false, error: res };
+   }
+  }
+  return { ok: true, uploadId: uploadId };
  }
 
  window.jarvisAccessibility = {
@@ -203,6 +235,26 @@ function openJarvisTarget(target, query, fallbackUrl) {
   back: function(targetApp) { return callBridge("accessibilityBack", { targetApp: targetApp || "" }); },
   swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
   openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); }
+ };
+
+ window.jarvisTaskEngine = {
+  saveProject: function(opts) { return callBridge("saveProject", opts || {}, 30000); },
+  uploadAudioBase64Chunked: uploadAudioBase64Chunked,
+  loadProject: function(projectId) {
+   return callBridge("loadProject", { projectId: projectId || "default_youtube_project" });
+  },
+  verifyAudio: function(projectId) {
+   return callBridge("verifyProjectAudio", { projectId: projectId || "default_youtube_project" });
+  },
+  startYoutubeWorkflow: function(projectId) {
+   return callBridge("startYoutubeWorkflow", { projectId: projectId || "default_youtube_project" });
+  },
+  getTaskStatus: function() { return callBridge("getTaskStatus"); },
+  pause: function() { return callBridge("pauseTask"); },
+  resume: function() { return callBridge("resumeTask"); },
+  stop: function() { return callBridge("stopTask"); },
+  cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
+  confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); }
  };
 })();
 
@@ -565,10 +617,6 @@ if (setTextCmdMatch) {
   const previousMemory = getJarvisMemory();
   saveJarvisMemory("User", cmd);
 
-  // Dashboard शुरू
-  jarvisTaskStopped = false;
-  jarvisTaskPaused = false;
-
   const taskName = document.getElementById('taskName');
   const taskStatus = document.getElementById('taskStatus');
   const taskProgress = document.getElementById('taskProgress');
@@ -577,12 +625,9 @@ if (setTextCmdMatch) {
 
   taskName.innerText = "JARVIS कमांड: " + cmd;
   taskStatus.innerText = "Status: Running";
-  taskProgress.style.width = "10%";
-  progressText.innerText = "Progress: 10%";
-  taskLog.innerText = "कमांड Gemini को भेजी जा रही है...";
- taskProgress.style.width = "40%";
-progressText.innerText = "Progress: 40%";
-taskLog.innerText = "Gemini से संपर्क किया जा रहा है...";
+  taskProgress.style.width = "35%";
+  progressText.innerText = "Progress: 35%";
+  taskLog.innerText = "Gemini से संपर्क किया जा रहा है...";
 
   document.getElementById('status').innerText = 'JARVIS सोच रहा है...';
 
@@ -603,10 +648,9 @@ taskLog.innerText = "Gemini से संपर्क किया जा रह
       }
     );
 
-    taskProgress.style.width = "80%";
-    progressText.innerText = "Progress: 80%";
+    taskProgress.style.width = "85%";
+    progressText.innerText = "Progress: 85%";
     taskLog.innerText = "Gemini से जवाब मिल गया।";
-   await new Promise(resolve => setTimeout(resolve, 1500));
 
     const data = await response.json();
 
@@ -776,16 +820,24 @@ function getYoutubeMemory() {
   <h2>⚡ JARVIS LIVE DASHBOARD</h2>
   <p id="taskStatus">Status: Waiting for task</p>
   <h3 id="taskName">No active task</h3>
+  <p id="taskQueueInfo" style="font-size:13px;color:#cbd5e1;margin:6px 0;"></p>
   <div style="background:#334155;height:12px;border-radius:10px;overflow:hidden;">
     <div id="taskProgress" style="background:#06b6d4;width:0%;height:12px;"></div>
   </div>
   <p id="progressText">Progress: 0%</p>
-  <button onclick="pauseJarvisTask()">⏸ Pause</button>
-  <button onclick="resumeJarvisTask()">▶ Resume</button>
-  <button onclick="stopJarvisTask()">⏹ Stop</button>
- <button onclick="runProgressTest()">▶ Test Progress</button>
+  <div id="taskWaitingBanner" style="display:none;margin:10px 0;padding:12px;border-radius:10px;background:#422006;border:1px solid #f59e0b;color:#fde68a;text-align:left;"></div>
+  <div>
+    <button onclick="startYoutubeWorkflowFromDashboard()">🎬 Run Workflow</button>
+    <button onclick="pauseJarvisTask()">⏸ Pause</button>
+    <button onclick="resumeJarvisTask()">▶ Resume</button>
+    <button onclick="stopJarvisTask()">⏹ Stop</button>
+    <button onclick="cancelActiveJarvisTask()">✖ Cancel</button>
+    <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
+  </div>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
+  <div id="taskStepsList" style="margin:12px 0;text-align:left;font-size:13px;"></div>
+  <div id="taskHistoryList" style="margin-top:10px;text-align:left;font-size:12px;color:#94a3b8;max-height:140px;overflow-y:auto;"></div>
   <div id="a11yDashboardPanel" style="margin-top:14px;padding-top:12px;border-top:1px solid #334155;">
     <p id="a11yBridgeStatus" style="margin:6px 0;font-weight:bold;color:#fbbf24;">Accessibility: जांच हो रही है...</p>
     <div style="margin:6px 0;">
@@ -814,184 +866,306 @@ function getYoutubeMemory() {
   </div>
 </div>
  <script>
-let jarvisTaskPaused = false;
-let jarvisTaskStopped = false;
+let currentActiveTaskId = "";
+let hasSavedNativeProjectAudio = false;
 
-function pauseJarvisTask() {
-  jarvisTaskPaused = true;
-  document.getElementById("taskStatus").innerText = "Status: Paused";
-  document.getElementById("taskLog").innerText = "Task paused.";
+function formatBytesReadable(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
 }
 
-function resumeJarvisTask() {
-  if (jarvisTaskStopped) return;
-  jarvisTaskPaused = false;
-  document.getElementById("taskStatus").innerText = "Status: Ready";
-  document.getElementById("taskLog").innerText = "Task resumed.";
+function escapeHtmlSafe(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
-function stopJarvisTask() {
-  jarvisTaskStopped = true;
-  jarvisTaskPaused = false;
-  document.getElementById("taskStatus").innerText = "Status: Stopped";
-  document.getElementById("taskProgress").style.width = "0%";
-  document.getElementById("progressText").innerText = "Progress: 0%";
-  document.getElementById("taskLog").innerText = "Task stopped.";
-}
-  async function runProgressTest() {
-  jarvisTaskStopped = false;
-  jarvisTaskPaused = false;
+function renderTaskEngineSnapshot(snapshot) {
+  if (!snapshot) return;
+  const taskStatusEl = document.getElementById("taskStatus");
+  const taskNameEl = document.getElementById("taskName");
+  const queueInfoEl = document.getElementById("taskQueueInfo");
+  const progressEl = document.getElementById("taskProgress");
+  const progressTextEl = document.getElementById("progressText");
+  const waitingBannerEl = document.getElementById("taskWaitingBanner");
+  const confirmBtnEl = document.getElementById("confirmTaskStepBtn");
+  const taskLogEl = document.getElementById("taskLog");
+  const stepsListEl = document.getElementById("taskStepsList");
+  const historyListEl = document.getElementById("taskHistoryList");
 
-  const status = document.getElementById("taskStatus");
-  const progress = document.getElementById("taskProgress");
-  const progressText = document.getElementById("progressText");
-  const log = document.getElementById("taskLog");
+  const current = snapshot.currentTask;
+  const lastFinished = (!current && Array.isArray(snapshot.recentHistory) && snapshot.recentHistory.length > 0)
+    ? snapshot.recentHistory[snapshot.recentHistory.length - 1]
+    : null;
+  const shownTask = current || lastFinished;
 
-  status.innerText = "Status: Running";
-  log.innerText = "Demo task started.";
+  currentActiveTaskId = current ? (current.taskId || "") : "";
 
-  for (let i = 0; i <= 100; i += 10) {
-    while (jarvisTaskPaused && !jarvisTaskStopped) {
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-
-    if (jarvisTaskStopped) return;
-
-    progress.style.width = i + "%";
-    progressText.innerText = "Progress: " + i + "%";
-
-    await new Promise(resolve => setTimeout(resolve, 500));
+  if (queueInfoEl) {
+    const qLen = snapshot.queueLength || 0;
+    queueInfoEl.innerText = qLen > 0
+      ? ("FIFO Queue: " + qLen + " task(s) waiting")
+      : "FIFO Queue: Empty";
   }
 
-  status.innerText = "Status: Completed";
-  log.innerText = "Demo task completed successfully.";
-  }
-  
-async function runJarvisTask(taskName) {
-  jarvisTaskStopped = false;
-  jarvisTaskPaused = false;
-
-  const status = document.getElementById("taskStatus");
-  const name = document.getElementById("taskName");
-  const progress = document.getElementById("taskProgress");
-  const progressText = document.getElementById("progressText");
-  const log = document.getElementById("taskLog");
-
-  name.innerText = taskName;
-  status.innerText = "Status: Running";
-  progress.style.width = "0%";
-  progressText.innerText = "Progress: 0%";
-  log.innerText = "Task started: " + taskName;
-
-  const steps = [
-    "Task received",
-    "Task analysis",
-    "Preparing action",
-    "Processing task",
-    "Task completed"
-  ];
-
-  for (let i = 0; i < steps.length; i++) {
-    while (jarvisTaskPaused && !jarvisTaskStopped) {
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-
-    if (jarvisTaskStopped) return;
-
-    const percent = (i + 1) * 20;
-    progress.style.width = percent + "%";
-    progressText.innerText = "Progress: " + percent + "%";
-    log.innerText = steps[i];
-
-    await new Promise(resolve => setTimeout(resolve, 1500));
-  }
-
-  status.innerText = "Status: Completed";
-  log.innerText = "Task completed successfully.";
-}
-  // JARVIS YOUTUBE PROJECT SAVE SYSTEM
-async function saveYoutubeProject() {
-  const script = document.getElementById("youtubeScript").value.trim();
-  const voiceFile = document.getElementById("youtubeVoice").files[0];
-
-  const status = document.getElementById("projectStatus");
-
-  if (!script) {
-    status.innerText = "पहले अपनी Script डालो।";
+  if (!shownTask) {
+    if (taskStatusEl) taskStatusEl.innerText = "Status: Waiting for task";
+    if (taskNameEl) taskNameEl.innerText = "No active task";
+    if (progressEl) progressEl.style.width = "0%";
+    if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
+    if (waitingBannerEl) waitingBannerEl.style.display = "none";
+    if (confirmBtnEl) confirmBtnEl.style.display = "none";
+    if (stepsListEl) stepsListEl.innerHTML = "";
     return;
   }
 
-  if (!voiceFile) {
+  const pct = Math.max(0, Math.min(100, shownTask.progressPercent || 0));
+  if (taskStatusEl) {
+    const stepText = Array.isArray(shownTask.steps) && shownTask.steps.length > 0
+      ? (" (Step " + Math.min(shownTask.currentStepIndex + 1, shownTask.steps.length) + "/" + shownTask.steps.length + ")")
+      : "";
+    taskStatusEl.innerText = "Status: " + shownTask.state + stepText;
+  }
+  if (taskNameEl) taskNameEl.innerText = shownTask.taskName || "YouTube Production Workflow";
+  if (progressEl) progressEl.style.width = pct + "%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: " + pct + "%";
+  if (taskLogEl) {
+    const errText = shownTask.lastError ? (" | Error: " + shownTask.lastError) : "";
+    taskLogEl.innerText = (shownTask.statusMessage || "Running...") + errText;
+  }
+
+  const isWaiting = shownTask.state === "WAITING_USER";
+  if (waitingBannerEl) {
+    if (isWaiting) {
+      waitingBannerEl.style.display = "block";
+      waitingBannerEl.innerHTML =
+        "<strong>⏸ Action Required (" + escapeHtmlSafe(shownTask.waitingReason || "USER_ACTION") + "):</strong><br>" +
+        escapeHtmlSafe(shownTask.waitingActionHint || shownTask.statusMessage || "कृपया जांच करके Confirm Step दबाएँ।");
+    } else {
+      waitingBannerEl.style.display = "none";
+    }
+  }
+  if (confirmBtnEl) {
+    confirmBtnEl.style.display = isWaiting ? "inline-block" : "none";
+  }
+
+  if (stepsListEl && Array.isArray(shownTask.steps)) {
+    stepsListEl.innerHTML = shownTask.steps.map(function(s, idx) {
+      let icon = "⬜";
+      if (s.status === "COMPLETED") icon = "✅";
+      else if (s.status === "RUNNING") icon = "⚡";
+      else if (s.status === "WAITING_USER") icon = "⏸";
+      else if (s.status === "FAILED") icon = "❌";
+      else if (s.status === "CANCELLED") icon = "⏹";
+      const detail = s.detail ? (" — <span style='color:#94a3b8;'>" + escapeHtmlSafe(s.detail) + "</span>") : "";
+      return "<div style='padding:3px 0;'>" + icon + " " + (idx + 1) + ". " + escapeHtmlSafe(s.label) + detail + "</div>";
+    }).join("");
+  }
+
+  if (historyListEl && Array.isArray(shownTask.history)) {
+    const recentEntries = shownTask.history.slice(-8).reverse();
+    historyListEl.innerHTML = recentEntries.map(function(line) {
+      return "<div>" + escapeHtmlSafe(line) + "</div>";
+    }).join("");
+  }
+}
+window.renderTaskEngineSnapshot = renderTaskEngineSnapshot;
+
+async function startYoutubeWorkflowFromDashboard() {
+  const statusEl = document.getElementById("taskLog");
+  if (statusEl) statusEl.innerText = "9-Step YouTube Workflow शुरू किया जा रहा है...";
+  const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  } else if (res && !res.ok && statusEl) {
+    statusEl.innerText = "⚠️ " + (res.detail || "Workflow start failed.");
+  }
+}
+
+async function pauseJarvisTask() {
+  const res = await window.jarvisTaskEngine.pause();
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+async function resumeJarvisTask() {
+  const res = await window.jarvisTaskEngine.resume();
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+async function stopJarvisTask() {
+  const res = await window.jarvisTaskEngine.stop();
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+async function cancelActiveJarvisTask() {
+  const res = await window.jarvisTaskEngine.cancel(currentActiveTaskId);
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+async function confirmWaitingStepFromDashboard() {
+  const res = await window.jarvisTaskEngine.confirmStep("Confirmed by user from JARVIS dashboard");
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+function updateRestoredAudioBanner(project, verification) {
+  const infoEl = document.getElementById("restoredAudioInfo");
+  if (!infoEl) return;
+  if (!project || !project.voiceOverFileName) {
+    hasSavedNativeProjectAudio = false;
+    infoEl.innerText = "";
+    return;
+  }
+  const verifiedBadge = (verification && verification.verified)
+    ? "✅ SHA-256 Verified"
+    : ("⚠️ " + ((verification && verification.status) || "Unverified"));
+  hasSavedNativeProjectAudio = Boolean(verification && verification.verified);
+  const shortHash = project.voiceOverSha256 ? project.voiceOverSha256.slice(0, 12) + "…" : "";
+  infoEl.innerText = "Saved Audio: " + project.voiceOverFileName + " (" +
+    formatBytesReadable(project.voiceOverSizeBytes) + ") | " + verifiedBadge +
+    (shortHash ? (" [" + shortHash + "]") : "");
+}
+
+// JARVIS YOUTUBE PROJECT SAVE SYSTEM (Native App-Private Storage + SHA-256 Verification)
+async function saveYoutubeProject() {
+  const script = document.getElementById("youtubeScript").value.trim();
+  const voiceFile = document.getElementById("youtubeVoice").files[0];
+  const status = document.getElementById("projectStatus");
+
+  if (!script) {
+    status.innerText = "पहले अपनी Hindi Script डालो।";
+    return;
+  }
+
+  if (!voiceFile && !hasSavedNativeProjectAudio) {
     status.innerText = "पहले Voice-over Audio चुनो।";
     return;
   }
 
+  status.innerText = "⏳ App-private storage में सुरक्षित सेव व SHA-256 सत्यापन हो रहा है...";
+
   try {
-    const audioData = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(voiceFile);
-    });
+    let res;
+    if (voiceFile) {
+      res = await window.jarvisTaskEngine.saveProject({
+        projectId: "default_youtube_project",
+        title: "My YouTube Project",
+        script: script,
+        voiceName: voiceFile.name || "voiceover.mp3",
+        voiceMimeType: voiceFile.type || "audio/mpeg",
+        useSelectedVoiceUri: true
+      });
+      if ((!res || !res.ok || (res.audioVerification && !res.audioVerification.verified)) && voiceFile.size > 0) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(voiceFile);
+        });
+        const uploaded = await window.jarvisTaskEngine.uploadAudioBase64Chunked(dataUrl);
+        if (!uploaded.ok) {
+          status.innerText = "❌ Voice-over upload विफल रहा।";
+          return;
+        }
+        res = await window.jarvisTaskEngine.saveProject({
+          projectId: "default_youtube_project",
+          title: "My YouTube Project",
+          script: script,
+          voiceName: voiceFile.name || "voiceover.mp3",
+          voiceMimeType: voiceFile.type || "audio/mpeg",
+          uploadId: uploaded.uploadId
+        });
+      }
+    } else {
+      res = await window.jarvisTaskEngine.saveProject({
+        projectId: "default_youtube_project",
+        title: "My YouTube Project",
+        script: script
+      });
+    }
 
-    const project = {
-      name: "My YouTube Project",
-      script: script,
-      voiceName: voiceFile.name,
-      voiceType: voiceFile.type,
-      voiceData: audioData,
-      savedAt: new Date().toISOString()
-    };
-
-    localStorage.setItem(
-      "jarvisYoutubeProject",
-      JSON.stringify(project)
-    );
-
-    status.innerText = "✅ Script और Voice-over सेव हो गए!";
+    if (res && res.ok) {
+      localStorage.removeItem("jarvisYoutubeProject");
+      updateRestoredAudioBanner(res.project, res.audioVerification);
+      const shaOk = res.audioVerification && res.audioVerification.verified;
+      status.innerText = shaOk
+        ? "✅ Script और Voice-over App Storage में सेव व SHA-256 सत्यापित हो गए!"
+        : "✅ Script सेव हुई (" + ((res.audioVerification && res.audioVerification.detail) || res.detail) + ")";
+    } else {
+      status.innerText = "❌ Project सेव नहीं हुआ: " + ((res && res.detail) || "Error");
+    }
   } catch (error) {
     status.innerText = "❌ Project सेव नहीं हुआ।";
   }
 }
-  // JARVIS YOUTUBE PROJECT RESTORE SYSTEM
-function restoreYoutubeProject() {
-  const saved = localStorage.getItem("jarvisYoutubeProject");
 
-  if (!saved) return;
+// JARVIS YOUTUBE PROJECT RESTORE SYSTEM (With safe legacy localStorage migration)
+async function restoreYoutubeProject() {
+  const statusEl = document.getElementById("projectStatus");
+  const scriptEl = document.getElementById("youtubeScript");
 
   try {
-    const project = JSON.parse(saved);
+    const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+    if (res && res.ok && res.project) {
+      if (scriptEl) {
+        scriptEl.value = res.project.originalScript || "";
+      }
+      updateRestoredAudioBanner(res.project, res.audioVerification);
+      if (statusEl) {
+        statusEl.innerText = (res.audioVerification && res.audioVerification.verified)
+          ? "✅ पुराना Project Restore हो गया (Audio SHA-256 Verified)!"
+          : "⚠️ Script Restore हुई: " + ((res.audioVerification && res.audioVerification.detail) || res.detail);
+      }
+      return;
+    }
 
-    document.getElementById("youtubeScript").value =
-      project.script || "";
+    const legacyRaw = localStorage.getItem("jarvisYoutubeProject");
+    if (!legacyRaw) return;
 
-    if (project.voiceData) {
-      fetch(project.voiceData)
-        .then(response => response.blob())
-        .then(blob => {
-          const voiceFile = new File(
-            [blob],
-            project.voiceName || "voiceover.mp3",
-            { type: project.voiceType || "audio/mpeg" }
-          );
-
-          const dataTransfer = new DataTransfer();
-          dataTransfer.items.add(voiceFile);
-
-          document.getElementById("youtubeVoice").files =
-            dataTransfer.files;
-
-          document.getElementById("projectStatus").innerText =
-            "✅ पुराना Project Restore हो गया!";
-        })
-        .catch(() => {
-          document.getElementById("projectStatus").innerText =
-            "Script Restore हुई, Audio Restore नहीं हो पाया।";
+    const legacy = JSON.parse(legacyRaw);
+    if (scriptEl && legacy.script) {
+      scriptEl.value = legacy.script;
+    }
+    if (legacy.script && legacy.voiceData && window.JarvisAndroid) {
+      const uploaded = await window.jarvisTaskEngine.uploadAudioBase64Chunked(legacy.voiceData);
+      if (uploaded.ok) {
+        const migrated = await window.jarvisTaskEngine.saveProject({
+          projectId: "default_youtube_project",
+          title: legacy.name || "My YouTube Project",
+          script: legacy.script,
+          voiceName: legacy.voiceName || "voiceover.mp3",
+          voiceMimeType: legacy.voiceType || "audio/mpeg",
+          uploadId: uploaded.uploadId
         });
+        if (migrated && migrated.ok && migrated.audioVerification && migrated.audioVerification.verified) {
+          localStorage.removeItem("jarvisYoutubeProject");
+          updateRestoredAudioBanner(migrated.project, migrated.audioVerification);
+          if (statusEl) {
+            statusEl.innerText = "✅ पुराना Project सुरक्षित App Storage में माइग्रेट व सत्यापित हो गया!";
+          }
+          return;
+        }
+      }
+    }
+    if (statusEl) {
+      statusEl.innerText = "पुराना Script मिला; कृपया Save Project दबाएँ।";
     }
   } catch (error) {
-    document.getElementById("projectStatus").innerText =
-      "Project Restore नहीं हो पाया।";
+    if (statusEl) {
+      statusEl.innerText = "Project Restore नहीं हो पाया।";
+    }
   }
 }
 
@@ -1073,10 +1247,17 @@ function confirmVerifiedPackageFromDashboard() {
   );
 }
 
-restoreYoutubeProject();
 window.addEventListener("load", function() {
+  restoreYoutubeProject();
   if (window.jarvisAccessibility) {
     window.jarvisAccessibility.getStatus();
+  }
+  if (window.jarvisTaskEngine) {
+    window.jarvisTaskEngine.getTaskStatus().then(function(res) {
+      if (res && res.snapshot) {
+        renderTaskEngineSnapshot(res.snapshot);
+      }
+    });
   }
 });
  </script>

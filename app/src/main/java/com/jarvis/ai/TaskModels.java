@@ -1,0 +1,377 @@
+package com.jarvis.ai;
+
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Pure Java models for TaskEngine state, queue, steps, outcomes, and persisted snapshots.
+ */
+public final class TaskModels {
+
+    private TaskModels() {
+    }
+
+    public enum TaskState {
+        QUEUED,
+        RUNNING,
+        WAITING_USER,
+        PAUSED,
+        FAILED,
+        COMPLETED,
+        CANCELLED
+    }
+
+    public enum StepStatus {
+        PENDING,
+        RUNNING,
+        WAITING_USER,
+        COMPLETED,
+        FAILED,
+        CANCELLED
+    }
+
+    public enum ProductionStepType {
+        ORIGINAL_SCRIPT_LOAD("Original Script Load", false, ""),
+        VOICE_OVER_VERIFY("Voice-over Verify", false, ""),
+        SCRIPT_SCENE_SEGMENTATION("Script Scene Segmentation", false, ""),
+        CHATGPT_IMAGE_PROMPT_GENERATION("ChatGPT Image Prompt Generation", true, "chatgpt"),
+        CHATGPT_ANIMATION_PROMPT_GENERATION("ChatGPT Animation Prompt Generation", true, "chatgpt"),
+        META_AI_IMAGE_GENERATION("Meta AI Image Generation", true, "meta_ai"),
+        GOOGLE_FLOW_VIDEO_GENERATION("Google Flow Video Generation", true, "google_flow"),
+        VN_EDITOR_HANDOFF("VN Editor Handoff", true, "vn_editor"),
+        FINAL_OUTPUT_VERIFICATION("Final Output Verification", true, "file_picker");
+
+        public final String displayName;
+        public final boolean requiresUserConfirmation;
+        public final String targetApp;
+
+        ProductionStepType(String displayName, boolean requiresUserConfirmation, String targetApp) {
+            this.displayName = displayName;
+            this.requiresUserConfirmation = requiresUserConfirmation;
+            this.targetApp = targetApp;
+        }
+    }
+
+    public static final class StepOutcome {
+        public enum Type {
+            COMPLETED,
+            WAITING_USER,
+            RETRYABLE_ERROR,
+            FATAL_ERROR
+        }
+
+        public final Type type;
+        public final String detail;
+        public final String waitingReason;
+        public final String waitingActionHint;
+
+        private StepOutcome(Type type, String detail, String waitingReason, String waitingActionHint) {
+            this.type = type;
+            this.detail = detail != null ? detail : "";
+            this.waitingReason = waitingReason != null ? waitingReason : "";
+            this.waitingActionHint = waitingActionHint != null ? waitingActionHint : "";
+        }
+
+        public static StepOutcome completed(String detail) {
+            return new StepOutcome(Type.COMPLETED, detail, "", "");
+        }
+
+        public static StepOutcome waitingUser(String detail, String reason, String actionHint) {
+            return new StepOutcome(Type.WAITING_USER, detail, reason, actionHint);
+        }
+
+        public static StepOutcome retryableError(String detail) {
+            return new StepOutcome(Type.RETRYABLE_ERROR, detail, "", "");
+        }
+
+        public static StepOutcome fatalError(String detail) {
+            return new StepOutcome(Type.FATAL_ERROR, detail, "", "");
+        }
+    }
+
+    public static final class TaskStepRecord {
+        public final int index;
+        public final String stepKey;
+        public final String label;
+        public final boolean requiresUserConfirmation;
+        public final String targetApp;
+        public StepStatus status;
+        public String detail;
+        public int attempts;
+        public int maxRetries;
+        public long startedAtMs;
+        public long finishedAtMs;
+
+        public TaskStepRecord(
+            int index,
+            String stepKey,
+            String label,
+            boolean requiresUserConfirmation,
+            String targetApp,
+            StepStatus status,
+            String detail,
+            int attempts,
+            int maxRetries,
+            long startedAtMs,
+            long finishedAtMs
+        ) {
+            this.index = index;
+            this.stepKey = stepKey;
+            this.label = label;
+            this.requiresUserConfirmation = requiresUserConfirmation;
+            this.targetApp = targetApp != null ? targetApp : "";
+            this.status = status != null ? status : StepStatus.PENDING;
+            this.detail = detail != null ? detail : "";
+            this.attempts = attempts;
+            this.maxRetries = maxRetries;
+            this.startedAtMs = startedAtMs;
+            this.finishedAtMs = finishedAtMs;
+        }
+
+        public JSONObject toJson() {
+            JSONObject json = new JSONObject();
+            try {
+                json.put("index", index);
+                json.put("stepKey", stepKey);
+                json.put("label", label);
+                json.put("requiresUserConfirmation", requiresUserConfirmation);
+                json.put("targetApp", targetApp);
+                json.put("status", status.name());
+                json.put("detail", detail);
+                json.put("attempts", attempts);
+                json.put("maxRetries", maxRetries);
+                json.put("startedAtMs", startedAtMs);
+                json.put("finishedAtMs", finishedAtMs);
+            } catch (JSONException ignored) {
+            }
+            return json;
+        }
+
+        public static TaskStepRecord fromJson(JSONObject json) {
+            if (json == null) {
+                return null;
+            }
+            StepStatus parsedStatus = StepStatus.PENDING;
+            try {
+                parsedStatus = StepStatus.valueOf(json.optString("status", StepStatus.PENDING.name()));
+            } catch (IllegalArgumentException ignored) {
+            }
+            return new TaskStepRecord(
+                json.optInt("index", 0),
+                json.optString("stepKey", ""),
+                json.optString("label", ""),
+                json.optBoolean("requiresUserConfirmation", false),
+                json.optString("targetApp", ""),
+                parsedStatus,
+                json.optString("detail", ""),
+                json.optInt("attempts", 0),
+                json.optInt("maxRetries", 2),
+                json.optLong("startedAtMs", 0L),
+                json.optLong("finishedAtMs", 0L)
+            );
+        }
+    }
+
+    public static final class TaskRecord {
+        public final String taskId;
+        public final String taskName;
+        public final String taskType;
+        public final String projectId;
+        public TaskState state;
+        public int currentStepIndex;
+        public int progressPercent;
+        public String statusMessage;
+        public String lastError;
+        public int retryCount;
+        public String waitingReason;
+        public String waitingActionHint;
+        public final List<TaskStepRecord> steps;
+        public final List<String> history;
+        public final long createdAtMs;
+        public long updatedAtMs;
+
+        public TaskRecord(
+            String taskId,
+            String taskName,
+            String taskType,
+            String projectId,
+            TaskState state,
+            int currentStepIndex,
+            int progressPercent,
+            String statusMessage,
+            String lastError,
+            int retryCount,
+            String waitingReason,
+            String waitingActionHint,
+            List<TaskStepRecord> steps,
+            List<String> history,
+            long createdAtMs,
+            long updatedAtMs
+        ) {
+            this.taskId = taskId;
+            this.taskName = taskName;
+            this.taskType = taskType;
+            this.projectId = projectId != null ? projectId : ProjectRepository.DEFAULT_PROJECT_ID;
+            this.state = state != null ? state : TaskState.QUEUED;
+            this.currentStepIndex = currentStepIndex;
+            this.progressPercent = progressPercent;
+            this.statusMessage = statusMessage != null ? statusMessage : "";
+            this.lastError = lastError != null ? lastError : "";
+            this.retryCount = retryCount;
+            this.waitingReason = waitingReason != null ? waitingReason : "";
+            this.waitingActionHint = waitingActionHint != null ? waitingActionHint : "";
+            this.steps = steps != null ? new ArrayList<>(steps) : new ArrayList<>();
+            this.history = history != null ? new ArrayList<>(history) : new ArrayList<>();
+            this.createdAtMs = createdAtMs;
+            this.updatedAtMs = updatedAtMs;
+        }
+
+        public TaskStepRecord getCurrentStep() {
+            if (currentStepIndex >= 0 && currentStepIndex < steps.size()) {
+                return steps.get(currentStepIndex);
+            }
+            return null;
+        }
+
+        public void addHistory(String entry) {
+            if (entry == null || entry.trim().isEmpty()) {
+                return;
+            }
+            history.add(entry.trim());
+            if (history.size() > 60) {
+                history.remove(0);
+            }
+        }
+
+        public JSONObject toJson() {
+            JSONObject json = new JSONObject();
+            try {
+                json.put("taskId", taskId);
+                json.put("taskName", taskName);
+                json.put("taskType", taskType);
+                json.put("projectId", projectId);
+                json.put("state", state.name());
+                json.put("currentStepIndex", currentStepIndex);
+                json.put("progressPercent", progressPercent);
+                json.put("statusMessage", statusMessage);
+                json.put("lastError", lastError);
+                json.put("retryCount", retryCount);
+                json.put("waitingReason", waitingReason);
+                json.put("waitingActionHint", waitingActionHint);
+                json.put("createdAtMs", createdAtMs);
+                json.put("updatedAtMs", updatedAtMs);
+
+                JSONArray stepsArr = new JSONArray();
+                for (TaskStepRecord step : steps) {
+                    stepsArr.put(step.toJson());
+                }
+                json.put("steps", stepsArr);
+
+                JSONArray historyArr = new JSONArray();
+                for (String item : history) {
+                    historyArr.put(item);
+                }
+                json.put("history", historyArr);
+            } catch (JSONException ignored) {
+            }
+            return json;
+        }
+
+        public static TaskRecord fromJson(JSONObject json) {
+            if (json == null) {
+                return null;
+            }
+            TaskState parsedState = TaskState.QUEUED;
+            try {
+                parsedState = TaskState.valueOf(json.optString("state", TaskState.QUEUED.name()));
+            } catch (IllegalArgumentException ignored) {
+            }
+
+            List<TaskStepRecord> steps = new ArrayList<>();
+            JSONArray stepsArr = json.optJSONArray("steps");
+            if (stepsArr != null) {
+                for (int i = 0; i < stepsArr.length(); i++) {
+                    TaskStepRecord step = TaskStepRecord.fromJson(stepsArr.optJSONObject(i));
+                    if (step != null) {
+                        steps.add(step);
+                    }
+                }
+            }
+
+            List<String> history = new ArrayList<>();
+            JSONArray historyArr = json.optJSONArray("history");
+            if (historyArr != null) {
+                for (int i = 0; i < historyArr.length(); i++) {
+                    String item = historyArr.optString(i, "");
+                    if (!item.isEmpty()) {
+                        history.add(item);
+                    }
+                }
+            }
+
+            return new TaskRecord(
+                json.optString("taskId", ""),
+                json.optString("taskName", ""),
+                json.optString("taskType", "YOUTUBE_PRODUCTION"),
+                json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID),
+                parsedState,
+                json.optInt("currentStepIndex", 0),
+                json.optInt("progressPercent", 0),
+                json.optString("statusMessage", ""),
+                json.optString("lastError", ""),
+                json.optInt("retryCount", 0),
+                json.optString("waitingReason", ""),
+                json.optString("waitingActionHint", ""),
+                steps,
+                history,
+                json.optLong("createdAtMs", 0L),
+                json.optLong("updatedAtMs", 0L)
+            );
+        }
+    }
+
+    public static final class TaskSnapshot {
+        public final TaskRecord currentTask;
+        public final List<TaskRecord> queuedTasks;
+        public final List<TaskRecord> recentHistory;
+
+        public TaskSnapshot(
+            TaskRecord currentTask,
+            List<TaskRecord> queuedTasks,
+            List<TaskRecord> recentHistory
+        ) {
+            this.currentTask = currentTask;
+            this.queuedTasks = queuedTasks != null ? new ArrayList<>(queuedTasks) : new ArrayList<>();
+            this.recentHistory = recentHistory != null ? new ArrayList<>(recentHistory) : new ArrayList<>();
+        }
+
+        public JSONObject toJson() {
+            JSONObject json = new JSONObject();
+            try {
+                if (currentTask != null) {
+                    json.put("currentTask", currentTask.toJson());
+                } else {
+                    json.put("currentTask", JSONObject.NULL);
+                }
+                json.put("queueLength", queuedTasks.size());
+
+                JSONArray qArr = new JSONArray();
+                for (TaskRecord t : queuedTasks) {
+                    qArr.put(t.toJson());
+                }
+                json.put("queuedTasks", qArr);
+
+                JSONArray hArr = new JSONArray();
+                for (TaskRecord t : recentHistory) {
+                    hArr.put(t.toJson());
+                }
+                json.put("recentHistory", hArr);
+            } catch (JSONException ignored) {
+            }
+            return json;
+        }
+    }
+}

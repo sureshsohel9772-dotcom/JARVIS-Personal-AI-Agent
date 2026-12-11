@@ -1,0 +1,290 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.TaskEngine.StepExecutor;
+import com.jarvis.ai.TaskModels.ProductionStepType;
+import com.jarvis.ai.TaskModels.StepOutcome;
+import com.jarvis.ai.TaskModels.StepStatus;
+import com.jarvis.ai.TaskModels.TaskRecord;
+import com.jarvis.ai.TaskModels.TaskSnapshot;
+import com.jarvis.ai.TaskModels.TaskState;
+import com.jarvis.ai.TaskModels.TaskStepRecord;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+public class TaskEngineTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void youtubeWorkflowPlannerDefinesAllNineOrderedStepsAndSegmentsScriptSafely() {
+        List<TaskStepRecord> steps = YouTubeWorkflowPlanner.createYouTubeProductionSteps();
+        assertEquals(9, steps.size());
+        assertEquals(ProductionStepType.ORIGINAL_SCRIPT_LOAD.name(), steps.get(0).stepKey);
+        assertEquals(ProductionStepType.VOICE_OVER_VERIFY.name(), steps.get(1).stepKey);
+        assertEquals(ProductionStepType.SCRIPT_SCENE_SEGMENTATION.name(), steps.get(2).stepKey);
+        assertEquals(ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name(), steps.get(3).stepKey);
+        assertEquals(ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name(), steps.get(4).stepKey);
+        assertEquals(ProductionStepType.META_AI_IMAGE_GENERATION.name(), steps.get(5).stepKey);
+        assertEquals(ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name(), steps.get(6).stepKey);
+        assertEquals(ProductionStepType.VN_EDITOR_HANDOFF.name(), steps.get(7).stepKey);
+        assertEquals(ProductionStepType.FINAL_OUTPUT_VERIFICATION.name(), steps.get(8).stepKey);
+
+        String original = "सीन एक का विवरण।\n\nसीन दो का विवरण।";
+        List<String> scenes = YouTubeWorkflowPlanner.segmentScriptIntoScenes(original);
+        assertEquals(2, scenes.size());
+        assertEquals("सीन एक का विवरण।", scenes.get(0));
+        assertEquals("सीन दो का विवरण।", scenes.get(1));
+    }
+
+    @Test
+    public void fifoQueueExecutesTasksStrictlyInOrderOneAtATime() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_fifo");
+        TaskStateStore store = new TaskStateStore(stateDir);
+
+        List<String> executionOrder = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch allDone = new CountDownLatch(3);
+
+        StepExecutor executor = (task, step) -> {
+            executionOrder.add(task.taskName + ":" + step.stepKey);
+            if ("step_1".equals(step.stepKey)) {
+                return StepOutcome.completed("done");
+            }
+            return StepOutcome.completed("done");
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 10L);
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask == null && snapshot.queuedTasks.isEmpty()
+                && snapshot.recentHistory.size() >= 3) {
+                while (allDone.getCount() > (3 - snapshot.recentHistory.size())) {
+                    allDone.countDown();
+                }
+            }
+        });
+
+        engine.enqueueCustomTask("Task-1", "TEST", "p1", simpleSteps("step_1"));
+        engine.enqueueCustomTask("Task-2", "TEST", "p1", simpleSteps("step_1"));
+        engine.enqueueCustomTask("Task-3", "TEST", "p1", simpleSteps("step_1"));
+
+        assertTrue("Expected all 3 queued FIFO tasks to finish", allDone.await(3, TimeUnit.SECONDS));
+        assertEquals(Arrays.asList("Task-1:step_1", "Task-2:step_1", "Task-3:step_1"), executionOrder);
+        engine.shutdown();
+    }
+
+    @Test
+    public void waitingUserStepNeverMarksCompletedUntilExplicitUserConfirmation() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_waiting");
+        TaskStateStore store = new TaskStateStore(stateDir);
+
+        CountDownLatch waitingReached = new CountDownLatch(1);
+        CountDownLatch completedReached = new CountDownLatch(1);
+
+        StepExecutor executor = (task, step) -> {
+            if ("step_auto".equals(step.stepKey)) {
+                return StepOutcome.completed("Auto verified");
+            }
+            return StepOutcome.waitingUser(
+                "Accessibility unavailable or confirmation required",
+                "ACCESSIBILITY_UNAVAILABLE",
+                "Confirm after manual check"
+            );
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 10L);
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask != null && snapshot.currentTask.state == TaskState.WAITING_USER) {
+                waitingReached.countDown();
+            }
+            if (snapshot.currentTask == null && snapshot.recentHistory.size() == 1
+                && snapshot.recentHistory.get(0).state == TaskState.COMPLETED) {
+                completedReached.countDown();
+            }
+        });
+
+        engine.enqueueCustomTask("Workflow", "YT", "p1", simpleSteps("step_auto", "step_gate"));
+
+        assertTrue(waitingReached.await(3, TimeUnit.SECONDS));
+        TaskSnapshot mid = engine.getSnapshot();
+        assertNotNull(mid.currentTask);
+        assertEquals(TaskState.WAITING_USER, mid.currentTask.state);
+        assertEquals("ACCESSIBILITY_UNAVAILABLE", mid.currentTask.waitingReason);
+        assertEquals(50, mid.currentTask.progressPercent);
+        assertFalse("Must NOT mark COMPLETED while WAITING_USER", completedReached.getCount() == 0);
+
+        assertTrue(engine.confirmWaitingStep("User verified manually"));
+        assertTrue(completedReached.await(3, TimeUnit.SECONDS));
+        TaskSnapshot end = engine.getSnapshot();
+        assertEquals(TaskState.COMPLETED, end.recentHistory.get(0).state);
+        assertEquals(100, end.recentHistory.get(0).progressPercent);
+        engine.shutdown();
+    }
+
+    @Test
+    public void pauseResumeStopAndCancelWorkPredictably() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_controls");
+        TaskStateStore store = new TaskStateStore(stateDir);
+
+        CountDownLatch firstStepStarted = new CountDownLatch(1);
+        CountDownLatch allowFirstStepFinish = new CountDownLatch(1);
+        CountDownLatch stepTwoRan = new CountDownLatch(1);
+
+        StepExecutor executor = (task, step) -> {
+            if ("s1".equals(step.stepKey)) {
+                firstStepStarted.countDown();
+                try {
+                    allowFirstStepFinish.await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
+                return StepOutcome.completed("s1 done");
+            }
+            stepTwoRan.countDown();
+            return StepOutcome.waitingUser("Wait user", "USER_CONFIRM", "Confirm");
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 10L);
+        TaskRecord t1 = engine.enqueueCustomTask("Active", "TEST", "p1", simpleSteps("s1", "s2"));
+        TaskRecord t2 = engine.enqueueCustomTask("Queued-2", "TEST", "p1", simpleSteps("s1"));
+
+        assertTrue(firstStepStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(engine.pause());
+        assertEquals(TaskState.PAUSED, engine.getSnapshot().currentTask.state);
+
+        allowFirstStepFinish.countDown();
+        Thread.sleep(100);
+        // Step 2 must not execute while paused
+        assertEquals(1, stepTwoRan.getCount());
+
+        // Cancel queued task t2 cleanly
+        assertTrue(engine.cancelTask(t2.taskId));
+        assertEquals(0, engine.getSnapshot().queuedTasks.size());
+
+        // Resume active task -> s2 runs and hits WAITING_USER
+        assertTrue(engine.resume());
+        assertTrue(stepTwoRan.await(3, TimeUnit.SECONDS));
+
+        // Stop active task -> state becomes CANCELLED in history
+        assertTrue(engine.stop());
+        TaskSnapshot stoppedSnap = engine.getSnapshot();
+        assertEquals(null, stoppedSnap.currentTask);
+        boolean sawT1Cancelled = false;
+        for (TaskRecord hist : stoppedSnap.recentHistory) {
+            if (t1.taskId.equals(hist.taskId) && hist.state == TaskState.CANCELLED) {
+                sawT1Cancelled = true;
+            }
+        }
+        assertTrue(sawT1Cancelled);
+        engine.shutdown();
+    }
+
+    @Test
+    public void boundedRetriesAndAppRestartRecoveryPersistCleanly() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_retry_recover");
+        TaskStateStore store = new TaskStateStore(stateDir);
+
+        AtomicInteger attempts = new AtomicInteger(0);
+        CountDownLatch failedDone = new CountDownLatch(1);
+
+        StepExecutor failingExecutor = (task, step) -> {
+            attempts.incrementAndGet();
+            return StepOutcome.retryableError("Transient UI timeout");
+        };
+
+        TaskEngine engine1 = new TaskEngine(store, failingExecutor, 10L);
+        engine1.addListener(snap -> {
+            if (snap.currentTask == null && !snap.recentHistory.isEmpty()
+                && snap.recentHistory.get(0).state == TaskState.FAILED) {
+                failedDone.countDown();
+            }
+        });
+
+        List<TaskStepRecord> oneRetryStep = Collections.singletonList(new TaskStepRecord(
+            0, "retry_step", "Retry Step", false, "", StepStatus.PENDING, "", 0, 1, 0L, 0L
+        ));
+        engine1.enqueueCustomTask("Retry Task", "TEST", "p1", oneRetryStep);
+
+        assertTrue(failedDone.await(3, TimeUnit.SECONDS));
+        // 1 initial attempt + 1 retry = 2 total attempts before FAILED
+        assertEquals(2, attempts.get());
+        assertEquals(TaskState.FAILED, engine1.getSnapshot().recentHistory.get(0).state);
+        engine1.shutdown();
+
+        // Simulate process/app crash while another task was RUNNING + one task QUEUED
+        List<TaskStepRecord> twoSteps = simpleSteps("s1", "s2");
+        twoSteps.get(0).status = StepStatus.RUNNING;
+        TaskRecord crashedRunning = new TaskRecord(
+            "task_crashed", "Recoverable Workflow", "YOUTUBE_PRODUCTION", "p1",
+            TaskState.RUNNING, 0, 0, "Running", "", 0, "", "",
+            twoSteps, new ArrayList<>(), 100L, 100L
+        );
+        TaskRecord queuedAfter = new TaskRecord(
+            "task_next", "Queued Next", "YOUTUBE_PRODUCTION", "p1",
+            TaskState.QUEUED, 0, 0, "Queued", "", 0, "", "",
+            simpleSteps("s1"), new ArrayList<>(), 101L, 101L
+        );
+        store.save(crashedRunning, Collections.singletonList(queuedAfter), new ArrayList<>());
+
+        CountDownLatch recoveredAllDone = new CountDownLatch(1);
+        TaskEngine recoveredEngine = new TaskEngine(store, (task, step) -> StepOutcome.completed("ok"), 10L);
+        recoveredEngine.addListener(snap -> {
+            if (snap.currentTask == null && snap.queuedTasks.isEmpty()
+                && snap.recentHistory.size() >= 2) {
+                recoveredAllDone.countDown();
+            }
+        });
+
+        // Running task must safely recover as PAUSED with step reset to PENDING
+        TaskSnapshot restoredSnap = recoveredEngine.getSnapshot();
+        assertNotNull(restoredSnap.currentTask);
+        assertEquals(TaskState.PAUSED, restoredSnap.currentTask.state);
+        assertEquals(StepStatus.PENDING, restoredSnap.currentTask.steps.get(0).status);
+        assertEquals(1, restoredSnap.queuedTasks.size());
+
+        assertTrue(recoveredEngine.resume());
+        assertTrue(recoveredAllDone.await(3, TimeUnit.SECONDS));
+        assertEquals(TaskState.COMPLETED, recoveredEngine.getSnapshot().recentHistory.get(0).state);
+        assertEquals(TaskState.COMPLETED, recoveredEngine.getSnapshot().recentHistory.get(1).state);
+        recoveredEngine.shutdown();
+    }
+
+    @Test
+    public void loginOrCaptchaIndicatorDetectionWorksOnInspectedElements() throws Exception {
+        JSONArray normalElements = new JSONArray();
+        normalElements.put(new JSONObject().put("text", "Message ChatGPT").put("editable", true));
+        assertFalse(AndroidYouTubeStepExecutor.containsLoginOrCaptchaIndicator(normalElements));
+
+        JSONArray captchaElements = new JSONArray();
+        captchaElements.put(new JSONObject().put("text", "Verify you are human before continuing"));
+        assertTrue(AndroidYouTubeStepExecutor.containsLoginOrCaptchaIndicator(captchaElements));
+
+        JSONArray signInElements = new JSONArray();
+        signInElements.put(new JSONObject().put("contentDesc", "Sign in with Google"));
+        assertTrue(AndroidYouTubeStepExecutor.containsLoginOrCaptchaIndicator(signInElements));
+    }
+
+    private static List<TaskStepRecord> simpleSteps(String... keys) {
+        List<TaskStepRecord> list = new ArrayList<>();
+        for (int i = 0; i < keys.length; i++) {
+            list.add(new TaskStepRecord(
+                i, keys[i], keys[i], false, "", StepStatus.PENDING, "", 0, 2, 0L, 0L
+            ));
+        }
+        return list;
+    }
+}

@@ -5,15 +5,18 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.View;
@@ -57,6 +60,10 @@ public class MainActivity extends Activity {
     private JarvisBridge jarvisBridge;
     private ValueCallback<Uri[]> pendingFilePathCallback;
     private PermissionRequest pendingAudioPermissionRequest;
+    private Uri lastSelectedVoiceUri;
+    private String lastSelectedVoiceName = "";
+    private String lastSelectedVoiceMime = "";
+    private TaskEngine.TaskListener taskStateListener;
 
     private OnBackInvokedCallback backInvokedCallback;
     private boolean backCallbackRegistered = false;
@@ -83,6 +90,12 @@ public class MainActivity extends Activity {
             refreshAccessibilityStatus();
             if (jarvisBridge != null) {
                 jarvisBridge.notifyAccessibilityStatusChanged(snapshot);
+            }
+        });
+        JarvisAgentRuntime.getInstance(this);
+        taskStateListener = snapshot -> runOnUiThread(() -> {
+            if (jarvisBridge != null) {
+                jarvisBridge.notifyTaskStateChanged(snapshot);
             }
         });
 
@@ -147,6 +160,11 @@ public class MainActivity extends Activity {
                 if (JarvisBridge.isTrustedDashboardUri(parsed) && jarvisBridge != null) {
                     jarvisBridge.notifyAccessibilityStatusChanged(
                         JarvisAccessibilityService.getStatusSnapshot(MainActivity.this)
+                    );
+                    jarvisBridge.notifyTaskStateChanged(
+                        JarvisAgentRuntime.getInstance(MainActivity.this)
+                            .getTaskEngine()
+                            .getSnapshot()
                     );
                 }
             }
@@ -282,6 +300,9 @@ public class MainActivity extends Activity {
             accessibilityManager.addAccessibilityStateChangeListener(accessibilityStateListener);
         }
         JarvisAccessibilityService.addStatusListener(serviceStatusListener);
+        if (taskStateListener != null) {
+            JarvisAgentRuntime.getInstance(this).getTaskEngine().addListener(taskStateListener);
+        }
     }
 
     @Override
@@ -292,11 +313,17 @@ public class MainActivity extends Activity {
             jarvisBridge.notifyAccessibilityStatusChanged(
                 JarvisAccessibilityService.getStatusSnapshot(this)
             );
+            jarvisBridge.notifyTaskStateChanged(
+                JarvisAgentRuntime.getInstance(this).getTaskEngine().getSnapshot()
+            );
         }
     }
 
     @Override
     protected void onStop() {
+        if (taskStateListener != null) {
+            JarvisAgentRuntime.getInstance(this).getTaskEngine().removeListener(taskStateListener);
+        }
         JarvisAccessibilityService.removeStatusListener(serviceStatusListener);
         if (accessibilityManager != null && accessibilityStateListener != null) {
             accessibilityManager.removeAccessibilityStateChangeListener(accessibilityStateListener);
@@ -535,12 +562,68 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_FILE_CHOOSER) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            if (resultCode == RESULT_OK && results != null && results.length > 0 && results[0] != null) {
+                captureSelectedVoiceMetadata(results[0]);
+            }
             if (pendingFilePathCallback != null) {
-                Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
                 pendingFilePathCallback.onReceiveValue(results);
                 pendingFilePathCallback = null;
             }
         }
+    }
+
+    private void captureSelectedVoiceMetadata(Uri uri) {
+        lastSelectedVoiceUri = uri;
+        String resolvedName = "";
+        String resolvedMime = "";
+        try {
+            ContentResolver resolver = getContentResolver();
+            if (resolver != null) {
+                String mime = resolver.getType(uri);
+                if (mime != null) {
+                    resolvedMime = mime;
+                }
+                try (Cursor cursor = resolver.query(
+                    uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME},
+                    null,
+                    null,
+                    null
+                )) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) {
+                            String name = cursor.getString(idx);
+                            if (name != null) {
+                                resolvedName = name;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        lastSelectedVoiceName = resolvedName;
+        lastSelectedVoiceMime = resolvedMime;
+    }
+
+    public Uri getLastSelectedVoiceUri() {
+        return lastSelectedVoiceUri;
+    }
+
+    public String getLastSelectedVoiceName() {
+        return lastSelectedVoiceName;
+    }
+
+    public String getLastSelectedVoiceMime() {
+        return lastSelectedVoiceMime;
+    }
+
+    public void clearLastSelectedVoiceUri() {
+        lastSelectedVoiceUri = null;
+        lastSelectedVoiceName = "";
+        lastSelectedVoiceMime = "";
     }
 
     @Override

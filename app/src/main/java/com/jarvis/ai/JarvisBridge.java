@@ -8,12 +8,19 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
@@ -24,6 +31,9 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -34,7 +44,7 @@ public class JarvisBridge {
     public static final String DASHBOARD_URL = TRUSTED_ASSET_ORIGIN + "/assets/index.html";
     public static final String BRIDGE_OBJECT_NAME = "JarvisAndroid";
 
-    static final int MAX_MESSAGE_LENGTH = 8192;
+    static final int MAX_MESSAGE_LENGTH = 131072;
     static final int MAX_QUERY_LENGTH = 300;
     static final int MAX_SELECTOR_LENGTH = 300;
     static final int MAX_INPUT_TEXT_LENGTH = 4000;
@@ -52,28 +62,55 @@ public class JarvisBridge {
     public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
     public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
 
+    public static final String ACTION_SAVE_PROJECT = "saveProject";
+    public static final String ACTION_SAVE_PROJECT_CHUNK = "saveProjectChunk";
+    public static final String ACTION_LOAD_PROJECT = "loadProject";
+    public static final String ACTION_VERIFY_PROJECT_AUDIO = "verifyProjectAudio";
+    public static final String ACTION_START_YOUTUBE_WORKFLOW = "startYoutubeWorkflow";
+    public static final String ACTION_GET_TASK_STATUS = "getTaskStatus";
+    public static final String ACTION_PAUSE_TASK = "pauseTask";
+    public static final String ACTION_RESUME_TASK = "resumeTask";
+    public static final String ACTION_STOP_TASK = "stopTask";
+    public static final String ACTION_CANCEL_TASK = "cancelTask";
+    public static final String ACTION_CONFIRM_TASK_STEP = "confirmTaskStep";
+
     public static final String STATUS_DIAGNOSTIC_UNAVAILABLE = "NOT_REGISTERED_DIAGNOSTIC";
     public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
     static final String DIAGNOSTIC_UNAVAILABLE_DETAIL =
         "Accessibility Service इस diagnostic APK में उपलब्ध नहीं है (Play Protect install जांच के लिए Manifest registration हटाई गई है)।";
 
     private static final Set<String> SUPPORTED_ACTIONS;
+    private static final Set<String> ACCESSIBILITY_ACTIONS;
     private static final Map<String, String> PACKAGES = new HashMap<>();
     private static final Map<String, String> URLS = new HashMap<>();
 
     static {
-        Set<String> actions = new HashSet<>();
+        Set<String> a11yActions = new HashSet<>();
+        a11yActions.add(ACTION_GET_ACCESSIBILITY_STATUS);
+        a11yActions.add(ACTION_OPEN_ACCESSIBILITY_SETTINGS);
+        a11yActions.add(ACTION_ACCESSIBILITY_INSPECT);
+        a11yActions.add(ACTION_ACCESSIBILITY_CLICK);
+        a11yActions.add(ACTION_ACCESSIBILITY_SET_TEXT);
+        a11yActions.add(ACTION_ACCESSIBILITY_SCROLL);
+        a11yActions.add(ACTION_ACCESSIBILITY_BACK);
+        a11yActions.add(ACTION_ACCESSIBILITY_SWIPE);
+        a11yActions.add(ACTION_VERIFY_TARGET_PACKAGES);
+        a11yActions.add(ACTION_CONFIRM_TARGET_PACKAGE);
+        ACCESSIBILITY_ACTIONS = Collections.unmodifiableSet(a11yActions);
+
+        Set<String> actions = new HashSet<>(a11yActions);
         actions.add(ACTION_OPEN_TARGET);
-        actions.add(ACTION_GET_ACCESSIBILITY_STATUS);
-        actions.add(ACTION_OPEN_ACCESSIBILITY_SETTINGS);
-        actions.add(ACTION_ACCESSIBILITY_INSPECT);
-        actions.add(ACTION_ACCESSIBILITY_CLICK);
-        actions.add(ACTION_ACCESSIBILITY_SET_TEXT);
-        actions.add(ACTION_ACCESSIBILITY_SCROLL);
-        actions.add(ACTION_ACCESSIBILITY_BACK);
-        actions.add(ACTION_ACCESSIBILITY_SWIPE);
-        actions.add(ACTION_VERIFY_TARGET_PACKAGES);
-        actions.add(ACTION_CONFIRM_TARGET_PACKAGE);
+        actions.add(ACTION_SAVE_PROJECT);
+        actions.add(ACTION_SAVE_PROJECT_CHUNK);
+        actions.add(ACTION_LOAD_PROJECT);
+        actions.add(ACTION_VERIFY_PROJECT_AUDIO);
+        actions.add(ACTION_START_YOUTUBE_WORKFLOW);
+        actions.add(ACTION_GET_TASK_STATUS);
+        actions.add(ACTION_PAUSE_TASK);
+        actions.add(ACTION_RESUME_TASK);
+        actions.add(ACTION_STOP_TASK);
+        actions.add(ACTION_CANCEL_TASK);
+        actions.add(ACTION_CONFIRM_TASK_STEP);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
 
         PACKAGES.put("youtube", "com.google.android.youtube");
@@ -95,6 +132,12 @@ public class JarvisBridge {
     }
 
     private final Activity activity;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jarvis-bridge-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Map<String, ChunkUploadState> activeUploads = new ConcurrentHashMap<>();
     private WeakReference<WebView> attachedWebView = new WeakReference<>(null);
     private boolean usingLegacyFallback = false;
 
@@ -165,6 +208,23 @@ public class JarvisBridge {
 
     static boolean isAccessibilityAutomationAllowed(boolean serviceRegistered) {
         return serviceRegistered;
+    }
+
+    static boolean requiresAccessibilityServiceRegistration(String action) {
+        return action != null && ACCESSIBILITY_ACTIONS.contains(action.trim());
+    }
+
+    public void notifyTaskStateChanged(TaskModels.TaskSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        JSONObject payload = snapshot.toJson();
+        try {
+            payload.put("type", "jarvis_task_status");
+            payload.put("ok", true);
+        } catch (JSONException ignored) {
+        }
+        dispatchToDashboard(payload);
     }
 
     public void notifyAccessibilityStatusChanged(JarvisAccessibilityService.ServiceSnapshot snapshot) {
@@ -360,7 +420,7 @@ public class JarvisBridge {
                 return;
             }
 
-            if (!ACTION_OPEN_TARGET.equals(action)
+            if (requiresAccessibilityServiceRegistration(action)
                 && !isAccessibilityAutomationAllowed(isAccessibilityServiceRegistered(activity))) {
                 String eventType = ACTION_GET_ACCESSIBILITY_STATUS.equals(action)
                     ? "jarvis_accessibility_status"
@@ -535,6 +595,102 @@ public class JarvisBridge {
                     );
                     return;
                 }
+                case ACTION_SAVE_PROJECT_CHUNK: {
+                    handleSaveProjectChunk(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SAVE_PROJECT: {
+                    handleSaveProject(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_LOAD_PROJECT: {
+                    handleLoadProject(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_VERIFY_PROJECT_AUDIO: {
+                    handleVerifyProjectAudio(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_START_YOUTUBE_WORKFLOW: {
+                    handleStartYoutubeWorkflow(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_GET_TASK_STATUS: {
+                    handleGetTaskStatus(requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_PAUSE_TASK: {
+                    TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                    boolean paused = engine.pause();
+                    JSONObject payload = buildTaskControlPayload(
+                        requestId,
+                        action,
+                        paused,
+                        paused ? "PAUSED" : "NO_ACTIVE_RUNNING_TASK",
+                        paused ? "Task paused." : "No running task to pause.",
+                        engine.getSnapshot()
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_RESUME_TASK: {
+                    TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                    boolean resumed = engine.resume();
+                    JSONObject payload = buildTaskControlPayload(
+                        requestId,
+                        action,
+                        resumed,
+                        resumed ? "RUNNING" : "NO_PAUSED_OR_QUEUED_TASK",
+                        resumed ? "Task resumed." : "No paused or queued task to resume.",
+                        engine.getSnapshot()
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_STOP_TASK: {
+                    TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                    boolean stopped = engine.stop();
+                    JSONObject payload = buildTaskControlPayload(
+                        requestId,
+                        action,
+                        stopped,
+                        stopped ? "CANCELLED" : "NO_ACTIVE_TASK",
+                        stopped ? "Active task stopped." : "No active task to stop.",
+                        engine.getSnapshot()
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_CANCEL_TASK: {
+                    String taskId = boundText(json.optString("taskId", ""), 64);
+                    TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                    boolean cancelled = engine.cancelTask(taskId);
+                    JSONObject payload = buildTaskControlPayload(
+                        requestId,
+                        action,
+                        cancelled,
+                        cancelled ? "CANCELLED" : "TASK_NOT_FOUND",
+                        cancelled ? "Task cancelled cleanly." : "Matching active or queued task not found.",
+                        engine.getSnapshot()
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_CONFIRM_TASK_STEP: {
+                    String userNote = boundText(json.optString("userNote", ""), 500);
+                    TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                    boolean confirmed = engine.confirmWaitingStep(userNote);
+                    JSONObject payload = buildTaskControlPayload(
+                        requestId,
+                        action,
+                        confirmed,
+                        confirmed ? "CONFIRMED" : "NOT_WAITING_USER",
+                        confirmed ? "Step confirmed; continuing workflow." : "Task is not waiting for user confirmation.",
+                        engine.getSnapshot()
+                    );
+                    deliverResponse(replyProxy, payload);
+                    return;
+                }
                 default:
                     deliverResponse(
                         replyProxy,
@@ -546,6 +702,322 @@ public class JarvisBridge {
                 replyProxy,
                 buildErrorPayload("", "", "INVALID_ARGUMENT", "Malformed JSON payload")
             );
+        }
+    }
+
+    private void handleSaveProjectChunk(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        String uploadId = sanitizeRequestId(json.optString("uploadId", ""));
+        String chunkBase64 = json.optString("chunkBase64", "");
+        if (uploadId.isEmpty() || chunkBase64.isEmpty()) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "uploadId and chunkBase64 are required.")
+            );
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                byte[] decoded = Base64.decode(chunkBase64, Base64.DEFAULT);
+                ChunkUploadState state = activeUploads.get(uploadId);
+                if (state == null) {
+                    File dir = new File(activity.getCacheDir(), "jarvis_upload_chunks");
+                    if (!dir.exists()) {
+                        dir.mkdirs();
+                    }
+                    File tmpFile = new File(dir, uploadId + ".part");
+                    if (tmpFile.exists()) {
+                        tmpFile.delete();
+                    }
+                    state = new ChunkUploadState(tmpFile);
+                    activeUploads.put(uploadId, state);
+                }
+                if (state.totalBytes + decoded.length > ProjectRepository.MAX_AUDIO_BYTES) {
+                    cleanupUpload(uploadId);
+                    deliverResponse(
+                        replyProxy,
+                        buildErrorPayload(requestId, action, "AUDIO_TOO_LARGE", "Voice-over exceeds 50 MB limit.")
+                    );
+                    return;
+                }
+                try (FileOutputStream out = new FileOutputStream(state.tempFile, true)) {
+                    out.write(decoded);
+                }
+                state.totalBytes += decoded.length;
+                JSONObject resp = buildSimplePayload(
+                    requestId,
+                    action,
+                    true,
+                    "SUCCESS",
+                    "Audio chunk accepted."
+                );
+                resp.put("uploadId", uploadId);
+                resp.put("bytesReceived", state.totalBytes);
+                deliverResponse(replyProxy, resp);
+            } catch (IllegalArgumentException | IOException | JSONException e) {
+                cleanupUpload(uploadId);
+                deliverResponse(
+                    replyProxy,
+                    buildErrorPayload(requestId, action, "CHUNK_UPLOAD_FAILED", "Failed to process audio chunk.")
+                );
+            }
+        });
+    }
+
+    private void handleSaveProject(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String title = boundText(json.optString("title", "My YouTube Project"), 120);
+        final String script = boundText(json.optString("script", ""), 100000);
+        final String voiceName = boundText(json.optString("voiceName", ""), 160);
+        final String voiceMime = boundText(json.optString("voiceMimeType", ""), 80);
+        final boolean useSelectedVoiceUri = json.optBoolean("useSelectedVoiceUri", false);
+        final String uploadId = sanitizeRequestId(json.optString("uploadId", ""));
+        final String inlineAudioBase64 = json.optString("audioBase64", "");
+
+        final Uri selectedUri = (useSelectedVoiceUri && activity instanceof MainActivity)
+            ? ((MainActivity) activity).getLastSelectedVoiceUri()
+            : null;
+        final String finalVoiceName = !voiceName.isEmpty()
+            ? voiceName
+            : (activity instanceof MainActivity ? ((MainActivity) activity).getLastSelectedVoiceName() : "");
+        final String finalVoiceMime = !voiceMime.isEmpty()
+            ? voiceMime
+            : (activity instanceof MainActivity ? ((MainActivity) activity).getLastSelectedVoiceMime() : "");
+
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectRepository.ProjectResult result;
+            try {
+                if (!uploadId.isEmpty() && activeUploads.containsKey(uploadId)) {
+                    ChunkUploadState upload = activeUploads.get(uploadId);
+                    try (InputStream is = new BufferedInputStream(new FileInputStream(upload.tempFile))) {
+                        result = repo.saveProjectFromStream(
+                            projectId,
+                            title,
+                            script,
+                            finalVoiceName,
+                            finalVoiceMime,
+                            is
+                        );
+                    } finally {
+                        cleanupUpload(uploadId);
+                    }
+                } else if (!inlineAudioBase64.isEmpty()) {
+                    byte[] audioBytes = Base64.decode(stripDataUrlPrefix(inlineAudioBase64), Base64.DEFAULT);
+                    result = repo.saveProject(
+                        projectId,
+                        title,
+                        script,
+                        finalVoiceName,
+                        finalVoiceMime,
+                        audioBytes
+                    );
+                } else if (selectedUri != null) {
+                    result = repo.saveProjectFromUri(
+                        activity,
+                        projectId,
+                        title,
+                        script,
+                        finalVoiceName,
+                        finalVoiceMime,
+                        selectedUri
+                    );
+                } else {
+                    result = repo.saveProject(
+                        projectId,
+                        title,
+                        script,
+                        finalVoiceName,
+                        finalVoiceMime,
+                        null
+                    );
+                }
+            } catch (IllegalArgumentException | IOException e) {
+                cleanupUpload(uploadId);
+                result = ProjectRepository.ProjectResult.error(
+                    "AUDIO_DECODE_FAILED",
+                    "Could not decode voice-over audio."
+                );
+            }
+
+            if (result.ok && useSelectedVoiceUri && activity instanceof MainActivity) {
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        ((MainActivity) activity).clearLastSelectedVoiceUri();
+                    }
+                });
+            }
+
+            deliverResponse(replyProxy, buildProjectResponsePayload(requestId, action, result, null));
+        });
+    }
+
+    private void handleLoadProject(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectRepository.ProjectResult result = repo.loadProject(projectId);
+            JSONObject artifacts = result.ok ? repo.loadWorkflowArtifacts(projectId) : null;
+            deliverResponse(replyProxy, buildProjectResponsePayload(requestId, action, result, artifacts));
+        });
+    }
+
+    private void handleVerifyProjectAudio(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectRepository.AudioVerificationResult check = repo.verifyProjectAudio(projectId);
+            JSONObject payload = buildSimplePayload(
+                requestId,
+                action,
+                check.verified,
+                check.status,
+                check.detail
+            );
+            try {
+                payload.put("audioVerification", audioVerificationToJson(check));
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
+    private void handleStartYoutubeWorkflow(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+        TaskModels.TaskRecord created = engine.enqueueYouTubeProductionTask(projectId);
+        JSONObject payload = buildTaskControlPayload(
+            requestId,
+            action,
+            true,
+            created.state.name(),
+            "YouTube 9-step workflow queued/started.",
+            engine.getSnapshot()
+        );
+        try {
+            payload.put("task", created.toJson());
+        } catch (JSONException ignored) {
+        }
+        deliverResponse(replyProxy, payload);
+    }
+
+    private void handleGetTaskStatus(
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+        JSONObject payload = buildTaskControlPayload(
+            requestId,
+            action,
+            true,
+            "SUCCESS",
+            "Current TaskEngine snapshot.",
+            engine.getSnapshot()
+        );
+        deliverResponse(replyProxy, payload);
+    }
+
+    private JSONObject buildTaskControlPayload(
+        String requestId,
+        String action,
+        boolean ok,
+        String code,
+        String detail,
+        TaskModels.TaskSnapshot snapshot
+    ) {
+        JSONObject payload = buildSimplePayload(requestId, action, ok, code, detail);
+        if (snapshot != null) {
+            try {
+                payload.put("snapshot", snapshot.toJson());
+            } catch (JSONException ignored) {
+            }
+        }
+        return payload;
+    }
+
+    private JSONObject buildProjectResponsePayload(
+        String requestId,
+        String action,
+        ProjectRepository.ProjectResult result,
+        JSONObject workflowArtifacts
+    ) {
+        JSONObject payload = buildSimplePayload(requestId, action, result.ok, result.code, result.detail);
+        try {
+            if (result.project != null) {
+                payload.put("project", result.project.toJson());
+            }
+            if (result.audioVerification != null) {
+                payload.put("audioVerification", audioVerificationToJson(result.audioVerification));
+            }
+            if (workflowArtifacts != null) {
+                payload.put("workflowArtifacts", workflowArtifacts);
+            }
+        } catch (JSONException ignored) {
+        }
+        return payload;
+    }
+
+    private static JSONObject audioVerificationToJson(ProjectRepository.AudioVerificationResult check)
+        throws JSONException {
+        JSONObject json = new JSONObject();
+        json.put("verified", check.verified);
+        json.put("status", check.status);
+        json.put("expectedSha256", check.expectedSha256);
+        json.put("actualSha256", check.actualSha256);
+        json.put("sizeBytes", check.sizeBytes);
+        json.put("detail", check.detail);
+        return json;
+    }
+
+    private static String stripDataUrlPrefix(String raw) {
+        int comma = raw.indexOf(',');
+        if (raw.startsWith("data:") && comma != -1 && comma < 128) {
+            return raw.substring(comma + 1);
+        }
+        return raw;
+    }
+
+    private void cleanupUpload(String uploadId) {
+        if (uploadId == null || uploadId.isEmpty()) {
+            return;
+        }
+        ChunkUploadState removed = activeUploads.remove(uploadId);
+        if (removed != null && removed.tempFile != null && removed.tempFile.exists()) {
+            removed.tempFile.delete();
+        }
+    }
+
+    private static final class ChunkUploadState {
+        final File tempFile;
+        long totalBytes = 0L;
+
+        ChunkUploadState(File tempFile) {
+            this.tempFile = tempFile;
         }
     }
 

@@ -9,7 +9,7 @@ import static org.junit.Assert.assertTrue;
 public class JarvisBridgeValidationTest {
 
     @Test
-    public void supportedBridgeActionsIncludeAccessibilityVerificationAndOpenTargetOnly() {
+    public void supportedBridgeActionsIncludeAccessibilityProjectAndTaskEngineOnly() {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_OPEN_TARGET));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_GET_ACCESSIBILITY_STATUS));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_OPEN_ACCESSIBILITY_SETTINGS));
@@ -21,6 +21,31 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_SWIPE));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_TARGET_PACKAGES));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TARGET_PACKAGE));
+
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT_CHUNK));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_LOAD_PROJECT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_PROJECT_AUDIO));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_START_YOUTUBE_WORKFLOW));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_GET_TASK_STATUS));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_PAUSE_TASK));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_RESUME_TASK));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_STOP_TASK));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CANCEL_TASK));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TASK_STEP));
+
+        assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_ACCESSIBILITY_INSPECT
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_SAVE_PROJECT
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_START_YOUTUBE_WORKFLOW
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_PAUSE_TASK
+        ));
 
         assertFalse(JarvisBridge.isSupportedAction("execShell"));
         assertFalse(JarvisBridge.isSupportedAction(""));

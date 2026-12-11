@@ -1032,10 +1032,15 @@ public class JarvisBridge {
         final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
         final String promptKind = boundText(json.optString("promptKind", "image"), 24).trim().toLowerCase(Locale.ROOT);
         final String rawText = boundText(json.optString("rawText", ""), 65536).trim();
-        if (rawText.isEmpty()) {
+        if (rawText.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(rawText)) {
             deliverResponse(
                 replyProxy,
-                buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "Prompt text cannot be empty.")
+                buildErrorPayload(
+                    requestId,
+                    action,
+                    "EMPTY_RESPONSE",
+                    "Prompt text is empty or contains only ChatGPT UI chrome."
+                )
             );
             return;
         }
@@ -1044,7 +1049,12 @@ public class JarvisBridge {
         if (parsed.isEmpty()) {
             deliverResponse(
                 replyProxy,
-                buildErrorPayload(requestId, action, "INVALID_PROMPTS", "At least one meaningful prompt line is required.")
+                buildErrorPayload(
+                    requestId,
+                    action,
+                    "EMPTY_RESPONSE",
+                    "At least one meaningful assistant prompt line is required."
+                )
             );
             return;
         }
@@ -1145,14 +1155,14 @@ public class JarvisBridge {
                 assistantResponse = result.capturedText != null ? result.capturedText.trim() : "";
             }
 
-            if (assistantResponse.isEmpty()) {
+            if (assistantResponse.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(assistantResponse)) {
                 String emptyDetail;
                 if (pendingOnly) {
                     emptyDetail = "ChatGPT अभी जवाब तैयार कर रहा है (Thinking...); पूरा जवाब आने पर फिर Capture Response दबाएँ।";
                 } else if (userPromptOnly) {
                     emptyDetail = "स्क्रीन पर केवल आपका भेजा गया prompt या UI टेक्स्ट मिला; ChatGPT का assistant जवाब खाली है।";
                 } else {
-                    emptyDetail = "Target स्क्रीन पर कोई readable assistant response नहीं मिला।";
+                    emptyDetail = "Target स्क्रीन पर कोई readable assistant response नहीं मिला (केवल UI chrome / action buttons दिखे)।";
                 }
                 JSONObject err = buildErrorPayload(requestId, action, "EMPTY_RESPONSE", emptyDetail);
                 try {

@@ -2,17 +2,24 @@ package com.jarvis.ai;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * Pure Java parser for isolating visible ChatGPT assistant response text from
- * UI chrome, thinking indicators, previous baseline turns, and user prompt bubbles.
+ * Pure Java parser for isolating visible ChatGPT assistant response text using
+ * parent-child message container boundaries, viewport regions, action-bar anchors,
+ * and UI chrome / subscription banner / user-prompt exclusions.
  */
 public final class ChatGptResponseExtractor {
+
+    private static final Pattern PAGINATION_PATTERN =
+        Pattern.compile("^<?\\s*\\d+\\s*/\\s*\\d+\\s*>?$");
 
     public static final class ResponseSegment {
         public final String text;
@@ -24,6 +31,12 @@ public final class ChatGptResponseExtractor {
         public final int bottom;
         public final boolean clickable;
         public final boolean insideScrollable;
+        public final int containerId;
+        public final int containerLeft;
+        public final int containerTop;
+        public final int containerRight;
+        public final int containerBottom;
+        public final boolean fromContentDescription;
 
         public ResponseSegment(
             String text,
@@ -36,6 +49,42 @@ public final class ChatGptResponseExtractor {
             boolean clickable,
             boolean insideScrollable
         ) {
+            this(
+                text,
+                viewId,
+                className,
+                left,
+                top,
+                right,
+                bottom,
+                clickable,
+                insideScrollable,
+                -1,
+                0,
+                0,
+                0,
+                0,
+                false
+            );
+        }
+
+        public ResponseSegment(
+            String text,
+            String viewId,
+            String className,
+            int left,
+            int top,
+            int right,
+            int bottom,
+            boolean clickable,
+            boolean insideScrollable,
+            int containerId,
+            int containerLeft,
+            int containerTop,
+            int containerRight,
+            int containerBottom,
+            boolean fromContentDescription
+        ) {
             this.text = text != null ? text.trim() : "";
             this.viewId = viewId != null ? viewId.trim() : "";
             this.className = className != null ? className.trim() : "";
@@ -45,6 +94,12 @@ public final class ChatGptResponseExtractor {
             this.bottom = bottom;
             this.clickable = clickable;
             this.insideScrollable = insideScrollable;
+            this.containerId = containerId;
+            this.containerLeft = containerLeft;
+            this.containerTop = containerTop;
+            this.containerRight = containerRight;
+            this.containerBottom = containerBottom;
+            this.fromContentDescription = fromContentDescription;
         }
     }
 
@@ -70,29 +125,83 @@ public final class ChatGptResponseExtractor {
         }
     }
 
+    private static final class ContainerMeta {
+        boolean hasAssistantActionBar = false;
+        boolean hasPromoHeadline = false;
+        int nonChromeCount = 0;
+        int nonChromeChars = 0;
+        int containerLeft = 0;
+        int containerRight = 0;
+        int minTextLeft = Integer.MAX_VALUE;
+        int maxTextRight = 0;
+    }
+
     private static final Set<String> EXACT_CHROME_LABELS = new HashSet<>(Arrays.asList(
         "chatgpt",
+        "chatgpt go",
+        "chatgpt plus",
+        "chatgpt pro",
         "chatgpt 4o",
         "chatgpt 4o mini",
         "chatgpt o1",
+        "chatgpt o3",
         "chatgpt o3-mini",
+        "chatgpt 4.5",
+        "gpt-4o",
+        "gpt-4",
+        "gpt-5",
         "temporary",
         "temporary chat",
         "new chat",
+        "history",
+        "library",
+        "explore gpts",
         "get plus",
+        "get chatgpt plus",
         "upgrade",
         "upgrade to plus",
+        "upgrade to chatgpt plus",
+        "upgrade to pro",
+        "upgrade plan",
+        "upgrade your plan",
+        "try plus",
+        "try chatgpt plus",
+        "try go",
+        "try chatgpt go",
+        "try for free",
+        "subscribe",
+        "subscribe now",
+        "subscribe to plus",
+        "subscribe to chatgpt plus",
+        "unlock more",
+        "unlock gpt-4o",
+        "free plan",
+        "plus",
+        "pro",
+        "maybe later",
+        "not now",
+        "dismiss",
+        "learn more",
+        "see plans",
+        "view plans",
+        "continue with free",
+        "get the app",
         "ask anything",
         "message",
         "message chatgpt",
         "search",
         "search the web",
         "reason",
+        "think",
         "deep research",
         "create image",
         "canvas",
         "attach",
+        "attach file",
+        "add photos & files",
         "voice",
+        "voice mode",
+        "use voice",
         "microphone",
         "send",
         "send prompt",
@@ -112,24 +221,64 @@ public final class ChatGptResponseExtractor {
         "check important info",
         "memory updated",
         "open navigation drawer",
+        "navigation drawer",
         "menu",
         "share",
+        "share chat",
+        "share link",
+        "share response",
+        "more actions",
+        "more options",
+        "more",
+        "actions",
         "copy",
+        "copy message",
+        "copy text",
+        "copy response",
+        "copy link",
         "copied",
         "copied to clipboard",
         "read aloud",
+        "stop reading",
+        "listen",
         "good response",
         "bad response",
         "like",
         "dislike",
+        "thumbs up",
+        "thumbs down",
         "regenerate",
         "try again",
         "retry",
+        "switch response",
         "edit",
+        "edit message",
         "branch in new chat",
+        "report",
+        "report message",
         "switch model",
         "model",
+        "select model",
         "select text"
+    ));
+
+    private static final Set<String> ASSISTANT_ACTION_BAR_LABELS = new HashSet<>(Arrays.asList(
+        "copy",
+        "copy message",
+        "copy response",
+        "read aloud",
+        "good response",
+        "bad response",
+        "thumbs up",
+        "thumbs down",
+        "regenerate",
+        "try again",
+        "share",
+        "share response",
+        "share link",
+        "more actions",
+        "more options",
+        "switch response"
     ));
 
     private ChatGptResponseExtractor() {
@@ -147,6 +296,43 @@ public final class ChatGptResponseExtractor {
             return new ExtractionResult("", false, false, 0, 0);
         }
 
+        // First pass: build container metadata from all segments inside the tree.
+        Map<Integer, ContainerMeta> containerMap = new HashMap<>();
+        for (ResponseSegment seg : segments) {
+            if (seg == null || seg.text.isEmpty() || seg.containerId < 0) {
+                continue;
+            }
+            ContainerMeta meta = containerMap.get(seg.containerId);
+            if (meta == null) {
+                meta = new ContainerMeta();
+                containerMap.put(seg.containerId, meta);
+            }
+            if (seg.containerRight > seg.containerLeft) {
+                meta.containerLeft = seg.containerLeft;
+                meta.containerRight = seg.containerRight;
+            }
+            String lower = seg.text.toLowerCase(Locale.ROOT).trim();
+            if (isAssistantActionSignal(lower)) {
+                meta.hasAssistantActionBar = true;
+            }
+            if (isSubscriptionOrUpgradeBanner(lower)) {
+                meta.hasPromoHeadline = true;
+            }
+            if (!isPendingPlaceholder(seg.text) && !isUiChrome(seg, screenHeight)) {
+                meta.nonChromeCount++;
+                meta.nonChromeChars += seg.text.length();
+                if (seg.right > seg.left) {
+                    if (seg.left < meta.minTextLeft) {
+                        meta.minTextLeft = seg.left;
+                    }
+                    if (seg.right > meta.maxTextRight) {
+                        meta.maxTextRight = seg.right;
+                    }
+                }
+            }
+        }
+
+        // Filter out composer, top navigation, promo cards, action bars, and duplicate chrome.
         List<ResponseSegment> filtered = new ArrayList<>();
         boolean sawPending = false;
         String lastAddedText = "";
@@ -155,7 +341,11 @@ public final class ChatGptResponseExtractor {
             if (seg == null || seg.text.isEmpty()) {
                 continue;
             }
-            if (composerTopY > 0 && seg.top >= composerTopY) {
+            if (composerTopY > 0 && seg.top >= composerTopY - 6) {
+                continue;
+            }
+            if (!seg.insideScrollable && screenHeight > 0
+                && seg.top >= screenHeight * 0.84f && seg.text.length() <= 100) {
                 continue;
             }
             if (isPendingPlaceholder(seg.text)) {
@@ -164,6 +354,14 @@ public final class ChatGptResponseExtractor {
             }
             if (isUiChrome(seg, screenHeight)) {
                 continue;
+            }
+            if (seg.containerId >= 0) {
+                ContainerMeta meta = containerMap.get(seg.containerId);
+                if (meta != null && meta.hasPromoHeadline
+                    && !meta.hasAssistantActionBar
+                    && meta.nonChromeChars <= 450) {
+                    continue;
+                }
             }
             if (seg.text.equals(lastAddedText)) {
                 continue;
@@ -176,28 +374,40 @@ public final class ChatGptResponseExtractor {
             return new ExtractionResult("", sawPending, false, segments.size(), 0);
         }
 
+        // Second pass: isolate the last user turn / prompt bubble and take assistant output after it.
         Set<String> submittedLines = extractNormalizedLineSet(submittedPrompt, 12);
         String normSubmittedFull = normalizeWhitespace(submittedPrompt);
         String firstPromptLine = extractFirstMeaningfulLine(submittedPrompt);
 
         int lastPromptIdx = -1;
         int lastUserBubbleIdx = -1;
+        Set<Integer> userContainerIds = new HashSet<>();
         boolean sawUserMatch = false;
 
         for (int i = 0; i < filtered.size(); i++) {
             ResponseSegment seg = filtered.get(i);
+            ContainerMeta meta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
+            boolean inAssistantActionContainer = meta != null && meta.hasAssistantActionBar;
+
             boolean matchesPrompt = isSegmentPartOfPrompt(
                 seg.text,
                 normSubmittedFull,
                 firstPromptLine,
-                submittedLines
+                submittedLines,
+                inAssistantActionContainer
             );
             if (matchesPrompt) {
                 lastPromptIdx = i;
                 sawUserMatch = true;
-            } else if (isLikelyUserBubble(seg, screenWidth)) {
+                if (seg.containerId >= 0) {
+                    userContainerIds.add(seg.containerId);
+                }
+            } else if (isLikelyUserBubble(seg, screenWidth, meta)) {
                 lastUserBubbleIdx = i;
                 sawUserMatch = true;
+                if (seg.containerId >= 0) {
+                    userContainerIds.add(seg.containerId);
+                }
             }
         }
 
@@ -217,6 +427,9 @@ public final class ChatGptResponseExtractor {
 
         for (int i = startAfterIdx + 1; i < filtered.size(); i++) {
             ResponseSegment seg = filtered.get(i);
+            if (seg.containerId >= 0 && userContainerIds.contains(seg.containerId)) {
+                continue;
+            }
             String[] splitLines = seg.text.replace("\r\n", "\n").split("\\n+");
             for (String rawLine : splitLines) {
                 String line = rawLine.trim();
@@ -230,7 +443,9 @@ public final class ChatGptResponseExtractor {
                 if (!baselineLines.isEmpty() && baselineLines.contains(normLine)) {
                     continue;
                 }
-                if (!normSubmittedFull.isEmpty() && normSubmittedFull.contains(normLine) && normLine.length() >= 18) {
+                if (!normSubmittedFull.isEmpty()
+                    && normSubmittedFull.contains(normLine)
+                    && normLine.length() >= 18) {
                     continue;
                 }
                 if (seenKept.add(line)) {
@@ -240,7 +455,7 @@ public final class ChatGptResponseExtractor {
         }
 
         String joined = joinLines(keptLines).trim();
-        if (joined.isEmpty()) {
+        if (joined.isEmpty() || isOnlyUiChrome(joined)) {
             return new ExtractionResult(
                 "",
                 sawPending && !sawUserMatch,
@@ -312,47 +527,160 @@ public final class ChatGptResponseExtractor {
             cleanLines.add(line);
         }
 
-        return joinLines(cleanLines).trim();
+        String joined = joinLines(cleanLines).trim();
+        return isOnlyUiChrome(joined) ? "" : joined;
+    }
+
+    public static boolean isOnlyUiChrome(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return true;
+        }
+        String[] lines = text.replace("\r\n", "\n").split("\\n+");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (!line.isEmpty() && !isUiChromeText(line, false) && !isPendingPlaceholder(line)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean isKnownUiChromeLabel(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        String trimmed = text.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return EXACT_CHROME_LABELS.contains(lower)
+            || isSubscriptionOrUpgradeBanner(lower)
+            || isShortActionControl(lower)
+            || isPaginationCounter(trimmed);
     }
 
     public static boolean isUiChrome(ResponseSegment seg, int screenHeight) {
         if (seg == null || seg.text.isEmpty()) {
             return true;
         }
-        String lower = seg.text.toLowerCase(Locale.ROOT).trim();
-        if (EXACT_CHROME_LABELS.contains(lower)) {
+        String trimmed = seg.text.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (isUiChromeText(trimmed, seg.clickable)) {
             return true;
         }
-        if (lower.startsWith("chatgpt can make mistakes")) {
-            return true;
-        }
-        if (screenHeight > 0 && !seg.insideScrollable && seg.bottom > 0 && seg.bottom <= screenHeight * 0.12f) {
-            if (seg.text.length() <= 28) {
+        if (screenHeight > 0 && !seg.insideScrollable && seg.bottom > 0 && seg.bottom <= screenHeight * 0.14f) {
+            if (trimmed.length() <= 45) {
                 return true;
             }
         }
-        if (seg.clickable && seg.text.length() <= 24 && isShortActionControl(lower)) {
-            return true;
-        }
         String lowerId = seg.viewId.toLowerCase(Locale.ROOT);
-        if (lowerId.contains("toolbar") || lowerId.contains("action_bar") || lowerId.contains("disclaimer")) {
-            return seg.text.length() <= 70;
+        if (lowerId.contains("toolbar")
+            || lowerId.contains("top_bar")
+            || lowerId.contains("app_bar")
+            || lowerId.contains("action_bar")
+            || lowerId.contains("nav")
+            || lowerId.contains("drawer")
+            || lowerId.contains("sidebar")
+            || lowerId.contains("composer")
+            || lowerId.contains("input_bar")
+            || lowerId.contains("footer")
+            || lowerId.contains("disclaimer")
+            || lowerId.contains("upsell")
+            || lowerId.contains("paywall")
+            || lowerId.contains("promo")
+            || lowerId.contains("subscription")) {
+            return trimmed.length() <= 160;
         }
-        return false;
+        // Short clickable label directly inside a UI control (never a long paragraph)
+        return seg.clickable && trimmed.length() <= 36 && isShortActionControl(lower);
     }
 
     public static boolean isUiChromeText(String text, boolean clickable) {
         if (text == null || text.trim().isEmpty()) {
             return true;
         }
-        String lower = text.trim().toLowerCase(Locale.ROOT);
-        if (EXACT_CHROME_LABELS.contains(lower) || lower.startsWith("chatgpt can make mistakes")) {
+        String trimmed = text.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (EXACT_CHROME_LABELS.contains(lower)) {
             return true;
         }
-        if ((lower.startsWith("thought for ") || lower.startsWith("reasoned for ")) && text.trim().length() <= 36) {
+        if (lower.startsWith("chatgpt can make mistakes")) {
             return true;
         }
-        return clickable && text.trim().length() <= 24 && isShortActionControl(lower);
+        if (isSubscriptionOrUpgradeBanner(lower)) {
+            return true;
+        }
+        if (isPaginationCounter(trimmed)) {
+            return true;
+        }
+        if ((lower.startsWith("thought for ") || lower.startsWith("reasoned for ")) && trimmed.length() <= 40) {
+            return true;
+        }
+        if ((lower.startsWith("more actions") || lower.startsWith("more options")) && trimmed.length() <= 60) {
+            return true;
+        }
+        return clickable && trimmed.length() <= 40 && isShortActionControl(lower);
+    }
+
+    static boolean isSubscriptionOrUpgradeBanner(String lower) {
+        if (lower == null || lower.isEmpty() || lower.length() > 220) {
+            return false;
+        }
+        if (lower.equals("get plus")
+            || lower.equals("get chatgpt plus")
+            || lower.equals("upgrade")
+            || lower.equals("upgrade to plus")
+            || lower.equals("upgrade to chatgpt plus")
+            || lower.equals("upgrade to chatgpt go")
+            || lower.equals("upgrade to pro")
+            || lower.equals("upgrade plan")
+            || lower.equals("upgrade your plan")
+            || lower.equals("try plus")
+            || lower.equals("try chatgpt plus")
+            || lower.equals("try chatgpt go")
+            || lower.equals("subscribe")
+            || lower.equals("subscribe now")
+            || lower.equals("subscribe to plus")
+            || lower.equals("subscribe to chatgpt plus")
+            || lower.equals("subscribe to chatgpt go")
+            || lower.equals("unlock more")
+            || lower.equals("unlock gpt-4o")
+            || lower.equals("free plan")
+            || lower.equals("see plans")
+            || lower.equals("view plans")
+            || lower.equals("continue with free")
+            || lower.equals("claim free")
+            || lower.equals("free trial")) {
+            return true;
+        }
+        if (lower.contains("upgrade to plus")
+            || lower.contains("upgrade to chatgpt")
+            || lower.contains("get chatgpt plus")
+            || lower.contains("subscribe to chatgpt")
+            || lower.contains("subscribe to plus")
+            || lower.contains("try chatgpt plus")
+            || lower.contains("try chatgpt go")
+            || lower.contains("unlock chatgpt")
+            || lower.contains("upgrade your plan")
+            || lower.contains("you've hit the free plan limit")
+            || lower.contains("free plan limit")
+            || lower.contains("you've reached your")
+            || lower.contains("usage limit")
+            || lower.contains("upgrade for higher limits")
+            || lower.contains("get higher limits")
+            || (lower.contains("responses with gpt-") && lower.contains("limit"))
+            || (lower.contains("resets after") && lower.contains("limit"))) {
+            return true;
+        }
+        return lower.length() <= 100 && (
+            lower.startsWith("upgrade to ")
+                || lower.startsWith("subscribe to ")
+                || lower.startsWith("get plus")
+                || lower.startsWith("try plus")
+                || lower.startsWith("unlock ")
+        );
+    }
+
+    private static boolean isPaginationCounter(String trimmed) {
+        return trimmed.length() <= 16 && PAGINATION_PATTERN.matcher(trimmed).matches();
     }
 
     public static boolean isPendingPlaceholder(String text) {
@@ -375,38 +703,89 @@ public final class ChatGptResponseExtractor {
             || "creating image...".equals(lower)
             || "generating...".equals(lower)
             || "...".equals(lower)
+            || "…".equals(lower)
             || "•".equals(lower);
     }
 
     static boolean isLikelyUserBubble(ResponseSegment seg, int screenWidth) {
-        if (seg == null || seg.clickable || seg.text.length() < 4 || screenWidth <= 0 || seg.right <= seg.left) {
+        return isLikelyUserBubble(seg, screenWidth, null);
+    }
+
+    static boolean isLikelyUserBubble(ResponseSegment seg, int screenWidth, ContainerMeta meta) {
+        if (seg == null || seg.clickable || !seg.insideScrollable || seg.text.length() < 4 || screenWidth <= 0) {
+            return false;
+        }
+        if (meta != null && meta.hasAssistantActionBar) {
+            return false;
+        }
+        if (isKnownUiChromeLabel(seg.text) || isSubscriptionOrUpgradeBanner(seg.text.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        // If this container already holds any left-aligned prose, it is an assistant turn, not a user bubble.
+        if (meta != null && meta.minTextLeft != Integer.MAX_VALUE && meta.minTextLeft <= screenWidth * 0.18f) {
+            return false;
+        }
+        if (seg.right <= seg.left) {
+            return false;
+        }
+        if (seg.left <= screenWidth * 0.18f) {
             return false;
         }
         int width = seg.right - seg.left;
-        return seg.left >= screenWidth * 0.26f
-            && seg.right >= screenWidth * 0.78f
-            && width <= screenWidth * 0.76f;
+        return seg.left >= screenWidth * 0.22f
+            && seg.right >= screenWidth * 0.72f
+            && width <= screenWidth * 0.78f;
+    }
+
+    private static boolean isAssistantActionSignal(String lower) {
+        return ASSISTANT_ACTION_BAR_LABELS.contains(lower);
     }
 
     private static boolean isShortActionControl(String lower) {
         return lower.equals("copy")
+            || lower.equals("copy code")
+            || lower.equals("copy message")
+            || lower.equals("copy response")
+            || lower.equals("copy text")
+            || lower.equals("copy link")
             || lower.equals("share")
+            || lower.equals("share chat")
+            || lower.equals("share link")
+            || lower.equals("share response")
+            || lower.equals("more actions")
+            || lower.equals("more options")
+            || lower.equals("more")
+            || lower.equals("actions")
             || lower.equals("like")
             || lower.equals("dislike")
+            || lower.equals("thumbs up")
+            || lower.equals("thumbs down")
+            || lower.equals("good response")
+            || lower.equals("bad response")
             || lower.equals("regenerate")
+            || lower.equals("try again")
             || lower.equals("retry")
             || lower.equals("edit")
+            || lower.equals("edit message")
             || lower.equals("read aloud")
+            || lower.equals("stop reading")
             || lower.equals("sources")
             || lower.endsWith(" sources")
-            || lower.equals("scroll to bottom");
+            || lower.equals("scroll to bottom")
+            || lower.equals("upgrade")
+            || lower.equals("get plus")
+            || lower.equals("subscribe")
+            || lower.equals("dismiss")
+            || lower.equals("not now")
+            || lower.equals("maybe later");
     }
 
     private static boolean isSegmentPartOfPrompt(
         String segmentText,
         String normSubmittedFull,
         String firstPromptLine,
-        Set<String> submittedLines
+        Set<String> submittedLines,
+        boolean inAssistantActionContainer
     ) {
         if (normSubmittedFull.isEmpty()) {
             return false;
@@ -415,13 +794,18 @@ public final class ChatGptResponseExtractor {
         if (normSeg.isEmpty()) {
             return false;
         }
-        if (normSeg.equals(normSubmittedFull) || normSubmittedFull.contains(normSeg) && normSeg.length() >= 18) {
+        if (normSeg.equals(normSubmittedFull)
+            || (normSubmittedFull.contains(normSeg) && normSeg.length() >= 18)) {
             return true;
         }
-        if (!firstPromptLine.isEmpty() && segmentText.contains(firstPromptLine)) {
+        if (!inAssistantActionContainer
+            && !firstPromptLine.isEmpty()
+            && segmentText.contains(firstPromptLine)
+            && (normSeg.startsWith(normalizeWhitespace(firstPromptLine))
+                || normSeg.length() <= normSubmittedFull.length() * 1.35 + 40)) {
             return true;
         }
-        if (!submittedLines.isEmpty()) {
+        if (!inAssistantActionContainer && !submittedLines.isEmpty()) {
             int matchedLineCount = 0;
             String[] lines = segmentText.replace("\r\n", "\n").split("\\n+");
             for (String line : lines) {

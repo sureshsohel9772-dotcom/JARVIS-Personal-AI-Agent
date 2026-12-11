@@ -280,6 +280,99 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationNeverSavesMoreActionsOrUpgradeBannersAndRecoversAfterEmptyPolls() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_chrome_only");
+        seedScenes(repo, "proj_chrome_only");
+
+        MockDriver chromeOnlyDriver = new MockDriver();
+        chromeOnlyDriver.registered = true;
+        chromeOnlyDriver.connected = true;
+
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        chromeOnlyDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        chromeOnlyDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+        chromeOnlyDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+
+        chromeOnlyDriver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        chromeOnlyDriver.captureQueue.add(ActionOutcome.captureFailure(
+            "EMPTY_RESPONSE",
+            "Only UI chrome captured",
+            "com.openai.chatgpt",
+            Arrays.asList(
+                new ChatGptResponseExtractor.ResponseSegment("More actions", "", "ImageButton", 300, 860, 420, 920, true, true, 0, 0, 840, 1080, 940, true),
+                new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 860, 160, 920, true, true, 0, 0, 840, 1080, 940, true),
+                new ChatGptResponseExtractor.ResponseSegment("Share", "", "Button", 180, 860, 280, 920, true, true, 0, 0, 840, 1080, 940, true),
+                new ChatGptResponseExtractor.ResponseSegment("Upgrade to ChatGPT Plus", "", "TextView", 60, 1100, 980, 1180, false, true, 1, 40, 1080, 1040, 1380, false)
+            ),
+            1080,
+            2100,
+            1880,
+            false,
+            false
+        ));
+
+        StepOutcome failedOutcome = new ChatGptStepAutomation(repo, chromeOnlyDriver, 50L, 25L, 5L)
+            .execute("proj_chrome_only", true);
+        assertEquals(StepOutcome.Type.WAITING_USER, failedOutcome.type);
+        assertEquals("EMPTY_RESPONSE", failedOutcome.waitingReason);
+        assertFalse(repo.loadWorkflowArtifacts("proj_chrome_only").optBoolean("chatgptImagePromptsVerified", false));
+        assertFalse(repo.loadWorkflowArtifacts("proj_chrome_only").optString("chatgptImagePromptsRaw", "").contains("More actions"));
+
+        // Now verify transition from EMPTY_RESPONSE (pending Thinking...) -> actual Hindi multiline answer with chrome stripped
+        ProjectRepository repo2 = createProjectWithScriptAndAudio("proj_recover_hindi");
+        seedScenes(repo2, "proj_recover_hindi");
+
+        MockDriver recoveryDriver = new MockDriver();
+        recoveryDriver.registered = true;
+        recoveryDriver.connected = true;
+        recoveryDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        recoveryDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
+        recoveryDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // poll 1 pending
+        recoveryDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // poll 2 done
+        recoveryDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // poll 3 stable
+
+        recoveryDriver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        recoveryDriver.captureQueue.add(ActionOutcome.captureFailure(
+            "EMPTY_RESPONSE",
+            "Thinking...",
+            "com.openai.chatgpt",
+            Collections.singletonList(
+                new ChatGptResponseExtractor.ResponseSegment("Thinking...", "", "TextView", 60, 420, 320, 480, false, true)
+            ),
+            1080,
+            2100,
+            1880,
+            true,
+            false
+        ));
+        List<ChatGptResponseExtractor.ResponseSegment> fullHindiSegments = Arrays.asList(
+            new ChatGptResponseExtractor.ResponseSegment(
+                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।",
+                "", "android.webkit.WebView", 56, 380, 1020, 560, false, true, 1, 0, 360, 1080, 920, true
+            ),
+            new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 840, 160, 900, true, true, 1, 0, 360, 1080, 920, true),
+            new ChatGptResponseExtractor.ResponseSegment("Share", "", "Button", 180, 840, 280, 900, true, true, 1, 0, 360, 1080, 920, true),
+            new ChatGptResponseExtractor.ResponseSegment("More actions", "", "ImageButton", 300, 840, 420, 900, true, true, 1, 0, 360, 1080, 920, true),
+            new ChatGptResponseExtractor.ResponseSegment("Upgrade to ChatGPT Plus", "", "TextView", 60, 1100, 980, 1180, false, true, 2, 40, 1080, 1040, 1380, false)
+        );
+        recoveryDriver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", fullHindiSegments, 1080, 2100, 1880));
+        recoveryDriver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", fullHindiSegments, 1080, 2100, 1880));
+
+        StepOutcome recovered = new ChatGptStepAutomation(repo2, recoveryDriver, 50L, 500L, 0L)
+            .execute("proj_recover_hindi", true);
+        assertEquals(StepOutcome.Type.COMPLETED, recovered.type);
+        JSONObject art = repo2.loadWorkflowArtifacts("proj_recover_hindi");
+        assertTrue(art.optBoolean("chatgptImagePromptsVerified", false));
+        String rawSaved = art.optString("chatgptImagePromptsRaw", "");
+        assertTrue(rawSaved.contains("सुनहरा सूर्योदय"));
+        assertFalse(rawSaved.contains("More actions"));
+        assertFalse(rawSaved.contains("Upgrade to ChatGPT Plus"));
+    }
+
+    @Test
     public void metaAiRequiresPromptsAndVerifiedImportedImagesBeforeCompleting() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_meta");
         seedScenes(repo, "proj_meta");

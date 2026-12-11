@@ -1547,9 +1547,13 @@ async function captureResponseFromDashboard() {
       badgeEl.innerText = "✅ " + cnt + " prompt line(s) detected";
     }
     if (card) card.style.display = "block";
-  } else if (card && res && res.code === "EMPTY_RESPONSE") {
+  } else if (card) {
     if (textEl) textEl.value = "";
-    if (badgeEl) badgeEl.innerText = "⚠️ Empty assistant response";
+    if (badgeEl) {
+      badgeEl.innerText = (res && res.code === "RESPONSE_NOT_FOUND")
+        ? "⚠️ Response not found"
+        : "⚠️ Empty assistant response";
+    }
     card.style.display = "none";
   }
   return res;

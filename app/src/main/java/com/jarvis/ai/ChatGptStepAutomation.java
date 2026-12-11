@@ -227,11 +227,19 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (ChatGptResponseExtractor.isOnlyUiChrome(waited.responseText)) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": ChatGPT स्क्रीन से केवल UI chrome / action buttons मिले, वास्तविक जवाब नहीं मिला।",
+                "EMPTY_RESPONSE",
+                "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।"
+            );
+        }
+
         List<String> extractedPrompts = parsePromptList(waited.responseText);
         if (extractedPrompts.isEmpty()) {
             return StepOutcome.waitingUser(
                 stepLabel + ": ChatGPT से कोई सार्थक prompt लाइन प्राप्त नहीं हुई।",
-                "EMPTY_PROMPT_CAPTURE",
+                "EMPTY_RESPONSE",
                 "ChatGPT का जवाब जांचें और Dashboard में पेस्ट करके सेव करें।"
             );
         }
@@ -320,11 +328,13 @@ public class ChatGptStepAutomation {
             }
 
             ActionOutcome captured = driver.captureVisibleResponse("chatgpt");
-            if (captured.ok) {
+            boolean emptyOutcome = !captured.ok
+                && ("EMPTY_RESPONSE".equals(captured.code) || "RESPONSE_NOT_FOUND".equals(captured.code));
+            if (captured.ok || emptyOutcome) {
                 sawCaptureAttempt = true;
-                boolean pendingOnly = false;
-                boolean userPromptOnly = false;
-                String diff;
+                boolean pendingOnly = captured.pendingOnly;
+                boolean userPromptOnly = captured.userPromptOnly;
+                String diff = "";
 
                 if (!captured.segments.isEmpty()) {
                     ChatGptResponseExtractor.ExtractionResult extracted =
@@ -336,14 +346,17 @@ public class ChatGptStepAutomation {
                             captured.screenHeight,
                             captured.composerTopY
                         );
-                    pendingOnly = extracted.pendingOnly;
-                    userPromptOnly = extracted.userPromptOnly;
+                    pendingOnly = pendingOnly || extracted.pendingOnly;
+                    userPromptOnly = userPromptOnly || extracted.userPromptOnly;
                     diff = extracted.assistantText;
-                } else {
+                } else if (captured.ok) {
                     diff = extractNewResponseDelta(captured.capturedText, baselineText, submittedPrompt);
                     if (diff.isEmpty() && !captured.capturedText.trim().isEmpty()) {
                         userPromptOnly = true;
                     }
+                }
+                if (!diff.isEmpty() && ChatGptResponseExtractor.isOnlyUiChrome(diff)) {
+                    diff = "";
                 }
 
                 if (pendingOnly) {
@@ -473,6 +486,7 @@ public class ChatGptStepAutomation {
             String trimmed = line.trim();
             if (trimmed.isEmpty()
                 || ChatGptResponseExtractor.isUiChromeText(trimmed, false)
+                || ChatGptResponseExtractor.isKnownUiChromeLabel(trimmed)
                 || ChatGptResponseExtractor.isPendingPlaceholder(trimmed)
                 || trimmed.startsWith("```")
                 || trimmed.matches("^[-*_]{3,}$")) {

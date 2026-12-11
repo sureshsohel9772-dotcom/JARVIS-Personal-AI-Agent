@@ -51,7 +51,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static final int MAX_PARENT_TRAVERSAL_DEPTH = 8;
     private static final int MAX_INSPECTED_NODES = 80;
     private static final int MAX_PREVIEW_LENGTH = 60;
-    private static final int MAX_CAPTURED_NODES = 120;
+    private static final int MAX_CAPTURED_NODES = 300;
     private static final int MAX_CAPTURED_CHARS = 32768;
     private static final int MIN_SWIPE_DURATION_MS = 100;
     private static final int MAX_SWIPE_DURATION_MS = 2000;
@@ -116,6 +116,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         SERVICE_DISCONNECTED,
         TARGET_APP_UNAVAILABLE,
         ELEMENT_NOT_FOUND,
+        EMPTY_RESPONSE,
         INVALID_ARGUMENT,
         ACTION_FAILED,
         UNSUPPORTED_ON_API_LEVEL,
@@ -293,6 +294,34 @@ public class JarvisAccessibilityService extends AccessibilityService {
         public static ActionResult error(ResultCode code, String detail, String targetPackage) {
             return new ActionResult(
                 false, code, detail, targetPackage, "", null, "", null, 0, 0, 0, false, false
+            );
+        }
+
+        public static ActionResult errorWithCaptureMeta(
+            ResultCode code,
+            String detail,
+            String targetPackage,
+            List<ChatGptResponseExtractor.ResponseSegment> responseSegments,
+            int screenWidth,
+            int screenHeight,
+            int composerTopY,
+            boolean pendingOnly,
+            boolean userPromptOnly
+        ) {
+            return new ActionResult(
+                false,
+                code,
+                detail,
+                targetPackage,
+                "response_capture",
+                null,
+                "",
+                responseSegments,
+                screenWidth,
+                screenHeight,
+                composerTopY,
+                pendingOnly,
+                userPromptOnly
             );
         }
 
@@ -1251,15 +1280,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
-    private static final class CaptureFrame {
-        final AccessibilityNodeInfo node;
-        final boolean insideScrollable;
-        final String ancestorText;
+    private static final class CaptureTraversalState {
+        final int screenWidth;
+        final int screenHeight;
+        final List<ChatGptResponseExtractor.ResponseSegment> segments = new ArrayList<>();
+        int totalChars = 0;
+        int composerTopY = 0;
+        int nextContainerId = 0;
 
-        CaptureFrame(AccessibilityNodeInfo node, boolean insideScrollable, String ancestorText) {
-            this.node = node;
-            this.insideScrollable = insideScrollable;
-            this.ancestorText = ancestorText != null ? ancestorText : "";
+        CaptureTraversalState(int screenWidth, int screenHeight) {
+            this.screenWidth = screenWidth;
+            this.screenHeight = screenHeight;
         }
     }
 
@@ -1276,125 +1307,242 @@ public class JarvisAccessibilityService extends AccessibilityService {
         root.getBoundsInScreen(rootBounds);
         int screenWidth = rootBounds.width() > 0 ? rootBounds.width() : 1080;
         int screenHeight = rootBounds.height() > 0 ? rootBounds.height() : 1920;
-        int composerTopY = 0;
 
-        List<ChatGptResponseExtractor.ResponseSegment> segments = new ArrayList<>();
-        int totalChars = 0;
-        ArrayDeque<CaptureFrame> stack = new ArrayDeque<>();
-
+        CaptureTraversalState state = new CaptureTraversalState(screenWidth, screenHeight);
         try {
-            stack.push(new CaptureFrame(root, false, ""));
-            while (!stack.isEmpty() && segments.size() < MAX_CAPTURED_NODES
-                && totalChars < MAX_CAPTURED_CHARS) {
-                CaptureFrame frame = stack.pop();
-                if (frame == null || frame.node == null) {
-                    continue;
-                }
-                AccessibilityNodeInfo node = frame.node;
-                try {
-                    if (!isSensitiveNode(node) && node.isVisibleToUser()) {
-                        if (node.isEditable()) {
-                            Rect editBounds = new Rect();
-                            node.getBoundsInScreen(editBounds);
-                            if (editBounds.top > screenHeight * 0.45f
-                                && (composerTopY <= 0 || editBounds.top < composerTopY)) {
-                                composerTopY = editBounds.top;
-                            }
-                        } else {
-                            boolean scrollableHere = frame.insideScrollable || node.isScrollable();
-                            String viewId = safeString(node.getViewIdResourceName());
-                            String className = safeString(node.getClassName());
-                            boolean clickable = node.isClickable();
-                            int childCount = node.getChildCount();
-
-                            CharSequence rawText = node.getText();
-                            String textStr = rawText != null ? rawText.toString().trim() : "";
-                            if (textStr.isEmpty() && !clickable && (childCount == 0
-                                || className.contains("TextView")
-                                || className.contains("WebView")
-                                || className.equals("android.view.View"))) {
-                                CharSequence desc = node.getContentDescription();
-                                String descStr = desc != null ? desc.toString().trim() : "";
-                                if (descStr.length() >= 4) {
-                                    textStr = descStr;
-                                }
-                            }
-
-                            if (!textStr.isEmpty() && !textStr.equals(frame.ancestorText)) {
-                                int remainingBudget = MAX_CAPTURED_CHARS - totalChars;
-                                if (textStr.length() > remainingBudget) {
-                                    textStr = textStr.substring(0, Math.max(0, remainingBudget));
-                                }
-                                if (!textStr.isEmpty()) {
-                                    Rect nodeBounds = new Rect();
-                                    node.getBoundsInScreen(nodeBounds);
-                                    segments.add(new ChatGptResponseExtractor.ResponseSegment(
-                                        textStr,
-                                        viewId,
-                                        className,
-                                        nodeBounds.left,
-                                        nodeBounds.top,
-                                        nodeBounds.right,
-                                        nodeBounds.bottom,
-                                        clickable,
-                                        scrollableHere
-                                    ));
-                                    totalChars += textStr.length();
-                                }
-                            }
-
-                            String nextAncestor = !textStr.isEmpty() ? textStr : frame.ancestorText;
-                            for (int i = childCount - 1; i >= 0; i--) {
-                                AccessibilityNodeInfo child = node.getChild(i);
-                                if (child != null) {
-                                    stack.push(new CaptureFrame(child, scrollableHere, nextAncestor));
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    if (node != root) {
-                        safeRecycle(node);
-                    }
-                }
-            }
+            traverseCaptureTree(root, state, false, -1, null, "", 0);
         } finally {
-            while (!stack.isEmpty()) {
-                CaptureFrame remaining = stack.pop();
-                if (remaining != null && remaining.node != null && remaining.node != root) {
-                    safeRecycle(remaining.node);
-                }
-            }
             safeRecycle(root);
         }
 
         ChatGptResponseExtractor.ExtractionResult extracted =
             ChatGptResponseExtractor.extractAssistantResponse(
-                segments,
+                state.segments,
                 "",
                 "",
                 screenWidth,
                 screenHeight,
-                composerTopY
+                state.composerTopY
             );
         Log.i(
             TAG,
-            "Captured approved response rawSegments=" + segments.size()
+            "Captured approved response rawSegments=" + state.segments.size()
                 + " keptLines=" + extracted.keptSegments
                 + " pending=" + extracted.pendingOnly
         );
+
+        if (extracted.assistantText.trim().isEmpty()) {
+            String emptyDetail;
+            if (extracted.pendingOnly) {
+                emptyDetail = "ChatGPT अभी जवाब तैयार कर रहा है (Thinking...); पूरा जवाब आने पर फिर Capture Response दबाएँ।";
+            } else if (extracted.userPromptOnly) {
+                emptyDetail = "स्क्रीन पर केवल आपका भेजा गया prompt या UI टेक्स्ट मिला; ChatGPT का assistant जवाब खाली है।";
+            } else {
+                emptyDetail = "केवल UI chrome / action buttons / banners मिले; ChatGPT का वास्तविक assistant जवाब नहीं मिला।";
+            }
+            return ActionResult.errorWithCaptureMeta(
+                ResultCode.EMPTY_RESPONSE,
+                emptyDetail,
+                pkg,
+                state.segments,
+                screenWidth,
+                screenHeight,
+                state.composerTopY,
+                extracted.pendingOnly,
+                extracted.userPromptOnly
+            );
+        }
+
         return ActionResult.successWithCapturedResponse(
             "Captured " + extracted.keptSegments + " assistant response lines from "
-                + segments.size() + " visible nodes.",
+                + state.segments.size() + " visible nodes.",
             pkg,
             extracted.assistantText,
-            segments,
+            state.segments,
             screenWidth,
             screenHeight,
-            composerTopY,
+            state.composerTopY,
             extracted.pendingOnly,
             extracted.userPromptOnly
         );
+    }
+
+    private boolean traverseCaptureTree(
+        AccessibilityNodeInfo node,
+        CaptureTraversalState state,
+        boolean insideScrollable,
+        int activeContainerId,
+        Rect activeContainerBounds,
+        String ancestorText,
+        int depth
+    ) {
+        if (node == null
+            || depth > 64
+            || state.segments.size() >= MAX_CAPTURED_NODES
+            || state.totalChars >= MAX_CAPTURED_CHARS) {
+            return false;
+        }
+        if (isSensitiveNode(node) || !node.isVisibleToUser()) {
+            return false;
+        }
+        if (node.isEditable()) {
+            Rect editBounds = new Rect();
+            node.getBoundsInScreen(editBounds);
+            if (editBounds.top > state.screenHeight * 0.45f
+                && (state.composerTopY <= 0 || editBounds.top < state.composerTopY)) {
+                state.composerTopY = editBounds.top;
+            }
+            return false;
+        }
+
+        String viewId = safeString(node.getViewIdResourceName());
+        String className = safeString(node.getClassName());
+        boolean clickable = node.isClickable();
+        int childCount = node.getChildCount();
+
+        boolean isScrollContainer = node.isScrollable() || isConversationContainerClass(className);
+        boolean scrollableHere = insideScrollable || isScrollContainer;
+
+        boolean emittedHere = false;
+        CharSequence rawText = node.getText();
+        String textStr = rawText != null ? rawText.toString().trim() : "";
+        if (!textStr.isEmpty() && !textStr.equals(ancestorText)) {
+            appendCapturedSegment(
+                state,
+                node,
+                textStr,
+                viewId,
+                className,
+                clickable,
+                scrollableHere,
+                activeContainerId,
+                activeContainerBounds,
+                false
+            );
+            emittedHere = true;
+        }
+
+        boolean assignChildrenAsContainers = scrollableHere && activeContainerId < 0 && childCount > 1;
+        String nextAncestor = !textStr.isEmpty() ? textStr : ancestorText;
+        boolean anyChildEmitted = false;
+
+        for (int i = 0; i < childCount; i++) {
+            if (state.segments.size() >= MAX_CAPTURED_NODES
+                || state.totalChars >= MAX_CAPTURED_CHARS) {
+                break;
+            }
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) {
+                continue;
+            }
+            try {
+                int childContainerId = activeContainerId;
+                Rect childContainerBounds = activeContainerBounds;
+                if (assignChildrenAsContainers) {
+                    childContainerId = state.nextContainerId++;
+                    childContainerBounds = new Rect();
+                    child.getBoundsInScreen(childContainerBounds);
+                }
+                boolean childResult = traverseCaptureTree(
+                    child,
+                    state,
+                    scrollableHere,
+                    childContainerId,
+                    childContainerBounds,
+                    nextAncestor,
+                    depth + 1
+                );
+                if (childResult) {
+                    anyChildEmitted = true;
+                }
+            } finally {
+                safeRecycle(child);
+            }
+        }
+
+        if (!emittedHere && !anyChildEmitted
+            && state.segments.size() < MAX_CAPTURED_NODES
+            && state.totalChars < MAX_CAPTURED_CHARS) {
+            CharSequence desc = node.getContentDescription();
+            String descStr = desc != null ? desc.toString().trim() : "";
+            if (!descStr.isEmpty() && !descStr.equals(ancestorText)) {
+                boolean allowDesc = (!clickable && descStr.length() >= 2)
+                    || descStr.length() >= 24
+                    || ChatGptResponseExtractor.isKnownUiChromeLabel(descStr);
+                if (allowDesc) {
+                    appendCapturedSegment(
+                        state,
+                        node,
+                        descStr,
+                        viewId,
+                        className,
+                        clickable,
+                        scrollableHere,
+                        activeContainerId,
+                        activeContainerBounds,
+                        true
+                    );
+                    emittedHere = true;
+                }
+            }
+        }
+
+        return emittedHere || anyChildEmitted;
+    }
+
+    private static void appendCapturedSegment(
+        CaptureTraversalState state,
+        AccessibilityNodeInfo node,
+        String rawValue,
+        String viewId,
+        String className,
+        boolean clickable,
+        boolean insideScrollable,
+        int containerId,
+        Rect containerBounds,
+        boolean fromContentDesc
+    ) {
+        int remainingBudget = MAX_CAPTURED_CHARS - state.totalChars;
+        if (remainingBudget <= 0) {
+            return;
+        }
+        String textStr = rawValue.length() > remainingBudget
+            ? rawValue.substring(0, remainingBudget)
+            : rawValue;
+        if (textStr.isEmpty()) {
+            return;
+        }
+        Rect nodeBounds = new Rect();
+        node.getBoundsInScreen(nodeBounds);
+        int cLeft = containerBounds != null ? containerBounds.left : 0;
+        int cTop = containerBounds != null ? containerBounds.top : 0;
+        int cRight = containerBounds != null ? containerBounds.right : 0;
+        int cBottom = containerBounds != null ? containerBounds.bottom : 0;
+        state.segments.add(new ChatGptResponseExtractor.ResponseSegment(
+            textStr,
+            viewId,
+            className,
+            nodeBounds.left,
+            nodeBounds.top,
+            nodeBounds.right,
+            nodeBounds.bottom,
+            clickable,
+            insideScrollable,
+            containerId,
+            cLeft,
+            cTop,
+            cRight,
+            cBottom,
+            fromContentDesc
+        ));
+        state.totalChars += textStr.length();
+    }
+
+    private static boolean isConversationContainerClass(String className) {
+        return className.contains("RecyclerView")
+            || className.contains("WebView")
+            || className.contains("ScrollView")
+            || className.contains("ListView");
     }
 
     private ActionResult performClickElement(

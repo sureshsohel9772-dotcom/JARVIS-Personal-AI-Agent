@@ -266,6 +266,19 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return ActionOutcome.error("TIMEOUT", "Accessibility operation timed out.", "");
         }
         if (!raw.ok) {
+            if (expectCapturedText && raw.code == JarvisAccessibilityService.ResultCode.EMPTY_RESPONSE) {
+                return ActionOutcome.captureFailure(
+                    raw.code.name(),
+                    raw.detail,
+                    raw.targetPackage,
+                    raw.responseSegments,
+                    raw.captureScreenWidth,
+                    raw.captureScreenHeight,
+                    raw.captureComposerTopY,
+                    raw.capturePendingOnly,
+                    raw.captureUserPromptOnly
+                );
+            }
             return ActionOutcome.error(
                 raw.code != null ? raw.code.name() : "ACTION_FAILED",
                 raw.detail,

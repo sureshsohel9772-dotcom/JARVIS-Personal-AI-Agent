@@ -130,4 +130,93 @@ public class ChatGptResponseExtractorTest {
 
         assertEquals("Scene 1 Image: Crisp 4K diagram of Earth axis.", extracted);
     }
+
+    @Test
+    public void excludesMoreActionsCopyShareAndSubscriptionBannersWhilePreservingHindiMultilineResponse() {
+        List<ResponseSegment> segments = Arrays.asList(
+            new ResponseSegment("ChatGPT", "com.openai.chatgpt:id/toolbar_title", "TextView", 120, 40, 420, 110, false, false, -1, 0, 0, 0, 0, false),
+            new ResponseSegment("Get Plus", "com.openai.chatgpt:id/upsell_pill", "Button", 740, 40, 1020, 110, true, false, -1, 0, 0, 0, 0, false),
+            // Full-width LazyColumn row (0..1080) holding a right-aligned user bubble (300..1020)
+            new ResponseSegment(
+                "सूर्य नमस्कार वीडियो के लिए 2 हिंदी इमेज प्रॉम्प्ट बनाओ।",
+                "", "TextView", 300, 220, 1020, 320, false, true, 0, 0, 200, 1080, 340, false
+            ),
+            // Assistant container (containerId=1) with Hindi multiline paragraphs + action bar ("Copy", "Share", "More actions")
+            new ResponseSegment(
+                "दृश्य 1: सुबह के सुनहरे आकाश में सूर्य की किरणें पर्वत शिखर पर पड़ती हुईं।",
+                "", "android.webkit.WebView", 56, 380, 1020, 560, false, true, 1, 0, 360, 1080, 1120, true
+            ),
+            new ResponseSegment(
+                "दृश्य 2: शांत आंगन में योग अभ्यास का वाइड शॉट, प्राकृतिक प्रकाश और 16:9 सिनेमैटिक फ्रेम।\nप्राकृतिक रंग और कोमल छाया।",
+                "", "android.widget.TextView", 56, 580, 1020, 820, true, true, 1, 0, 360, 1080, 1120, false
+            ),
+            new ResponseSegment("Copy", "", "Button", 60, 850, 170, 920, true, true, 1, 0, 360, 1080, 1120, true),
+            new ResponseSegment("Share", "", "Button", 190, 850, 310, 920, true, true, 1, 0, 360, 1080, 1120, true),
+            new ResponseSegment("More actions", "", "ImageButton", 330, 850, 450, 920, true, true, 1, 0, 360, 1080, 1120, true),
+            new ResponseSegment("1 / 2", "", "TextView", 840, 850, 980, 920, false, true, 1, 0, 360, 1080, 1120, false),
+            // Subscription / Upgrade promo card container (containerId=2) below assistant turn
+            new ResponseSegment("Upgrade to ChatGPT Plus", "", "TextView", 60, 1160, 980, 1230, false, true, 2, 40, 1140, 1040, 1460, false),
+            new ResponseSegment("Get faster responses, higher limits with GPT-4o, and priority access.", "", "TextView", 60, 1240, 980, 1340, false, true, 2, 40, 1140, 1040, 1460, false),
+            new ResponseSegment("Subscribe to ChatGPT Plus", "", "Button", 60, 1360, 620, 1440, true, true, 2, 40, 1140, 1040, 1460, false),
+            new ResponseSegment("Ask anything", "", "TextView", 120, 1920, 700, 2020, false, false, -1, 0, 0, 0, 0, false)
+        );
+
+        ExtractionResult res = ChatGptResponseExtractor.extractAssistantResponse(
+            segments,
+            "",
+            "",
+            1080,
+            2100,
+            1880
+        );
+
+        assertFalse(res.pendingOnly);
+        assertFalse(res.userPromptOnly);
+        assertTrue(res.assistantText.contains("दृश्य 1: सुबह के सुनहरे आकाश में सूर्य की किरणें"));
+        assertTrue(res.assistantText.contains("दृश्य 2: शांत आंगन में योग अभ्यास"));
+        assertTrue(res.assistantText.contains("प्राकृतिक रंग और कोमल छाया।"));
+        assertFalse(res.assistantText.contains("सूर्य नमस्कार वीडियो के लिए"));
+        assertFalse(res.assistantText.contains("More actions"));
+        assertFalse(res.assistantText.contains("Copy"));
+        assertFalse(res.assistantText.contains("Share"));
+        assertFalse(res.assistantText.contains("1 / 2"));
+        assertFalse(res.assistantText.contains("Upgrade to ChatGPT Plus"));
+        assertFalse(res.assistantText.contains("Get faster responses"));
+        assertFalse(res.assistantText.contains("Subscribe"));
+        assertFalse(res.assistantText.contains("Get Plus"));
+    }
+
+    @Test
+    public void rejectsChromeAndUpgradeBannerOnlyScreensAsEmpty() {
+        List<ResponseSegment> chromeOnly = Arrays.asList(
+            new ResponseSegment("ChatGPT", "", "TextView", 120, 40, 420, 110, false, false, -1, 0, 0, 0, 0, false),
+            new ResponseSegment("More actions", "", "ImageButton", 300, 860, 420, 920, true, true, 0, 0, 840, 1080, 940, true),
+            new ResponseSegment("Copy", "", "Button", 60, 860, 160, 920, true, true, 0, 0, 840, 1080, 940, true),
+            new ResponseSegment("Share", "", "Button", 180, 860, 280, 920, true, true, 0, 0, 840, 1080, 940, true),
+            new ResponseSegment("Upgrade to ChatGPT Plus", "", "TextView", 60, 1100, 980, 1180, false, true, 1, 40, 1080, 1040, 1380, false),
+            new ResponseSegment("You've reached your Free plan limit for GPT-4o.", "", "TextView", 60, 1190, 980, 1280, false, true, 1, 40, 1080, 1040, 1380, false),
+            new ResponseSegment("Subscribe now", "", "Button", 60, 1300, 440, 1360, true, true, 1, 40, 1080, 1040, 1380, false)
+        );
+
+        ExtractionResult res = ChatGptResponseExtractor.extractAssistantResponse(
+            chromeOnly,
+            "",
+            "",
+            1080,
+            2100,
+            1880
+        );
+
+        assertEquals("", res.assistantText);
+        assertEquals(0, res.keptSegments);
+        assertTrue(ChatGptResponseExtractor.isOnlyUiChrome("More actions\nCopy\nShare\nUpgrade to ChatGPT Plus"));
+        assertEquals(
+            "",
+            ChatGptResponseExtractor.extractAssistantResponseFromFlatText(
+                "More actions\nCopy\nShare\nGet Plus\nSubscribe to ChatGPT Plus",
+                "",
+                ""
+            )
+        );
+    }
 }

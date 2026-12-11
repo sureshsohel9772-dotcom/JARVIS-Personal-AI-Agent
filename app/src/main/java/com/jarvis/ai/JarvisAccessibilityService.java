@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -172,6 +173,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
         public final String matchedBy;
         public final JSONArray elements;
         public final String capturedText;
+        public final List<ChatGptResponseExtractor.ResponseSegment> responseSegments;
+        public final int captureScreenWidth;
+        public final int captureScreenHeight;
+        public final int captureComposerTopY;
+        public final boolean capturePendingOnly;
+        public final boolean captureUserPromptOnly;
 
         private ActionResult(
             boolean ok,
@@ -180,7 +187,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String targetPackage,
             String matchedBy,
             JSONArray elements,
-            String capturedText
+            String capturedText,
+            List<ChatGptResponseExtractor.ResponseSegment> responseSegments,
+            int captureScreenWidth,
+            int captureScreenHeight,
+            int captureComposerTopY,
+            boolean capturePendingOnly,
+            boolean captureUserPromptOnly
         ) {
             this.ok = ok;
             this.code = code;
@@ -189,10 +202,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
             this.matchedBy = matchedBy != null ? matchedBy : "";
             this.elements = elements;
             this.capturedText = capturedText != null ? capturedText : "";
+            this.responseSegments = responseSegments != null
+                ? Collections.unmodifiableList(new ArrayList<>(responseSegments))
+                : Collections.emptyList();
+            this.captureScreenWidth = captureScreenWidth;
+            this.captureScreenHeight = captureScreenHeight;
+            this.captureComposerTopY = captureComposerTopY;
+            this.capturePendingOnly = capturePendingOnly;
+            this.captureUserPromptOnly = captureUserPromptOnly;
         }
 
         public static ActionResult success(String detail, String targetPackage, String matchedBy) {
-            return new ActionResult(true, ResultCode.SUCCESS, detail, targetPackage, matchedBy, null, "");
+            return new ActionResult(
+                true, ResultCode.SUCCESS, detail, targetPackage, matchedBy, null, "", null, 0, 0, 0, false, false
+            );
         }
 
         public static ActionResult successWithElements(
@@ -207,7 +230,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 targetPackage,
                 "window_summary",
                 elements,
-                ""
+                "",
+                null,
+                0,
+                0,
+                0,
+                false,
+                false
             );
         }
 
@@ -223,12 +252,48 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 targetPackage,
                 "response_capture",
                 null,
-                capturedText
+                capturedText,
+                null,
+                0,
+                0,
+                0,
+                false,
+                false
+            );
+        }
+
+        public static ActionResult successWithCapturedResponse(
+            String detail,
+            String targetPackage,
+            String capturedText,
+            List<ChatGptResponseExtractor.ResponseSegment> responseSegments,
+            int screenWidth,
+            int screenHeight,
+            int composerTopY,
+            boolean pendingOnly,
+            boolean userPromptOnly
+        ) {
+            return new ActionResult(
+                true,
+                ResultCode.SUCCESS,
+                detail,
+                targetPackage,
+                "response_capture",
+                null,
+                capturedText,
+                responseSegments,
+                screenWidth,
+                screenHeight,
+                composerTopY,
+                pendingOnly,
+                userPromptOnly
             );
         }
 
         public static ActionResult error(ResultCode code, String detail, String targetPackage) {
-            return new ActionResult(false, code, detail, targetPackage, "", null, "");
+            return new ActionResult(
+                false, code, detail, targetPackage, "", null, "", null, 0, 0, 0, false, false
+            );
         }
 
         public JSONObject toJson() {
@@ -248,6 +313,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
                 if (!capturedText.isEmpty()) {
                     json.put("capturedText", capturedText);
+                }
+                if (!responseSegments.isEmpty()) {
+                    json.put("segmentCount", responseSegments.size());
+                }
+                if (capturePendingOnly) {
+                    json.put("pendingOnly", true);
+                }
+                if (captureUserPromptOnly) {
+                    json.put("userPromptOnly", true);
                 }
             } catch (JSONException ignored) {
             }
@@ -1177,6 +1251,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
+    private static final class CaptureFrame {
+        final AccessibilityNodeInfo node;
+        final boolean insideScrollable;
+        final String ancestorText;
+
+        CaptureFrame(AccessibilityNodeInfo node, boolean insideScrollable, String ancestorText) {
+            this.node = node;
+            this.insideScrollable = insideScrollable;
+            this.ancestorText = ancestorText != null ? ancestorText : "";
+        }
+    }
+
     private ActionResult performReadApprovedResponseText(String targetApp) {
         WindowValidation window = validateActiveTargetWindow(targetApp);
         if (!window.ok) {
@@ -1186,42 +1272,83 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         AccessibilityNodeInfo root = window.root;
         String pkg = window.packageName;
-        StringBuilder collected = new StringBuilder();
-        int textCount = 0;
-        ArrayDeque<AccessibilityNodeInfo> stack = new ArrayDeque<>();
+        Rect rootBounds = new Rect();
+        root.getBoundsInScreen(rootBounds);
+        int screenWidth = rootBounds.width() > 0 ? rootBounds.width() : 1080;
+        int screenHeight = rootBounds.height() > 0 ? rootBounds.height() : 1920;
+        int composerTopY = 0;
+
+        List<ChatGptResponseExtractor.ResponseSegment> segments = new ArrayList<>();
+        int totalChars = 0;
+        ArrayDeque<CaptureFrame> stack = new ArrayDeque<>();
 
         try {
-            stack.push(root);
-            while (!stack.isEmpty() && textCount < MAX_CAPTURED_NODES
-                && collected.length() < MAX_CAPTURED_CHARS) {
-                AccessibilityNodeInfo node = stack.pop();
-                if (node == null) {
+            stack.push(new CaptureFrame(root, false, ""));
+            while (!stack.isEmpty() && segments.size() < MAX_CAPTURED_NODES
+                && totalChars < MAX_CAPTURED_CHARS) {
+                CaptureFrame frame = stack.pop();
+                if (frame == null || frame.node == null) {
                     continue;
                 }
+                AccessibilityNodeInfo node = frame.node;
                 try {
                     if (!isSensitiveNode(node) && node.isVisibleToUser()) {
-                        if (!node.isEditable()) {
+                        if (node.isEditable()) {
+                            Rect editBounds = new Rect();
+                            node.getBoundsInScreen(editBounds);
+                            if (editBounds.top > screenHeight * 0.45f
+                                && (composerTopY <= 0 || editBounds.top < composerTopY)) {
+                                composerTopY = editBounds.top;
+                            }
+                        } else {
+                            boolean scrollableHere = frame.insideScrollable || node.isScrollable();
+                            String viewId = safeString(node.getViewIdResourceName());
+                            String className = safeString(node.getClassName());
+                            boolean clickable = node.isClickable();
+                            int childCount = node.getChildCount();
+
                             CharSequence rawText = node.getText();
                             String textStr = rawText != null ? rawText.toString().trim() : "";
-                            if (!textStr.isEmpty()) {
-                                if (collected.length() > 0) {
-                                    collected.append('\n');
+                            if (textStr.isEmpty() && !clickable && (childCount == 0
+                                || className.contains("TextView")
+                                || className.contains("WebView")
+                                || className.equals("android.view.View"))) {
+                                CharSequence desc = node.getContentDescription();
+                                String descStr = desc != null ? desc.toString().trim() : "";
+                                if (descStr.length() >= 4) {
+                                    textStr = descStr;
                                 }
-                                int remainingBudget = MAX_CAPTURED_CHARS - collected.length();
-                                if (textStr.length() > remainingBudget) {
-                                    collected.append(textStr, 0, Math.max(0, remainingBudget));
-                                } else {
-                                    collected.append(textStr);
-                                }
-                                textCount++;
                             }
-                        }
 
-                        int childCount = node.getChildCount();
-                        for (int i = childCount - 1; i >= 0; i--) {
-                            AccessibilityNodeInfo child = node.getChild(i);
-                            if (child != null) {
-                                stack.push(child);
+                            if (!textStr.isEmpty() && !textStr.equals(frame.ancestorText)) {
+                                int remainingBudget = MAX_CAPTURED_CHARS - totalChars;
+                                if (textStr.length() > remainingBudget) {
+                                    textStr = textStr.substring(0, Math.max(0, remainingBudget));
+                                }
+                                if (!textStr.isEmpty()) {
+                                    Rect nodeBounds = new Rect();
+                                    node.getBoundsInScreen(nodeBounds);
+                                    segments.add(new ChatGptResponseExtractor.ResponseSegment(
+                                        textStr,
+                                        viewId,
+                                        className,
+                                        nodeBounds.left,
+                                        nodeBounds.top,
+                                        nodeBounds.right,
+                                        nodeBounds.bottom,
+                                        clickable,
+                                        scrollableHere
+                                    ));
+                                    totalChars += textStr.length();
+                                }
+                            }
+
+                            String nextAncestor = !textStr.isEmpty() ? textStr : frame.ancestorText;
+                            for (int i = childCount - 1; i >= 0; i--) {
+                                AccessibilityNodeInfo child = node.getChild(i);
+                                if (child != null) {
+                                    stack.push(new CaptureFrame(child, scrollableHere, nextAncestor));
+                                }
                             }
                         }
                     }
@@ -1233,20 +1360,40 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
         } finally {
             while (!stack.isEmpty()) {
-                AccessibilityNodeInfo remaining = stack.pop();
-                if (remaining != root) {
-                    safeRecycle(remaining);
+                CaptureFrame remaining = stack.pop();
+                if (remaining != null && remaining.node != null && remaining.node != root) {
+                    safeRecycle(remaining.node);
                 }
             }
             safeRecycle(root);
         }
 
-        String captured = collected.toString().trim();
-        Log.i(TAG, "Captured approved response segments=" + textCount);
-        return ActionResult.successWithCapturedText(
-            "Captured " + textCount + " visible non-sensitive text segments.",
+        ChatGptResponseExtractor.ExtractionResult extracted =
+            ChatGptResponseExtractor.extractAssistantResponse(
+                segments,
+                "",
+                "",
+                screenWidth,
+                screenHeight,
+                composerTopY
+            );
+        Log.i(
+            TAG,
+            "Captured approved response rawSegments=" + segments.size()
+                + " keptLines=" + extracted.keptSegments
+                + " pending=" + extracted.pendingOnly
+        );
+        return ActionResult.successWithCapturedResponse(
+            "Captured " + extracted.keptSegments + " assistant response lines from "
+                + segments.size() + " visible nodes.",
             pkg,
-            captured
+            extracted.assistantText,
+            segments,
+            screenWidth,
+            screenHeight,
+            composerTopY,
+            extracted.pendingOnly,
+            extracted.userPromptOnly
         );
     }
 

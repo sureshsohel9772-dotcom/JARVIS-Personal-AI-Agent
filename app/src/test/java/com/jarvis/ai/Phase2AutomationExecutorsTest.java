@@ -167,6 +167,119 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationToleratesTransientWindowMissesAndFiltersUserBubbleAndChrome() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_capture");
+        seedScenes(repo, "proj_compose_capture");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
+            new UiElementInfo("", "android.widget.Button", "Send prompt", "", "", true, false, false, true)
+        );
+        List<UiElementInfo> composeStopOnlyScreen = Arrays.asList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
+            new UiElementInfo("", "android.widget.Button", "Stop", "", "", true, false, false, true)
+        );
+        List<UiElementInfo> doneWithScrollBtn = Arrays.asList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
+            new UiElementInfo("", "android.widget.Button", "Scroll to bottom", "", "", true, false, false, true)
+        );
+
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type confirm
+        driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "keyboard dismissing", "")); // transient miss 1
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeStopOnlyScreen)); // Compose Stop icon
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneWithScrollBtn)); // stable 1
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneWithScrollBtn)); // stable 2 -> triggers Scroll to bottom
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // tail settled
+
+        // Baseline capture (chrome only)
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "ChatGPT\nAsk anything"));
+        // Poll during Stop streaming (user prompt + Thinking)
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok",
+            "com.openai.chatgpt",
+            "",
+            Arrays.asList(
+                new ChatGptResponseExtractor.ResponseSegment("Generate image prompts for Surya Namaskar", "", "TextView", 320, 260, 1020, 360, false, true),
+                new ChatGptResponseExtractor.ResponseSegment("Thinking...", "", "TextView", 60, 420, 320, 480, false, true)
+            ),
+            1080,
+            2100,
+            1880
+        ));
+        // Poll done 1 + 2 (Scene 1 visible)
+        List<ChatGptResponseExtractor.ResponseSegment> scene1Segments = Arrays.asList(
+            new ChatGptResponseExtractor.ResponseSegment("ChatGPT", "", "TextView", 120, 40, 350, 100, false, false),
+            new ChatGptResponseExtractor.ResponseSegment("Generate image prompts for Surya Namaskar", "", "TextView", 320, 260, 1020, 360, false, true),
+            new ChatGptResponseExtractor.ResponseSegment("Scene 1 Image: Golden sunrise 16:9 infographic.", "", "TextView", 60, 420, 1000, 620, false, true),
+            new ChatGptResponseExtractor.ResponseSegment("ChatGPT can make mistakes. Check important info.", "", "TextView", 120, 1800, 960, 1850, false, false)
+        );
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", scene1Segments, 1080, 2100, 1880));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", scene1Segments, 1080, 2100, 1880));
+        // After clicking Scroll to bottom -> Scene 2 revealed and settled
+        List<ChatGptResponseExtractor.ResponseSegment> tailSegments = Arrays.asList(
+            new ChatGptResponseExtractor.ResponseSegment("Scene 2 Image: Earth magnetic field lines 16:9 4K.", "", "TextView", 60, 380, 1000, 580, false, true),
+            new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 80, 640, 200, 700, true, true)
+        );
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", tailSegments, 1080, 2100, 1880));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", tailSegments, 1080, 2100, 1880));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_compose_capture", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.clickCalls); // Send + Scroll to bottom
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_compose_capture");
+        JSONArray prompts = artifacts.optJSONArray("chatgptImagePrompts");
+        assertEquals(2, prompts.length());
+        assertTrue(prompts.getString(0).contains("Scene 1 Image"));
+        assertTrue(prompts.getString(1).contains("Scene 2 Image"));
+        assertFalse(artifacts.optString("chatgptImagePromptsRaw", "").contains("ChatGPT can make mistakes"));
+    }
+
+    @Test
+    public void chatGptAutomationReportsEmptyResponseWhenOnlyChromeOrUserPromptIsCaptured() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_empty_resp");
+        seedScenes(repo, "proj_empty_resp");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok",
+            "com.openai.chatgpt",
+            "",
+            Collections.singletonList(
+                new ChatGptResponseExtractor.ResponseSegment("ChatGPT can make mistakes. Check important info.", "", "TextView", 120, 1800, 960, 1850, false, false)
+            ),
+            1080,
+            2100,
+            1880
+        ));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 30L, 5L)
+            .execute("proj_empty_resp", true);
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("EMPTY_RESPONSE", outcome.waitingReason);
+        assertFalse(repo.loadWorkflowArtifacts("proj_empty_resp").optBoolean("chatgptImagePromptsVerified", false));
+    }
+
+    @Test
     public void metaAiRequiresPromptsAndVerifiedImportedImagesBeforeCompleting() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_meta");
         seedScenes(repo, "proj_meta");

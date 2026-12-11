@@ -64,6 +64,10 @@ public interface AutomationDriver {
         public final String targetPackage;
         public final List<UiElementInfo> elements;
         public final String capturedText;
+        public final List<ChatGptResponseExtractor.ResponseSegment> segments;
+        public final int screenWidth;
+        public final int screenHeight;
+        public final int composerTopY;
 
         private ActionOutcome(
             boolean ok,
@@ -71,7 +75,11 @@ public interface AutomationDriver {
             String detail,
             String targetPackage,
             List<UiElementInfo> elements,
-            String capturedText
+            String capturedText,
+            List<ChatGptResponseExtractor.ResponseSegment> segments,
+            int screenWidth,
+            int screenHeight,
+            int composerTopY
         ) {
             this.ok = ok;
             this.code = code != null ? code : "";
@@ -79,10 +87,14 @@ public interface AutomationDriver {
             this.targetPackage = targetPackage != null ? targetPackage : "";
             this.elements = elements != null ? elements : new ArrayList<>();
             this.capturedText = capturedText != null ? capturedText : "";
+            this.segments = segments != null ? segments : new ArrayList<>();
+            this.screenWidth = screenWidth;
+            this.screenHeight = screenHeight;
+            this.composerTopY = composerTopY;
         }
 
         public static ActionOutcome success(String detail, String targetPackage) {
-            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, null, "");
+            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, null, "", null, 0, 0, 0);
         }
 
         public static ActionOutcome inspection(
@@ -90,7 +102,7 @@ public interface AutomationDriver {
             String targetPackage,
             List<UiElementInfo> elements
         ) {
-            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, elements, "");
+            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, elements, "", null, 0, 0, 0);
         }
 
         public static ActionOutcome capture(
@@ -98,11 +110,34 @@ public interface AutomationDriver {
             String targetPackage,
             String capturedText
         ) {
-            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, null, capturedText);
+            return new ActionOutcome(true, "SUCCESS", detail, targetPackage, null, capturedText, null, 0, 0, 0);
+        }
+
+        public static ActionOutcome capture(
+            String detail,
+            String targetPackage,
+            String capturedText,
+            List<ChatGptResponseExtractor.ResponseSegment> segments,
+            int screenWidth,
+            int screenHeight,
+            int composerTopY
+        ) {
+            return new ActionOutcome(
+                true,
+                "SUCCESS",
+                detail,
+                targetPackage,
+                null,
+                capturedText,
+                segments,
+                screenWidth,
+                screenHeight,
+                composerTopY
+            );
         }
 
         public static ActionOutcome error(String code, String detail, String targetPackage) {
-            return new ActionOutcome(false, code, detail, targetPackage, null, "");
+            return new ActionOutcome(false, code, detail, targetPackage, null, "", null, 0, 0, 0);
         }
     }
 

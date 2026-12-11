@@ -19,8 +19,9 @@ import org.json.JSONArray;
 public class ChatGptStepAutomation {
 
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long RESPONSE_TIMEOUT_MS = 45000L;
+    private static final long RESPONSE_TIMEOUT_MS = 60000L;
     private static final long POLL_INTERVAL_MS = 1200L;
+    private static final int MAX_TRANSIENT_INSPECT_MISSES = 3;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -262,7 +263,13 @@ public class ChatGptStepAutomation {
     private ResponseWaitResult waitForCompletedResponse(String baselineText, String submittedPrompt) {
         long deadline = System.currentTimeMillis() + responseTimeoutMs;
         String previousDiff = "";
+        String accumulatedPrefix = "";
         int stablePolls = 0;
+        int consecutiveInspectMisses = 0;
+        boolean scrolledForTail = false;
+        boolean sawStreamingOrPending = false;
+        boolean sawUserPromptOnly = false;
+        boolean sawCaptureAttempt = false;
 
         while (System.currentTimeMillis() <= deadline) {
             if (pollIntervalMs > 0L) {
@@ -276,11 +283,23 @@ public class ChatGptStepAutomation {
 
             ActionOutcome inspect = driver.inspectScreen("chatgpt");
             if (!inspect.ok) {
-                return ResponseWaitResult.fail(
-                    "TARGET_APP_LOST",
-                    "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
-                );
+                if ("SERVICE_DISABLED".equals(inspect.code) || "SERVICE_DISCONNECTED".equals(inspect.code)) {
+                    return ResponseWaitResult.fail(
+                        "ACCESSIBILITY_DISCONNECTED",
+                        "Accessibility Service disconnected while waiting for ChatGPT (" + inspect.detail + ")।"
+                    );
+                }
+                consecutiveInspectMisses++;
+                if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
+                    return ResponseWaitResult.fail(
+                        "TARGET_APP_LOST",
+                        "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
+                    );
+                }
+                continue;
             }
+            consecutiveInspectMisses = 0;
+
             if (UiCheckHelper.containsLoginOrCaptcha(inspect.elements)) {
                 return ResponseWaitResult.fail(
                     "LOGIN_OR_CAPTCHA_REQUIRED",
@@ -296,21 +315,77 @@ public class ChatGptStepAutomation {
             }
 
             boolean streaming = UiCheckHelper.isGenerationStillInProgress(inspect.elements);
+            if (streaming) {
+                sawStreamingOrPending = true;
+            }
+
             ActionOutcome captured = driver.captureVisibleResponse("chatgpt");
-            if (captured.ok && !captured.capturedText.isEmpty()) {
-                String diff = extractNewResponseDelta(captured.capturedText, baselineText, submittedPrompt);
-                if (!streaming && !diff.isEmpty()) {
-                    if (diff.equals(previousDiff)) {
+            if (captured.ok) {
+                sawCaptureAttempt = true;
+                boolean pendingOnly = false;
+                boolean userPromptOnly = false;
+                String diff;
+
+                if (!captured.segments.isEmpty()) {
+                    ChatGptResponseExtractor.ExtractionResult extracted =
+                        ChatGptResponseExtractor.extractAssistantResponse(
+                            captured.segments,
+                            baselineText,
+                            submittedPrompt,
+                            captured.screenWidth,
+                            captured.screenHeight,
+                            captured.composerTopY
+                        );
+                    pendingOnly = extracted.pendingOnly;
+                    userPromptOnly = extracted.userPromptOnly;
+                    diff = extracted.assistantText;
+                } else {
+                    diff = extractNewResponseDelta(captured.capturedText, baselineText, submittedPrompt);
+                    if (diff.isEmpty() && !captured.capturedText.trim().isEmpty()) {
+                        userPromptOnly = true;
+                    }
+                }
+
+                if (pendingOnly) {
+                    sawStreamingOrPending = true;
+                }
+                if (userPromptOnly) {
+                    sawUserPromptOnly = true;
+                }
+
+                String merged = mergeResponseParts(accumulatedPrefix, diff);
+                if (!streaming && !pendingOnly && !merged.isEmpty()) {
+                    if (merged.equals(previousDiff)) {
                         stablePolls++;
                         if (stablePolls >= 2) {
-                            return ResponseWaitResult.success(diff);
+                            UiElementInfo scrollBottomBtn =
+                                UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                            if (!scrolledForTail && scrollBottomBtn != null) {
+                                scrolledForTail = true;
+                                accumulatedPrefix = merged;
+                                ActionOutcome clickBottom = driver.click(
+                                    scrollBottomBtn.viewId,
+                                    scrollBottomBtn.contentDesc,
+                                    scrollBottomBtn.text,
+                                    "chatgpt"
+                                );
+                                if (!clickBottom.ok) {
+                                    driver.scroll("forward", "chatgpt");
+                                }
+                                stablePolls = 1;
+                                continue;
+                            }
+                            return ResponseWaitResult.success(merged);
                         }
                     } else {
-                        previousDiff = diff;
+                        previousDiff = merged;
+                        if (scrolledForTail) {
+                            accumulatedPrefix = merged;
+                        }
                         stablePolls = 1;
                     }
                 } else {
-                    previousDiff = diff;
+                    previousDiff = merged;
                     stablePolls = 0;
                 }
             }
@@ -323,10 +398,57 @@ public class ChatGptStepAutomation {
             }
         }
 
+        if (sawUserPromptOnly || (sawCaptureAttempt && !sawStreamingOrPending)) {
+            return ResponseWaitResult.fail(
+                "EMPTY_RESPONSE",
+                "ChatGPT स्क्रीन से assistant का जवाब नहीं मिला (केवल आपका prompt या UI टेक्स्ट दिखा)।"
+            );
+        }
+
         return ResponseWaitResult.fail(
             "CHATGPT_RESPONSE_TIMEOUT",
             "ChatGPT का पूरा जवाब समय सीमा (" + (responseTimeoutMs / 1000) + "s) में सत्यापित नहीं हुआ।"
         );
+    }
+
+    static String mergeResponseParts(String earlierText, String latestText) {
+        String earlier = earlierText != null ? earlierText.trim() : "";
+        String latest = latestText != null ? latestText.trim() : "";
+        if (earlier.isEmpty()) {
+            return latest;
+        }
+        if (latest.isEmpty()) {
+            return earlier;
+        }
+        if (latest.contains(earlier)) {
+            return latest;
+        }
+        if (earlier.contains(latest)) {
+            return earlier;
+        }
+        String[] earlierLines = earlier.replace("\r\n", "\n").split("\\n+");
+        String[] latestLines = latest.replace("\r\n", "\n").split("\\n+");
+        java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+        for (String l : earlierLines) {
+            String t = l.trim();
+            if (!t.isEmpty()) {
+                merged.add(t);
+            }
+        }
+        for (String l : latestLines) {
+            String t = l.trim();
+            if (!t.isEmpty()) {
+                merged.add(t);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : merged) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(line);
+        }
+        return sb.toString();
     }
 
     static String extractNewResponseDelta(
@@ -334,29 +456,11 @@ public class ChatGptStepAutomation {
         String baselineText,
         String submittedPrompt
     ) {
-        if (fullCaptured == null) {
-            return "";
-        }
-        String candidate = fullCaptured.trim();
-        if (baselineText != null && !baselineText.trim().isEmpty()) {
-            String base = baselineText.trim();
-            if (candidate.startsWith(base)) {
-                candidate = candidate.substring(base.length()).trim();
-            }
-        }
-        if (submittedPrompt != null && !submittedPrompt.trim().isEmpty()) {
-            String firstLine = submittedPrompt.trim().split("\\n")[0].trim();
-            int idx = !firstLine.isEmpty() ? candidate.indexOf(firstLine) : -1;
-            if (idx >= 0) {
-                int afterSubmitted = candidate.indexOf(submittedPrompt.trim());
-                if (afterSubmitted >= 0) {
-                    candidate = candidate.substring(afterSubmitted + submittedPrompt.trim().length()).trim();
-                } else {
-                    candidate = candidate.substring(idx + firstLine.length()).trim();
-                }
-            }
-        }
-        return candidate;
+        return ChatGptResponseExtractor.extractAssistantResponseFromFlatText(
+            fullCaptured,
+            baselineText,
+            submittedPrompt
+        );
     }
 
     static List<String> parsePromptList(String responseText) {
@@ -367,6 +471,13 @@ public class ChatGptStepAutomation {
         String[] lines = responseText.replace("\r\n", "\n").split("\\n+");
         for (String line : lines) {
             String trimmed = line.trim();
+            if (trimmed.isEmpty()
+                || ChatGptResponseExtractor.isUiChromeText(trimmed, false)
+                || ChatGptResponseExtractor.isPendingPlaceholder(trimmed)
+                || trimmed.startsWith("```")
+                || trimmed.matches("^[-*_]{3,}$")) {
+                continue;
+            }
             if (trimmed.length() >= 8) {
                 list.add(trimmed);
             }

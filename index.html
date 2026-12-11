@@ -291,6 +291,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
   },
   back: function(targetApp) { return callBridge("accessibilityBack", { targetApp: targetApp || "" }); },
   swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
+  captureResponse: function(opts) { return callBridge("accessibilityCaptureResponse", opts || {}, 20000); },
   openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); }
  };
 
@@ -986,6 +987,7 @@ function getYoutubeMemory() {
       <button type="button" onclick="checkA11yStatusFromDashboard()">🔄 Status</button>
       <button type="button" onclick="openA11ySettingsFromDashboard()">⚙ Settings</button>
       <button type="button" onclick="inspectScreenFromDashboard()">🔍 Inspect</button>
+      <button type="button" onclick="captureResponseFromDashboard()">📖 Capture Response</button>
       <button type="button" onclick="scrollFromDashboard('forward')">⬇ Scroll</button>
       <button type="button" onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
       <button type="button" onclick="backFromDashboard()">⬅ Back</button>
@@ -1000,6 +1002,17 @@ function getYoutubeMemory() {
     </div>
     <div id="a11yResultBox" style="margin-top:10px;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #334155;text-align:left;font-size:13px;line-height:1.45;color:#cbd5e1;word-break:break-word;">Accessibility परिणाम यहाँ दिखेंगे। किसी दूसरे ऐप (ChatGPT/Chrome) की स्क्रीन देखने के लिए ऊपर <strong>Wait 4s</strong> चुनें, फिर Inspect दबाकर तुरंत उस ऐप पर जाएँ।</div>
     <div id="a11yInspectList" style="display:none;margin-top:8px;max-height:260px;overflow-y:auto;padding:8px;border-radius:8px;background:#020617;border:1px solid #1e293b;text-align:left;font-size:12px;"></div>
+    <div id="a11yCapturedResponseCard" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#020617;border:1px solid #0ea5e9;text-align:left;font-size:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+        <strong style="color:#38bdf8;">📖 Captured Assistant Response <span id="a11yCapturedMeta" style="font-weight:normal;color:#94a3b8;"></span></strong>
+        <span id="a11yCapturedPromptBadge" style="color:#86efac;"></span>
+      </div>
+      <textarea id="a11yCapturedResponseText" rows="6" style="width:100%;padding:8px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:12px;box-sizing:border-box;" placeholder="Captured assistant response यहाँ दिखेगा..."></textarea>
+      <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" onclick="saveCapturedResponseToWorkflow('image')" style="font-size:13px;padding:9px 12px;background:#22c55e;color:#052e16;">💾 Save to Image Prompts (Step 4)</button>
+        <button type="button" onclick="saveCapturedResponseToWorkflow('animation')" style="font-size:13px;padding:9px 12px;background:#a855f7;color:#ffffff;">🎬 Save to Animation Prompts (Step 5)</button>
+      </div>
+    </div>
     <div style="margin-top:8px;">
       <select id="a11yVerifyAlias" style="padding:10px;border-radius:8px;border:0;margin:4px;">
         <option value="vn_editor">VN Editor</option>
@@ -1509,6 +1522,67 @@ async function inspectScreenFromDashboard() {
   }
   return res;
 }
+async function captureResponseFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
+  const res = await executeDashboardAccessibilityTask(
+    "Capture ChatGPT Response",
+    function() {
+      return window.jarvisAccessibility.captureResponse({
+        targetApp: targetApp,
+        submittedPrompt: window.__jarvisLastDashboardPrompt || ""
+      });
+    },
+    { useDelayOption: true }
+  );
+  const card = document.getElementById("a11yCapturedResponseCard");
+  const textEl = document.getElementById("a11yCapturedResponseText");
+  const metaEl = document.getElementById("a11yCapturedMeta");
+  const badgeEl = document.getElementById("a11yCapturedPromptBadge");
+  if (res && res.ok && (res.assistantResponse || res.capturedText)) {
+    const cleanText = res.assistantResponse || res.capturedText || "";
+    if (textEl) textEl.value = cleanText;
+    if (metaEl) metaEl.innerText = res.targetPackage ? ("[" + res.targetPackage + "]") : "";
+    if (badgeEl) {
+      const cnt = typeof res.promptCount === "number" ? res.promptCount : 0;
+      badgeEl.innerText = "✅ " + cnt + " prompt line(s) detected";
+    }
+    if (card) card.style.display = "block";
+  } else if (card && res && res.code === "EMPTY_RESPONSE") {
+    if (textEl) textEl.value = "";
+    if (badgeEl) badgeEl.innerText = "⚠️ Empty assistant response";
+    card.style.display = "none";
+  }
+  return res;
+}
+async function saveCapturedResponseToWorkflow(promptKind) {
+  const textEl = document.getElementById("a11yCapturedResponseText");
+  const rawText = textEl ? textEl.value.trim() : "";
+  if (!rawText) {
+    setA11yPanelResult(
+      "Save Workflow Prompts",
+      false,
+      "पहले Capture Response से assistant जवाब प्राप्त करें या टेक्स्ट लिखें।",
+      "#ef4444",
+      "#fecaca"
+    );
+    return { ok: false, code: "EMPTY_RESPONSE", detail: "Empty response text." };
+  }
+  const kind = promptKind === "animation" ? "animation" : "image";
+  const res = await executeDashboardAccessibilityTask(
+    kind === "animation" ? "Save Animation Prompts (Step 5)" : "Save Image Prompts (Step 4)",
+    function() {
+      return window.jarvisTaskEngine.saveStepArtifacts({
+        projectId: "default_youtube_project",
+        promptKind: kind,
+        rawText: rawText
+      });
+    }
+  );
+  if (res && res.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(res.workflowArtifacts, res.detail || "", res.ok);
+  }
+  return res;
+}
 function scrollFromDashboard(direction) {
   const targetApp = getSelectedA11yTarget();
   return executeDashboardAccessibilityTask(
@@ -1583,6 +1657,7 @@ function setTextFromDashboard() {
   }
   const effectiveSel = sel || "__PRIMARY_EDITABLE__";
   const isViewId = effectiveSel.indexOf(":id/") !== -1;
+  window.__jarvisLastDashboardPrompt = val;
   return executeDashboardAccessibilityTask(
     "Set Text",
     function() {

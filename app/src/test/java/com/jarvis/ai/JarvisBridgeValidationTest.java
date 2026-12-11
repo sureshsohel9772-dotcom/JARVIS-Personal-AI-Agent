@@ -19,6 +19,7 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_SCROLL));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_BACK));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_SWIPE));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_CAPTURE_RESPONSE));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_TARGET_PACKAGES));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TARGET_PACKAGE));
 
@@ -38,6 +39,9 @@ public class JarvisBridgeValidationTest {
 
         assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_ACCESSIBILITY_INSPECT
+        ));
+        assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_ACCESSIBILITY_CAPTURE_RESPONSE
         ));
         assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_SAVE_PROJECT

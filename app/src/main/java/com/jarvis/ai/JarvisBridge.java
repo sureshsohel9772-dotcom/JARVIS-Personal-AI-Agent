@@ -63,6 +63,7 @@ public class JarvisBridge {
     public static final String ACTION_ACCESSIBILITY_SCROLL = "accessibilityScroll";
     public static final String ACTION_ACCESSIBILITY_BACK = "accessibilityBack";
     public static final String ACTION_ACCESSIBILITY_SWIPE = "accessibilitySwipe";
+    public static final String ACTION_ACCESSIBILITY_CAPTURE_RESPONSE = "accessibilityCaptureResponse";
     public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
     public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
 
@@ -100,6 +101,7 @@ public class JarvisBridge {
         a11yActions.add(ACTION_ACCESSIBILITY_SCROLL);
         a11yActions.add(ACTION_ACCESSIBILITY_BACK);
         a11yActions.add(ACTION_ACCESSIBILITY_SWIPE);
+        a11yActions.add(ACTION_ACCESSIBILITY_CAPTURE_RESPONSE);
         a11yActions.add(ACTION_VERIFY_TARGET_PACKAGES);
         a11yActions.add(ACTION_CONFIRM_TARGET_PACKAGE);
         ACCESSIBILITY_ACTIONS = Collections.unmodifiableSet(a11yActions);
@@ -609,6 +611,10 @@ public class JarvisBridge {
                     );
                     return;
                 }
+                case ACTION_ACCESSIBILITY_CAPTURE_RESPONSE: {
+                    handleAccessibilityCaptureResponse(json, requestId, action, replyProxy);
+                    return;
+                }
                 case ACTION_SAVE_PROJECT_CHUNK: {
                     handleSaveProjectChunk(json, requestId, action, replyProxy);
                     return;
@@ -1089,6 +1095,202 @@ public class JarvisBridge {
             deliverResponse(replyProxy, payload);
             emitWorkflowArtifactsEvent(projectId, updatedArtifacts, payload.optString("detail", ""), saved);
         });
+    }
+
+    private void handleAccessibilityCaptureResponse(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        String requestedTarget = boundText(json.optString("targetApp", ""), MAX_SELECTOR_LENGTH).trim();
+        final boolean saveToWorkflow = json.optBoolean("saveToWorkflow", false);
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String promptKind = boundText(json.optString("promptKind", "image"), 24).trim().toLowerCase(Locale.ROOT);
+        final String submittedPrompt = boundText(json.optString("submittedPrompt", ""), MAX_INPUT_TEXT_LENGTH).trim();
+
+        String effectiveTarget = requestedTarget;
+        if (effectiveTarget.isEmpty()) {
+            JarvisAccessibilityService.ServiceSnapshot snap =
+                JarvisAccessibilityService.getStatusSnapshot(activity);
+            effectiveTarget = (snap.activePackage != null && !snap.activePackage.isEmpty())
+                ? snap.activePackage
+                : "chatgpt";
+        }
+
+        JarvisAccessibilityService.readApprovedResponseText(activity, effectiveTarget, result -> {
+            if (!result.ok) {
+                deliverActionResult(replyProxy, requestId, action, result);
+                return;
+            }
+
+            boolean pendingOnly = result.capturePendingOnly;
+            boolean userPromptOnly = result.captureUserPromptOnly;
+            String assistantResponse;
+
+            if (!result.responseSegments.isEmpty() && !submittedPrompt.isEmpty()) {
+                ChatGptResponseExtractor.ExtractionResult reExtracted =
+                    ChatGptResponseExtractor.extractAssistantResponse(
+                        result.responseSegments,
+                        "",
+                        submittedPrompt,
+                        result.captureScreenWidth,
+                        result.captureScreenHeight,
+                        result.captureComposerTopY
+                    );
+                assistantResponse = reExtracted.assistantText.trim();
+                pendingOnly = reExtracted.pendingOnly;
+                userPromptOnly = reExtracted.userPromptOnly;
+            } else {
+                assistantResponse = result.capturedText != null ? result.capturedText.trim() : "";
+            }
+
+            if (assistantResponse.isEmpty()) {
+                String emptyDetail;
+                if (pendingOnly) {
+                    emptyDetail = "ChatGPT अभी जवाब तैयार कर रहा है (Thinking...); पूरा जवाब आने पर फिर Capture Response दबाएँ।";
+                } else if (userPromptOnly) {
+                    emptyDetail = "स्क्रीन पर केवल आपका भेजा गया prompt या UI टेक्स्ट मिला; ChatGPT का assistant जवाब खाली है।";
+                } else {
+                    emptyDetail = "Target स्क्रीन पर कोई readable assistant response नहीं मिला।";
+                }
+                JSONObject err = buildErrorPayload(requestId, action, "EMPTY_RESPONSE", emptyDetail);
+                try {
+                    if (!result.targetPackage.isEmpty()) {
+                        err.put("targetPackage", result.targetPackage);
+                    }
+                    err.put("pendingOnly", pendingOnly);
+                    err.put("userPromptOnly", userPromptOnly);
+                } catch (JSONException ignored) {
+                }
+                deliverResponse(replyProxy, err);
+                return;
+            }
+
+            final List<String> parsedPrompts = ChatGptStepAutomation.parsePromptList(assistantResponse);
+            if (!saveToWorkflow) {
+                deliverCapturedResponsePayload(
+                    replyProxy,
+                    requestId,
+                    action,
+                    result.targetPackage,
+                    assistantResponse,
+                    parsedPrompts,
+                    false,
+                    null,
+                    null,
+                    "Captured assistant response (" + parsedPrompts.size() + " prompt line(s))."
+                );
+                return;
+            }
+
+            if (parsedPrompts.isEmpty()) {
+                JSONObject err = buildErrorPayload(
+                    requestId,
+                    action,
+                    "EMPTY_RESPONSE",
+                    "Captured text too short or lacked meaningful prompt lines to save to workflow."
+                );
+                try {
+                    err.put("assistantResponse", assistantResponse);
+                    err.put("capturedText", assistantResponse);
+                } catch (JSONException ignored) {
+                }
+                deliverResponse(replyProxy, err);
+                return;
+            }
+
+            final boolean isImage = !"animation".equals(promptKind);
+            ioExecutor.execute(() -> {
+                ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+                String sha = ProjectRepository.computeSha256Hex(
+                    assistantResponse.getBytes(StandardCharsets.UTF_8)
+                );
+                boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
+                    JSONArray arr = new JSONArray();
+                    for (String line : parsedPrompts) {
+                        arr.put(line);
+                    }
+                    art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
+                    art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", assistantResponse);
+                    art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
+                    art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
+                });
+                JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
+                TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+                if (saved) {
+                    TaskModels.TaskSnapshot snap = engine.getSnapshot();
+                    TaskModels.TaskStepRecord cur = snap.currentTask != null
+                        ? snap.currentTask.getCurrentStep()
+                        : null;
+                    if (snap.currentTask != null
+                        && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                        && cur != null
+                        && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
+                            || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
+                        engine.recheckWaitingStep("Captured ChatGPT response saved to workflow artifacts.");
+                    }
+                }
+                String detail = saved
+                    ? ("Captured & saved " + parsedPrompts.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
+                    : "Response captured, but saving to workflow artifacts failed.";
+                deliverCapturedResponsePayload(
+                    replyProxy,
+                    requestId,
+                    action,
+                    result.targetPackage,
+                    assistantResponse,
+                    parsedPrompts,
+                    saved,
+                    updatedArtifacts,
+                    engine.getSnapshot(),
+                    detail
+                );
+                if (saved) {
+                    emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
+                }
+            });
+        });
+    }
+
+    private void deliverCapturedResponsePayload(
+        JavaScriptReplyProxy replyProxy,
+        String requestId,
+        String action,
+        String targetPackage,
+        String assistantResponse,
+        List<String> parsedPrompts,
+        boolean workflowSaved,
+        JSONObject workflowArtifacts,
+        TaskModels.TaskSnapshot snapshot,
+        String detail
+    ) {
+        JSONObject payload = buildSimplePayload(requestId, action, true, "SUCCESS", detail);
+        try {
+            if (targetPackage != null && !targetPackage.isEmpty()) {
+                payload.put("targetPackage", targetPackage);
+            }
+            payload.put("matchedBy", "response_capture");
+            payload.put("capturedText", assistantResponse);
+            payload.put("assistantResponse", assistantResponse);
+            JSONArray promptsArr = new JSONArray();
+            if (parsedPrompts != null) {
+                for (String p : parsedPrompts) {
+                    promptsArr.put(p);
+                }
+            }
+            payload.put("prompts", promptsArr);
+            payload.put("promptCount", promptsArr.length());
+            payload.put("workflowSaved", workflowSaved);
+            if (workflowArtifacts != null) {
+                payload.put("workflowArtifacts", workflowArtifacts);
+            }
+            if (snapshot != null) {
+                payload.put("snapshot", snapshot.toJson());
+            }
+        } catch (JSONException ignored) {
+        }
+        deliverResponse(replyProxy, payload);
     }
 
     public void handleImportedArtifactUris(

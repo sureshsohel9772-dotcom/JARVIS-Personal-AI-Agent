@@ -63,19 +63,62 @@ public final class UiCheckHelper {
             return false;
         }
         for (UiElementInfo el : elements) {
-            if (el == null) {
+            if (el == null || el.editable) {
                 continue;
             }
+            String viewIdLower = el.viewId.trim().toLowerCase(Locale.ROOT);
+            String descLower = el.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String textLower = el.text.trim().toLowerCase(Locale.ROOT);
+
+            if (el.enabled && (viewIdLower.contains("stop_btn")
+                || viewIdLower.contains("stop_button")
+                || viewIdLower.endsWith(":id/stop"))) {
+                return true;
+            }
+            if ("stop".equals(descLower)
+                || descLower.startsWith("stop generating")
+                || descLower.startsWith("stop streaming")
+                || "stop response".equals(descLower)) {
+                return true;
+            }
+            if ((el.clickable || textLower.length() <= 24)
+                && ("stop".equals(textLower)
+                    || "stop generating".equals(textLower)
+                    || "stop streaming".equals(textLower)
+                    || "stop response".equals(textLower))) {
+                return true;
+            }
+            if (ChatGptResponseExtractor.isPendingPlaceholder(el.text)
+                || ChatGptResponseExtractor.isPendingPlaceholder(el.contentDesc)) {
+                return true;
+            }
             String combined = combinedLower(el);
-            if (combined.contains("stop generating")
-                || combined.contains("stop streaming")
-                || combined.contains("generating...")
-                || combined.contains("creating image")
-                || combined.contains("generating video")) {
+            if (combined.length() <= 120
+                && (combined.contains("stop generating")
+                    || combined.contains("stop streaming")
+                    || combined.contains("generating...")
+                    || combined.contains("creating image")
+                    || combined.contains("generating video"))) {
                 return true;
             }
         }
         return false;
+    }
+
+    public static UiElementInfo findScrollToBottomButton(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return null;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("scroll to bottom") || combined.contains("scroll_to_bottom")) {
+                return el;
+            }
+        }
+        return null;
     }
 
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {

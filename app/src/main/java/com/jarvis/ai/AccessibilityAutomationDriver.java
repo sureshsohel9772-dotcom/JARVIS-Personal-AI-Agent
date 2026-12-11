@@ -273,7 +273,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             );
         }
         if (expectCapturedText) {
-            return ActionOutcome.capture(raw.detail, raw.targetPackage, raw.capturedText);
+            return ActionOutcome.capture(
+                raw.detail,
+                raw.targetPackage,
+                raw.capturedText,
+                raw.responseSegments,
+                raw.captureScreenWidth,
+                raw.captureScreenHeight,
+                raw.captureComposerTopY
+            );
         }
         if (raw.elements != null) {
             return ActionOutcome.inspection(raw.detail, raw.targetPackage, toElementsList(raw.elements));

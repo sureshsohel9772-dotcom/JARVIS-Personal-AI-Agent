@@ -61,4 +61,22 @@ public class JarvisBridgeValidationTest {
         assertEquals("NOT_REGISTERED_DIAGNOSTIC", JarvisBridge.STATUS_DIAGNOSTIC_UNAVAILABLE);
         assertEquals("SERVICE_NOT_REGISTERED", JarvisBridge.CODE_SERVICE_NOT_REGISTERED);
     }
+
+    @Test
+    public void socialAndMailTargetsUseHttpsFallbackWithoutNativePackageMapping() {
+        assertTrue(JarvisBridge.isAllowedTargetKey("facebook"));
+        assertTrue(JarvisBridge.isAllowedTargetKey("instagram"));
+        assertTrue(JarvisBridge.isAllowedTargetKey("gmail"));
+
+        assertEquals(null, JarvisBridge.getNativePackageForTarget("facebook"));
+        assertEquals(null, JarvisBridge.getNativePackageForTarget("instagram"));
+        assertEquals(null, JarvisBridge.getNativePackageForTarget("gmail"));
+
+        assertEquals("https://www.facebook.com", JarvisBridge.getFallbackUrlForTarget("facebook"));
+        assertEquals("https://www.instagram.com", JarvisBridge.getFallbackUrlForTarget("instagram"));
+        assertEquals("https://mail.google.com", JarvisBridge.getFallbackUrlForTarget("gmail"));
+
+        assertEquals("com.openai.chatgpt", JarvisBridge.getNativePackageForTarget("chatgpt"));
+        assertEquals("com.android.chrome", JarvisBridge.getNativePackageForTarget("chrome"));
+    }
 }

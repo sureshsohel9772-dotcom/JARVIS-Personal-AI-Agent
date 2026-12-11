@@ -6,9 +6,13 @@
     <string name="accessibility_status_enabled_connecting">✅ JARVIS Accessibility: Enabled (Connecting…)</string>
     <string name="accessibility_status_disabled">⚠️ JARVIS Accessibility: बंद है (Disabled)</string>
     <string name="accessibility_setup_info">ऑटोमेशन और स्क्रीन कंट्रोल के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें।</string>
-    <string name="accessibility_setup_info_restricted">ऑटोमेशन के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें। (Android 13+ पर जरूरत होने पर App Info → ⋮ → Allow restricted settings चालू करें।)</string>
+    <string name="accessibility_setup_info_restricted">ऑटोमेशन के लिए Android Accessibility Settings में जाकर JARVIS को स्वयं चालू करें। (Android 13+ पर यह सेटिंग सिस्टम सुरक्षा के अधीन रहती है।)</string>
     <string name="accessibility_open_settings">Accessibility Settings खोलें</string>
     <string name="accessibility_settings_unavailable">इस डिवाइस पर Accessibility Settings सीधे नहीं खोली जा सकी।</string>
     <string name="accessibility_status_diagnostic_unavailable">🚫 Diagnostic Build: Accessibility Service उपलब्ध नहीं है</string>
     <string name="accessibility_diagnostic_info">यह Play Protect installation जांच के लिए बिना Accessibility Service वाला diagnostic APK है। Automation commands अभी बंद हैं।</string>
+    <string name="accessibility_disclosure_title">JARVIS Accessibility अनुमति और डेटा जानकारी</string>
+    <string name="accessibility_disclosure_message">आगे बढ़ने से पहले कृपया इसे पढ़ें:\n\n• आवश्यकता क्यों: आपके द्वारा दिए गए ऑटोमेशन कमांड (क्लिक, स्क्रॉल, स्वाइप और टेक्स्ट इनपुट) पूरे करने के लिए JARVIS को Accessibility अनुमति चाहिए।\n\n• समर्थित ऐप्स: JARVIS केवल ChatGPT, Google Chrome और Android File Picker के साथ कार्य करता है।\n\n• स्क्रीन और क्रियाएँ: सक्रिय समर्थित ऐप की दिखाई देने वाली (non-password) UI जानकारी पढ़ी जा सकती है और आपके निर्देश पर क्लिक, स्क्रॉल, स्वाइप या टेक्स्ट दर्ज किया जा सकता है।\n\n• पासवर्ड सुरक्षा: पासवर्ड और संवेदनशील इनपुट फ़ील्ड स्वचालित रूप से बहिष्कृत (excluded) रहते हैं—उन्हें न पढ़ा जाता है और न लॉग किया जाता है।\n\n• बैकएंड डेटा: आपके द्वारा स्वीकृत AI कमांड और उनसे जुड़ा चैट/प्रोफ़ाइल संदर्भ HTTPS द्वारा JARVIS के Cloudflare बैकएंड पर भेजा जा सकता है।\n\n• नियंत्रण: आप इस अनुमति को Android Settings → Accessibility → JARVIS में जाकर किसी भी समय बंद कर सकते हैं।</string>
+    <string name="accessibility_disclosure_agree">सहमत हूँ, Settings खोलें</string>
+    <string name="accessibility_disclosure_decline">रद्द करें</string>
 </resources>

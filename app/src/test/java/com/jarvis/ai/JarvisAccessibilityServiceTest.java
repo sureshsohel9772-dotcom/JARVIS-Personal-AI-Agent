@@ -45,7 +45,7 @@ public class JarvisAccessibilityServiceTest {
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.openai.chatgpt", "", ""));
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.chrome", "", ""));
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.documentsui", "", ""));
-        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.documentsui", "", ""));
+        assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.android.documentsui", "", ""));
 
         // Social/email/unnecessary apps and unverified guessed packages must be rejected by default
         assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.facebook.katana", "", ""));
@@ -88,11 +88,17 @@ public class JarvisAccessibilityServiceTest {
         ));
 
         // CONFIRMED_TARGET_PACKAGES must strictly match XML packageNames
-        assertEquals(4, JarvisAccessibilityService.getConfirmedTargetPackages().size());
+        assertEquals(3, JarvisAccessibilityService.getConfirmedTargetPackages().size());
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.openai.chatgpt"));
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.chrome"));
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.google.android.documentsui"));
-        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.documentsui"));
+        assertFalse(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.documentsui"));
+
+        // Global back/blank-target actions must reject disallowed foreground windows
+        assertFalse(JarvisAccessibilityService.matchesRequestedTarget("com.android.settings", "", "", ""));
+        assertFalse(JarvisAccessibilityService.matchesRequestedTarget("com.jarvis.ai", "", "", ""));
+        assertFalse(JarvisAccessibilityService.matchesRequestedTarget("com.jarvis.ai.diagnostic", "", "", ""));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget("com.openai.chatgpt", "", "", ""));
 
         // Disallowed or malformed packages cannot be registered
         assertFalse(JarvisAccessibilityService.isValidAndroidPackageFormat("not_a_package"));

@@ -15,7 +15,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
@@ -65,7 +64,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static final String PKG_CHATGPT = "com.openai.chatgpt";
     public static final String PKG_CHROME = "com.android.chrome";
     public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
-    public static final String PKG_DOCUMENTS_UI_AOSP = "com.android.documentsui";
 
     private static final Set<String> CONFIRMED_TARGET_PACKAGES;
     private static final Set<String> DISALLOWED_PACKAGE_PREFIXES;
@@ -76,7 +74,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
         confirmed.add(PKG_CHATGPT);
         confirmed.add(PKG_CHROME);
         confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
-        confirmed.add(PKG_DOCUMENTS_UI_AOSP);
         CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
 
         Set<String> disallowed = new HashSet<>();
@@ -93,7 +90,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         aliases.put("google_flow", setOf(PKG_CHROME));
         aliases.put("flow", setOf(PKG_CHROME));
         aliases.put("chrome", setOf(PKG_CHROME));
-        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE, PKG_DOCUMENTS_UI_AOSP));
+        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
     }
 
@@ -469,34 +466,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     String id = info.getId();
                     if (id != null) {
                         ComponentName parsedId = ComponentName.unflattenFromString(id);
-                        if (expectedComponent.equals(parsedId)) {
+                        if (expectedComponent.equals(parsedId)
+                            || MainActivity.matchesEnabledServicesSetting(
+                                id,
+                                expectedComponent.getPackageName(),
+                                expectedComponent.getClassName()
+                            )) {
                             return true;
                         }
                     }
                 }
             }
-        }
-
-        try {
-            int accessibilityEnabled = Settings.Secure.getInt(
-                context.getContentResolver(),
-                Settings.Secure.ACCESSIBILITY_ENABLED,
-                0
-            );
-            if (accessibilityEnabled == 1) {
-                String enabledList = Settings.Secure.getString(
-                    context.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                );
-                if (MainActivity.matchesEnabledServicesSetting(
-                    enabledList,
-                    expectedComponent.getPackageName(),
-                    expectedComponent.getClassName()
-                )) {
-                    return true;
-                }
-            }
-        } catch (Exception ignored) {
         }
 
         return false;
@@ -649,8 +629,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return false;
             }
             return activePackage.equals(verifiedVnEditorPackage.trim())
-                || PKG_DOCUMENTS_UI_GOOGLE.equals(activePackage)
-                || PKG_DOCUMENTS_UI_AOSP.equals(activePackage);
+                || PKG_DOCUMENTS_UI_GOOGLE.equals(activePackage);
         }
         return isApprovedTargetPackage(
             requestedTarget.trim(),
@@ -1475,30 +1454,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private ActionResult performGoBack(String targetApp) {
-        if (!isBlank(targetApp)) {
-            WindowValidation window = validateActiveTargetWindow(targetApp);
-            String pkg = window.packageName;
-            safeRecycle(window.root);
-            if (!window.ok) {
-                return window.errorResult;
-            }
-            boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
-            return backed
-                ? ActionResult.success("Back navigation performed.", pkg, "global_back")
-                : ActionResult.error(ResultCode.ACTION_FAILED, "Global back action failed.", pkg);
+        WindowValidation window = validateActiveTargetWindow(targetApp);
+        String pkg = window.packageName;
+        safeRecycle(window.root);
+        if (!window.ok) {
+            return window.errorResult;
         }
 
         boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
-        String reportedPkg = isApprovedTargetPackage(getApplicationContext(), activeWindowPackage)
-            ? activeWindowPackage
-            : "";
         return backed
-            ? ActionResult.success("Back navigation performed.", reportedPkg, "global_back")
-            : ActionResult.error(
-                ResultCode.ACTION_FAILED,
-                "Global back action failed.",
-                reportedPkg
-            );
+            ? ActionResult.success("Back navigation performed.", pkg, "global_back")
+            : ActionResult.error(ResultCode.ACTION_FAILED, "Global back action failed.", pkg);
     }
 
     /**

@@ -35,6 +35,8 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -88,6 +90,10 @@ public class MainActivity extends Activity {
         layout.addView(accessibilityBanner);
 
         webView = new WebView(this);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.START_SAFE_BROWSING)) {
+            WebViewCompat.startSafeBrowsing(getApplicationContext(), success -> {
+            });
+        }
         configureWebSettings(webView.getSettings());
 
         final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
@@ -324,7 +330,7 @@ public class MainActivity extends Activity {
         accessibilitySettingsButton = new Button(this);
         accessibilitySettingsButton.setText(R.string.accessibility_open_settings);
         accessibilitySettingsButton.setMinHeight(dpToPx(48));
-        accessibilitySettingsButton.setOnClickListener(v -> openAccessibilitySettings());
+        accessibilitySettingsButton.setOnClickListener(v -> requestOpenAccessibilitySettings());
         banner.addView(accessibilitySettingsButton);
 
         return banner;
@@ -401,6 +407,22 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    public void requestOpenAccessibilitySettings() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.accessibility_disclosure_title)
+            .setMessage(R.string.accessibility_disclosure_message)
+            .setPositiveButton(R.string.accessibility_disclosure_agree, (dialog, which) ->
+                openAccessibilitySettings()
+            )
+            .setNegativeButton(R.string.accessibility_disclosure_decline, (dialog, which) ->
+                dialog.dismiss()
+            )
+            .show();
+    }
+
     private void openAccessibilitySettings() {
         try {
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -457,6 +479,9 @@ public class MainActivity extends Activity {
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
     }
 
     private void openExternalUrl(Uri url) {

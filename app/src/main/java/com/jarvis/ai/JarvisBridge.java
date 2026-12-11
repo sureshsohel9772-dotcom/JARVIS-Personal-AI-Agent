@@ -78,10 +78,7 @@ public class JarvisBridge {
 
         PACKAGES.put("youtube", "com.google.android.youtube");
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
-        PACKAGES.put("facebook", "com.facebook.katana");
-        PACKAGES.put("instagram", "com.instagram.android");
         PACKAGES.put("chatgpt", JarvisAccessibilityService.PKG_CHATGPT);
-        PACKAGES.put("gmail", "com.google.android.gm");
         PACKAGES.put("chrome", JarvisAccessibilityService.PKG_CHROME);
 
         URLS.put("youtube", "https://www.youtube.com");
@@ -263,6 +260,20 @@ public class JarvisBridge {
             || "google_search".equals(normalized);
     }
 
+    static String getNativePackageForTarget(String key) {
+        if (key == null) {
+            return null;
+        }
+        return PACKAGES.get(key.trim().toLowerCase(Locale.ROOT));
+    }
+
+    static String getFallbackUrlForTarget(String key) {
+        if (key == null) {
+            return null;
+        }
+        return URLS.get(key.trim().toLowerCase(Locale.ROOT));
+    }
+
     static String sanitizeRequestId(String requestId) {
         if (requestId == null) {
             return "";
@@ -401,7 +412,7 @@ public class JarvisBridge {
                     return;
                 }
                 case ACTION_OPEN_ACCESSIBILITY_SETTINGS: {
-                    activity.runOnUiThread(this::openAccessibilitySettingsOnUiThread);
+                    activity.runOnUiThread(this::openAccessibilitySettingsWithConsentOnUiThread);
                     deliverResponse(
                         replyProxy,
                         buildSimplePayload(
@@ -409,7 +420,7 @@ public class JarvisBridge {
                             action,
                             true,
                             "SUCCESS",
-                            "Opening Android Accessibility Settings."
+                            "Showing Accessibility disclosure dialog for user consent."
                         )
                     );
                     return;
@@ -762,7 +773,11 @@ public class JarvisBridge {
         }
     }
 
-    private void openAccessibilitySettingsOnUiThread() {
+    private void openAccessibilitySettingsWithConsentOnUiThread() {
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).requestOpenAccessibilitySettings();
+            return;
+        }
         try {
             activity.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         } catch (ActivityNotFoundException e) {

@@ -37,6 +37,7 @@ public final class ChatGptResponseExtractor {
         public final int containerRight;
         public final int containerBottom;
         public final boolean fromContentDescription;
+        public final boolean insideClickableControl;
 
         public ResponseSegment(
             String text,
@@ -64,6 +65,7 @@ public final class ChatGptResponseExtractor {
                 0,
                 0,
                 0,
+                false,
                 false
             );
         }
@@ -85,6 +87,44 @@ public final class ChatGptResponseExtractor {
             int containerBottom,
             boolean fromContentDescription
         ) {
+            this(
+                text,
+                viewId,
+                className,
+                left,
+                top,
+                right,
+                bottom,
+                clickable,
+                insideScrollable,
+                containerId,
+                containerLeft,
+                containerTop,
+                containerRight,
+                containerBottom,
+                fromContentDescription,
+                false
+            );
+        }
+
+        public ResponseSegment(
+            String text,
+            String viewId,
+            String className,
+            int left,
+            int top,
+            int right,
+            int bottom,
+            boolean clickable,
+            boolean insideScrollable,
+            int containerId,
+            int containerLeft,
+            int containerTop,
+            int containerRight,
+            int containerBottom,
+            boolean fromContentDescription,
+            boolean insideClickableControl
+        ) {
             this.text = text != null ? text.trim() : "";
             this.viewId = viewId != null ? viewId.trim() : "";
             this.className = className != null ? className.trim() : "";
@@ -100,6 +140,7 @@ public final class ChatGptResponseExtractor {
             this.containerRight = containerRight;
             this.containerBottom = containerBottom;
             this.fromContentDescription = fromContentDescription;
+            this.insideClickableControl = insideClickableControl;
         }
     }
 
@@ -156,6 +197,9 @@ public final class ChatGptResponseExtractor {
         int containerRight = 0;
         int minTextLeft = Integer.MAX_VALUE;
         int maxTextRight = 0;
+        int firstPromoOrLimitTop = Integer.MAX_VALUE;
+        int firstLeftAlignedProseTop = Integer.MAX_VALUE;
+        int maxSegmentBottom = 0;
     }
 
     private static final Set<String> EXACT_CHROME_LABELS = new HashSet<>(Arrays.asList(
@@ -377,9 +421,18 @@ public final class ChatGptResponseExtractor {
             }
             if (isSubscriptionOrUpgradeBanner(lower)) {
                 meta.hasPromoHeadline = true;
+                if (seg.top > 0) {
+                    meta.firstPromoOrLimitTop = Math.min(meta.firstPromoOrLimitTop, seg.top);
+                }
             }
             if (isContextOrLimitBanner(lower)) {
                 meta.hasLimitOrErrorBanner = true;
+                if (seg.top > 0) {
+                    meta.firstPromoOrLimitTop = Math.min(meta.firstPromoOrLimitTop, seg.top);
+                }
+            }
+            if (seg.bottom > meta.maxSegmentBottom) {
+                meta.maxSegmentBottom = seg.bottom;
             }
             if (!isPendingPlaceholder(seg.text) && !isUiChrome(seg, screenHeight)) {
                 meta.nonChromeCount++;
@@ -392,9 +445,17 @@ public final class ChatGptResponseExtractor {
                         meta.maxTextRight = seg.right;
                     }
                 }
-                if (seg.insideScrollable && screenWidth > 0
-                    && seg.left <= screenWidth * 0.18f && seg.text.length() >= 12) {
+                boolean inBodyRegion = seg.insideScrollable
+                    || (screenHeight > 0 && seg.top >= screenHeight * 0.10f
+                        && (composerTopY <= 0 || seg.bottom <= composerTopY));
+                if (inBodyRegion && screenWidth > 0
+                    && seg.left >= 0 && seg.left <= screenWidth * 0.18f
+                    && seg.right > seg.left
+                    && seg.text.length() >= 12) {
                     meta.hasLeftAlignedProse = true;
+                    if (seg.top > 0) {
+                        meta.firstLeftAlignedProseTop = Math.min(meta.firstLeftAlignedProseTop, seg.top);
+                    }
                 }
             }
         }
@@ -442,7 +503,14 @@ public final class ChatGptResponseExtractor {
                 if (meta != null && (meta.hasPromoHeadline || meta.hasLimitOrErrorBanner)
                     && !meta.hasAssistantActionBar
                     && meta.nonChromeChars <= 450) {
-                    continue;
+                    boolean insideInsetBannerCard = meta.containerRight > meta.containerLeft
+                        && screenWidth > 0
+                        && (meta.containerRight - meta.containerLeft) < screenWidth * 0.94f;
+                    boolean atOrBelowBannerHeadline = meta.firstPromoOrLimitTop == Integer.MAX_VALUE
+                        || seg.top >= meta.firstPromoOrLimitTop - 20;
+                    if (insideInsetBannerCard || atOrBelowBannerHeadline || (meta.nonChromeCount <= 2 && !meta.hasLeftAlignedProse)) {
+                        continue;
+                    }
                 }
             }
             if (seg.text.equals(lastAddedText)) {
@@ -472,12 +540,13 @@ public final class ChatGptResponseExtractor {
         int lastUserBubbleIdx = -1;
         Set<Integer> userContainerIds = new HashSet<>();
         boolean sawUserMatch = false;
+        boolean sawAssistantProseOrAction = false;
 
         for (int i = 0; i < filtered.size(); i++) {
             ResponseSegment seg = filtered.get(i);
             ContainerMeta meta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
             boolean inAssistantActionContainer = meta != null && meta.hasAssistantActionBar;
-            boolean leftAlignedProse = screenWidth > 0 && seg.left > 0 && seg.left <= screenWidth * 0.18f;
+            boolean leftAlignedProse = screenWidth > 0 && seg.left >= 0 && seg.left <= screenWidth * 0.18f;
 
             boolean matchesPrompt = isSegmentPartOfPrompt(
                 seg.text,
@@ -489,15 +558,24 @@ public final class ChatGptResponseExtractor {
             if (matchesPrompt) {
                 lastPromptIdx = i;
                 sawUserMatch = true;
-                if (seg.containerId >= 0) {
+                if (seg.containerId >= 0
+                    && (meta == null || (!meta.hasAssistantActionBar && !meta.hasLeftAlignedProse))) {
                     userContainerIds.add(seg.containerId);
                 }
             } else if (isLikelyUserBubble(seg, screenWidth, meta)) {
-                lastUserBubbleIdx = i;
-                sawUserMatch = true;
-                if (seg.containerId >= 0) {
-                    userContainerIds.add(seg.containerId);
+                boolean plausibleLaterPrompt = !sawAssistantProseOrAction
+                    || seg.text.length() >= 12
+                    || (screenHeight > 0 && seg.top < screenHeight * 0.72f);
+                if (plausibleLaterPrompt) {
+                    lastUserBubbleIdx = i;
+                    sawUserMatch = true;
+                    if (seg.containerId >= 0
+                        && (meta == null || (!meta.hasAssistantActionBar && !meta.hasLeftAlignedProse))) {
+                        userContainerIds.add(seg.containerId);
+                    }
                 }
+            } else if (inAssistantActionContainer || (leftAlignedProse && seg.text.length() >= 12)) {
+                sawAssistantProseOrAction = true;
             }
         }
 
@@ -508,14 +586,17 @@ public final class ChatGptResponseExtractor {
             startAfterIdx = lastUserBubbleIdx;
         }
 
+        int startAfterTop = (startAfterIdx >= 0 && startAfterIdx < filtered.size())
+            ? filtered.get(startAfterIdx).bottom
+            : -1;
         int lastAssistantActionContainerId = -1;
-        for (int i = startAfterIdx + 1; i < filtered.size(); i++) {
-            ResponseSegment seg = filtered.get(i);
-            if (seg.containerId >= 0 && !userContainerIds.contains(seg.containerId)) {
-                ContainerMeta meta = containerMap.get(seg.containerId);
+        for (int cid : containerOrder) {
+            if (!userContainerIds.contains(cid)) {
+                ContainerMeta meta = containerMap.get(cid);
                 if (meta != null && meta.hasAssistantActionBar
-                    && seg.containerId > lastAssistantActionContainerId) {
-                    lastAssistantActionContainerId = seg.containerId;
+                    && (startAfterTop < 0 || meta.maxSegmentBottom == 0 || meta.maxSegmentBottom >= startAfterTop)
+                    && cid > lastAssistantActionContainerId) {
+                    lastAssistantActionContainerId = cid;
                 }
             }
         }
@@ -530,13 +611,21 @@ public final class ChatGptResponseExtractor {
 
         for (int i = startAfterIdx + 1; i < filtered.size(); i++) {
             ResponseSegment seg = filtered.get(i);
-            if (seg.containerId >= 0 && userContainerIds.contains(seg.containerId)) {
+            ContainerMeta segMeta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
+            boolean keepLeftAlignedFromComposite = screenWidth > 0
+                && seg.left >= 0
+                && seg.left <= screenWidth * 0.18f
+                && !isLikelyUserBubble(seg, screenWidth, null)
+                && !isSegmentPartOfPrompt(seg.text, normSubmittedFull, firstPromptLine, submittedLines, true);
+            if (seg.containerId >= 0
+                && userContainerIds.contains(seg.containerId)
+                && !keepLeftAlignedFromComposite) {
                 continue;
             }
-            ContainerMeta segMeta = seg.containerId >= 0 ? containerMap.get(seg.containerId) : null;
             if (lastAssistantActionContainerId >= 0 && seg.containerId > lastAssistantActionContainerId) {
                 if (segMeta != null
                     && !segMeta.hasAssistantActionBar
+                    && (!segMeta.hasLeftAlignedProse || segMeta.nonChromeChars < 12)
                     && segMeta.nonChromeChars <= 180
                     && !looksLikeGeneratedPromptLine(seg.text)) {
                     continue;
@@ -545,7 +634,9 @@ public final class ChatGptResponseExtractor {
             String[] splitLines = seg.text.replace("\r\n", "\n").split("\\n+");
             for (String rawLine : splitLines) {
                 String line = rawLine.trim();
-                if (line.isEmpty() || isUiChromeText(line, seg.clickable) || isPendingPlaceholder(line)) {
+                if (line.isEmpty()
+                    || isUiChromeText(line, seg.clickable || seg.insideClickableControl)
+                    || isPendingPlaceholder(line)) {
                     continue;
                 }
                 String normLine = normalizeWhitespace(line);
@@ -685,11 +776,15 @@ public final class ChatGptResponseExtractor {
         }
         String trimmed = seg.text.trim();
         String lower = stripTrailingChromePunctuation(trimmed.toLowerCase(Locale.ROOT));
-        if (isUiChromeText(trimmed, seg.clickable)) {
+        if (isUiChromeText(trimmed, seg.clickable || seg.insideClickableControl)) {
             return true;
         }
-        if (screenHeight > 0 && !seg.insideScrollable && seg.bottom > 0 && seg.bottom <= screenHeight * 0.14f) {
-            if (trimmed.length() <= 45) {
+        if (screenHeight > 0 && !seg.insideScrollable && seg.bottom > 0) {
+            if (seg.bottom <= screenHeight * 0.10f && trimmed.length() <= 45) {
+                return true;
+            }
+            if (seg.bottom <= screenHeight * 0.14f
+                && (seg.clickable || seg.insideClickableControl || trimmed.length() <= 20)) {
                 return true;
             }
         }
@@ -715,8 +810,13 @@ public final class ChatGptResponseExtractor {
             || lowerId.contains("error")) {
             return trimmed.length() <= 180;
         }
-        // Short clickable label directly inside a UI control (never a long paragraph)
-        return seg.clickable && trimmed.length() <= 45 && isShortActionControl(lower);
+        // Short label directly inside a clickable UI control (never multi-line assistant prose)
+        if (seg.insideClickableControl && trimmed.length() <= 60 && !trimmed.contains("\n")) {
+            return true;
+        }
+        return (seg.clickable || seg.insideClickableControl)
+            && trimmed.length() <= 45
+            && isShortActionControl(lower);
     }
 
     public static boolean isUiChromeText(String text, boolean clickable) {
@@ -907,11 +1007,24 @@ public final class ChatGptResponseExtractor {
     }
 
     static boolean isLikelyUserBubble(ResponseSegment seg, int screenWidth, ContainerMeta meta) {
-        if (seg == null || seg.clickable || !seg.insideScrollable || seg.text.length() < 4 || screenWidth <= 0) {
+        if (seg == null
+            || seg.clickable
+            || seg.insideClickableControl
+            || !seg.insideScrollable
+            || seg.text.length() < 4
+            || screenWidth <= 0) {
             return false;
         }
-        if (meta != null && (meta.hasAssistantActionBar || meta.hasPromoHeadline || meta.hasLimitOrErrorBanner)) {
-            return false;
+        if (meta != null) {
+            if (meta.hasAssistantActionBar) {
+                return false;
+            }
+            if ((meta.hasPromoHeadline || meta.hasLimitOrErrorBanner)
+                && (!meta.hasLeftAlignedProse
+                    || meta.firstPromoOrLimitTop == Integer.MAX_VALUE
+                    || seg.top >= meta.firstPromoOrLimitTop - 20)) {
+                return false;
+            }
         }
         String lower = seg.text.toLowerCase(Locale.ROOT);
         if (isKnownUiChromeLabel(seg.text)
@@ -919,9 +1032,13 @@ public final class ChatGptResponseExtractor {
             || isContextOrLimitBanner(lower)) {
             return false;
         }
-        // If this container already holds any left-aligned prose, it is an assistant turn, not a user bubble.
+        // If this container has an assistant action bar or earlier left-aligned prose above this segment, it is not a user bubble.
         if (meta != null && meta.minTextLeft != Integer.MAX_VALUE && meta.minTextLeft <= screenWidth * 0.18f) {
-            return false;
+            if (meta.hasAssistantActionBar
+                || meta.firstLeftAlignedProseTop == Integer.MAX_VALUE
+                || seg.top >= meta.firstLeftAlignedProseTop) {
+                return false;
+            }
         }
         if (seg.right <= seg.left) {
             return false;

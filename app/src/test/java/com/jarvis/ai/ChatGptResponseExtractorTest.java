@@ -348,4 +348,82 @@ public class ChatGptResponseExtractorTest {
         assertEquals("", toolbarOnly.assistantText);
         assertEquals(0, toolbarOnly.keptSegments);
     }
+
+    @Test
+    public void capturesHindiAnswerWhenCompositeContainerAndEdgeToEdgeWrapperOrTrailingControlsAppear() {
+        // Reproduces physical-device failure modes when Element #28 ("राजस्थान की राजधानी जयपुर है।")
+        // is visible in Inspect (44 elements) while Capture previously returned EMPTY_RESPONSE:
+        // 1) Non-scrollable edge-to-edge layout where user prompt + assistant TextView + banner share containerId=0
+        // 2) Full-width TextView with left==0
+        // 3) Non-clickable child TextView inside a clickable bottom pill below the action bar
+        List<ResponseSegment> sharedContainerSegments = Arrays.asList(
+            new ResponseSegment("ChatGPT", "com.openai.chatgpt:id/toolbar_title", "TextView", 120, 40, 420, 110, false, false, -1, 0, 0, 0, 0, false, false),
+            new ResponseSegment("राजस्थान की राजधानी क्या है?", "", "TextView", 360, 260, 1020, 340, false, true, 0, 0, 0, 1080, 1880, false, false),
+            new ResponseSegment("राजस्थान की राजधानी जयपुर है।", "", "android.widget.TextView", 0, 380, 1080, 460, false, true, 0, 0, 0, 1080, 1880, false, false),
+            new ResponseSegment("Copy", "", "Button", 60, 500, 160, 560, true, true, 1, 0, 490, 1080, 570, true, false),
+            new ResponseSegment("Read aloud", "", "Button", 180, 500, 320, 560, true, true, 1, 0, 490, 1080, 570, true, false),
+            new ResponseSegment("Share", "", "Button", 340, 500, 440, 560, true, true, 1, 0, 490, 1080, 570, true, false),
+            new ResponseSegment("More actions", "", "ImageButton", 460, 500, 580, 560, true, true, 1, 0, 490, 1080, 570, true, false),
+            // Non-clickable label nested inside a clickable bottom suggestion/retry chip on right half
+            new ResponseSegment("Try GPT-4o mini", "", "TextView", 580, 1620, 1010, 1690, false, true, 2, 540, 1600, 1040, 1710, false, true),
+            // Limit banner inside same shared container below the answer
+            new ResponseSegment("Context window full", "", "TextView", 280, 1740, 800, 1790, false, true, 0, 0, 0, 1080, 1880, false, false),
+            new ResponseSegment("Show chat limit details", "", "Button", 260, 1800, 820, 1860, true, true, 0, 0, 0, 1080, 1880, false, false),
+            new ResponseSegment("Ask anything", "", "TextView", 120, 1920, 700, 2020, false, false, -1, 0, 0, 0, 0, false, false)
+        );
+
+        ExtractionResult dashboardCapture = ChatGptResponseExtractor.extractAssistantResponse(
+            sharedContainerSegments,
+            "",
+            "",
+            1080,
+            2400,
+            1880
+        );
+        assertEquals("राजस्थान की राजधानी जयपुर है।", dashboardCapture.assistantText);
+        assertFalse(dashboardCapture.userPromptOnly);
+        assertFalse(dashboardCapture.pendingOnly);
+        assertFalse(dashboardCapture.assistantText.contains("More actions"));
+        assertFalse(dashboardCapture.assistantText.contains("Copy"));
+        assertFalse(dashboardCapture.assistantText.contains("Read aloud"));
+        assertFalse(dashboardCapture.assistantText.contains("Context window full"));
+
+        // Same tree when submittedPrompt IS provided (e.g. ChatGptStepAutomation / Diagnostic prompt capture)
+        ExtractionResult automationCapture = ChatGptResponseExtractor.extractAssistantResponse(
+            sharedContainerSegments,
+            "",
+            "राजस्थान की राजधानी क्या है?",
+            1080,
+            2400,
+            1880
+        );
+        assertEquals("राजस्थान की राजधानी जयपुर है।", automationCapture.assistantText);
+
+        // Second-turn short Hindi answer after an earlier turn's action bar (lastAssistantActionContainerId = 1)
+        List<ResponseSegment> secondTurnShortHindi = Arrays.asList(
+            new ResponseSegment("Copy", "", "Button", 60, 200, 160, 250, true, true, 1, 0, 190, 1080, 260, true, false),
+            new ResponseSegment("More actions", "", "ImageButton", 300, 200, 420, 250, true, true, 1, 0, 190, 1080, 260, true, false),
+            new ResponseSegment("राजस्थान की राजधानी जयपुर है।", "", "TextView", 56, 360, 740, 430, false, true, 3, 0, 340, 1080, 450, false, false),
+            new ResponseSegment("Copy", "", "Button", 60, 470, 160, 530, true, true, 4, 0, 460, 1080, 540, true, false),
+            new ResponseSegment("Read aloud", "", "Button", 180, 470, 320, 530, true, true, 4, 0, 460, 1080, 540, true, false),
+            new ResponseSegment("More actions", "", "ImageButton", 340, 470, 460, 530, true, true, 4, 0, 460, 1080, 540, true, false)
+        );
+        ExtractionResult secondTurnRes = ChatGptResponseExtractor.extractAssistantResponse(
+            secondTurnShortHindi,
+            "",
+            "",
+            1080,
+            2400,
+            1880
+        );
+        assertEquals("राजस्थान की राजधानी जयपुर है।", secondTurnRes.assistantText);
+
+        // Verify JarvisAccessibilityService container heuristics handle edge-to-edge 1-turn Compose layouts
+        assertTrue(JarvisAccessibilityService.isViewportTurnContainerCandidate(
+            false, -1, 2, 2, 1080, 2400, 1080, 2400
+        ));
+        assertTrue(JarvisAccessibilityService.isFullListWrapperCandidate(
+            false, false, false, "android.view.ViewGroup", 2, 2, 1080, 1800, 1080, 2400
+        ));
+    }
 }

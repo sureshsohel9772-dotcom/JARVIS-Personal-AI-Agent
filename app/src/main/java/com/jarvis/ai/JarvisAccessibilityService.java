@@ -1305,12 +1305,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String pkg = window.packageName;
         Rect rootBounds = new Rect();
         root.getBoundsInScreen(rootBounds);
-        int screenWidth = rootBounds.width() > 0 ? rootBounds.width() : 1080;
-        int screenHeight = rootBounds.height() > 0 ? rootBounds.height() : 1920;
+        int screenWidth = rootBounds.right > 0
+            ? Math.max(rootBounds.right, rootBounds.width())
+            : (rootBounds.width() > 0 ? rootBounds.width() : 1080);
+        int screenHeight = rootBounds.bottom > 0
+            ? Math.max(rootBounds.bottom, rootBounds.height())
+            : (rootBounds.height() > 0 ? rootBounds.height() : 1920);
 
         CaptureTraversalState state = new CaptureTraversalState(screenWidth, screenHeight);
         try {
-            traverseCaptureTree(root, state, false, -1, null, "", 0);
+            traverseCaptureTree(root, state, false, false, -1, null, "", 0);
         } finally {
             safeRecycle(root);
         }
@@ -1329,6 +1333,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             "Captured approved response rawSegments=" + state.segments.size()
                 + " keptLines=" + extracted.keptSegments
                 + " pending=" + extracted.pendingOnly
+                + " userOnly=" + extracted.userPromptOnly
         );
 
         String cleanAssistantText = extracted.assistantText != null
@@ -1381,6 +1386,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo node,
         CaptureTraversalState state,
         boolean insideScrollable,
+        boolean insideClickableControl,
         int activeContainerId,
         Rect activeContainerBounds,
         String ancestorText,
@@ -1396,39 +1402,55 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (isSensitiveNode(node) || !node.isVisibleToUser()) {
             return res;
         }
-        if (node.isEditable()) {
-            Rect editBounds = new Rect();
-            node.getBoundsInScreen(editBounds);
-            if (editBounds.top > state.screenHeight * 0.45f
-                && (state.composerTopY <= 0 || editBounds.top < state.composerTopY)) {
-                state.composerTopY = editBounds.top;
-            }
-            return res;
-        }
 
         String viewId = safeString(node.getViewIdResourceName());
         String className = safeString(node.getClassName());
-        boolean clickable = node.isClickable();
         int childCount = node.getChildCount();
+        boolean editable = node.isEditable();
+        if (editable) {
+            Rect editBounds = new Rect();
+            node.getBoundsInScreen(editBounds);
+            if (editBounds.width() > 0 && editBounds.height() > 0
+                && editBounds.top > state.screenHeight * 0.45f
+                && editBounds.bottom <= state.screenHeight + 120
+                && (state.composerTopY <= 0 || editBounds.top < state.composerTopY)) {
+                state.composerTopY = editBounds.top;
+            }
+            if (childCount == 0 || className.contains("EditText")) {
+                return res;
+            }
+        }
+
+        boolean clickable = node.isClickable();
         Rect nodeBounds = new Rect();
         node.getBoundsInScreen(nodeBounds);
 
         boolean hasCollectionInfo = node.getCollectionInfo() != null;
         boolean hasCollectionItemInfo = node.getCollectionItemInfo() != null;
-        boolean isViewportTurnContainer = !insideScrollable
-            && activeContainerId < 0
-            && childCount >= 2
-            && depth >= 2
-            && nodeBounds.width() >= state.screenWidth * 0.85f
-            && nodeBounds.height() >= state.screenHeight * 0.35f
-            && nodeBounds.top >= state.screenHeight * 0.06f
-            && nodeBounds.bottom <= state.screenHeight * 0.88f;
+        boolean isViewportTurnContainer = isViewportTurnContainerCandidate(
+            insideScrollable,
+            activeContainerId,
+            childCount,
+            depth,
+            nodeBounds.width(),
+            nodeBounds.height(),
+            state.screenWidth,
+            state.screenHeight
+        );
 
         boolean isScrollContainer = node.isScrollable()
             || isConversationContainerClass(className)
             || hasCollectionInfo
             || isViewportTurnContainer;
         boolean scrollableHere = insideScrollable || isScrollContainer || hasCollectionItemInfo;
+
+        boolean isControlWrapper = clickable
+            && !isScrollContainer
+            && !hasCollectionItemInfo
+            && childCount <= 4
+            && nodeBounds.height() > 0
+            && nodeBounds.height() < state.screenHeight * 0.25f;
+        boolean clickableControlHere = insideClickableControl || isControlWrapper;
 
         int effectiveContainerId = activeContainerId;
         Rect effectiveContainerBounds = activeContainerBounds;
@@ -1439,7 +1461,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         boolean emittedHere = false;
         boolean emittedNonChromeHere = false;
-        CharSequence rawText = node.getText();
+        CharSequence rawText = editable ? null : node.getText();
         String textStr = rawText != null ? rawText.toString().trim() : "";
         if (!textStr.isEmpty() && !textStr.equals(ancestorText)) {
             appendCapturedSegment(
@@ -1452,10 +1474,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 scrollableHere,
                 effectiveContainerId,
                 effectiveContainerBounds,
-                false
+                false,
+                insideClickableControl
             );
             emittedHere = true;
-            if (!ChatGptResponseExtractor.isUiChromeText(textStr, clickable)
+            if (!ChatGptResponseExtractor.isUiChromeText(textStr, clickable || insideClickableControl)
                 && !ChatGptResponseExtractor.isPendingPlaceholder(textStr)) {
                 emittedNonChromeHere = true;
             }
@@ -1481,9 +1504,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 if (assignChildrenAsContainers) {
                     Rect candidateBounds = new Rect();
                     child.getBoundsInScreen(candidateBounds);
-                    boolean isFullListWrapper = (i == 0 && childCount == 2
-                        && candidateBounds.height() >= state.screenHeight * 0.72f
-                        && child.getChildCount() >= 3);
+                    boolean childHasCollectionItemInfo = child.getCollectionItemInfo() != null;
+                    String childClassName = safeString(child.getClassName());
+                    boolean isFullListWrapper = isFullListWrapperCandidate(
+                        childHasCollectionItemInfo,
+                        child.isScrollable(),
+                        child.getCollectionInfo() != null,
+                        childClassName,
+                        childCount,
+                        child.getChildCount(),
+                        candidateBounds.width(),
+                        candidateBounds.height(),
+                        state.screenWidth,
+                        state.screenHeight
+                    );
                     if (!isFullListWrapper) {
                         childContainerId = state.nextContainerId++;
                         childContainerBounds = candidateBounds;
@@ -1493,6 +1527,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     child,
                     state,
                     scrollableHere,
+                    clickableControlHere,
                     childContainerId,
                     childContainerBounds,
                     nextAncestor,
@@ -1509,13 +1544,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
         }
 
-        if (!emittedHere && !anyChildNonChromeEmitted
+        if (!editable
+            && !emittedHere
+            && !anyChildNonChromeEmitted
             && state.segments.size() < MAX_CAPTURED_NODES
             && state.totalChars < MAX_CAPTURED_CHARS) {
             CharSequence desc = node.getContentDescription();
             String descStr = desc != null ? desc.toString().trim() : "";
             if (!descStr.isEmpty() && !descStr.equals(ancestorText)) {
-                boolean allowDesc = (!clickable && descStr.length() >= 2)
+                boolean allowDesc = (!clickable && !insideClickableControl && descStr.length() >= 2)
                     || (scrollableHere && descStr.length() >= 4)
                     || descStr.length() >= 24
                     || ChatGptResponseExtractor.isKnownUiChromeLabel(descStr);
@@ -1530,10 +1567,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         scrollableHere,
                         effectiveContainerId,
                         effectiveContainerBounds,
-                        true
+                        true,
+                        insideClickableControl
                     );
                     emittedHere = true;
-                    if (!ChatGptResponseExtractor.isUiChromeText(descStr, clickable)
+                    if (!ChatGptResponseExtractor.isUiChromeText(descStr, clickable || insideClickableControl)
                         && !ChatGptResponseExtractor.isPendingPlaceholder(descStr)) {
                         emittedNonChromeHere = true;
                     }
@@ -1556,7 +1594,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
         boolean insideScrollable,
         int containerId,
         Rect containerBounds,
-        boolean fromContentDesc
+        boolean fromContentDesc,
+        boolean insideClickableControl
     ) {
         int remainingBudget = MAX_CAPTURED_CHARS - state.totalChars;
         if (remainingBudget <= 0) {
@@ -1589,7 +1628,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             cTop,
             cRight,
             cBottom,
-            fromContentDesc
+            fromContentDesc,
+            insideClickableControl
         ));
         state.totalChars += textStr.length();
     }
@@ -1599,6 +1639,48 @@ public class JarvisAccessibilityService extends AccessibilityService {
             || className.contains("WebView")
             || className.contains("ScrollView")
             || className.contains("ListView");
+    }
+
+    static boolean isViewportTurnContainerCandidate(
+        boolean insideScrollable,
+        int activeContainerId,
+        int childCount,
+        int depth,
+        int width,
+        int height,
+        int screenWidth,
+        int screenHeight
+    ) {
+        return !insideScrollable
+            && activeContainerId < 0
+            && childCount >= 2
+            && depth >= 2
+            && width >= screenWidth * 0.85f
+            && height >= screenHeight * 0.35f;
+    }
+
+    static boolean isFullListWrapperCandidate(
+        boolean childHasCollectionItemInfo,
+        boolean childScrollable,
+        boolean childHasCollectionInfo,
+        String childClassName,
+        int parentChildCount,
+        int childChildCount,
+        int width,
+        int height,
+        int screenWidth,
+        int screenHeight
+    ) {
+        String safeClass = childClassName != null ? childClassName : "";
+        boolean isChildScrollWrapper = childScrollable
+            || childHasCollectionInfo
+            || isConversationContainerClass(safeClass);
+        return isChildScrollWrapper
+            || (!childHasCollectionItemInfo
+                && parentChildCount <= 3
+                && childChildCount >= 2
+                && width >= screenWidth * 0.85f
+                && height >= screenHeight * 0.58f);
     }
 
     private ActionResult performClickElement(

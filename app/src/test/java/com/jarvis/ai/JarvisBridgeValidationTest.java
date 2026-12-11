@@ -33,6 +33,8 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_STOP_TASK));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CANCEL_TASK));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TASK_STEP));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_PICK_WORKFLOW_ARTIFACTS));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_STEP_ARTIFACTS));
 
         assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_ACCESSIBILITY_INSPECT
@@ -45,6 +47,12 @@ public class JarvisBridgeValidationTest {
         ));
         assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_PAUSE_TASK
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_PICK_WORKFLOW_ARTIFACTS
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_SAVE_STEP_ARTIFACTS
         ));
 
         assertFalse(JarvisBridge.isSupportedAction("execShell"));

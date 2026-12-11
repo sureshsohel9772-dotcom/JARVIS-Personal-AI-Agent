@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
 
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_RECORD_AUDIO = 1002;
+    private static final int REQUEST_ARTIFACT_IMPORT = 1003;
 
     private LinearLayout accessibilityBanner;
     private TextView accessibilityStatusText;
@@ -63,6 +64,9 @@ public class MainActivity extends Activity {
     private Uri lastSelectedVoiceUri;
     private String lastSelectedVoiceName = "";
     private String lastSelectedVoiceMime = "";
+    private String pendingArtifactType = "";
+    private String pendingArtifactProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
+    private String pendingArtifactRequestId = "";
     private TaskEngine.TaskListener taskStateListener;
 
     private OnBackInvokedCallback backInvokedCallback;
@@ -570,7 +574,107 @@ public class MainActivity extends Activity {
                 pendingFilePathCallback.onReceiveValue(results);
                 pendingFilePathCallback = null;
             }
+            return;
         }
+        if (requestCode == REQUEST_ARTIFACT_IMPORT) {
+            String type = pendingArtifactType;
+            String projId = pendingArtifactProjectId;
+            String reqId = pendingArtifactRequestId;
+            pendingArtifactType = "";
+            pendingArtifactProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
+            pendingArtifactRequestId = "";
+
+            List<Uri> uris = new ArrayList<>();
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int count = data.getClipData().getItemCount();
+                    for (int i = 0; i < count; i++) {
+                        Uri u = data.getClipData().getItemAt(i) != null
+                            ? data.getClipData().getItemAt(i).getUri()
+                            : null;
+                        if (u != null) {
+                            uris.add(u);
+                        }
+                    }
+                } else if (data.getData() != null) {
+                    uris.add(data.getData());
+                }
+            }
+            if (jarvisBridge != null) {
+                jarvisBridge.handleImportedArtifactUris(type, projId, reqId, uris);
+            }
+        }
+    }
+
+    public void launchArtifactPicker(String artifactType, String projectId, String requestId) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        String safeType = artifactType != null ? artifactType.trim() : "";
+        pendingArtifactType = safeType;
+        pendingArtifactProjectId = (projectId == null || projectId.trim().isEmpty())
+            ? ProjectRepository.DEFAULT_PROJECT_ID
+            : projectId.trim();
+        pendingArtifactRequestId = requestId != null ? requestId : "";
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        String chooserTitle;
+        if ("images".equals(safeType)) {
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            chooserTitle = "Select Generated Meta AI Images";
+        } else if ("clips".equals(safeType)) {
+            intent.setType("video/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            chooserTitle = "Select Generated Video Clips";
+        } else {
+            intent.setType("video/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+            chooserTitle = "Select Final Exported MP4";
+        }
+
+        try {
+            startActivityForResult(Intent.createChooser(intent, chooserTitle), REQUEST_ARTIFACT_IMPORT);
+        } catch (ActivityNotFoundException e) {
+            pendingArtifactType = "";
+            pendingArtifactRequestId = "";
+            if (jarvisBridge != null) {
+                jarvisBridge.handleImportedArtifactUris(safeType, pendingArtifactProjectId, requestId, new ArrayList<>());
+            }
+        }
+    }
+
+    public String resolveDisplayName(Uri uri) {
+        if (uri == null) {
+            return "";
+        }
+        try {
+            ContentResolver resolver = getContentResolver();
+            if (resolver != null) {
+                try (Cursor cursor = resolver.query(
+                    uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME},
+                    null,
+                    null,
+                    null
+                )) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) {
+                            String name = cursor.getString(idx);
+                            if (name != null) {
+                                return name;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "";
     }
 
     private void captureSelectedVoiceMetadata(Uri uri) {

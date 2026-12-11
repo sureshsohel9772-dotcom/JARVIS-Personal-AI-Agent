@@ -440,6 +440,10 @@ public class ProjectRepository {
         }
     }
 
+    public interface ArtifactUpdater {
+        void update(JSONObject artifacts) throws JSONException;
+    }
+
     public boolean saveWorkflowArtifacts(String rawProjectId, JSONObject artifacts) {
         String projectId = normalizeProjectId(rawProjectId);
         if (projectId == null || artifacts == null) {
@@ -462,6 +466,119 @@ public class ProjectRepository {
             } catch (IOException | JSONException | SecurityException e) {
                 return false;
             }
+        }
+    }
+
+    public boolean updateWorkflowArtifacts(String rawProjectId, ArtifactUpdater updater) {
+        String projectId = normalizeProjectId(rawProjectId);
+        if (projectId == null || updater == null) {
+            return false;
+        }
+        synchronized (lock) {
+            try {
+                File projectDir = resolveProjectDir(projectId);
+                if (!projectDir.exists() && !projectDir.mkdirs()) {
+                    return false;
+                }
+                JSONObject artifacts = loadWorkflowArtifacts(projectId);
+                if (artifacts == null) {
+                    artifacts = new JSONObject();
+                }
+                updater.update(artifacts);
+                File dest = new File(projectDir, WORKFLOW_JSON_NAME);
+                File tmp = new File(projectDir, WORKFLOW_JSON_NAME + ".tmp");
+                writeUtf8(tmp, artifacts.toString(2));
+                if (!replaceFileAtomic(tmp, dest)) {
+                    deleteQuietly(tmp);
+                    return false;
+                }
+                return true;
+            } catch (IOException | JSONException | SecurityException e) {
+                return false;
+            }
+        }
+    }
+
+    public File saveArtifactFromUri(
+        Context context,
+        String rawProjectId,
+        String subDirName,
+        String preferredFileName,
+        Uri sourceUri
+    ) throws IOException {
+        String projectId = normalizeProjectId(rawProjectId);
+        if (context == null || projectId == null || sourceUri == null) {
+            throw new IllegalArgumentException("Valid context, projectId, and URI are required.");
+        }
+        if (subDirName == null || !subDirName.matches("^[a-zA-Z0-9_-]{1,32}$")) {
+            throw new SecurityException("Invalid artifact subdirectory.");
+        }
+        ContentResolver resolver = context.getContentResolver();
+        if (resolver == null) {
+            throw new IOException("ContentResolver unavailable.");
+        }
+        synchronized (lock) {
+            File projectDir = resolveProjectDir(projectId);
+            File artifactsRoot = resolveConfinedChild(projectDir, "artifacts");
+            File targetDir = resolveConfinedChild(artifactsRoot, subDirName);
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw new IOException("Unable to create artifact directory.");
+            }
+            String safeName = sanitizeFileName(preferredFileName, "artifact.bin");
+            File dest = resolveConfinedChild(targetDir, safeName);
+            File tmp = resolveConfinedChild(targetDir, safeName + ".tmp");
+
+            try (InputStream in = resolver.openInputStream(sourceUri)) {
+                if (in == null) {
+                    throw new IOException("Unable to open artifact input stream.");
+                }
+                byte[] buffer = new byte[BUFFER_SIZE];
+                long total = 0L;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        total += read;
+                        if (total > 256L * 1024L * 1024L) {
+                            throw new IOException("Artifact exceeds 256 MB size cap.");
+                        }
+                        out.write(buffer, 0, read);
+                    }
+                    out.getFD().sync();
+                }
+                if (total <= 0L || !replaceFileAtomic(tmp, dest)) {
+                    deleteQuietly(tmp);
+                    throw new IOException("Failed to persist artifact file.");
+                }
+                return dest;
+            } catch (IOException | SecurityException e) {
+                deleteQuietly(tmp);
+                throw e;
+            }
+        }
+    }
+
+    public File resolveArtifactFile(String rawProjectId, String relativeOrAbsolutePath) {
+        if (relativeOrAbsolutePath == null || relativeOrAbsolutePath.trim().isEmpty()) {
+            return null;
+        }
+        String projectId = normalizeProjectId(rawProjectId);
+        if (projectId == null) {
+            return null;
+        }
+        try {
+            File projectDir = resolveProjectDir(projectId);
+            File candidate = new File(relativeOrAbsolutePath);
+            if (!candidate.isAbsolute()) {
+                candidate = resolveConfinedChild(projectDir, relativeOrAbsolutePath);
+            }
+            String projectCanonical = projectDir.getCanonicalPath();
+            String candCanonical = candidate.getCanonicalPath();
+            if (!candCanonical.startsWith(projectCanonical + File.separator)) {
+                return null;
+            }
+            return candidate;
+        } catch (IOException | SecurityException e) {
+            return null;
         }
     }
 

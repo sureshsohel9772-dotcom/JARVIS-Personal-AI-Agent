@@ -28,12 +28,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -73,6 +75,8 @@ public class JarvisBridge {
     public static final String ACTION_STOP_TASK = "stopTask";
     public static final String ACTION_CANCEL_TASK = "cancelTask";
     public static final String ACTION_CONFIRM_TASK_STEP = "confirmTaskStep";
+    public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
+    public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
 
     public static final String STATUS_DIAGNOSTIC_UNAVAILABLE = "NOT_REGISTERED_DIAGNOSTIC";
     public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
@@ -111,6 +115,8 @@ public class JarvisBridge {
         actions.add(ACTION_STOP_TASK);
         actions.add(ACTION_CANCEL_TASK);
         actions.add(ACTION_CONFIRM_TASK_STEP);
+        actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
+        actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
 
         PACKAGES.put("youtube", "com.google.android.youtube");
@@ -679,16 +685,36 @@ public class JarvisBridge {
                 case ACTION_CONFIRM_TASK_STEP: {
                     String userNote = boundText(json.optString("userNote", ""), 500);
                     TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-                    boolean confirmed = engine.confirmWaitingStep(userNote);
+                    TaskModels.TaskSnapshot before = engine.getSnapshot();
+                    TaskModels.TaskStepRecord curStep = before.currentTask != null
+                        ? before.currentTask.getCurrentStep()
+                        : null;
+                    boolean requiresVerification = curStep != null
+                        && !TaskModels.ProductionStepType.VN_EDITOR_HANDOFF.name().equals(curStep.stepKey);
+                    boolean confirmed = requiresVerification
+                        ? engine.recheckWaitingStep(userNote)
+                        : engine.confirmWaitingStep(userNote);
                     JSONObject payload = buildTaskControlPayload(
                         requestId,
                         action,
                         confirmed,
-                        confirmed ? "CONFIRMED" : "NOT_WAITING_USER",
-                        confirmed ? "Step confirmed; continuing workflow." : "Task is not waiting for user confirmation.",
+                        confirmed ? (requiresVerification ? "RECHECKING" : "CONFIRMED") : "NOT_WAITING_USER",
+                        confirmed
+                            ? (requiresVerification
+                                ? "Re-verifying saved outputs and continuing workflow."
+                                : "Step confirmed; continuing workflow.")
+                            : "Task is not waiting for user confirmation.",
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_PICK_WORKFLOW_ARTIFACTS: {
+                    handlePickWorkflowArtifacts(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SAVE_STEP_ARTIFACTS: {
+                    handleSaveStepArtifacts(json, requestId, action, replyProxy);
                     return;
                 }
                 default:
@@ -940,6 +966,302 @@ public class JarvisBridge {
             engine.getSnapshot()
         );
         deliverResponse(replyProxy, payload);
+    }
+
+    private void handlePickWorkflowArtifacts(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        String artifactType = boundText(json.optString("artifactType", ""), 32).trim().toLowerCase(Locale.ROOT);
+        String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        if (!"images".equals(artifactType)
+            && !"clips".equals(artifactType)
+            && !"final_mp4".equals(artifactType)) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "artifactType must be images, clips, or final_mp4.")
+            );
+            return;
+        }
+        if (!(activity instanceof MainActivity)) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "PICKER_UNAVAILABLE", "MainActivity file picker unavailable.")
+            );
+            return;
+        }
+        if (replyProxy != null) {
+            deliverResponse(
+                replyProxy,
+                buildSimplePayload(
+                    requestId,
+                    action,
+                    true,
+                    "PICKER_OPENED",
+                    "Opening Android file picker for " + artifactType + "."
+                )
+            );
+        }
+        activity.runOnUiThread(() ->
+            ((MainActivity) activity).launchArtifactPicker(artifactType, projectId, requestId)
+        );
+    }
+
+    private void handleSaveStepArtifacts(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String promptKind = boundText(json.optString("promptKind", "image"), 24).trim().toLowerCase(Locale.ROOT);
+        final String rawText = boundText(json.optString("rawText", ""), 65536).trim();
+        if (rawText.isEmpty()) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "Prompt text cannot be empty.")
+            );
+            return;
+        }
+        final boolean isImage = !"animation".equals(promptKind);
+        final List<String> parsed = ChatGptStepAutomation.parsePromptList(rawText);
+        if (parsed.isEmpty()) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "INVALID_PROMPTS", "At least one meaningful prompt line is required.")
+            );
+            return;
+        }
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            String sha = ProjectRepository.computeSha256Hex(rawText.getBytes(StandardCharsets.UTF_8));
+            boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
+                JSONArray arr = new JSONArray();
+                for (String line : parsed) {
+                    arr.put(line);
+                }
+                art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
+                art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", rawText);
+                art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
+                art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
+            });
+            JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
+            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+            if (saved) {
+                TaskModels.TaskSnapshot snap = engine.getSnapshot();
+                TaskModels.TaskStepRecord cur = snap.currentTask != null
+                    ? snap.currentTask.getCurrentStep()
+                    : null;
+                if (snap.currentTask != null
+                    && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                    && cur != null
+                    && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
+                        || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
+                    engine.recheckWaitingStep("Prompts saved by user.");
+                }
+            }
+            JSONObject payload = buildTaskControlPayload(
+                requestId,
+                action,
+                saved,
+                saved ? "PROMPTS_SAVED" : "SAVE_FAILED",
+                saved
+                    ? ("Saved " + parsed.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
+                    : "Failed to save prompts.",
+                engine.getSnapshot()
+            );
+            try {
+                if (updatedArtifacts != null) {
+                    payload.put("workflowArtifacts", updatedArtifacts);
+                }
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, payload.optString("detail", ""), saved);
+        });
+    }
+
+    public void handleImportedArtifactUris(
+        String artifactType,
+        String rawProjectId,
+        String requestId,
+        List<Uri> uris
+    ) {
+        final String projectId = (rawProjectId == null || rawProjectId.trim().isEmpty())
+            ? ProjectRepository.DEFAULT_PROJECT_ID
+            : rawProjectId.trim();
+        final String safeType = artifactType != null ? artifactType.trim().toLowerCase(Locale.ROOT) : "";
+        if (uris == null || uris.isEmpty()) {
+            JSONObject cancelled = buildSimplePayload(
+                requestId,
+                ACTION_PICK_WORKFLOW_ARTIFACTS,
+                false,
+                "PICKER_CANCELLED",
+                "No files selected for " + safeType + "."
+            );
+            dispatchToDashboard(cancelled);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ArtifactVerifier verifier = new ArtifactVerifier();
+            String subDir = "images".equals(safeType)
+                ? "images"
+                : ("clips".equals(safeType) ? "clips" : "final");
+
+            JSONArray verifiedArray = new JSONArray();
+            JSONObject verifiedFinal = null;
+            int verifiedCount = 0;
+            StringBuilder failureNotes = new StringBuilder();
+
+            for (int i = 0; i < uris.size(); i++) {
+                Uri uri = uris.get(i);
+                if (uri == null) {
+                    continue;
+                }
+                String displayName = (activity instanceof MainActivity)
+                    ? ((MainActivity) activity).resolveDisplayName(uri)
+                    : "";
+                if (displayName == null || displayName.trim().isEmpty()) {
+                    displayName = safeType + "_" + System.currentTimeMillis() + "_" + (i + 1);
+                }
+                String prefixedName = System.currentTimeMillis() + "_" + (i + 1) + "_" + displayName;
+                File savedFile = null;
+                try {
+                    savedFile = repo.saveArtifactFromUri(activity, projectId, subDir, prefixedName, uri);
+                    ArtifactVerifier.ArtifactCheckResult check;
+                    if ("images".equals(safeType)) {
+                        check = verifier.verifyImageFile(savedFile, "");
+                    } else if ("clips".equals(safeType)) {
+                        check = verifier.verifyVideoClipFile(savedFile, "");
+                    } else {
+                        check = verifier.verifyFinalMp4Output(savedFile, "");
+                    }
+                    if (!check.verified) {
+                        if (savedFile != null && savedFile.exists()) {
+                            savedFile.delete();
+                        }
+                        if (failureNotes.length() > 0) {
+                            failureNotes.append("; ");
+                        }
+                        failureNotes.append(displayName).append(": ").append(check.detail);
+                        continue;
+                    }
+
+                    JSONObject meta = check.toJson();
+                    meta.put("fileName", displayName);
+                    meta.put("relativePath", "artifacts/" + subDir + "/" + savedFile.getName());
+                    meta.put("verifiedAtMs", System.currentTimeMillis());
+
+                    if ("final_mp4".equals(safeType)) {
+                        verifiedFinal = meta;
+                        verifiedCount = 1;
+                        break;
+                    } else {
+                        verifiedArray.put(meta);
+                        verifiedCount++;
+                    }
+                } catch (IOException | SecurityException | JSONException e) {
+                    if (savedFile != null && savedFile.exists()) {
+                        savedFile.delete();
+                    }
+                    if (failureNotes.length() > 0) {
+                        failureNotes.append("; ");
+                    }
+                    failureNotes.append(displayName).append(": ").append(e.getMessage());
+                }
+            }
+
+            final int finalVerifiedCount = verifiedCount;
+            final JSONArray finalArray = verifiedArray;
+            final JSONObject finalVideoMeta = verifiedFinal;
+            boolean updated = false;
+            if (finalVerifiedCount > 0) {
+                updated = repo.updateWorkflowArtifacts(projectId, art -> {
+                    if ("images".equals(safeType)) {
+                        art.put("generatedImages", finalArray);
+                    } else if ("clips".equals(safeType)) {
+                        art.put("generatedClips", finalArray);
+                    } else if ("final_mp4".equals(safeType) && finalVideoMeta != null) {
+                        art.put("finalExportedVideo", finalVideoMeta);
+                    }
+                });
+            }
+
+            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+            if (updated && finalVerifiedCount > 0) {
+                TaskModels.TaskSnapshot snap = engine.getSnapshot();
+                TaskModels.TaskStepRecord cur = snap.currentTask != null
+                    ? snap.currentTask.getCurrentStep()
+                    : null;
+                if (snap.currentTask != null
+                    && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                    && cur != null) {
+                    if ("images".equals(safeType)
+                        && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
+                        engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " image(s).");
+                    } else if ("clips".equals(safeType)
+                        && TaskModels.ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(cur.stepKey)) {
+                        engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " video clip(s).");
+                    } else if ("final_mp4".equals(safeType)
+                        && TaskModels.ProductionStepType.VN_EDITOR_HANDOFF.name().equals(cur.stepKey)) {
+                        engine.confirmWaitingStep("Final MP4 imported & queued for Step 9 verification.");
+                    } else if ("final_mp4".equals(safeType)
+                        && TaskModels.ProductionStepType.FINAL_OUTPUT_VERIFICATION.name().equals(cur.stepKey)) {
+                        engine.recheckWaitingStep("Final MP4 imported for Step 9 verification.");
+                    }
+                }
+            }
+
+            JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
+            boolean ok = updated && finalVerifiedCount > 0;
+            String detail = ok
+                ? ("Verified & saved " + finalVerifiedCount + " " + safeType + " artifact(s)"
+                    + (failureNotes.length() > 0 ? (" (Skipped invalid: " + failureNotes + ")") : "."))
+                : (failureNotes.length() > 0
+                    ? ("Artifact verification failed: " + failureNotes)
+                    : "No valid artifacts imported.");
+
+            JSONObject payload = buildTaskControlPayload(
+                requestId,
+                ACTION_PICK_WORKFLOW_ARTIFACTS,
+                ok,
+                ok ? "ARTIFACTS_VERIFIED" : "ARTIFACT_VERIFICATION_FAILED",
+                detail,
+                engine.getSnapshot()
+            );
+            try {
+                if (latestArtifacts != null) {
+                    payload.put("workflowArtifacts", latestArtifacts);
+                }
+            } catch (JSONException ignored) {
+            }
+            dispatchToDashboard(payload);
+            emitWorkflowArtifactsEvent(projectId, latestArtifacts, detail, ok);
+        });
+    }
+
+    private void emitWorkflowArtifactsEvent(
+        String projectId,
+        JSONObject workflowArtifacts,
+        String detail,
+        boolean ok
+    ) {
+        JSONObject ev = new JSONObject();
+        try {
+            ev.put("type", "jarvis_workflow_artifacts");
+            ev.put("projectId", projectId);
+            ev.put("ok", ok);
+            ev.put("detail", detail != null ? detail : "");
+            if (workflowArtifacts != null) {
+                ev.put("workflowArtifacts", workflowArtifacts);
+            }
+        } catch (JSONException ignored) {
+        }
+        dispatchToDashboard(ev);
     }
 
     private JSONObject buildTaskControlPayload(

@@ -404,6 +404,51 @@ public class TaskEngine {
         return changed;
     }
 
+    /**
+     * Re-runs the current WAITING_USER step through StepExecutor without blindly marking it COMPLETED.
+     * Ensures Phase 2 steps complete only when real prompt/media/final-MP4 verification passes.
+     */
+    public boolean recheckWaitingStep(String userNote) {
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+
+        synchronized (stateLock) {
+            if (shutdownRequested || activeTask == null || activeTask.state != TaskState.WAITING_USER) {
+                return false;
+            }
+            TaskStepRecord step = activeTask.getCurrentStep();
+            long now = System.currentTimeMillis();
+            if (step != null) {
+                step.status = StepStatus.PENDING;
+                if (userNote != null && !userNote.trim().isEmpty()) {
+                    step.detail = userNote.trim();
+                }
+            }
+            activeTask.waitingReason = "";
+            activeTask.waitingActionHint = "";
+            activeTask.lastError = "";
+            activeTask.state = TaskState.RUNNING;
+            activeTask.updatedAtMs = now;
+            activeTask.statusMessage = "Verifying step "
+                + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
+                + (step != null ? (": " + step.label) : "");
+            activeTask.addHistory(formatTimestamp(now) + " Re-checking step "
+                + (activeTask.currentStepIndex + 1)
+                + (userNote != null && !userNote.trim().isEmpty() ? (" (" + userNote.trim() + ")") : "."));
+
+            persistLocked();
+            snapshotToEmit = createSnapshotLocked();
+            scheduleWorkerIfNeededLocked();
+            stateLock.notifyAll();
+            changed = true;
+        }
+
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        return changed;
+    }
+
     public TaskSnapshot getSnapshot() {
         synchronized (stateLock) {
             return createSnapshotLocked();

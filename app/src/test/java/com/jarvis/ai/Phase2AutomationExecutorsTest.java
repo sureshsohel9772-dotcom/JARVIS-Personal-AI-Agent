@@ -1,0 +1,497 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.ArtifactVerifier.ImageProbeResult;
+import com.jarvis.ai.ArtifactVerifier.MediaProbe;
+import com.jarvis.ai.ArtifactVerifier.VideoProbeResult;
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.ProjectRepository.ProjectResult;
+import com.jarvis.ai.TaskModels.StepOutcome;
+import com.jarvis.ai.TaskModels.TaskState;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * JVM Unit Tests (with mocked AutomationDriver & MediaProbe) for Phase 2 workflow executors.
+ * Clearly separated from physical-device Accessibility & cross-app QA tests.
+ */
+public class Phase2AutomationExecutorsTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void chatGptAutomationCompletesAndSavesVerifiedImageAndAnimationPrompts() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_chatgpt");
+        seedScenes(repo, "proj_chatgpt");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> chatScreenBeforeSend = Arrays.asList(
+            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("com.openai.chatgpt:id/send_btn", "ImageButton", "Send prompt", "Send", true, false, false, true)
+        );
+        List<UiElementInfo> streamingScreen = Arrays.asList(
+            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("com.openai.chatgpt:id/stop_btn", "Button", "Stop generating", "Stop", true, false, false, true)
+        );
+        List<UiElementInfo> doneScreen = Collections.singletonList(
+            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true)
+        );
+
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", chatScreenBeforeSend);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", chatScreenBeforeSend)); // post-type confirm
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streamingScreen));      // poll 1: still streaming
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));           // poll 2: done
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));           // poll 3: stable
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Previous chat greeting")); // baseline
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok",
+            "com.openai.chatgpt",
+            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit."
+        ));
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok",
+            "com.openai.chatgpt",
+            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit.\nScene 2 Image: Minimalist 4K cross-section of Earth magnetosphere."
+        ));
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok",
+            "com.openai.chatgpt",
+            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit.\nScene 2 Image: Minimalist 4K cross-section of Earth magnetosphere."
+        ));
+
+        ChatGptStepAutomation automation = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L);
+        StepOutcome outcome = automation.execute("proj_chatgpt", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(Collections.singletonList("chatgpt"), driver.launchedApps);
+        assertEquals(1, driver.setTextCalls);
+        assertEquals(1, driver.clickCalls);
+
+        JSONObject savedArtifacts = repo.loadWorkflowArtifacts("proj_chatgpt");
+        assertTrue(savedArtifacts.optBoolean("chatgptImagePromptsVerified", false));
+        JSONArray prompts = savedArtifacts.optJSONArray("chatgptImagePrompts");
+        assertEquals(2, prompts.length());
+        assertTrue(prompts.getString(0).contains("Scene 1 Image"));
+        assertFalse(savedArtifacts.optString("chatgptImagePromptsSha256", "").isEmpty());
+    }
+
+    @Test
+    public void chatGptAutomationEntersWaitingUserWithoutClickingSendOnCaptchaOrMissingSendButton() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_captcha");
+        seedScenes(repo, "proj_captcha");
+
+        MockDriver captchaDriver = new MockDriver();
+        captchaDriver.registered = true;
+        captchaDriver.connected = true;
+        captchaDriver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.openai.chatgpt",
+            Collections.singletonList(
+                new UiElementInfo("", "TextView", "Verify you are human", "Cloudflare CAPTCHA", false, false, false, true)
+            )
+        );
+
+        ChatGptStepAutomation automation = new ChatGptStepAutomation(repo, captchaDriver, 50L, 200L, 0L);
+        StepOutcome captchaOutcome = automation.execute("proj_captcha", true);
+        assertEquals(StepOutcome.Type.WAITING_USER, captchaOutcome.type);
+        assertEquals("LOGIN_OR_CAPTCHA_REQUIRED", captchaOutcome.waitingReason);
+        assertEquals(0, captchaDriver.clickCalls);
+
+        // Now test when editable field exists & typing works, but Send button is disabled/missing
+        MockDriver noSendDriver = new MockDriver();
+        noSendDriver.registered = true;
+        noSendDriver.connected = true;
+        List<UiElementInfo> noSendScreen = Collections.singletonList(
+            new UiElementInfo("id/input", "EditText", "Prompt", "Message ChatGPT", true, true, false, true)
+        );
+        noSendDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", noSendScreen);
+        noSendDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", noSendScreen));
+        noSendDriver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+
+        StepOutcome noSendOutcome = new ChatGptStepAutomation(repo, noSendDriver, 50L, 200L, 0L)
+            .execute("proj_captcha", false);
+        assertEquals(StepOutcome.Type.WAITING_USER, noSendOutcome.type);
+        assertEquals("SEND_BUTTON_NOT_CONFIRMED", noSendOutcome.waitingReason);
+        assertEquals(0, noSendDriver.clickCalls);
+        assertFalse(repo.loadWorkflowArtifacts("proj_captcha").optBoolean("chatgptAnimationPromptsVerified", false));
+    }
+
+    @Test
+    public void metaAiRequiresPromptsAndVerifiedImportedImagesBeforeCompleting() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_meta");
+        seedScenes(repo, "proj_meta");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        ArtifactVerifier verifier = new ArtifactVerifier(alwaysValidProbe());
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(repo, driver, verifier, 50L, 20L, 0L);
+
+        // Fails gate without saved Image Prompts
+        StepOutcome missingPrompts = metaAi.execute("proj_meta");
+        assertEquals(StepOutcome.Type.WAITING_USER, missingPrompts.type);
+        assertEquals("MISSING_IMAGE_PROMPTS", missingPrompts.waitingReason);
+
+        // Save verified image prompts
+        repo.updateWorkflowArtifacts("proj_meta", art -> {
+            art.put("chatgptImagePrompts", new JSONArray().put("Scene 1 glowing solar system infographic"));
+            art.put("chatgptImagePromptsVerified", true);
+        });
+
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.android.chrome",
+            Arrays.asList(
+                new UiElementInfo("input", "EditText", "Ask Meta AI anything", "", true, true, false, true),
+                new UiElementInfo("gen", "Button", "Generate", "Send", true, false, false, true)
+            )
+        );
+        driver.inspectQueue.add(driver.waitForegroundResult);
+        driver.inspectQueue.add(ActionOutcome.inspection(
+            "ok",
+            "com.android.chrome",
+            Collections.singletonList(
+                new UiElementInfo("dl", "Button", "Download image", "Download", true, false, false, true)
+            )
+        ));
+
+        StepOutcome waitingImport = metaAi.execute("proj_meta");
+        assertEquals(StepOutcome.Type.WAITING_USER, waitingImport.type);
+        assertEquals("MEDIA_IMPORT_REQUIRED", waitingImport.waitingReason);
+        assertEquals(Collections.singletonList(MetaAiStepAutomation.META_AI_URL), driver.launchedUrls);
+
+        // Save verified image file on disk + metadata
+        File imgDir = new File(tempFolder.getRoot(), "proj_meta/artifacts/images");
+        imgDir.mkdirs();
+        File imgFile = new File(imgDir, "scene1.png");
+        byte[] imgBytes = "png-image-data".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream fos = new FileOutputStream(imgFile)) {
+            fos.write(imgBytes);
+        }
+        String imgSha = ProjectRepository.computeSha256Hex(imgBytes);
+        repo.updateWorkflowArtifacts("proj_meta", art -> art.put("generatedImages", new JSONArray().put(
+            new JSONObject()
+                .put("fileName", "scene1.png")
+                .put("relativePath", "artifacts/images/scene1.png")
+                .put("sha256", imgSha)
+        )));
+
+        StepOutcome completed = metaAi.execute("proj_meta");
+        assertEquals(StepOutcome.Type.COMPLETED, completed.type);
+    }
+
+    @Test
+    public void googleFlowRequiresImagesAndAnimationPromptsAndVerifiesClipBeforeCompletion() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_flow");
+        seedScenes(repo, "proj_flow");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        ArtifactVerifier verifier = new ArtifactVerifier(alwaysValidProbe());
+        GoogleFlowStepAutomation flow = new GoogleFlowStepAutomation(repo, driver, verifier, 50L);
+
+        // Missing animation prompts & images
+        StepOutcome noAnim = flow.execute("proj_flow");
+        assertEquals(StepOutcome.Type.WAITING_USER, noAnim.type);
+        assertEquals("MISSING_ANIMATION_PROMPTS", noAnim.waitingReason);
+
+        repo.updateWorkflowArtifacts("proj_flow", art -> art.put(
+            "chatgptAnimationPrompts",
+            new JSONArray().put("Slow zoom in with soft whoosh SFX (4s)")
+        ));
+        StepOutcome noImgs = flow.execute("proj_flow");
+        assertEquals(StepOutcome.Type.WAITING_USER, noImgs.type);
+        assertEquals("MISSING_SOURCE_IMAGES", noImgs.waitingReason);
+
+        // Provide verified source image
+        repo.updateWorkflowArtifacts("proj_flow", art -> art.put(
+            "generatedImages",
+            new JSONArray().put(new JSONObject().put("relativePath", "artifacts/images/s1.png"))
+        ));
+
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.android.chrome",
+            Collections.singletonList(
+                new UiElementInfo("prompt", "EditText", "Describe motion", "", true, true, false, true)
+            )
+        );
+        StepOutcome waitingClips = flow.execute("proj_flow");
+        assertEquals(StepOutcome.Type.WAITING_USER, waitingClips.type);
+        assertEquals("CLIP_IMPORT_REQUIRED", waitingClips.waitingReason);
+        assertEquals(Collections.singletonList(GoogleFlowStepAutomation.GOOGLE_FLOW_URL), driver.launchedUrls);
+
+        // Save valid clip artifact
+        File clipDir = new File(tempFolder.getRoot(), "proj_flow/artifacts/clips");
+        clipDir.mkdirs();
+        File clipFile = new File(clipDir, "clip1.mp4");
+        byte[] clipBytes = "flow-video-clip".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream fos = new FileOutputStream(clipFile)) {
+            fos.write(clipBytes);
+        }
+        String clipSha = ProjectRepository.computeSha256Hex(clipBytes);
+        repo.updateWorkflowArtifacts("proj_flow", art -> art.put("generatedClips", new JSONArray().put(
+            new JSONObject()
+                .put("fileName", "clip1.mp4")
+                .put("relativePath", "artifacts/clips/clip1.mp4")
+                .put("sha256", clipSha)
+        )));
+
+        StepOutcome completed = flow.execute("proj_flow");
+        assertEquals(StepOutcome.Type.COMPLETED, completed.type);
+    }
+
+    @Test
+    public void vnEditorHandoffAndRecheckWaitingStepRespectOriginalAudioAndFinalMp4Verification() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_vn");
+        seedScenes(repo, "proj_vn");
+        File clipDir = new File(tempFolder.getRoot(), "proj_vn/artifacts/clips");
+        clipDir.mkdirs();
+        File clipFile = new File(clipDir, "clip1.mp4");
+        try (FileOutputStream fos = new FileOutputStream(clipFile)) {
+            fos.write("clip".getBytes(StandardCharsets.UTF_8));
+        }
+        repo.updateWorkflowArtifacts("proj_vn", art -> art.put("generatedClips", new JSONArray().put(
+            new JSONObject().put("relativePath", "artifacts/clips/clip1.mp4")
+        )));
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        driver.verifiedPackages.put("vn_editor", "com.frontrow.vlog");
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.frontrow.vlog",
+            Collections.singletonList(
+                new UiElementInfo("new_proj", "Button", "New Project", "New Project", true, false, false, true)
+            )
+        );
+
+        VnEditorStepAutomation vn = new VnEditorStepAutomation(repo, driver, 50L);
+        StepOutcome vnOutcome = vn.execute("proj_vn");
+        assertEquals(StepOutcome.Type.WAITING_USER, vnOutcome.type);
+        assertEquals("VN_MANUAL_EXPORT_REQUIRED", vnOutcome.waitingReason);
+        assertEquals(Collections.singletonList("vn_editor"), driver.launchedApps);
+        assertEquals(1, driver.clickCalls);
+
+        JSONObject art = repo.loadWorkflowArtifacts("proj_vn");
+        JSONArray seq = art.optJSONArray("vnEditingSequence");
+        assertEquals(6, seq.length());
+        assertTrue(seq.getString(1).contains("narration.mp3"));
+
+        // Verify TaskEngine.recheckWaitingStep re-runs the executor rather than blindly completing
+        TaskStateStore stateStore = new TaskStateStore(tempFolder.newFolder("engine_recheck"));
+        final boolean[] finalReady = {false};
+        TaskEngine engine = new TaskEngine(stateStore, (task, step) -> {
+            if ("gate".equals(step.stepKey) && !finalReady[0]) {
+                return StepOutcome.waitingUser("Missing MP4", "FINAL_MP4_MISSING", "Import MP4");
+            }
+            return StepOutcome.completed("Verified");
+        }, 5L);
+
+        engine.enqueueCustomTask("VerifyGate", "TEST", "proj_vn", Collections.singletonList(
+            new TaskModels.TaskStepRecord(0, "gate", "Final Verification", true, "", TaskModels.StepStatus.PENDING, "", 0, 1, 0L, 0L)
+        ));
+
+        long deadline = System.currentTimeMillis() + 2000L;
+        while (System.currentTimeMillis() < deadline) {
+            TaskModels.TaskSnapshot s = engine.getSnapshot();
+            if (s.currentTask != null && s.currentTask.state == TaskState.WAITING_USER) {
+                break;
+            }
+            Thread.sleep(20L);
+        }
+        assertEquals(TaskState.WAITING_USER, engine.getSnapshot().currentTask.state);
+
+        // Recheck while artifact is STILL missing -> must remain WAITING_USER!
+        assertTrue(engine.recheckWaitingStep("User tapped Confirm without MP4"));
+        Thread.sleep(150L);
+        assertEquals(TaskState.WAITING_USER, engine.getSnapshot().currentTask.state);
+
+        // Now mark final artifact ready and recheck -> advances to COMPLETED!
+        finalReady[0] = true;
+        assertTrue(engine.recheckWaitingStep("Final MP4 imported"));
+        deadline = System.currentTimeMillis() + 2000L;
+        while (System.currentTimeMillis() < deadline && engine.getSnapshot().currentTask != null) {
+            Thread.sleep(20L);
+        }
+        assertEquals(1, engine.getSnapshot().recentHistory.size());
+        assertEquals(TaskState.COMPLETED, engine.getSnapshot().recentHistory.get(0).state);
+        engine.shutdown();
+
+        // Step 9 Final Output Verification directly tested against ProjectRepository & ArtifactVerifier
+        ArtifactVerifier noAudioVerifier = new ArtifactVerifier(new MediaProbe() {
+            @Override
+            public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(false, 0, 0, "", "");
+            }
+
+            @Override
+            public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(true, true, false, 12000L, 1920, 1080, "video/mp4", "ok");
+            }
+        });
+        StepOutcome missingMp4 = AndroidYouTubeStepExecutor.verifyFinalOutput(repo, noAudioVerifier, "proj_vn");
+        assertEquals(StepOutcome.Type.WAITING_USER, missingMp4.type);
+        assertEquals("FINAL_MP4_MISSING", missingMp4.waitingReason);
+
+        File finalDir = new File(tempFolder.getRoot(), "proj_vn/artifacts/final");
+        finalDir.mkdirs();
+        File finalMp4 = new File(finalDir, "export_1080p.mp4");
+        byte[] finalBytes = "final-rendered-mp4-data".getBytes(StandardCharsets.UTF_8);
+        try (FileOutputStream fos = new FileOutputStream(finalMp4)) {
+            fos.write(finalBytes);
+        }
+        String finalSha = ProjectRepository.computeSha256Hex(finalBytes);
+        repo.updateWorkflowArtifacts("proj_vn", a -> a.put("finalExportedVideo", new JSONObject()
+            .put("fileName", "export_1080p.mp4")
+            .put("relativePath", "artifacts/final/export_1080p.mp4")
+            .put("sha256", finalSha)
+        ));
+
+        StepOutcome missingAudioTrack = AndroidYouTubeStepExecutor.verifyFinalOutput(repo, noAudioVerifier, "proj_vn");
+        assertEquals(StepOutcome.Type.WAITING_USER, missingAudioTrack.type);
+        assertEquals("FINAL_MP4_VERIFICATION_FAILED", missingAudioTrack.waitingReason);
+
+        ArtifactVerifier validVerifier = new ArtifactVerifier(alwaysValidProbe());
+        StepOutcome finalPassed = AndroidYouTubeStepExecutor.verifyFinalOutput(repo, validVerifier, "proj_vn");
+        assertEquals(StepOutcome.Type.COMPLETED, finalPassed.type);
+        assertTrue(finalPassed.detail.contains("1920x1080"));
+        assertTrue(finalPassed.detail.contains("audio=present"));
+    }
+
+    private ProjectRepository createProjectWithScriptAndAudio(String projectId) {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        byte[] audio = "original-hindi-voiceover-bytes".getBytes(StandardCharsets.UTF_8);
+        ProjectResult res = repo.saveProject(
+            projectId,
+            "Surya Namaskar",
+            "सीन एक: सूर्य की ऊर्जा।\n\nसीन दो: पृथ्वी का चुंबकीय क्षेत्र।",
+            "narration.mp3",
+            "audio/mpeg",
+            audio
+        );
+        assertTrue(res.ok);
+        return repo;
+    }
+
+    private static void seedScenes(ProjectRepository repo, String projectId) {
+        ProjectResult loaded = repo.loadProject(projectId);
+        List<String> scenes = YouTubeWorkflowPlanner.segmentScriptIntoScenes(loaded.project.originalScript);
+        repo.saveWorkflowArtifacts(
+            projectId,
+            YouTubeWorkflowPlanner.buildWorkflowArtifactsJson(loaded.project, scenes)
+        );
+    }
+
+    private static MediaProbe alwaysValidProbe() {
+        return new MediaProbe() {
+            @Override
+            public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(true, 1920, 1080, "image/png", "ok");
+            }
+
+            @Override
+            public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(true, true, true, 5000L, 1920, 1080, "video/mp4", "ok");
+            }
+        };
+    }
+
+    private static final class MockDriver implements AutomationDriver {
+        boolean registered = false;
+        boolean connected = false;
+        final List<String> launchedApps = new ArrayList<>();
+        final List<String> launchedUrls = new ArrayList<>();
+        final java.util.Map<String, String> verifiedPackages = new java.util.HashMap<>();
+        ActionOutcome waitForegroundResult = ActionOutcome.error("FOREGROUND_TIMEOUT", "timeout", "");
+        final Queue<ActionOutcome> inspectQueue = new ArrayDeque<>();
+        final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
+        int setTextCalls = 0;
+        int clickCalls = 0;
+
+        @Override
+        public boolean isAccessibilityRegistered() {
+            return registered;
+        }
+
+        @Override
+        public boolean isAccessibilityConnected() {
+            return connected;
+        }
+
+        @Override
+        public boolean launchApp(String targetAlias) {
+            launchedApps.add(targetAlias);
+            return true;
+        }
+
+        @Override
+        public boolean launchUrl(String url, String targetAlias) {
+            launchedUrls.add(url);
+            return true;
+        }
+
+        @Override
+        public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+            return waitForegroundResult;
+        }
+
+        @Override
+        public ActionOutcome inspectScreen(String targetAlias) {
+            return inspectQueue.isEmpty() ? waitForegroundResult : inspectQueue.poll();
+        }
+
+        @Override
+        public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+            setTextCalls++;
+            return ActionOutcome.success("ok", targetAlias);
+        }
+
+        @Override
+        public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+            clickCalls++;
+            return ActionOutcome.success("ok", targetAlias);
+        }
+
+        @Override
+        public ActionOutcome scroll(String direction, String targetAlias) {
+            return ActionOutcome.success("ok", targetAlias);
+        }
+
+        @Override
+        public ActionOutcome captureVisibleResponse(String targetAlias) {
+            return captureQueue.isEmpty()
+                ? ActionOutcome.capture("ok", targetAlias, "")
+                : captureQueue.poll();
+        }
+
+        @Override
+        public String getVerifiedPackage(String targetAlias) {
+            String v = verifiedPackages.get(targetAlias);
+            return v != null ? v : "";
+        }
+    }
+}

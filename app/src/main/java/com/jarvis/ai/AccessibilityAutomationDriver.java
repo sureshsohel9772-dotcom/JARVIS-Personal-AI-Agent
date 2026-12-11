@@ -1,0 +1,307 @@
+package com.jarvis.ai;
+
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.SystemClock;
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Real Android AutomationDriver backed by PackageManager Intents and JarvisAccessibilityService.
+ */
+public class AccessibilityAutomationDriver implements AutomationDriver {
+
+    private static final long IPC_TIMEOUT_MS = 4500L;
+    private static final long POLL_INTERVAL_MS = 350L;
+
+    private final Context appContext;
+
+    public AccessibilityAutomationDriver(Context context) {
+        if (context == null) {
+            throw new IllegalArgumentException("Context is required.");
+        }
+        this.appContext = context.getApplicationContext();
+    }
+
+    @Override
+    public boolean isAccessibilityRegistered() {
+        return JarvisBridge.isAccessibilityServiceRegistered(appContext);
+    }
+
+    @Override
+    public boolean isAccessibilityConnected() {
+        if (!isAccessibilityRegistered()) {
+            return false;
+        }
+        JarvisAccessibilityService.ServiceSnapshot snap =
+            JarvisAccessibilityService.getStatusSnapshot(appContext);
+        return snap.connected && !snap.interrupted;
+    }
+
+    @Override
+    public boolean launchApp(String targetAlias) {
+        if (targetAlias == null) {
+            return false;
+        }
+        String key = targetAlias.trim().toLowerCase(Locale.ROOT);
+        PackageManager pm = appContext.getPackageManager();
+        if (pm == null) {
+            return false;
+        }
+
+        String pkg = resolveLaunchPackage(key);
+        if (pkg != null && !pkg.isEmpty()) {
+            try {
+                Intent launch = pm.getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    appContext.startActivity(launch);
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        String fallbackUrl = JarvisBridge.getFallbackUrlForTarget(key);
+        if (fallbackUrl != null) {
+            return launchUrl(fallbackUrl, key);
+        }
+        return false;
+    }
+
+    @Override
+    public boolean launchUrl(String url, String targetAlias) {
+        if (url == null || !url.startsWith("https://")) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            PackageManager pm = appContext.getPackageManager();
+            if (pm != null && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHROME) != null) {
+                intent.setPackage(JarvisAccessibilityService.PKG_CHROME);
+            }
+            appContext.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            try {
+                Intent generic = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                generic.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                appContext.startActivity(generic);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                return false;
+            }
+        }
+    }
+
+    @Override
+    public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+        long deadline = SystemClock.elapsedRealtime() + Math.max(500L, timeoutMs);
+        ActionOutcome last = ActionOutcome.error(
+            "TARGET_APP_UNAVAILABLE",
+            "Waiting for foreground app: " + targetAlias,
+            ""
+        );
+
+        while (SystemClock.elapsedRealtime() <= deadline) {
+            if (!isAccessibilityConnected()) {
+                return ActionOutcome.error(
+                    "SERVICE_DISCONNECTED",
+                    "Accessibility Service disconnected while waiting for foreground.",
+                    ""
+                );
+            }
+            last = inspectScreen(targetAlias);
+            if (last.ok) {
+                return last;
+            }
+            try {
+                Thread.sleep(POLL_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ActionOutcome.error("INTERRUPTED", "Interrupted while waiting for app.", "");
+            }
+        }
+
+        return ActionOutcome.error(
+            "FOREGROUND_TIMEOUT",
+            "Target app '" + targetAlias + "' did not reach foreground in time (" + last.detail + ").",
+            last.targetPackage
+        );
+    }
+
+    @Override
+    public ActionOutcome inspectScreen(String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome setText(
+        String viewId,
+        String contentDesc,
+        String text,
+        String inputText,
+        String targetAlias
+    ) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.setText(
+            appContext,
+            viewId,
+            contentDesc,
+            text,
+            inputText,
+            targetAlias,
+            res -> {
+                ref.set(res);
+                latch.countDown();
+            }
+        );
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome click(
+        String viewId,
+        String contentDesc,
+        String text,
+        String targetAlias
+    ) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.clickElement(
+            appContext,
+            viewId,
+            contentDesc,
+            text,
+            targetAlias,
+            res -> {
+                ref.set(res);
+                latch.countDown();
+            }
+        );
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome scroll(String direction, String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome captureVisibleResponse(String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.readApprovedResponseText(appContext, targetAlias, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        awaitLatch(latch);
+        return convertResult(ref.get(), true);
+    }
+
+    @Override
+    public String getVerifiedPackage(String targetAlias) {
+        return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, targetAlias);
+    }
+
+    private String resolveLaunchPackage(String key) {
+        if ("chatgpt".equals(key)) {
+            return JarvisAccessibilityService.PKG_CHATGPT;
+        }
+        if ("chrome".equals(key) || "google_flow".equals(key) || "flow".equals(key)) {
+            return JarvisAccessibilityService.PKG_CHROME;
+        }
+        if ("meta_ai".equals(key) || "metaai".equals(key)) {
+            String verified = JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "meta_ai");
+            return !verified.isEmpty() ? verified : JarvisAccessibilityService.PKG_CHROME;
+        }
+        if ("vn_editor".equals(key) || "vn".equals(key)) {
+            return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "vn_editor");
+        }
+        return null;
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static ActionOutcome convertResult(
+        JarvisAccessibilityService.ActionResult raw,
+        boolean expectCapturedText
+    ) {
+        if (raw == null) {
+            return ActionOutcome.error("TIMEOUT", "Accessibility operation timed out.", "");
+        }
+        if (!raw.ok) {
+            return ActionOutcome.error(
+                raw.code != null ? raw.code.name() : "ACTION_FAILED",
+                raw.detail,
+                raw.targetPackage
+            );
+        }
+        if (expectCapturedText) {
+            return ActionOutcome.capture(raw.detail, raw.targetPackage, raw.capturedText);
+        }
+        if (raw.elements != null) {
+            return ActionOutcome.inspection(raw.detail, raw.targetPackage, toElementsList(raw.elements));
+        }
+        return ActionOutcome.success(raw.detail, raw.targetPackage);
+    }
+
+    static List<UiElementInfo> toElementsList(JSONArray arr) {
+        List<UiElementInfo> list = new ArrayList<>();
+        if (arr == null) {
+            return list;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) {
+                continue;
+            }
+            list.add(new UiElementInfo(
+                obj.optString("viewId", ""),
+                obj.optString("className", ""),
+                obj.optString("contentDesc", ""),
+                obj.optString("text", ""),
+                obj.optBoolean("clickable", false),
+                obj.optBoolean("editable", false),
+                obj.optBoolean("scrollable", false),
+                obj.optBoolean("enabled", true)
+            ));
+        }
+        return list;
+    }
+}

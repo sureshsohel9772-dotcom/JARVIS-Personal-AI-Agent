@@ -46,8 +46,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private static final String TAG = "JARVIS_A11Y";
     private static final int MAX_PARENT_TRAVERSAL_DEPTH = 8;
-    private static final int MAX_INSPECTED_NODES = 40;
+    private static final int MAX_INSPECTED_NODES = 80;
     private static final int MAX_PREVIEW_LENGTH = 60;
+    private static final int MAX_CAPTURED_NODES = 120;
+    private static final int MAX_CAPTURED_CHARS = 32768;
     private static final int MIN_SWIPE_DURATION_MS = 100;
     private static final int MAX_SWIPE_DURATION_MS = 2000;
     private static final int DEFAULT_SWIPE_DURATION_MS = 350;
@@ -166,6 +168,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         public final String targetPackage;
         public final String matchedBy;
         public final JSONArray elements;
+        public final String capturedText;
 
         private ActionResult(
             boolean ok,
@@ -173,7 +176,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String detail,
             String targetPackage,
             String matchedBy,
-            JSONArray elements
+            JSONArray elements,
+            String capturedText
         ) {
             this.ok = ok;
             this.code = code;
@@ -181,10 +185,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
             this.targetPackage = targetPackage != null ? targetPackage : "";
             this.matchedBy = matchedBy != null ? matchedBy : "";
             this.elements = elements;
+            this.capturedText = capturedText != null ? capturedText : "";
         }
 
         public static ActionResult success(String detail, String targetPackage, String matchedBy) {
-            return new ActionResult(true, ResultCode.SUCCESS, detail, targetPackage, matchedBy, null);
+            return new ActionResult(true, ResultCode.SUCCESS, detail, targetPackage, matchedBy, null, "");
         }
 
         public static ActionResult successWithElements(
@@ -198,12 +203,29 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 detail,
                 targetPackage,
                 "window_summary",
-                elements
+                elements,
+                ""
+            );
+        }
+
+        public static ActionResult successWithCapturedText(
+            String detail,
+            String targetPackage,
+            String capturedText
+        ) {
+            return new ActionResult(
+                true,
+                ResultCode.SUCCESS,
+                detail,
+                targetPackage,
+                "response_capture",
+                null,
+                capturedText
             );
         }
 
         public static ActionResult error(ResultCode code, String detail, String targetPackage) {
-            return new ActionResult(false, code, detail, targetPackage, "", null);
+            return new ActionResult(false, code, detail, targetPackage, "", null, "");
         }
 
         public JSONObject toJson() {
@@ -220,6 +242,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
                 if (elements != null) {
                     json.put("elements", elements);
+                }
+                if (!capturedText.isEmpty()) {
+                    json.put("capturedText", capturedText);
                 }
             } catch (JSONException ignored) {
             }
@@ -669,6 +694,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performInspectVisibleElements(targetApp));
     }
 
+    public static void readApprovedResponseText(
+        Context context,
+        String targetApp,
+        ActionCallback callback
+    ) {
+        if (isBlank(targetApp)) {
+            deliverResult(
+                callback,
+                ActionResult.error(
+                    ResultCode.INVALID_ARGUMENT,
+                    "Explicit approved targetApp is required to read visible output text.",
+                    ""
+                )
+            );
+            return;
+        }
+        runWorkerTask(context, callback, service -> service.performReadApprovedResponseText(targetApp));
+    }
+
     public static void clickElement(
         Context context,
         String viewId,
@@ -1078,6 +1122,79 @@ public class JarvisAccessibilityService extends AccessibilityService {
             "Inspected " + elements.length() + " non-sensitive visible UI elements.",
             pkg,
             elements
+        );
+    }
+
+    private ActionResult performReadApprovedResponseText(String targetApp) {
+        WindowValidation window = validateActiveTargetWindow(targetApp);
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+
+        AccessibilityNodeInfo root = window.root;
+        String pkg = window.packageName;
+        StringBuilder collected = new StringBuilder();
+        int textCount = 0;
+        ArrayDeque<AccessibilityNodeInfo> stack = new ArrayDeque<>();
+
+        try {
+            stack.push(root);
+            while (!stack.isEmpty() && textCount < MAX_CAPTURED_NODES
+                && collected.length() < MAX_CAPTURED_CHARS) {
+                AccessibilityNodeInfo node = stack.pop();
+                if (node == null) {
+                    continue;
+                }
+                try {
+                    if (!isSensitiveNode(node) && node.isVisibleToUser()) {
+                        if (!node.isEditable()) {
+                            CharSequence rawText = node.getText();
+                            String textStr = rawText != null ? rawText.toString().trim() : "";
+                            if (!textStr.isEmpty()) {
+                                if (collected.length() > 0) {
+                                    collected.append('\n');
+                                }
+                                int remainingBudget = MAX_CAPTURED_CHARS - collected.length();
+                                if (textStr.length() > remainingBudget) {
+                                    collected.append(textStr, 0, Math.max(0, remainingBudget));
+                                } else {
+                                    collected.append(textStr);
+                                }
+                                textCount++;
+                            }
+                        }
+
+                        int childCount = node.getChildCount();
+                        for (int i = childCount - 1; i >= 0; i--) {
+                            AccessibilityNodeInfo child = node.getChild(i);
+                            if (child != null) {
+                                stack.push(child);
+                            }
+                        }
+                    }
+                } finally {
+                    if (node != root) {
+                        safeRecycle(node);
+                    }
+                }
+            }
+        } finally {
+            while (!stack.isEmpty()) {
+                AccessibilityNodeInfo remaining = stack.pop();
+                if (remaining != root) {
+                    safeRecycle(remaining);
+                }
+            }
+            safeRecycle(root);
+        }
+
+        String captured = collected.toString().trim();
+        Log.i(TAG, "Captured approved response segments=" + textCount);
+        return ActionResult.successWithCapturedText(
+            "Captured " + textCount + " visible non-sensitive text segments.",
+            pkg,
+            captured
         );
     }
 

@@ -1,0 +1,150 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Pure Java UI element inspection helpers for detecting login/CAPTCHA prompts,
+ * error banners, streaming indicators, editable prompt boxes, and enabled action buttons.
+ */
+public final class UiCheckHelper {
+
+    private UiCheckHelper() {
+    }
+
+    public static boolean containsLoginOrCaptcha(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("captcha")
+                || combined.contains("verify you are human")
+                || combined.contains("human verification")
+                || combined.contains("cloudflare")
+                || combined.contains("sign in")
+                || combined.contains("log in")
+                || combined.contains("two-factor")
+                || combined.contains("2-step verification")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String detectBlockingErrorText(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return "";
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("something went wrong")
+                || combined.contains("network error")
+                || combined.contains("too many requests")
+                || combined.contains("usage cap")
+                || combined.contains("unable to load")
+                || combined.contains("generation failed")
+                || combined.contains("rate limit")) {
+                return !el.text.isEmpty() ? el.text : el.contentDesc;
+            }
+        }
+        return "";
+    }
+
+    public static boolean isGenerationStillInProgress(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("stop generating")
+                || combined.contains("stop streaming")
+                || combined.contains("generating...")
+                || combined.contains("creating image")
+                || combined.contains("generating video")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return null;
+        }
+        UiElementInfo firstEditable = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.editable || !el.enabled) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("search")) {
+                continue;
+            }
+            if (combined.contains("message")
+                || combined.contains("ask")
+                || combined.contains("prompt")
+                || combined.contains("describe")
+                || combined.contains("imagine")
+                || combined.contains("chat")) {
+                return el;
+            }
+            if (firstEditable == null) {
+                firstEditable = el;
+            }
+        }
+        return firstEditable;
+    }
+
+    public static UiElementInfo findEnabledSendButton(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return null;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("stop") || combined.contains("voice") || combined.contains("mic")) {
+                continue;
+            }
+            if (combined.contains("send")
+                || combined.contains("submit")
+                || combined.contains("generate")
+                || combined.contains("create")
+                || el.viewId.toLowerCase(Locale.ROOT).contains("send")) {
+                if (el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty()) {
+                    return el;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static String selectorDescription(UiElementInfo el) {
+        if (el == null) {
+            return "";
+        }
+        if (!el.contentDesc.isEmpty()) {
+            return el.contentDesc;
+        }
+        if (!el.text.isEmpty()) {
+            return el.text;
+        }
+        return el.viewId;
+    }
+
+    private static String combinedLower(UiElementInfo el) {
+        return (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
+    }
+}

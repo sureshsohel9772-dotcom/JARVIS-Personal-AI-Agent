@@ -160,9 +160,19 @@ function openJarvisTarget(target, query, fallbackUrl) {
     window.renderTaskEngineSnapshot(data);
    }
    window.dispatchEvent(new CustomEvent("jarvis:task-status", { detail: data }));
+   if (typeof window.refreshWorkflowArtifactsFromProject === "function") {
+    window.refreshWorkflowArtifactsFromProject();
+   }
+  } else if (data.type === "jarvis_workflow_artifacts") {
+   if (typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts || null, data.detail || "", data.ok);
+   }
   } else if (data.snapshot && typeof window.renderTaskEngineSnapshot === "function") {
    window.__jarvisLastTaskSnapshot = data.snapshot;
    window.renderTaskEngineSnapshot(data.snapshot);
+   if (data.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts, data.detail || "", data.ok);
+   }
   } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget")) {
    window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
   }
@@ -254,7 +264,16 @@ function openJarvisTarget(target, query, fallbackUrl) {
   resume: function() { return callBridge("resumeTask"); },
   stop: function() { return callBridge("stopTask"); },
   cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
-  confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); }
+  confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); },
+  pickWorkflowArtifacts: function(artifactType, projectId) {
+   return callBridge("pickWorkflowArtifacts", {
+    artifactType: artifactType || "images",
+    projectId: projectId || "default_youtube_project"
+   });
+  },
+  saveStepArtifacts: function(opts) {
+   return callBridge("saveStepArtifacts", opts || {}, 20000);
+  }
  };
 })();
 
@@ -834,6 +853,26 @@ function getYoutubeMemory() {
     <button onclick="cancelActiveJarvisTask()">✖ Cancel</button>
     <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
   </div>
+  <div id="workflowArtifactsCard" style="margin:12px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;text-align:left;">
+    <div style="font-weight:bold;color:#38bdf8;margin-bottom:6px;">📦 Workflow Artifacts &amp; Output Verification</div>
+    <div id="workflowArtifactsSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">कोई workflow artifacts अभी सत्यापित नहीं हैं।</div>
+    <div style="margin-top:8px;">
+      <button onclick="pickWorkflowArtifactsFromDashboard('images')">🖼 Import Images</button>
+      <button onclick="pickWorkflowArtifactsFromDashboard('clips')">🎞 Import Video Clips</button>
+      <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4</button>
+      <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
+    </div>
+    <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
+      <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
+        <option value="image">Image Prompts (Step 4)</option>
+        <option value="animation">Animation Prompts (Step 5)</option>
+      </select>
+      <textarea id="manualPromptText" rows="4" placeholder="ChatGPT से कॉपी किए गए scene prompts यहाँ पेस्ट करें..." style="width:95%;padding:8px;border-radius:8px;border:0;"></textarea>
+      <div style="margin-top:6px;">
+        <button onclick="saveManualPromptsFromDashboard()">💾 Save Prompts &amp; Verify</button>
+      </div>
+    </div>
+  </div>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
   <div id="taskStepsList" style="margin:12px 0;text-align:left;font-size:13px;"></div>
@@ -1020,6 +1059,97 @@ async function confirmWaitingStepFromDashboard() {
   }
 }
 
+let artifactRefreshTimer = null;
+function refreshWorkflowArtifactsFromProject() {
+  if (!window.jarvisTaskEngine) return;
+  if (artifactRefreshTimer) clearTimeout(artifactRefreshTimer);
+  artifactRefreshTimer = setTimeout(async function() {
+    try {
+      const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+      if (res && res.workflowArtifacts) {
+        renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
+      }
+    } catch (e) {}
+  }, 250);
+}
+window.refreshWorkflowArtifactsFromProject = refreshWorkflowArtifactsFromProject;
+
+function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag) {
+  const el = document.getElementById("workflowArtifactsSummary");
+  if (!el) return;
+  if (!artifacts) {
+    el.innerHTML = statusNote
+      ? ("<span style='color:" + (okFlag === false ? "#fca5a5" : "#cbd5e1") + ";'>" + escapeHtmlSafe(statusNote) + "</span>")
+      : "कोई workflow artifacts अभी सत्यापित नहीं हैं।";
+    return;
+  }
+  const imgPrompts = Array.isArray(artifacts.chatgptImagePrompts) ? artifacts.chatgptImagePrompts.length : 0;
+  const animPrompts = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
+  const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
+  const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
+  const finalVid = artifacts.finalExportedVideo || null;
+  let finalLine = "⏳ Not imported";
+  if (finalVid && finalVid.verified) {
+    const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
+    const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
+    const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
+    const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
+    finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + ")";
+  }
+  const lines = [
+    "• Scenes: " + (artifacts.sceneCount || 0) +
+      " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
+      " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
+    "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
+      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + " verified") : "⏳ 0"),
+    "• Final MP4: " + finalLine
+  ];
+  if (statusNote) {
+    lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
+  }
+  el.innerHTML = lines.join("<br>");
+}
+window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function pickWorkflowArtifactsFromDashboard(artifactType) {
+  const statusEl = document.getElementById("workflowArtifactsSummary");
+  if (statusEl) {
+    statusEl.innerText = "फ़ाइल चुनने के लिए Android Picker खोला जा रहा है (" + artifactType + ")...";
+  }
+  await window.jarvisTaskEngine.pickWorkflowArtifacts(artifactType, "default_youtube_project");
+}
+
+function toggleManualPromptDrawer() {
+  const drawer = document.getElementById("manualPromptDrawer");
+  if (!drawer) return;
+  drawer.style.display = (drawer.style.display === "none" || !drawer.style.display) ? "block" : "none";
+}
+
+async function saveManualPromptsFromDashboard() {
+  const kind = document.getElementById("manualPromptKind").value;
+  const textEl = document.getElementById("manualPromptText");
+  const raw = textEl ? textEl.value.trim() : "";
+  if (!raw) {
+    renderWorkflowArtifactsSummary(null, "पहले ChatGPT prompts पेस्ट करें।", false);
+    return;
+  }
+  const res = await window.jarvisTaskEngine.saveStepArtifacts({
+    projectId: "default_youtube_project",
+    promptKind: kind,
+    rawText: raw
+  });
+  if (res && res.ok && textEl) {
+    textEl.value = "";
+    const drawer = document.getElementById("manualPromptDrawer");
+    if (drawer) drawer.style.display = "none";
+  }
+  if (res && res.workflowArtifacts) {
+    renderWorkflowArtifactsSummary(res.workflowArtifacts, res.detail || "", res.ok);
+  } else if (res) {
+    renderWorkflowArtifactsSummary(null, res.detail || "Save failed.", false);
+  }
+}
+
 function updateRestoredAudioBanner(project, verification) {
   const infoEl = document.getElementById("restoredAudioInfo");
   if (!infoEl) return;
@@ -1123,6 +1253,9 @@ async function restoreYoutubeProject() {
         scriptEl.value = res.project.originalScript || "";
       }
       updateRestoredAudioBanner(res.project, res.audioVerification);
+      if (res.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+        window.renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
+      }
       if (statusEl) {
         statusEl.innerText = (res.audioVerification && res.audioVerification.verified)
           ? "✅ पुराना Project Restore हो गया (Audio SHA-256 Verified)!"

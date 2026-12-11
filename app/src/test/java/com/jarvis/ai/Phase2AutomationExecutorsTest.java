@@ -97,6 +97,35 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationResolvesComposeHintOnlyEditableFieldSelectorSafely() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_hint");
+        seedScenes(repo, "proj_compose_hint");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> composeHintOnlyScreen = Arrays.asList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("", "android.widget.Button", "Send prompt", "", "", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line."));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line."));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_compose_hint", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals("Message ChatGPT", driver.lastSetTextSelectorText);
+    }
+
+    @Test
     public void chatGptAutomationEntersWaitingUserWithoutClickingSendOnCaptchaOrMissingSendButton() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_captcha");
         seedScenes(repo, "proj_captcha");
@@ -431,6 +460,7 @@ public class Phase2AutomationExecutorsTest {
         final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
         int setTextCalls = 0;
         int clickCalls = 0;
+        String lastSetTextSelectorText = "";
 
         @Override
         public boolean isAccessibilityRegistered() {
@@ -467,6 +497,7 @@ public class Phase2AutomationExecutorsTest {
         @Override
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
             setTextCalls++;
+            lastSetTextSelectorText = text != null ? text : "";
             return ActionOutcome.success("ok", targetAlias);
         }
 

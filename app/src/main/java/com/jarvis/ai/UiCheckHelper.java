@@ -115,7 +115,12 @@ public final class UiCheckHelper {
                 continue;
             }
             String combined = combinedLower(el);
-            if (combined.contains("stop") || combined.contains("voice") || combined.contains("mic")) {
+            if (combined.contains("stop")
+                || combined.contains("voice")
+                || combined.contains("mic")
+                || combined.contains("record")
+                || combined.contains("attach")
+                || combined.contains("camera")) {
                 continue;
             }
             if (combined.contains("send")
@@ -141,10 +146,30 @@ public final class UiCheckHelper {
         if (!el.text.isEmpty()) {
             return el.text;
         }
+        if (!el.hintText.isEmpty()) {
+            return el.hintText;
+        }
         return el.viewId;
     }
 
+    public static String resolveInputSelectorText(UiElementInfo el) {
+        if (el == null) {
+            return JarvisAccessibilityService.SELECTOR_PRIMARY_EDITABLE;
+        }
+        if (!el.text.trim().isEmpty()) {
+            return el.text;
+        }
+        if (!el.hintText.trim().isEmpty()) {
+            return el.hintText;
+        }
+        if (el.viewId.trim().isEmpty() && el.contentDesc.trim().isEmpty()) {
+            return JarvisAccessibilityService.SELECTOR_PRIMARY_EDITABLE;
+        }
+        return "";
+    }
+
     private static String combinedLower(UiElementInfo el) {
-        return (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
+        return (el.text + " " + el.hintText + " " + el.contentDesc + " " + el.viewId)
+            .toLowerCase(Locale.ROOT);
     }
 }

@@ -149,7 +149,7 @@ public class MetaAiStepAutomation {
             ActionOutcome typed = driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
-                inputField.text,
+                UiCheckHelper.resolveInputSelectorText(inputField),
                 firstPrompt,
                 "meta_ai"
             );

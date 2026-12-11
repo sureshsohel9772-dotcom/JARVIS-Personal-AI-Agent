@@ -106,15 +106,16 @@ function openJarvisTarget(target, query, fallbackUrl) {
 
 (function initJarvisAccessibilityBridge() {
  const pendingRequests = {};
+ const handledReplyIds = new Set();
  let requestSeq = 0;
 
  function updateDashboardStatusBanner(data) {
   const statusEl = document.getElementById("a11yBridgeStatus");
   if (!statusEl || !data) return;
+  const actionBtns = document.querySelectorAll("#a11yDashboardPanel button");
   if (data.registered === false || data.status === "NOT_REGISTERED_DIAGNOSTIC" || data.code === "SERVICE_NOT_REGISTERED") {
    statusEl.innerText = "🚫 Diagnostic Build: इस APK में Accessibility Service उपलब्ध नहीं है।";
    statusEl.style.color = "#f87171";
-   const actionBtns = document.querySelectorAll("#a11yDashboardPanel button");
    actionBtns.forEach(function(btn) {
     if (btn.textContent && btn.textContent.indexOf("Status") === -1) {
      btn.disabled = true;
@@ -123,6 +124,10 @@ function openJarvisTarget(target, query, fallbackUrl) {
    });
    return;
   }
+  actionBtns.forEach(function(btn) {
+   btn.disabled = false;
+   btn.style.opacity = "1";
+  });
   const active = data.activePackage ? (" | Active: " + data.activePackage) : "";
   if (data.connected && !data.interrupted) {
    statusEl.innerText = "✅ Accessibility: Connected" + active;
@@ -143,11 +148,20 @@ function openJarvisTarget(target, query, fallbackUrl) {
   }
   if (!data || typeof data !== "object") return;
 
-  if (data.requestId && pendingRequests[data.requestId]) {
-   const cb = pendingRequests[data.requestId];
-   delete pendingRequests[data.requestId];
-   clearTimeout(cb.timer);
-   cb.resolve(data);
+  if (data.requestId) {
+   if (handledReplyIds.has(data.requestId)) {
+    return;
+   }
+   if (handledReplyIds.size > 200) {
+    handledReplyIds.clear();
+   }
+   handledReplyIds.add(data.requestId);
+   if (pendingRequests[data.requestId]) {
+    const cb = pendingRequests[data.requestId];
+    delete pendingRequests[data.requestId];
+    clearTimeout(cb.timer);
+    cb.resolve(data);
+   }
   }
 
   if (data.type === "jarvis_accessibility_status" || data.action === "getAccessibilityStatus") {
@@ -179,13 +193,46 @@ function openJarvisTarget(target, query, fallbackUrl) {
  }
 
  window.__jarvisOnBridgeMessage = handleBridgeMessage;
- if (window.JarvisAndroid && typeof window.JarvisAndroid.onmessage !== "function") {
+ if (window.JarvisAndroid) {
+  if (typeof window.JarvisAndroid.addEventListener === "function") {
+   try {
+    window.JarvisAndroid.addEventListener("message", function(ev) {
+     handleBridgeMessage(ev && ev.data);
+    });
+   } catch (e) {
+    console.warn("JarvisAndroid addEventListener failed:", e);
+   }
+  }
   try {
    window.JarvisAndroid.onmessage = function(ev) {
     handleBridgeMessage(ev && ev.data);
    };
-  } catch (e) {}
+  } catch (e) {
+   console.warn("JarvisAndroid onmessage bind failed:", e);
+  }
  }
+
+ window.addEventListener("error", function(ev) {
+  const msg = (ev && ev.message) ? ev.message : "Unknown JS error";
+  console.error("JARVIS JS Error:", msg, ev && ev.lineno);
+  const box = document.getElementById("a11yResultBox");
+  if (box) {
+   box.style.borderColor = "#ef4444";
+   box.style.color = "#fca5a5";
+   box.innerText = "⚠️ JS Error: " + msg;
+  }
+ });
+
+ window.addEventListener("unhandledrejection", function(ev) {
+  const reason = ev && ev.reason ? String(ev.reason) : "Unhandled Promise rejection";
+  console.error("JARVIS Promise Error:", reason);
+  const box = document.getElementById("a11yResultBox");
+  if (box) {
+   box.style.borderColor = "#ef4444";
+   box.style.color = "#fca5a5";
+   box.innerText = "⚠️ Async Error: " + reason;
+  }
+ });
 
  function callBridge(action, params, timeoutMs) {
   return new Promise(function(resolve) {
@@ -198,7 +245,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
    const timer = setTimeout(function() {
     if (pendingRequests[reqId]) {
      delete pendingRequests[reqId];
-     resolve({ ok: false, code: "TIMEOUT", detail: "Bridge action timed out." });
+     resolve({ ok: false, code: "TIMEOUT", detail: "Bridge action timed out (" + action + ")." });
     }
    }, timeoutMs || 15000);
    pendingRequests[reqId] = { resolve: resolve, timer: timer };
@@ -277,7 +324,15 @@ function openJarvisTarget(target, query, fallbackUrl) {
  };
 })();
 
-async function executeDashboardAccessibilityTask(taskLabel, actionPromise) {
+function setA11yPanelResult(taskLabel, okFlag, text, borderColor, textColor) {
+ const box = document.getElementById("a11yResultBox");
+ if (!box) return;
+ box.style.borderColor = borderColor || (okFlag ? "#22c55e" : "#f59e0b");
+ box.style.color = textColor || (okFlag ? "#bbf7d0" : "#fde68a");
+ box.innerHTML = "<strong>" + escapeHtmlSafe(taskLabel) + ":</strong> " + escapeHtmlSafe(text);
+}
+
+async function executeDashboardAccessibilityTask(taskLabel, actionPromiseOrFactory, options) {
  const taskNameEl = document.getElementById("taskName");
  const taskStatusEl = document.getElementById("taskStatus");
  const taskProgressEl = document.getElementById("taskProgress");
@@ -285,23 +340,58 @@ async function executeDashboardAccessibilityTask(taskLabel, actionPromise) {
  const taskLogEl = document.getElementById("taskLog");
  const replyEl = document.getElementById("reply");
  const mainStatusEl = document.getElementById("status");
+ const inspectListEl = document.getElementById("a11yInspectList");
+
+ if (inspectListEl && (!options || !options.keepInspectList)) {
+  inspectListEl.style.display = "none";
+ }
+
+ const delayMs = (options && options.useDelayOption)
+  ? parseInt((document.getElementById("a11yDelaySelect") || {}).value || "0", 10)
+  : 0;
+
+ if (delayMs > 0) {
+  let remainingSec = Math.ceil(delayMs / 1000);
+  while (remainingSec > 0) {
+   const waitMsg = "⏳ " + remainingSec + "s में चलेगा — अभी Target App (ChatGPT / Chrome) खोलें!";
+   if (taskNameEl) taskNameEl.innerText = taskLabel;
+   if (taskStatusEl) taskStatusEl.innerText = "Status: Waiting (" + remainingSec + "s)";
+   if (taskLogEl) taskLogEl.innerText = waitMsg;
+   setA11yPanelResult(taskLabel, false, waitMsg, "#38bdf8", "#bae6fd");
+   await new Promise(function(r) { setTimeout(r, 1000); });
+   remainingSec--;
+  }
+ }
 
  if (taskNameEl) taskNameEl.innerText = taskLabel;
  if (taskStatusEl) taskStatusEl.innerText = "Status: Running";
  if (taskProgressEl) taskProgressEl.style.width = "40%";
  if (progressTextEl) progressTextEl.innerText = "Progress: 40%";
  if (taskLogEl) taskLogEl.innerText = "Accessibility Bridge को कमांड भेजी जा रही है...";
+ setA11yPanelResult(taskLabel, false, "⏳ Running...", "#38bdf8", "#bae6fd");
 
- const res = await actionPromise;
+ let res;
+ try {
+  const promise = (typeof actionPromiseOrFactory === "function")
+   ? actionPromiseOrFactory()
+   : actionPromiseOrFactory;
+  res = await promise;
+ } catch (err) {
+  res = { ok: false, code: "JS_ERROR", detail: String(err) };
+ }
+
  const detailText = res && res.detail ? res.detail : "No response received.";
  if (res && res.ok) {
   if (taskStatusEl) taskStatusEl.innerText = "Status: Completed";
   if (taskProgressEl) taskProgressEl.style.width = "100%";
   if (progressTextEl) progressTextEl.innerText = "Progress: 100%";
   const matchedInfo = res.matchedBy ? (" [" + res.matchedBy + "]") : "";
+  const pkgInfo = res.targetPackage ? (" (" + res.targetPackage + ")") : "";
   const extraCount = Array.isArray(res.elements) ? (" (" + res.elements.length + " elements)") : "";
-  if (taskLogEl) taskLogEl.innerText = "✅ " + detailText + matchedInfo + extraCount;
-  if (replyEl) replyEl.innerText = "✅ " + detailText;
+  const fullMsg = "✅ " + detailText + pkgInfo + matchedInfo + extraCount;
+  if (taskLogEl) taskLogEl.innerText = fullMsg;
+  if (replyEl) replyEl.innerText = fullMsg;
+  setA11yPanelResult(taskLabel, true, fullMsg, "#22c55e", "#bbf7d0");
  } else {
   const codeInfo = res && res.code ? (res.code + ": ") : "";
   const isUnregistered = res && res.code === "SERVICE_NOT_REGISTERED";
@@ -312,8 +402,10 @@ async function executeDashboardAccessibilityTask(taskLabel, actionPromise) {
   }
   if (taskProgressEl) taskProgressEl.style.width = "0%";
   if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
-  if (taskLogEl) taskLogEl.innerText = "⚠️ " + codeInfo + detailText;
-  if (replyEl) replyEl.innerText = "⚠️ " + codeInfo + detailText;
+  const errMsg = "⚠️ " + codeInfo + detailText;
+  if (taskLogEl) taskLogEl.innerText = errMsg;
+  if (replyEl) replyEl.innerText = errMsg;
+  setA11yPanelResult(taskLabel, false, errMsg, "#ef4444", "#fecaca");
  }
  if (mainStatusEl) mainStatusEl.innerText = "JARVIS Ready";
  return res;
@@ -879,28 +971,42 @@ function getYoutubeMemory() {
   <div id="taskHistoryList" style="margin-top:10px;text-align:left;font-size:12px;color:#94a3b8;max-height:140px;overflow-y:auto;"></div>
   <div id="a11yDashboardPanel" style="margin-top:14px;padding-top:12px;border-top:1px solid #334155;">
     <p id="a11yBridgeStatus" style="margin:6px 0;font-weight:bold;color:#fbbf24;">Accessibility: जांच हो रही है...</p>
+    <div style="margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+      <select id="a11yTargetSelect" style="padding:8px 10px;border-radius:8px;border:0;">
+        <option value="">Target: Auto (Approved Foreground)</option>
+        <option value="chatgpt">Target: ChatGPT</option>
+        <option value="chrome">Target: Chrome (Flow / Meta AI)</option>
+      </select>
+      <select id="a11yDelaySelect" style="padding:8px 10px;border-radius:8px;border:0;">
+        <option value="0">Timing: Run Now</option>
+        <option value="4000">Timing: Wait 4s (Switch App)</option>
+      </select>
+    </div>
     <div style="margin:6px 0;">
-      <button onclick="checkA11yStatusFromDashboard()">🔄 Status</button>
-      <button onclick="openA11ySettingsFromDashboard()">⚙ Settings</button>
-      <button onclick="inspectScreenFromDashboard()">🔍 Inspect</button>
-      <button onclick="scrollFromDashboard('forward')">⬇ Scroll</button>
-      <button onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
-      <button onclick="backFromDashboard()">⬅ Back</button>
-      <button onclick="verifyTargetsFromDashboard()">✅ Verify Apps</button>
+      <button type="button" onclick="checkA11yStatusFromDashboard()">🔄 Status</button>
+      <button type="button" onclick="openA11ySettingsFromDashboard()">⚙ Settings</button>
+      <button type="button" onclick="inspectScreenFromDashboard()">🔍 Inspect</button>
+      <button type="button" onclick="scrollFromDashboard('forward')">⬇ Scroll</button>
+      <button type="button" onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
+      <button type="button" onclick="backFromDashboard()">⬅ Back</button>
+      <button type="button" onclick="verifyTargetsFromDashboard()">✅ Verify Apps</button>
     </div>
     <div style="margin-top:8px;">
-      <input id="a11ySelectorInput" placeholder="View ID या Text / Label (Click / Input के लिए)" style="margin:6px 0;padding:10px;">
+      <input id="a11ySelectorInput" placeholder="View ID, Text, Hint, या __PRIMARY_EDITABLE__" style="margin:6px 0;padding:10px;">
       <input id="a11yTextValueInput" placeholder="Set Text के लिए टेक्स्ट लिखें..." style="margin:6px 0;padding:10px;">
-      <button onclick="clickFromDashboard()">👆 Click Element</button>
-      <button onclick="setTextFromDashboard()">⌨ Set Text</button>
+      <button type="button" onclick="fillPrimaryEditableSelector()" style="background:#334155;color:#e2e8f0;font-size:13px;padding:9px 12px;">📝 Primary Prompt Box</button>
+      <button type="button" onclick="clickFromDashboard()">👆 Click Element</button>
+      <button type="button" onclick="setTextFromDashboard()">⌨ Set Text</button>
     </div>
+    <div id="a11yResultBox" style="margin-top:10px;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #334155;text-align:left;font-size:13px;line-height:1.45;color:#cbd5e1;word-break:break-word;">Accessibility परिणाम यहाँ दिखेंगे। किसी दूसरे ऐप (ChatGPT/Chrome) की स्क्रीन देखने के लिए ऊपर <strong>Wait 4s</strong> चुनें, फिर Inspect दबाकर तुरंत उस ऐप पर जाएँ।</div>
+    <div id="a11yInspectList" style="display:none;margin-top:8px;max-height:260px;overflow-y:auto;padding:8px;border-radius:8px;background:#020617;border:1px solid #1e293b;text-align:left;font-size:12px;"></div>
     <div style="margin-top:8px;">
       <select id="a11yVerifyAlias" style="padding:10px;border-radius:8px;border:0;margin:4px;">
         <option value="vn_editor">VN Editor</option>
         <option value="meta_ai">Meta AI App</option>
       </select>
       <input id="a11yVerifyPackageInput" placeholder="Device App Info से real package ID लिखें" style="margin:6px 0;padding:10px;">
-      <button onclick="confirmVerifiedPackageFromDashboard()">📌 Confirm Package</button>
+      <button type="button" onclick="confirmVerifiedPackageFromDashboard()">📌 Confirm Package</button>
     </div>
   </div>
 </div>
@@ -1302,81 +1408,209 @@ async function restoreYoutubeProject() {
   }
 }
 
-async function checkA11yStatusFromDashboard() {
-  const res = await executeDashboardAccessibilityTask(
-    "Accessibility Status",
-    window.jarvisAccessibility.getStatus()
+function getSelectedA11yTarget() {
+  const el = document.getElementById("a11yTargetSelect");
+  return el ? (el.value || "").trim() : "";
+}
+
+function selectInspectedNodeSelector(selectorValue) {
+  const inputEl = document.getElementById("a11ySelectorInput");
+  if (inputEl) {
+    inputEl.value = selectorValue || "";
+  }
+  setA11yPanelResult(
+    "Selector Selected",
+    true,
+    "Copied to selector box: " + (selectorValue || "(empty)"),
+    "#38bdf8",
+    "#bae6fd"
   );
-  return res;
+}
+
+function renderInspectedElementsList(elements, targetPackage) {
+  const listEl = document.getElementById("a11yInspectList");
+  if (!listEl) return;
+  if (!Array.isArray(elements) || elements.length === 0) {
+    listEl.style.display = "block";
+    listEl.innerHTML = "<div style='color:#94a3b8;'>कोई visible non-sensitive elements नहीं मिले।</div>";
+    return;
+  }
+  window.__jarvisLastInspectedElements = elements;
+  listEl.style.display = "block";
+  listEl.innerHTML = "<div style='color:#38bdf8;font-weight:bold;margin-bottom:6px;'>🔍 Elements (" + elements.length + ") — टैप करके Selector चुनें" + (targetPackage ? (" [" + escapeHtmlSafe(targetPackage) + "]") : "") + ":</div>" +
+    elements.map(function(el, idx) {
+      const shortCls = (el.className || "").split(".").pop() || "Node";
+      const flags = [
+        el.clickable ? "clickable" : "",
+        el.editable ? "editable" : "",
+        el.scrollable ? "scrollable" : "",
+        el.enabled === false ? "disabled" : ""
+      ].filter(Boolean).join(", ");
+      const bestSel = el.viewId || el.contentDesc || el.hintText || el.text || (el.editable ? "__PRIMARY_EDITABLE__" : "");
+      const parts = [];
+      if (el.viewId) parts.push("ID: " + el.viewId);
+      if (el.text) parts.push("Text: " + el.text);
+      if (el.hintText) parts.push("Hint: " + el.hintText);
+      if (el.contentDesc) parts.push("Desc: " + el.contentDesc);
+      return "<div onclick='selectInspectedNodeSelectorFromIndex(" + idx + ")' style='padding:6px 8px;margin:4px 0;border-radius:6px;background:#0f172a;border:1px solid #1e293b;cursor:pointer;'>" +
+        "<div style='color:#e2e8f0;font-weight:bold;'>#" + (idx + 1) + " " + escapeHtmlSafe(shortCls) + (flags ? (" <span style='color:#38bdf8;font-weight:normal;'>[" + escapeHtmlSafe(flags) + "]</span>") : "") + "</div>" +
+        "<div style='color:#cbd5e1;margin-top:2px;'>" + escapeHtmlSafe(parts.join(" | ") || ("Selector: " + bestSel)) + "</div>" +
+        "</div>";
+    }).join("");
+}
+
+function selectInspectedNodeSelectorFromIndex(idx) {
+  const arr = window.__jarvisLastInspectedElements || [];
+  const el = arr[idx];
+  if (!el) return;
+  const bestSel = el.viewId || el.contentDesc || el.hintText || el.text || (el.editable ? "__PRIMARY_EDITABLE__" : "");
+  selectInspectedNodeSelector(bestSel);
+}
+
+function fillPrimaryEditableSelector() {
+  const inputEl = document.getElementById("a11ySelectorInput");
+  if (inputEl) {
+    inputEl.value = "__PRIMARY_EDITABLE__";
+  }
+  const targetEl = document.getElementById("a11yTargetSelect");
+  if (targetEl && !targetEl.value) {
+    targetEl.value = "chatgpt";
+  }
+  setA11yPanelResult(
+    "Primary Input Selected",
+    true,
+    "Selector = __PRIMARY_EDITABLE__ (ChatGPT/Chrome editable prompt box के लिए तैयार)।",
+    "#38bdf8",
+    "#bae6fd"
+  );
+}
+
+async function checkA11yStatusFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Accessibility Status",
+    function() { return window.jarvisAccessibility.getStatus(); }
+  );
 }
 function openA11ySettingsFromDashboard() {
   return executeDashboardAccessibilityTask(
     "Open Accessibility Settings",
-    window.jarvisAccessibility.openSettings()
+    function() { return window.jarvisAccessibility.openSettings(); }
   );
 }
 async function inspectScreenFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
   const res = await executeDashboardAccessibilityTask(
     "Inspect Active Screen",
-    window.jarvisAccessibility.inspect("")
+    function() { return window.jarvisAccessibility.inspect(targetApp); },
+    { useDelayOption: true, keepInspectList: true }
   );
   if (res && res.ok && Array.isArray(res.elements)) {
-    const preview = res.elements.slice(0, 6).map(function(el, idx) {
-      return (idx + 1) + ". " + (el.viewId || el.contentDesc || el.text || el.className || "node");
-    }).join(" | ");
-    const logEl = document.getElementById("taskLog");
-    if (logEl && preview) {
-      logEl.innerText = "✅ " + res.detail + " → " + preview;
-    }
+    renderInspectedElementsList(res.elements, res.targetPackage || "");
   }
+  return res;
 }
 function scrollFromDashboard(direction) {
+  const targetApp = getSelectedA11yTarget();
   return executeDashboardAccessibilityTask(
     "Scroll " + direction,
-    window.jarvisAccessibility.scroll(direction, "")
+    function() { return window.jarvisAccessibility.scroll(direction, targetApp); },
+    { useDelayOption: true }
   );
 }
 function backFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
   return executeDashboardAccessibilityTask(
     "Accessibility Back",
-    window.jarvisAccessibility.back("")
+    function() { return window.jarvisAccessibility.back(targetApp); },
+    { useDelayOption: true }
   );
 }
 function verifyTargetsFromDashboard() {
   return executeDashboardAccessibilityTask(
     "Verify Target Packages",
-    window.jarvisAccessibility.verifyTargets()
+    function() { return window.jarvisAccessibility.verifyTargets(); }
   );
 }
 function clickFromDashboard() {
   const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
+  if (!sel) {
+    setA11yPanelResult(
+      "Click Element",
+      false,
+      "कृपया पहले View ID, Text या Content Description लिखें (या Inspect करके किसी element पर टैप करें)।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing selector." });
+  }
+  const targetApp = getSelectedA11yTarget();
   const isViewId = sel.indexOf(":id/") !== -1;
   return executeDashboardAccessibilityTask(
     "Click Element",
-    window.jarvisAccessibility.click(
-      isViewId ? { viewId: sel } : { contentDesc: sel, text: sel }
-    )
+    function() {
+      return window.jarvisAccessibility.click(
+        isViewId
+          ? { viewId: sel, targetApp: targetApp }
+          : { contentDesc: sel, text: sel, targetApp: targetApp }
+      );
+    },
+    { useDelayOption: true }
   );
 }
 function setTextFromDashboard() {
   const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
   const val = document.getElementById("a11yTextValueInput").value || "";
-  const isViewId = sel.indexOf(":id/") !== -1;
+  const targetApp = getSelectedA11yTarget();
+  if (!val) {
+    setA11yPanelResult(
+      "Set Text",
+      false,
+      "कृपया Set Text बॉक्स में डालने वाला टेक्स्ट लिखें।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing input text." });
+  }
+  if (!sel && !targetApp) {
+    setA11yPanelResult(
+      "Set Text",
+      false,
+      "Selector (View ID / Hint / __PRIMARY_EDITABLE__) लिखें या ऊपर Target चुनें।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing selector." });
+  }
+  const effectiveSel = sel || "__PRIMARY_EDITABLE__";
+  const isViewId = effectiveSel.indexOf(":id/") !== -1;
   return executeDashboardAccessibilityTask(
     "Set Text",
-    window.jarvisAccessibility.setText(
-      isViewId
-        ? { viewId: sel, inputText: val }
-        : { contentDesc: sel, text: sel, inputText: val }
-    )
+    function() {
+      return window.jarvisAccessibility.setText(
+        isViewId
+          ? { viewId: effectiveSel, inputText: val, targetApp: targetApp }
+          : { contentDesc: effectiveSel === "__PRIMARY_EDITABLE__" ? "" : effectiveSel, text: effectiveSel, inputText: val, targetApp: targetApp }
+      );
+    },
+    { useDelayOption: true }
   );
 }
 function confirmVerifiedPackageFromDashboard() {
   const alias = document.getElementById("a11yVerifyAlias").value;
   const pkg = (document.getElementById("a11yVerifyPackageInput").value || "").trim();
+  if (!pkg) {
+    setA11yPanelResult(
+      "Confirm Package",
+      false,
+      "कृपया Device App Info से वास्तविक Android package ID लिखें (जैसे com.frontrow.vlog)।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing package ID." });
+  }
   return executeDashboardAccessibilityTask(
     "Confirm Verified Package",
-    window.jarvisAccessibility.confirmTarget(alias, pkg)
+    function() { return window.jarvisAccessibility.confirmTarget(alias, pkg); }
   );
 }
 

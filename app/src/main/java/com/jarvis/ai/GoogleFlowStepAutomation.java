@@ -138,7 +138,7 @@ public class GoogleFlowStepAutomation {
             ActionOutcome typed = driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
-                inputField.text,
+                UiCheckHelper.resolveInputSelectorText(inputField),
                 animationPrompts.get(0),
                 "google_flow"
             );

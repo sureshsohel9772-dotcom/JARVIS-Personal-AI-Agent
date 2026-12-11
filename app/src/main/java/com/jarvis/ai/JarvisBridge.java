@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.webkit.JavaScriptReplyProxy;
@@ -45,6 +46,7 @@ public class JarvisBridge {
     public static final String TRUSTED_ASSET_ORIGIN = "https://" + TRUSTED_ASSET_DOMAIN;
     public static final String DASHBOARD_URL = TRUSTED_ASSET_ORIGIN + "/assets/index.html";
     public static final String BRIDGE_OBJECT_NAME = "JarvisAndroid";
+    private static final String TAG = "JARVIS_BRIDGE";
 
     static final int MAX_MESSAGE_LENGTH = 131072;
     static final int MAX_QUERY_LENGTH = 300;
@@ -380,14 +382,14 @@ public class JarvisBridge {
         JavaScriptReplyProxy replyProxy
     ) {
         if (!isMainFrame || !isTrustedOriginUri(sourceOrigin)) {
-            sendReply(
+            deliverResponse(
                 replyProxy,
                 buildErrorPayload("", "", "SECURITY_REJECTED", "Untrusted origin or subframe rejected")
             );
             return;
         }
         if (message == null || message.getType() != WebMessageCompat.TYPE_STRING) {
-            sendReply(
+            deliverResponse(
                 replyProxy,
                 buildErrorPayload("", "", "INVALID_ARGUMENT", "Invalid message type")
             );
@@ -469,11 +471,14 @@ public class JarvisBridge {
                         : (snapshot.enabledInSettings
                             ? (snapshot.interrupted ? "DISCONNECTED" : "CONNECTING")
                             : "SERVICE_DISABLED"));
+                    String pkgSummary = snapshot.activePackage != null && !snapshot.activePackage.isEmpty()
+                        ? ("Active approved window: " + snapshot.activePackage + ".")
+                        : "Current window is JARVIS or outside approved targets (ChatGPT, Chrome, File Picker).";
                     payload.put("detail", snapshot.connected
-                        ? "Accessibility Service is connected and ready."
+                        ? ("Accessibility Service connected & ready. " + pkgSummary)
                         : (snapshot.enabledInSettings
-                            ? "Accessibility Service is enabled in Settings but not connected."
-                            : "Accessibility Service is disabled in Android Settings."));
+                            ? "Accessibility Service is enabled in Settings, waiting for system connection."
+                            : "Accessibility Service is disabled in Android Settings. Tap Settings to enable."));
                     deliverResponse(replyProxy, payload);
                     return;
                 }
@@ -541,6 +546,9 @@ public class JarvisBridge {
                     String contentDesc =
                         boundText(json.optString("contentDesc", ""), MAX_SELECTOR_LENGTH);
                     String text = boundText(json.optString("text", ""), MAX_SELECTOR_LENGTH);
+                    if (text.isEmpty() && json.has("hintText")) {
+                        text = boundText(json.optString("hintText", ""), MAX_SELECTOR_LENGTH);
+                    }
                     String inputText = json.has("inputText")
                         ? boundText(json.optString("inputText", ""), MAX_INPUT_TEXT_LENGTH)
                         : null;
@@ -1407,20 +1415,30 @@ public class JarvisBridge {
     }
 
     private void deliverResponse(JavaScriptReplyProxy replyProxy, JSONObject payload) {
-        if (replyProxy != null) {
-            sendReply(replyProxy, payload);
-        } else {
-            dispatchToDashboard(payload);
+        if (payload == null) {
+            return;
         }
+        if (replyProxy != null && activity != null) {
+            activity.runOnUiThread(() -> {
+                sendReplyOnUiThread(replyProxy, payload);
+                dispatchToDashboardImmediate(payload);
+            });
+            return;
+        }
+        if (replyProxy != null) {
+            sendReplyOnUiThread(replyProxy, payload);
+        }
+        dispatchToDashboard(payload);
     }
 
-    private void sendReply(JavaScriptReplyProxy replyProxy, JSONObject payload) {
+    private void sendReplyOnUiThread(JavaScriptReplyProxy replyProxy, JSONObject payload) {
         if (replyProxy == null || payload == null) {
             return;
         }
         try {
             replyProxy.postMessage(payload.toString());
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            Log.w(TAG, "replyProxy.postMessage failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -1428,26 +1446,30 @@ public class JarvisBridge {
         if (payload == null || activity == null) {
             return;
         }
-        final WebView webView = attachedWebView.get();
-        if (webView == null) {
+        if (attachedWebView.get() == null) {
             return;
         }
-        final String serialized = payload.toString();
-        activity.runOnUiThread(() -> {
-            WebView current = attachedWebView.get();
-            if (current == null) {
-                return;
-            }
-            String currentUrl = current.getUrl();
-            Uri parsed = currentUrl != null ? Uri.parse(currentUrl) : null;
-            if (!isTrustedDashboardUri(parsed)) {
-                return;
-            }
-            String js = "window.__jarvisOnBridgeMessage && window.__jarvisOnBridgeMessage("
-                + JSONObject.quote(serialized)
-                + ");";
-            current.evaluateJavascript(js, null);
-        });
+        activity.runOnUiThread(() -> dispatchToDashboardImmediate(payload));
+    }
+
+    private void dispatchToDashboardImmediate(JSONObject payload) {
+        if (payload == null) {
+            return;
+        }
+        WebView current = attachedWebView.get();
+        if (current == null) {
+            return;
+        }
+        String currentUrl = current.getUrl();
+        Uri parsed = currentUrl != null ? Uri.parse(currentUrl) : null;
+        if (!isTrustedDashboardUri(parsed)) {
+            return;
+        }
+        String serialized = payload.toString();
+        String js = "window.__jarvisOnBridgeMessage && window.__jarvisOnBridgeMessage("
+            + JSONObject.quote(serialized)
+            + ");";
+        current.evaluateJavascript(js, null);
     }
 
     private JSONObject buildSimplePayload(

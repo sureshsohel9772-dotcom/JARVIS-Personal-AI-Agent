@@ -15,6 +15,7 @@ public interface AutomationDriver {
         public final String className;
         public final String contentDesc;
         public final String text;
+        public final String hintText;
         public final boolean clickable;
         public final boolean editable;
         public final boolean scrollable;
@@ -30,10 +31,25 @@ public interface AutomationDriver {
             boolean scrollable,
             boolean enabled
         ) {
+            this(viewId, className, contentDesc, text, "", clickable, editable, scrollable, enabled);
+        }
+
+        public UiElementInfo(
+            String viewId,
+            String className,
+            String contentDesc,
+            String text,
+            String hintText,
+            boolean clickable,
+            boolean editable,
+            boolean scrollable,
+            boolean enabled
+        ) {
             this.viewId = viewId != null ? viewId : "";
             this.className = className != null ? className : "";
             this.contentDesc = contentDesc != null ? contentDesc : "";
             this.text = text != null ? text : "";
+            this.hintText = hintText != null ? hintText : "";
             this.clickable = clickable;
             this.editable = editable;
             this.scrollable = scrollable;

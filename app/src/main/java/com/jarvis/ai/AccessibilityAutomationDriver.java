@@ -296,6 +296,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optString("className", ""),
                 obj.optString("contentDesc", ""),
                 obj.optString("text", ""),
+                obj.optString("hintText", ""),
                 obj.optBoolean("clickable", false),
                 obj.optBoolean("editable", false),
                 obj.optBoolean("scrollable", false),

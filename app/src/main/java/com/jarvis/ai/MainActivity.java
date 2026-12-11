@@ -18,10 +18,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.JsResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -277,6 +279,22 @@ public class MainActivity extends Activity {
                     .setOnCancelListener(dialog -> result.cancel())
                     .show();
                 return true;
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                if (consoleMessage != null) {
+                    String level = consoleMessage.messageLevel() != null
+                        ? consoleMessage.messageLevel().name()
+                        : "INFO";
+                    String msg = consoleMessage.message() != null ? consoleMessage.message() : "";
+                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.e("JARVIS_WEB", "[" + level + ":" + consoleMessage.lineNumber() + "] " + msg);
+                    } else if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+                        Log.w("JARVIS_WEB", "[" + level + ":" + consoleMessage.lineNumber() + "] " + msg);
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage);
             }
         });
 

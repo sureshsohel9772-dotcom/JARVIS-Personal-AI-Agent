@@ -119,6 +119,11 @@ public class JarvisAccessibilityServiceTest {
             JarvisAccessibilityService.verifyEnteredText("Line1\r\nLine2", "Line1\nLine2", false);
         assertTrue(eol.verified);
 
+        TextVerificationOutcome wsNormalized =
+            JarvisAccessibilityService.verifyEnteredText("Line1\n\n  Line2", "Line1 Line2", false);
+        assertTrue(wsNormalized.verified);
+        assertEquals("normalized_whitespace", wsNormalized.matchType);
+
         TextVerificationOutcome nonEmptyMismatch =
             JarvisAccessibilityService.verifyEnteredText("Hello JARVIS", "Different text", false);
         assertFalse(nonEmptyMismatch.verified);
@@ -136,6 +141,30 @@ public class JarvisAccessibilityServiceTest {
             JarvisAccessibilityService.verifyEnteredText("", "", false);
         assertTrue(cleared.verified);
         assertFalse(JarvisAccessibilityService.verifyEnteredText("", "still here", false).verified);
+    }
+
+    @Test
+    public void uiCheckHelperFindsComposeHintOnlyAndBlankEditablePromptFields() {
+        AutomationDriver.UiElementInfo hintOnlyField = new AutomationDriver.UiElementInfo(
+            "", "android.widget.EditText", "", "", "Ask anything", true, true, false, true
+        );
+        AutomationDriver.UiElementInfo foundHint = UiCheckHelper.findPromptInputField(
+            java.util.Collections.singletonList(hintOnlyField)
+        );
+        assertNotNull(foundHint);
+        assertEquals("Ask anything", UiCheckHelper.resolveInputSelectorText(foundHint));
+
+        AutomationDriver.UiElementInfo blankEditableField = new AutomationDriver.UiElementInfo(
+            "", "android.widget.EditText", "", "", "", true, true, false, true
+        );
+        AutomationDriver.UiElementInfo foundBlank = UiCheckHelper.findPromptInputField(
+            java.util.Collections.singletonList(blankEditableField)
+        );
+        assertNotNull(foundBlank);
+        assertEquals(
+            JarvisAccessibilityService.SELECTOR_PRIMARY_EDITABLE,
+            UiCheckHelper.resolveInputSelectorText(foundBlank)
+        );
     }
 
     @Test

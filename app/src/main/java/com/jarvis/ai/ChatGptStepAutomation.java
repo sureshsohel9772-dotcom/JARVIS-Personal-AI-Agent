@@ -156,7 +156,7 @@ public class ChatGptStepAutomation {
         ActionOutcome typed = driver.setText(
             inputField.viewId,
             inputField.contentDesc,
-            inputField.text,
+            UiCheckHelper.resolveInputSelectorText(inputField),
             promptText,
             "chatgpt"
         );
@@ -166,6 +166,15 @@ public class ChatGptStepAutomation {
                 "PROMPT_INPUT_FAILED",
                 "ChatGPT input बॉक्स में prompt स्वयं पेस्ट करें और भेजें।"
             );
+        }
+
+        if (pollIntervalMs > 0L) {
+            try {
+                Thread.sleep(Math.min(300L, pollIntervalMs));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return StepOutcome.retryableError("Interrupted before ChatGPT Send check.");
+            }
         }
 
         ActionOutcome postTypeInspect = driver.inspectScreen("chatgpt");

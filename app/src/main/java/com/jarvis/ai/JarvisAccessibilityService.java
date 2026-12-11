@@ -1331,12 +1331,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 + " pending=" + extracted.pendingOnly
         );
 
-        if (extracted.assistantText.trim().isEmpty()) {
+        String cleanAssistantText = extracted.assistantText != null
+            ? extracted.assistantText.trim()
+            : "";
+        if (cleanAssistantText.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(cleanAssistantText)) {
             String emptyDetail;
             if (extracted.pendingOnly) {
                 emptyDetail = "ChatGPT अभी जवाब तैयार कर रहा है (Thinking...); पूरा जवाब आने पर फिर Capture Response दबाएँ।";
             } else if (extracted.userPromptOnly) {
                 emptyDetail = "स्क्रीन पर केवल आपका भेजा गया prompt या UI टेक्स्ट मिला; ChatGPT का assistant जवाब खाली है।";
+            } else if (extracted.limitOrErrorBannerOnly) {
+                emptyDetail = "ChatGPT स्क्रीन पर केवल limit/error banner (जैसे Context window full) मिला, वास्तविक assistant उत्तर नहीं मिला।";
             } else {
                 emptyDetail = "केवल UI chrome / action buttons / banners मिले; ChatGPT का वास्तविक assistant जवाब नहीं मिला।";
             }
@@ -1439,9 +1444,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 int childContainerId = activeContainerId;
                 Rect childContainerBounds = activeContainerBounds;
                 if (assignChildrenAsContainers) {
-                    childContainerId = state.nextContainerId++;
-                    childContainerBounds = new Rect();
-                    child.getBoundsInScreen(childContainerBounds);
+                    Rect candidateBounds = new Rect();
+                    child.getBoundsInScreen(candidateBounds);
+                    boolean isFullListWrapper = (i == 0 && childCount == 2
+                        && candidateBounds.height() >= state.screenHeight * 0.72f
+                        && child.getChildCount() >= 3);
+                    if (!isFullListWrapper) {
+                        childContainerId = state.nextContainerId++;
+                        childContainerBounds = candidateBounds;
+                    }
                 }
                 boolean childResult = traverseCaptureTree(
                     child,
@@ -1467,6 +1478,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String descStr = desc != null ? desc.toString().trim() : "";
             if (!descStr.isEmpty() && !descStr.equals(ancestorText)) {
                 boolean allowDesc = (!clickable && descStr.length() >= 2)
+                    || (scrollableHere && descStr.length() >= 6)
                     || descStr.length() >= 24
                     || ChatGptResponseExtractor.isKnownUiChromeLabel(descStr);
                 if (allowDesc) {

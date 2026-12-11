@@ -373,6 +373,51 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationRejectsContextWindowFullAndLimitDetailsBannerWithoutSavingArtifacts() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_context_full");
+        seedScenes(repo, "proj_context_full");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.captureQueue.add(ActionOutcome.captureFailure(
+            "EMPTY_RESPONSE",
+            "Only context limit banner captured",
+            "com.openai.chatgpt",
+            Arrays.asList(
+                new ChatGptResponseExtractor.ResponseSegment("Context window full", "", "TextView", 280, 1480, 800, 1540, false, true, 0, 120, 1460, 960, 1720, false),
+                new ChatGptResponseExtractor.ResponseSegment("Show chat limit details", "", "Button", 260, 1600, 820, 1680, true, true, 0, 120, 1460, 960, 1720, false)
+            ),
+            1080,
+            2100,
+            1880,
+            false,
+            false
+        ));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 25L, 5L)
+            .execute("proj_context_full", true);
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("EMPTY_RESPONSE", outcome.waitingReason);
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_context_full");
+        assertFalse(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+        String raw = artifacts.optString("chatgptImagePromptsRaw", "");
+        assertFalse(raw.contains("Context window full"));
+        assertFalse(raw.contains("Show chat limit details"));
+    }
+
+    @Test
     public void metaAiRequiresPromptsAndVerifiedImportedImagesBeforeCompleting() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_meta");
         seedScenes(repo, "proj_meta");

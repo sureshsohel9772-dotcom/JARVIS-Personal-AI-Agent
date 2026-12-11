@@ -1136,6 +1136,7 @@ public class JarvisBridge {
 
             boolean pendingOnly = result.capturePendingOnly;
             boolean userPromptOnly = result.captureUserPromptOnly;
+            boolean limitOrErrorBannerOnly = false;
             String assistantResponse;
 
             if (!result.responseSegments.isEmpty() && !submittedPrompt.isEmpty()) {
@@ -1151,6 +1152,7 @@ public class JarvisBridge {
                 assistantResponse = reExtracted.assistantText.trim();
                 pendingOnly = reExtracted.pendingOnly;
                 userPromptOnly = reExtracted.userPromptOnly;
+                limitOrErrorBannerOnly = reExtracted.limitOrErrorBannerOnly;
             } else {
                 assistantResponse = result.capturedText != null ? result.capturedText.trim() : "";
             }
@@ -1161,6 +1163,8 @@ public class JarvisBridge {
                     emptyDetail = "ChatGPT अभी जवाब तैयार कर रहा है (Thinking...); पूरा जवाब आने पर फिर Capture Response दबाएँ।";
                 } else if (userPromptOnly) {
                     emptyDetail = "स्क्रीन पर केवल आपका भेजा गया prompt या UI टेक्स्ट मिला; ChatGPT का assistant जवाब खाली है।";
+                } else if (limitOrErrorBannerOnly) {
+                    emptyDetail = "ChatGPT स्क्रीन पर केवल limit/error banner (जैसे Context window full) मिला, वास्तविक assistant उत्तर नहीं मिला।";
                 } else {
                     emptyDetail = "Target स्क्रीन पर कोई readable assistant response नहीं मिला (केवल UI chrome / action buttons दिखे)।";
                 }

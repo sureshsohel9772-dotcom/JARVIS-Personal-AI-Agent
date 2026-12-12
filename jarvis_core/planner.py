@@ -58,7 +58,7 @@ class CommandPlanner:
 
     def _build_plan(self, intent: str, text: str) -> AgentPlan:
         project_match = re.search(
-            r"(?:project|प्रोजेक्ट)\s*[:#-]?\s*([a-zA-Z0-9_-]+)",
+            r"(?:\bproject\b|प्रोजेक्ट)\s*[:#-]?\s*(?!project\b)([a-zA-Z0-9_-]+)",
             text,
         )
 

@@ -1,5 +1,7 @@
 from .project_store import ProjectStore
 from .task_engine import TaskEngine
+from .models import Project
+from .voiceover import calculate_sha256, verify_voiceover
 
 
 class JarvisAgent:
@@ -11,23 +13,35 @@ class JarvisAgent:
         if not project_id or not script.strip():
             raise ValueError("Project ID और Hindi script जरूरी हैं।")
 
-        from .models import Project
+        voiceover_hash = None
+
+        if voiceover_path:
+            voiceover_hash = calculate_sha256(voiceover_path)
 
         project = Project(
             project_id=project_id,
             script=script,
             voiceover_path=voiceover_path,
+            voiceover_sha256=voiceover_hash,
         )
+
         self.projects.save(project)
         return project
 
     def start_youtube_workflow(self, project_id):
         project = self.projects.load(project_id)
+
         if project is None:
             raise ValueError("Project नहीं मिला।")
 
         if not project.voiceover_path:
-            raise ValueError("अपना original voiceover पहले जोड़ें।")
+            raise ValueError("Original voiceover जोड़ें।")
+
+        if not verify_voiceover(
+            project.voiceover_path,
+            project.voiceover_sha256,
+        ):
+            raise ValueError("Voiceover बदल गया है या verification failed है।")
 
         return self.tasks.enqueue(project_id)
 

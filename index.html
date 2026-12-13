@@ -1373,12 +1373,42 @@ window.renderTaskEngineSnapshot = renderTaskEngineSnapshot;
 
 async function startYoutubeWorkflowFromDashboard() {
   const statusEl = document.getElementById("taskLog");
-  if (statusEl) statusEl.innerText = "9-Step YouTube Workflow शुरू किया जा रहा है...";
-  const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
-  } else if (res && !res.ok && statusEl) {
-    statusEl.innerText = "⚠️ " + (res.detail || "Workflow start failed.");
+  const projectStatusEl = document.getElementById("projectStatus");
+  const buttons = Array.from(document.querySelectorAll('button[onclick*="startYoutubeWorkflowFromDashboard"]'));
+  const showStatus = function(message) {
+    if (statusEl) statusEl.innerText = message;
+    if (projectStatusEl) projectStatusEl.innerText = message;
+  };
+  buttons.forEach(function(button) { button.disabled = true; });
+  showStatus("⏳ JARVIS Bridge से YouTube Workflow शुरू करने का अनुरोध भेजा जा रहा है...");
+  try {
+    if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.startYoutubeWorkflow !== "function") {
+      throw new Error("TASK_ENGINE_UNAVAILABLE: Dashboard Task Engine लोड नहीं हुआ। JARVIS ऐप बंद करके दोबारा खोलें।");
+    }
+    const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
+    if (!res) {
+      throw new Error("NO_BRIDGE_RESPONSE: Android Bridge से खाली जवाब मिला।");
+    }
+    if (res.snapshot) {
+      renderTaskEngineSnapshot(res.snapshot);
+    }
+    if (res.ok === false) {
+      showStatus("⚠️ Workflow शुरू नहीं हुआ (" + (res.code || "START_FAILED") + "): " + (res.detail || "Android Bridge ने अनुरोध अस्वीकार किया।"));
+      return res;
+    }
+    if (!res.snapshot) {
+      showStatus("⚠️ Workflow अनुरोध का जवाब मिला, लेकिन Task Status नहीं मिला। कृपया फिर प्रयास करें।");
+      return res;
+    }
+    showStatus("✅ YouTube Workflow शुरू हो गया है। " + (res.detail || "Task Engine ने अनुरोध स्वीकार किया।"));
+    return res;
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    showStatus("❌ Workflow Start Error: " + message);
+    console.error("JARVIS workflow start failed:", error);
+    return { ok: false, code: "WORKFLOW_START_EXCEPTION", detail: message };
+  } finally {
+    buttons.forEach(function(button) { button.disabled = false; });
   }
 }
 

@@ -1,18 +1,4 @@
-
-Exception occurred while executing 'resolve-activity':
-java.lang.SecurityException: Permission Denial: null asks to run as user -2 but is calling from uid u0a422; this requires android.permission.INTERACT_ACROSS_USERS_FULL or android.permission.INTERACT_ACROSS_USERS
-	at com.android.server.am.UserController.handleIncomingUser(UserController.java:2980)
-	at com.android.server.am.ActivityManagerService.handleIncomingUser(ActivityManagerService.java:14336)
-	at android.app.ActivityManager.handleIncomingUser(ActivityManager.java:5381)
-	at com.android.server.pm.PackageManagerShellCommand.parseIntentAndUser(PackageManagerShellCommand.java:1417)
-	at com.android.server.pm.PackageManagerShellCommand.runResolveActivity(PackageManagerShellCommand.java:1453)
-	at com.android.server.pm.PackageManagerShellCommand.onCommand(PackageManagerShellCommand.java:269)
-	at com.android.modules.utils.BasicShellCommandHandler.exec(BasicShellCommandHandler.java:97)
-	at android.os.ShellCommand.exec(ShellCommand.java:38)
-	at com.android.server.pm.PackageManagerService$IPackageManagerImpl.onShellCommand(PackageManagerService.java:6874)
-	at android.os.Binder.shellCommand(Binder.java:1162)
-	at android.os.Binder.onTransact(Binder.java:964)
-	at android.content.pm.IPackageManager$Stub.onTransact(IPackageManager.java:4855)
-	at com.android.server.pm.PackageManagerService$IPackageManagerImpl.onTransact(PackageManagerService.java:6858)
-	at android.os.Binder.execTransactInternal(Binder.java:1465)
-	at android.os.Binder.execTransact(Binder.java:1389)
+===== ANDROID USER =====
+0
+===== FLOW LAUNCHER =====
+No activity found

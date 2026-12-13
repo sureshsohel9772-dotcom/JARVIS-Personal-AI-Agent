@@ -115,8 +115,8 @@ public class Phase2AutomationExecutorsTest {
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
 
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line."));
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line."));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line.\nScene 2 Image prompt line."));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line.\nScene 2 Image prompt line."));
 
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
             .execute("proj_compose_hint", true);
@@ -350,8 +350,8 @@ public class Phase2AutomationExecutorsTest {
         ));
         List<ChatGptResponseExtractor.ResponseSegment> fullHindiSegments = Arrays.asList(
             new ChatGptResponseExtractor.ResponseSegment(
-                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।",
-                "", "android.webkit.WebView", 56, 380, 1020, 560, false, true, 1, 0, 360, 1080, 920, true
+                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।\nScene 2: पृथ्वी का चमकता चुंबकीय क्षेत्र और सौर हवाएँ, 16:9 इन्फ़ोग्राफ़िक।",
+                "", "android.webkit.WebView", 56, 380, 1020, 620, false, true, 1, 0, 360, 1080, 920, true
             ),
             new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 840, 160, 900, true, true, 1, 0, 360, 1080, 920, true),
             new ChatGptResponseExtractor.ResponseSegment("Share", "", "Button", 180, 840, 280, 900, true, true, 1, 0, 360, 1080, 920, true),

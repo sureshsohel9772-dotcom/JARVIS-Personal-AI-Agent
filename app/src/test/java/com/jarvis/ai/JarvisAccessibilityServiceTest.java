@@ -277,4 +277,51 @@ public class JarvisAccessibilityServiceTest {
         assertEquals(2000, JarvisAccessibilityService.clampDuration(9999));
         assertEquals(350, JarvisAccessibilityService.clampDuration(null));
     }
+
+    @Test
+    public void verticalScrollContainerSelectionPrefersMainChatContainerOverChipBars() {
+        JarvisAccessibilityService.ScrollableCandidate topChipRow =
+            new JarvisAccessibilityService.ScrollableCandidate(
+                "com.openai.chatgpt:id/chip_bar",
+                "androidx.recyclerview.widget.RecyclerView",
+                true,
+                false,
+                0,
+                160,
+                1080,
+                280,
+                5,
+                true
+            );
+        JarvisAccessibilityService.ScrollableCandidate mainConversationList =
+            new JarvisAccessibilityService.ScrollableCandidate(
+                "com.openai.chatgpt:id/messages_list",
+                "androidx.recyclerview.widget.RecyclerView",
+                true,
+                true,
+                0,
+                290,
+                1080,
+                1840,
+                12,
+                true
+            );
+
+        List<Integer> ordered = JarvisAccessibilityService.selectBestScrollableContainerIndices(
+            Arrays.asList(topChipRow, mainConversationList),
+            "forward",
+            1080,
+            2100
+        );
+        assertEquals(2, ordered.size());
+        assertEquals(Integer.valueOf(1), ordered.get(0));
+
+        int[] safeBounds = JarvisAccessibilityService.resolveContentSafeSwipeRect(
+            0, 0, 1080, 2100,
+            0, 290, 1080, 2040,
+            1880
+        );
+        assertTrue(safeBounds[3] < 1880);
+        assertTrue(safeBounds[1] > 290);
+    }
 }

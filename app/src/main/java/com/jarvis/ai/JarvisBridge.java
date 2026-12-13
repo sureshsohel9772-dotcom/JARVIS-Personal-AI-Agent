@@ -1207,6 +1207,24 @@ public class JarvisBridge {
                 return;
             }
 
+            if (saveToWorkflow
+                && ChatGptResponseVerification.inspectJsonCompleteness(assistantResponse)
+                    == ChatGptResponseVerification.JsonState.TRUNCATED_JSON) {
+                JSONObject err = buildErrorPayload(
+                    requestId,
+                    action,
+                    "INCOMPLETE_JSON_RESPONSE",
+                    "Captured JSON response is incomplete (closing structure missing). Scroll ChatGPT to the bottom and capture again."
+                );
+                try {
+                    err.put("assistantResponse", assistantResponse);
+                    err.put("capturedText", assistantResponse);
+                } catch (JSONException ignored) {
+                }
+                deliverResponse(replyProxy, err);
+                return;
+            }
+
             final List<String> parsedPrompts = ChatGptStepAutomation.parsePromptList(assistantResponse);
             if (!saveToWorkflow) {
                 deliverCapturedResponsePayload(

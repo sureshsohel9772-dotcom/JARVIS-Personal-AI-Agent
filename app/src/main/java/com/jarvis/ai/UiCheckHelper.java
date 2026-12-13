@@ -121,6 +121,57 @@ public final class UiCheckHelper {
         return null;
     }
 
+    public static boolean hasAnyScrollableContainer(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el != null && el.enabled && el.scrollable) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasAnyScrollForwardContainer(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el != null && el.enabled && el.scrollable && el.canScrollForward) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasAssistantBottomActionBar(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable || !el.enabled) {
+                continue;
+            }
+            String desc = el.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String text = el.text.trim().toLowerCase(Locale.ROOT);
+            String label = !desc.isEmpty() ? desc : text;
+            if (label.equals("copy")
+                || label.equals("copy message")
+                || label.equals("copy response")
+                || label.equals("read aloud")
+                || label.equals("good response")
+                || label.equals("bad response")
+                || label.equals("regenerate")
+                || label.equals("regenerate response")
+                || label.equals("switch response")
+                || label.contains("more actions")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;

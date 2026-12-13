@@ -651,7 +651,7 @@ public final class ChatGptResponseExtractor {
                     && normLine.length() >= 18) {
                     continue;
                 }
-                if (seenKept.add(line)) {
+                if (isStructuralJsonLine(line) || seenKept.add(line)) {
                     keptLines.add(line);
                     if (segMeta != null && segMeta.hasAssistantActionBar) {
                         anyKeptFromAssistantActionContainer = true;
@@ -1195,6 +1195,21 @@ public final class ChatGptResponseExtractor {
             }
         }
         return fallback;
+    }
+
+    static boolean isStructuralJsonLine(String trimmed) {
+        if (trimmed == null) {
+            return false;
+        }
+        String t = trimmed.trim();
+        return t.equals("{")
+            || t.equals("}")
+            || t.equals("},")
+            || t.equals("[")
+            || t.equals("]")
+            || t.equals("],")
+            || t.equals("```")
+            || t.equals("```json");
     }
 
     private static String normalizeWhitespace(String value) {

@@ -313,6 +313,11 @@ public class ChatGptScrollingVerificationTest {
         }
 
         @Override
+        public ActionOutcome goBack(String targetAlias) {
+            return ActionOutcome.success("back", targetAlias);
+        }
+
+        @Override
         public ActionOutcome captureVisibleResponse(String targetAlias) {
             if (!baselineConsumed && baselineCapture != null) {
                 baselineConsumed = true;

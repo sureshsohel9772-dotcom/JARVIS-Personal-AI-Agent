@@ -433,6 +433,11 @@ public class MetaAiAutoSaveTest {
         }
 
         @Override
+        public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            return ActionOutcome.success("tap", targetAlias);
+        }
+
+        @Override
         public ActionOutcome captureVisibleResponse(String targetAlias) {
             return ActionOutcome.capture("ok", targetAlias, "");
         }

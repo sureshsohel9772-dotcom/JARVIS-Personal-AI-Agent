@@ -1,0 +1,171 @@
+package com.jarvis.ai;
+
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Saves the image that is already visible in the foreground Meta AI screen.
+ * It never submits another prompt: it locates the current Download/Save control,
+ * snapshots MediaStore, clicks once, then imports and verifies only newly created images.
+ */
+public final class MetaAiCurrentImageAutoSaver {
+
+    public static final class Result {
+        public final boolean ok;
+        public final String code;
+        public final String detail;
+        public final int importedCount;
+
+        private Result(boolean ok, String code, String detail, int importedCount) {
+            this.ok = ok;
+            this.code = code != null ? code : "";
+            this.detail = detail != null ? detail : "";
+            this.importedCount = importedCount;
+        }
+
+        static Result success(String detail, int count) {
+            return new Result(true, "META_AI_IMAGE_AUTOSAVED", detail, count);
+        }
+
+        static Result waiting(String code, String detail) {
+            return new Result(false, code, detail, 0);
+        }
+
+        static Result error(String code, String detail) {
+            return new Result(false, code, detail, 0);
+        }
+    }
+
+    private final Context context;
+    private final AutomationDriver driver;
+    private final ProjectRepository repository;
+    private final ArtifactVerifier verifier;
+
+    public MetaAiCurrentImageAutoSaver(Context context, AutomationDriver driver) {
+        if (context == null || driver == null) {
+            throw new IllegalArgumentException("Context and Accessibility driver are required.");
+        }
+        this.context = context.getApplicationContext();
+        this.driver = driver;
+        this.repository = JarvisAgentRuntime.getInstance(context).getProjectRepository();
+        this.verifier = new ArtifactVerifier();
+    }
+
+    public Result execute(String projectId) {
+        MediaPermissionHelper.PermissionStatus permission =
+            MediaPermissionHelper.checkMediaPermission(context);
+        if (permission != MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+            return Result.waiting(
+                permission == MediaPermissionHelper.PermissionStatus.PARTIAL_USER_SELECTED
+                    ? "MEDIA_PERMISSION_PARTIAL"
+                    : "MEDIA_PERMISSION_REQUIRED",
+                "Meta AI image को JARVIS में सुरक्षित करने के लिए Photos/Images की पूर्ण अनुमति चाहिए।"
+            );
+        }
+
+        if (!driver.isAccessibilityRegistered() || !driver.isAccessibilityConnected()) {
+            return Result.waiting(
+                "ACCESSIBILITY_DISCONNECTED",
+                "JARVIS Accessibility Service चालू और connected होना चाहिए।"
+            );
+        }
+
+        String expectedPackage = driver.getVerifiedPackage("meta_ai");
+        if (expectedPackage == null || expectedPackage.trim().isEmpty()) {
+            return Result.error(
+                "META_AI_PACKAGE_UNVERIFIED",
+                "Meta AI का installed package सत्यापित नहीं है।"
+            );
+        }
+
+        ActionOutcome screen = driver.inspectScreen("meta_ai");
+        if (!screen.ok) {
+            return Result.waiting(
+                "META_AI_SCREEN_UNAVAILABLE",
+                "Meta AI की मौजूदा स्क्रीन inspect नहीं हो सकी: " + screen.detail
+            );
+        }
+        if (screen.targetPackage == null || !expectedPackage.equals(screen.targetPackage)) {
+            return Result.waiting(
+                "META_AI_NOT_FOREGROUND",
+                "Meta AI की image screen foreground में नहीं है। Meta AI image वाली स्क्रीन सामने रखें।"
+            );
+        }
+
+        UiElementInfo downloadButton = MetaAiStepAutomation.findDownloadButton(screen.elements);
+        if (downloadButton == null) {
+            return Result.waiting(
+                "DOWNLOAD_UI_NOT_FOUND",
+                "मौजूदा Meta AI image screen पर Download/Save control नहीं मिला।"
+            );
+        }
+
+        MediaStoreImageScanner.MediaScanner scanner =
+            MediaStoreImageScanner.createAndroidScanner(context, 300L);
+        MediaStoreImageScanner.MediaBaseline baseline = scanner.captureBaseline();
+
+        ActionOutcome clicked = driver.click(
+            downloadButton.viewId,
+            downloadButton.contentDesc,
+            downloadButton.text,
+            "meta_ai"
+        );
+        if (!clicked.ok) {
+            return Result.waiting(
+                "DOWNLOAD_CLICK_FAILED",
+                "Meta AI Download/Save control पर क्लिक नहीं हो सका: " + clicked.detail
+            );
+        }
+
+        List<MediaStoreImageScanner.DiscoveredImage> discovered =
+            scanner.findNewImagesSince(baseline, 15000L);
+        List<MediaStoreImageScanner.DiscoveredImage> fresh =
+            MediaStoreImageScanner.filterNewMediaEntries(discovered, baseline);
+        if (fresh.isEmpty()) {
+            return Result.waiting(
+                "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
+                "Download क्लिक हुआ, लेकिन 15 सेकंड में Gallery/MediaStore में नई image नहीं मिली।"
+            );
+        }
+
+        List<ImageArtifactImporter.ImageImportCandidate> candidates = new ArrayList<>();
+        for (int i = 0; i < fresh.size(); i++) {
+            MediaStoreImageScanner.DiscoveredImage image = fresh.get(i);
+            String name = image.displayName != null && !image.displayName.trim().isEmpty()
+                ? image.displayName.trim()
+                : "meta_ai_image_" + System.currentTimeMillis() + "_" + (i + 1) + ".png";
+            candidates.add(new ImageArtifactImporter.ImageImportCandidate(
+                image.uri,
+                name,
+                ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
+                image.mediaStoreId,
+                image.dateAddedSec,
+                image.streamSupplier
+            ));
+        }
+
+        ImageArtifactImporter importer = new ImageArtifactImporter(context, repository, verifier);
+        ImageArtifactImporter.ImportBatchResult imported =
+            importer.importAndVerifyImages(
+                projectId == null || projectId.trim().isEmpty()
+                    ? ProjectRepository.DEFAULT_PROJECT_ID
+                    : projectId.trim(),
+                candidates
+            );
+        if (imported.updated && imported.importedCount > 0) {
+            return Result.success(
+                "Meta AI से " + imported.importedCount
+                    + " नई image JARVIS project में सेव हुई और decode/SHA-256 से verify हुई।",
+                imported.importedCount
+            );
+        }
+        return Result.error(
+            "IMAGE_IMPORT_VERIFICATION_FAILED",
+            imported.failureNotes != null && !imported.failureNotes.isEmpty()
+                ? imported.failureNotes
+                : "नई image JARVIS project में verify होकर सेव नहीं हुई।"
+        );
+    }
+}

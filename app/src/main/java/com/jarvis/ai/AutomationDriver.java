@@ -231,6 +231,8 @@ public interface AutomationDriver {
 
     ActionOutcome scroll(String direction, String targetAlias);
 
+    ActionOutcome goBack(String targetAlias);
+
     ActionOutcome tapAt(float x, float y, String targetAlias);
 
     ActionOutcome captureVisibleResponse(String targetAlias);

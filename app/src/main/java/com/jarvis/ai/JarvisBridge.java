@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
@@ -26,6 +27,7 @@ import java.io.UnsupportedEncodingException;
 import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,8 +36,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -85,6 +91,15 @@ public class JarvisBridge {
     public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
     static final String DIAGNOSTIC_UNAVAILABLE_DETAIL =
         "Accessibility Service इस diagnostic APK में उपलब्ध नहीं है (Play Protect install जांच के लिए Manifest registration हटाई गई है)।";
+
+    public static final String PKG_META_AI_OFFICIAL = "com.facebook.stella";
+    public static final String PKG_META_AI_ALT = "com.meta.ai";
+    static final List<String> META_AI_NATIVE_CANDIDATES = Collections.unmodifiableList(
+        Arrays.asList(PKG_META_AI_OFFICIAL, PKG_META_AI_ALT)
+    );
+    private static final long LAUNCH_UI_TIMEOUT_MS = 2500L;
+    private static final long META_AI_FOREGROUND_WAIT_MS = 1500L;
+    private static final long META_AI_FOREGROUND_POLL_MS = 150L;
 
     private static final Set<String> SUPPORTED_ACTIONS;
     private static final Set<String> ACCESSIBILITY_ACTIONS;
@@ -446,15 +461,7 @@ public class JarvisBridge {
                 case ACTION_OPEN_TARGET: {
                     String target = json.optString("target", "");
                     String query = json.optString("query", "");
-                    BridgeResult result = openValidatedTarget(target, query);
-                    JSONObject payload = buildSimplePayload(
-                        requestId,
-                        action,
-                        result.ok,
-                        result.code,
-                        result.detail
-                    );
-                    deliverResponse(replyProxy, payload);
+                    dispatchOpenTarget(target, query, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_GET_ACCESSIBILITY_STATUS: {
@@ -1572,6 +1579,7 @@ public class JarvisBridge {
         boolean chatGptInstalled = pm != null
             && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHATGPT) != null;
         String verifiedMetaAi = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
+        String detectedMetaAi = resolveInstalledMetaAiPackage(activity);
         String verifiedVn = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "vn_editor");
 
         JSONObject payload = new JSONObject();
@@ -1587,13 +1595,20 @@ public class JarvisBridge {
             payload.put("chatGptLaunchable", chatGptInstalled);
             payload.put("chromePackage", JarvisAccessibilityService.PKG_CHROME);
             payload.put("metaAiVerifiedPackage", verifiedMetaAi);
+            payload.put("metaAiDetectedPackage", detectedMetaAi);
+            payload.put("metaAiLaunchable", !detectedMetaAi.isEmpty());
             payload.put("vnEditorVerifiedPackage", verifiedVn);
+            String metaSummary = !detectedMetaAi.isEmpty()
+                ? ("detected app (" + detectedMetaAi + ")")
+                : (!verifiedMetaAi.isEmpty()
+                    ? ("verified (" + verifiedMetaAi + ", not launchable)")
+                    : "not installed/verified (expected " + PKG_META_AI_OFFICIAL + ")");
             payload.put(
                 "detail",
                 "ChatGPT (" + JarvisAccessibilityService.PKG_CHATGPT + "): "
                     + (chatGptInstalled ? "detected" : "not detected via PackageManager")
-                    + " | Chrome (" + JarvisAccessibilityService.PKG_CHROME + "): used for Google Flow & Meta AI web"
-                    + " | Meta AI app: " + (verifiedMetaAi.isEmpty() ? "unverified (uses Chrome web)" : verifiedMetaAi)
+                    + " | Chrome (" + JarvisAccessibilityService.PKG_CHROME + "): used for Google Flow"
+                    + " | Meta AI app: " + metaSummary
                     + " | VN Editor: " + (verifiedVn.isEmpty() ? "unverified (check App Info on device to verify package ID)" : verifiedVn)
             );
         } catch (JSONException ignored) {
@@ -1710,6 +1725,36 @@ public class JarvisBridge {
         return json;
     }
 
+    private JSONObject buildOpenTargetPayload(
+        String requestId,
+        String action,
+        BridgeResult result
+    ) {
+        JSONObject json = buildSimplePayload(
+            requestId,
+            action,
+            result != null && result.ok,
+            result != null ? result.code : "ACTION_FAILED",
+            result != null ? result.detail : "No launch result."
+        );
+        if (result != null) {
+            try {
+                json.put("launched", result.ok);
+                if (!result.targetPackage.isEmpty()) {
+                    json.put("targetPackage", result.targetPackage);
+                }
+                if (!result.launchMethod.isEmpty()) {
+                    json.put("launchMethod", result.launchMethod);
+                }
+                if (result.ok) {
+                    json.put("foregroundVerified", result.foregroundVerified);
+                }
+            } catch (JSONException ignored) {
+            }
+        }
+        return json;
+    }
+
     private JSONObject buildErrorPayload(
         String requestId,
         String action,
@@ -1719,7 +1764,225 @@ public class JarvisBridge {
         return buildSimplePayload(requestId, action, false, code, detail);
     }
 
+    interface PackageLaunchResolver {
+        boolean isLaunchable(String packageName);
+    }
+
+    static String resolveInstalledMetaAiPackage(
+        String verifiedMetaAiPackage,
+        PackageLaunchResolver resolver
+    ) {
+        if (resolver == null) {
+            return "";
+        }
+        if (verifiedMetaAiPackage != null) {
+            String verified = verifiedMetaAiPackage.trim();
+            if (!verified.isEmpty()
+                && JarvisAccessibilityService.isValidAndroidPackageFormat(verified)
+                && !JarvisAccessibilityService.isDisallowedPackage(verified)
+                && resolver.isLaunchable(verified)) {
+                return verified;
+            }
+        }
+        for (String candidate : META_AI_NATIVE_CANDIDATES) {
+            if (resolver.isLaunchable(candidate)) {
+                return candidate;
+            }
+        }
+        return "";
+    }
+
+    static String resolveInstalledMetaAiPackage(Context context) {
+        if (context == null) {
+            return "";
+        }
+        final PackageManager pm = context.getPackageManager();
+        if (pm == null) {
+            return "";
+        }
+        String verified = JarvisAccessibilityService.getVerifiedTargetPackage(context, "meta_ai");
+        return resolveInstalledMetaAiPackage(
+            verified,
+            pkg -> pkg != null && !pkg.isEmpty() && pm.getLaunchIntentForPackage(pkg) != null
+        );
+    }
+
+    static BridgeResult evaluateMetaAiLaunch(
+        boolean a11yRegistered,
+        boolean a11yEnabled,
+        boolean a11yConnected,
+        boolean a11yInterrupted,
+        String resolvedPkg,
+        boolean startSucceeded,
+        String startError,
+        String observedForegroundPkg,
+        String jarvisPackageName
+    ) {
+        if (!a11yRegistered) {
+            return BridgeResult.error(CODE_SERVICE_NOT_REGISTERED, DIAGNOSTIC_UNAVAILABLE_DETAIL);
+        }
+        if (!a11yEnabled) {
+            return BridgeResult.error(
+                "SERVICE_DISABLED",
+                "JARVIS Accessibility Service बंद है। वास्तविक Meta AI ऐप को Accessibility Bridge से खोलने के लिए पहले Settings में Accessibility चालू करें।"
+            );
+        }
+        if (!a11yConnected || a11yInterrupted) {
+            return BridgeResult.error(
+                "SERVICE_DISCONNECTED",
+                "JARVIS Accessibility Service अभी connected नहीं है। Accessibility कनेक्शन जांचकर दोबारा प्रयास करें।"
+            );
+        }
+        String pkg = resolvedPkg != null ? resolvedPkg.trim() : "";
+        if (pkg.isEmpty()) {
+            return BridgeResult.error(
+                "TARGET_APP_UNAVAILABLE",
+                "इस डिवाइस पर वास्तविक Meta AI ऐप (" + PKG_META_AI_OFFICIAL + ") इंस्टॉल या सत्यापित नहीं मिला। कृपया Meta AI ऐप इंस्टॉल करें या App Info से उसका package ID Verify Apps में कन्फर्म करें।"
+            );
+        }
+        if (!startSucceeded) {
+            String errSuffix = (startError != null && !startError.trim().isEmpty())
+                ? (" (" + startError.trim() + ")")
+                : "";
+            return BridgeResult.error(
+                "ACTION_FAILED",
+                "Meta AI ऐप (" + pkg + ") Android से लॉन्च नहीं हो सका" + errSuffix + "।",
+                pkg
+            );
+        }
+        String fg = observedForegroundPkg != null ? observedForegroundPkg.trim() : "";
+        boolean foregroundVerified = pkg.equals(fg);
+        String selfPkg = jarvisPackageName != null ? jarvisPackageName.trim() : "";
+        boolean stuckOnSelf = !fg.isEmpty()
+            && ((fg.equals(selfPkg) && !selfPkg.isEmpty()) || fg.startsWith("com.jarvis.ai"));
+        if (stuckOnSelf) {
+            return BridgeResult.error(
+                "TARGET_APP_UNAVAILABLE",
+                "Meta AI (" + pkg + ") लॉन्च करने का प्रयास किया गया लेकिन ऐप foreground में नहीं आया (सक्रिय विंडो अभी भी " + fg + " है)।",
+                pkg
+            );
+        }
+        String detail = foregroundVerified
+            ? ("वास्तविक Meta AI ऐप (" + pkg + ") Android Accessibility Bridge से खुल गया।")
+            : ("वास्तविक Meta AI ऐप (" + pkg + ") Android Intent से लॉन्च किया गया।");
+        return BridgeResult.success(detail, pkg, "native_app", foregroundVerified);
+    }
+
+    private void dispatchOpenTarget(
+        String target,
+        String query,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String key = target != null ? target.trim().toLowerCase(Locale.ROOT) : "";
+        if ("meta_ai".equals(key) || "metaai".equals(key)) {
+            ioExecutor.execute(() -> {
+                BridgeResult result = openMetaAiWithAccessibilityVerification();
+                deliverResponse(replyProxy, buildOpenTargetPayload(requestId, action, result));
+            });
+            return;
+        }
+        BridgeResult result = openValidatedTarget(target, query);
+        deliverResponse(replyProxy, buildOpenTargetPayload(requestId, action, result));
+    }
+
+    private BridgeResult openMetaAiWithAccessibilityVerification() {
+        if (activity == null) {
+            return BridgeResult.error("ACTION_FAILED", "Activity is unavailable.");
+        }
+        boolean registered = isAccessibilityServiceRegistered(activity);
+        if (!registered) {
+            return BridgeResult.error(CODE_SERVICE_NOT_REGISTERED, DIAGNOSTIC_UNAVAILABLE_DETAIL);
+        }
+        JarvisAccessibilityService.ServiceSnapshot snap =
+            JarvisAccessibilityService.getStatusSnapshot(activity);
+        if (!snap.enabledInSettings || !snap.connected || snap.interrupted) {
+            return evaluateMetaAiLaunch(
+                true,
+                snap.enabledInSettings,
+                snap.connected,
+                snap.interrupted,
+                "",
+                false,
+                "",
+                "",
+                activity.getPackageName()
+            );
+        }
+
+        String resolvedPkg = resolveInstalledMetaAiPackage(activity);
+        if (resolvedPkg.isEmpty()) {
+            return evaluateMetaAiLaunch(
+                true,
+                true,
+                true,
+                false,
+                "",
+                false,
+                "",
+                "",
+                activity.getPackageName()
+            );
+        }
+
+        String existingVerified =
+            JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
+        if (existingVerified.isEmpty() || !existingVerified.equals(resolvedPkg)) {
+            JarvisAccessibilityService.confirmVerifiedTargetPackage(activity, "meta_ai", resolvedPkg);
+        }
+
+        BridgeResult launchAttempt = launchPackageSynchronouslyOnUiThread(resolvedPkg);
+        if (!launchAttempt.ok) {
+            return evaluateMetaAiLaunch(
+                true,
+                true,
+                true,
+                false,
+                resolvedPkg,
+                false,
+                launchAttempt.detail,
+                "",
+                activity.getPackageName()
+            );
+        }
+
+        String observedFg = waitForExpectedForegroundPackage(resolvedPkg);
+        return evaluateMetaAiLaunch(
+            true,
+            true,
+            true,
+            false,
+            resolvedPkg,
+            true,
+            "",
+            observedFg,
+            activity.getPackageName()
+        );
+    }
+
+    private String waitForExpectedForegroundPackage(String expectedPkg) {
+        long deadline = System.currentTimeMillis() + META_AI_FOREGROUND_WAIT_MS;
+        String latest = "";
+        while (System.currentTimeMillis() <= deadline) {
+            latest = JarvisAccessibilityService.getObservedForegroundPackage();
+            if (expectedPkg.equals(latest)) {
+                return latest;
+            }
+            try {
+                Thread.sleep(META_AI_FOREGROUND_POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return latest;
+    }
+
     private BridgeResult openValidatedTarget(String target, String query) {
+        if (activity == null) {
+            return BridgeResult.error("ACTION_FAILED", "Activity is unavailable.");
+        }
         if (target == null) {
             return BridgeResult.error("INVALID_ARGUMENT", "Missing target");
         }
@@ -1727,6 +1990,10 @@ public class JarvisBridge {
         final String key = target.trim().toLowerCase(Locale.ROOT);
         if (!isAllowedTargetKey(key)) {
             return BridgeResult.error("TARGET_APP_UNAVAILABLE", "Target not allowed");
+        }
+
+        if ("meta_ai".equals(key) || "metaai".equals(key)) {
+            return openMetaAiWithAccessibilityVerification();
         }
 
         if ("vn_editor".equals(key) || "vn".equals(key)) {
@@ -1737,8 +2004,7 @@ public class JarvisBridge {
                     "VN Editor package ID is unverified on this device. Open VN Editor App Info to check its real package ID and confirm it via Verify Target Package."
                 );
             }
-            activity.runOnUiThread(() -> launchVerifiedPackage(verifiedVn, null));
-            return BridgeResult.success("Dispatched verified VN Editor package: " + verifiedVn);
+            return launchPackageSynchronouslyOnUiThread(verifiedVn);
         }
 
         String safeQuery = query == null ? "" : query.trim();
@@ -1747,61 +2013,112 @@ public class JarvisBridge {
         }
         final String finalQuery = safeQuery;
 
-        activity.runOnUiThread(() -> launchTargetOnUiThread(key, finalQuery));
-        return BridgeResult.success("Dispatched " + key);
+        return runOnUiThreadBlocking(() -> launchTargetSynchronously(key, finalQuery));
     }
 
-    private void launchVerifiedPackage(String packageName, String fallbackUrl) {
-        try {
-            Intent launch = activity.getPackageManager().getLaunchIntentForPackage(packageName);
-            if (launch != null) {
-                activity.startActivity(launch);
-                return;
+    private BridgeResult launchPackageSynchronouslyOnUiThread(String packageName) {
+        return runOnUiThreadBlocking(() -> launchVerifiedPackage(packageName));
+    }
+
+    private interface UiCallable<T> {
+        T call();
+    }
+
+    private BridgeResult runOnUiThreadBlocking(UiCallable<BridgeResult> task) {
+        if (activity == null) {
+            return BridgeResult.error("ACTION_FAILED", "Activity is unavailable.");
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return task.call();
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<BridgeResult> ref = new AtomicReference<>();
+        activity.runOnUiThread(() -> {
+            try {
+                ref.set(task.call());
+            } catch (RuntimeException e) {
+                ref.set(BridgeResult.error("ACTION_FAILED", "Launch failed: " + e.getMessage()));
+            } finally {
+                latch.countDown();
             }
-        } catch (RuntimeException ignored) {
+        });
+        try {
+            if (!latch.await(LAUNCH_UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                return BridgeResult.error("TIMEOUT", "Timed out waiting for Android launcher.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return BridgeResult.error("ACTION_FAILED", "Interrupted while launching target.");
         }
-        if (fallbackUrl != null) {
-            openUrl(fallbackUrl);
+        BridgeResult res = ref.get();
+        return res != null ? res : BridgeResult.error("ACTION_FAILED", "Unknown launch failure.");
+    }
+
+    private BridgeResult launchVerifiedPackage(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return BridgeResult.error("TARGET_APP_UNAVAILABLE", "Empty package name.");
+        }
+        try {
+            PackageManager pm = activity.getPackageManager();
+            Intent launch = pm != null ? pm.getLaunchIntentForPackage(packageName) : null;
+            if (launch == null) {
+                return BridgeResult.error(
+                    "TARGET_APP_UNAVAILABLE",
+                    "Launch intent unavailable for package: " + packageName,
+                    packageName
+                );
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            activity.startActivity(launch);
+            return BridgeResult.success(
+                "Opened app package: " + packageName,
+                packageName,
+                "native_app",
+                false
+            );
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return BridgeResult.error(
+                "ACTION_FAILED",
+                "Could not launch " + packageName + ": " + e.getMessage(),
+                packageName
+            );
+        } catch (RuntimeException e) {
+            return BridgeResult.error(
+                "ACTION_FAILED",
+                "Launch exception for " + packageName + ": " + e.getMessage(),
+                packageName
+            );
         }
     }
 
-    private void launchTargetOnUiThread(String key, String finalQuery) {
+    private BridgeResult launchTargetSynchronously(String key, String finalQuery) {
         try {
             if ("youtube_search".equals(key) || "google_search".equals(key)) {
                 String encoded = URLEncoder.encode(finalQuery, StandardCharsets.UTF_8.name());
                 String base = "youtube_search".equals(key)
                     ? "https://www.youtube.com/results?search_query="
                     : "https://www.google.com/search?q=";
-                openUrl(base + encoded);
-                return;
-            }
-
-            if ("meta_ai".equals(key) || "metaai".equals(key)) {
-                String verifiedMeta =
-                    JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
-                if (!verifiedMeta.isEmpty()) {
-                    launchVerifiedPackage(verifiedMeta, URLS.get("meta_ai"));
-                    return;
-                }
-                openUrl(URLS.get("meta_ai"));
-                return;
+                return openUrlResult(base + encoded);
             }
 
             String packageName = PACKAGES.get(key);
-            Intent launch = packageName != null
-                ? activity.getPackageManager().getLaunchIntentForPackage(packageName)
-                : null;
-
-            if (launch != null) {
-                activity.startActivity(launch);
-            } else {
-                openUrl(URLS.get(key));
+            if (packageName != null) {
+                BridgeResult pkgResult = launchVerifiedPackage(packageName);
+                if (pkgResult.ok) {
+                    return pkgResult;
+                }
             }
-        } catch (UnsupportedEncodingException | RuntimeException e) {
+
             String fallbackUrl = URLS.get(key);
             if (fallbackUrl != null) {
-                openUrl(fallbackUrl);
+                return openUrlResult(fallbackUrl);
             }
+            return BridgeResult.error(
+                "TARGET_APP_UNAVAILABLE",
+                "Target app/URL could not be resolved for: " + key
+            );
+        } catch (UnsupportedEncodingException | RuntimeException e) {
+            return BridgeResult.error("ACTION_FAILED", "Launch error: " + e.getMessage());
         }
     }
 
@@ -1820,14 +2137,16 @@ public class JarvisBridge {
         }
     }
 
-    private void openUrl(String url) {
-        if (url == null) {
-            return;
+    private BridgeResult openUrlResult(String url) {
+        if (url == null || url.isEmpty()) {
+            return BridgeResult.error("INVALID_ARGUMENT", "Missing URL.");
         }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             activity.startActivity(intent);
-        } catch (ActivityNotFoundException ignored) {
+            return BridgeResult.success("Opened URL: " + url, "", "web_url", false);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return BridgeResult.error("TARGET_APP_UNAVAILABLE", "No browser/app available to open URL.");
         }
     }
 
@@ -1844,27 +2163,53 @@ public class JarvisBridge {
 
         @JavascriptInterface
         public void openTarget(String target, String query) {
-            openValidatedTarget(target, query);
+            dispatchOpenTarget(target, query, "", ACTION_OPEN_TARGET, null);
         }
     }
 
-    private static final class BridgeResult {
+    static final class BridgeResult {
         final boolean ok;
         final String code;
         final String detail;
+        final String targetPackage;
+        final String launchMethod;
+        final boolean foregroundVerified;
 
-        private BridgeResult(boolean ok, String code, String detail) {
+        private BridgeResult(
+            boolean ok,
+            String code,
+            String detail,
+            String targetPackage,
+            String launchMethod,
+            boolean foregroundVerified
+        ) {
             this.ok = ok;
-            this.code = code;
-            this.detail = detail;
+            this.code = code != null ? code : "";
+            this.detail = detail != null ? detail : "";
+            this.targetPackage = targetPackage != null ? targetPackage : "";
+            this.launchMethod = launchMethod != null ? launchMethod : "";
+            this.foregroundVerified = foregroundVerified;
         }
 
         static BridgeResult success(String detail) {
-            return new BridgeResult(true, "SUCCESS", detail);
+            return new BridgeResult(true, "SUCCESS", detail, "", "", false);
+        }
+
+        static BridgeResult success(
+            String detail,
+            String targetPackage,
+            String launchMethod,
+            boolean foregroundVerified
+        ) {
+            return new BridgeResult(true, "SUCCESS", detail, targetPackage, launchMethod, foregroundVerified);
         }
 
         static BridgeResult error(String code, String detail) {
-            return new BridgeResult(false, code, detail);
+            return new BridgeResult(false, code, detail, "", "", false);
+        }
+
+        static BridgeResult error(String code, String detail, String targetPackage) {
+            return new BridgeResult(false, code, detail, targetPackage, "", false);
         }
     }
 }

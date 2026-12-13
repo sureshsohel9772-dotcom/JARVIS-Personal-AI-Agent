@@ -39,7 +39,6 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix '.diagnostic'
             signingConfig signingConfigs.debugConfig
         }
         release {

@@ -241,8 +241,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return JarvisAccessibilityService.PKG_CHROME;
         }
         if ("meta_ai".equals(key) || "metaai".equals(key)) {
-            String verified = JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "meta_ai");
-            return !verified.isEmpty() ? verified : JarvisAccessibilityService.PKG_CHROME;
+            String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
+            return !resolved.isEmpty() ? resolved : JarvisAccessibilityService.PKG_CHROME;
         }
         if ("vn_editor".equals(key) || "vn".equals(key)) {
             return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "vn_editor");

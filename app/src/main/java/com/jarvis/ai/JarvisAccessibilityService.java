@@ -562,6 +562,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
+    static String getObservedForegroundPackage() {
+        JarvisAccessibilityService current = instance;
+        if (SERVICE_CONNECTED.get() && !serviceInterrupted && current != null) {
+            current.updateActivePackageFromRoot();
+        }
+        return activeWindowPackage != null ? activeWindowPackage : "";
+    }
+
     static String determineStatus(boolean enabledInSettings, boolean connected, boolean interrupted) {
         if (!enabledInSettings) {
             return STATUS_DISABLED;

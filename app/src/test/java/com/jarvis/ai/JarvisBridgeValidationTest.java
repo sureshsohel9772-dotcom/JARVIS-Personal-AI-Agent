@@ -116,4 +116,139 @@ public class JarvisBridgeValidationTest {
         assertEquals("com.openai.chatgpt", JarvisBridge.getNativePackageForTarget("chatgpt"));
         assertEquals("com.android.chrome", JarvisBridge.getNativePackageForTarget("chrome"));
     }
+
+    @Test
+    public void metaAiPackageResolutionPrefersVerifiedThenOfficialStellaThenAltPackage() {
+        assertEquals("com.facebook.stella", JarvisBridge.PKG_META_AI_OFFICIAL);
+        assertEquals("com.meta.ai", JarvisBridge.PKG_META_AI_ALT);
+
+        // Verified custom package wins when launchable
+        assertEquals(
+            "com.custom.meta.app",
+            JarvisBridge.resolveInstalledMetaAiPackage(
+                "com.custom.meta.app",
+                pkg -> "com.custom.meta.app".equals(pkg) || "com.facebook.stella".equals(pkg)
+            )
+        );
+
+        // Unverified falls back to official Meta AI Play Store package com.facebook.stella
+        assertEquals(
+            "com.facebook.stella",
+            JarvisBridge.resolveInstalledMetaAiPackage(
+                "",
+                pkg -> "com.facebook.stella".equals(pkg)
+            )
+        );
+
+        // Falls back to com.meta.ai when only com.meta.ai is installed
+        assertEquals(
+            "com.meta.ai",
+            JarvisBridge.resolveInstalledMetaAiPackage(
+                "",
+                pkg -> "com.meta.ai".equals(pkg)
+            )
+        );
+
+        // Returns empty when no Meta AI native app is installed (never pretends Chrome web is native app)
+        assertEquals(
+            "",
+            JarvisBridge.resolveInstalledMetaAiPackage(
+                "",
+                pkg -> "com.android.chrome".equals(pkg)
+            )
+        );
+    }
+
+    @Test
+    public void metaAiLaunchEvaluationRejectsMissingAccessibilityOrMissingAppAndConfirmsRealLaunch() {
+        JarvisBridge.BridgeResult unregistered = JarvisBridge.evaluateMetaAiLaunch(
+            false, false, false, false, "com.facebook.stella", false, "", "", "com.jarvis.ai"
+        );
+        assertFalse(unregistered.ok);
+        assertEquals(JarvisBridge.CODE_SERVICE_NOT_REGISTERED, unregistered.code);
+
+        JarvisBridge.BridgeResult disabled = JarvisBridge.evaluateMetaAiLaunch(
+            true, false, false, false, "com.facebook.stella", false, "", "", "com.jarvis.ai"
+        );
+        assertFalse(disabled.ok);
+        assertEquals("SERVICE_DISABLED", disabled.code);
+
+        JarvisBridge.BridgeResult disconnected = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, false, false, "com.facebook.stella", false, "", "", "com.jarvis.ai"
+        );
+        assertFalse(disconnected.ok);
+        assertEquals("SERVICE_DISCONNECTED", disconnected.code);
+
+        JarvisBridge.BridgeResult notInstalled = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, true, false, "", false, "", "", "com.jarvis.ai"
+        );
+        assertFalse(notInstalled.ok);
+        assertEquals("TARGET_APP_UNAVAILABLE", notInstalled.code);
+
+        JarvisBridge.BridgeResult startFailed = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, true, false, "com.facebook.stella", false, "ActivityNotFoundException", "", "com.jarvis.ai"
+        );
+        assertFalse(startFailed.ok);
+        assertEquals("ACTION_FAILED", startFailed.code);
+
+        JarvisBridge.BridgeResult stuckOnSelf = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, true, false, "com.facebook.stella", true, "", "com.jarvis.ai.diagnostic", "com.jarvis.ai"
+        );
+        assertFalse(stuckOnSelf.ok);
+        assertEquals("TARGET_APP_UNAVAILABLE", stuckOnSelf.code);
+
+        JarvisBridge.BridgeResult foregroundConfirmed = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, true, false, "com.facebook.stella", true, "", "com.facebook.stella", "com.jarvis.ai"
+        );
+        assertTrue(foregroundConfirmed.ok);
+        assertEquals("SUCCESS", foregroundConfirmed.code);
+        assertEquals("com.facebook.stella", foregroundConfirmed.targetPackage);
+        assertEquals("native_app", foregroundConfirmed.launchMethod);
+        assertTrue(foregroundConfirmed.foregroundVerified);
+    }
+
+    @Test
+    public void dashboardHtmlIncludesHomeMetaAiButtonAndStrictRomanizedCommandRouting() throws Exception {
+        java.io.File htmlFile = new java.io.File("index.html");
+        if (!htmlFile.exists()) {
+            htmlFile = new java.io.File("../index.html");
+        }
+        assertTrue("index.html must exist for verification", htmlFile.exists());
+        String html = new String(
+            java.nio.file.Files.readAllBytes(htmlFile.toPath()),
+            java.nio.charset.StandardCharsets.UTF_8
+        );
+
+        assertTrue(html.contains("id=\"openMetaAiBtn\""));
+        assertTrue(html.contains("Meta AI खोलें"));
+        assertTrue(html.contains("openMetaAiFromHome()"));
+        assertTrue(html.contains("openMetaAiViaAccessibilityBridge"));
+        assertTrue(html.contains("window.jarvisAccessibility.openTarget(\"meta_ai\", \"\")"));
+        JarvisBridge.BridgeResult stuckOnSelfOriginal = JarvisBridge.evaluateMetaAiLaunch(
+            true, true, true, false, "com.facebook.stella", true, "", "com.jarvis.ai", "com.jarvis.ai"
+        );
+        assertFalse(stuckOnSelfOriginal.ok);
+        assertEquals("TARGET_APP_UNAVAILABLE", stuckOnSelfOriginal.code);
+
+        assertTrue(html.contains("res.launchMethod === \"native_app\""));
+        assertTrue(html.contains("kholo"));
+        assertTrue(html.contains("UNVERIFIED_LAUNCH"));
+    }
+
+    @Test
+    public void buildGradlePreservesOriginalApplicationIdWithoutDiagnosticSuffix() throws Exception {
+        java.io.File gradleFile = new java.io.File("app/build.gradle");
+        if (!gradleFile.exists()) {
+            gradleFile = new java.io.File("build.gradle");
+        }
+        assertTrue("app/build.gradle must exist", gradleFile.exists());
+        String gradle = new String(
+            java.nio.file.Files.readAllBytes(gradleFile.toPath()),
+            java.nio.charset.StandardCharsets.UTF_8
+        );
+        assertTrue(gradle.contains("namespace 'com.jarvis.ai'"));
+        assertTrue(gradle.contains("applicationId 'com.jarvis.ai'"));
+        assertFalse(gradle.contains("applicationIdSuffix"));
+        assertFalse(gradle.contains("com.jarvis.ai.diagnostic"));
+    }
 }

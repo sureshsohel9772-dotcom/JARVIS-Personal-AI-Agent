@@ -1,0 +1,11 @@
+===== NATIVE FLOW LAUNCH =====
+  bash arg: -p
+  bash arg: com.google.android.apps.labs.whisk
+  bash arg: 1
+args: [-p, com.google.android.apps.labs.whisk, 1]
+ arg: "-p"
+ arg: "com.google.android.apps.labs.whisk"
+ arg: "1"
+data="com.google.android.apps.labs.whisk"
+** Error: Unable to connect to window manager; is the system running?
+===== FOREGROUND CHECK =====

@@ -433,6 +433,11 @@ public class MetaAiAutoSaveTest {
         }
 
         @Override
+        public ActionOutcome goBack(String targetAlias) {
+            return ActionOutcome.success("back", targetAlias);
+        }
+
+        @Override
         public ActionOutcome tapAt(float x, float y, String targetAlias) {
             return ActionOutcome.success("tap", targetAlias);
         }

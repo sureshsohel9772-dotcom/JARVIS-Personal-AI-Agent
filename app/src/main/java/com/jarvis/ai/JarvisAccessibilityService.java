@@ -39,6 +39,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1890,9 +1893,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     Log.i(TAG, "Click succeeded matchedBy=" + matchedBy);
                     return ActionResult.success("Element clicked successfully.", pkg, matchedBy);
                 }
+                ActionResult tapped = tapMatchedNode(matchedNode, pkg, matchedBy);
+                if (tapped != null && tapped.ok) {
+                    return tapped;
+                }
                 return ActionResult.error(
                     ResultCode.ACTION_FAILED,
-                    "Element was found but click action failed.",
+                    "Element was found but both accessibility click and verified coordinate tap failed.",
                     pkg
                 );
             }
@@ -1907,11 +1914,39 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (current != null && current != root && current != matchedNode) {
             safeRecycle(current);
         }
+        ActionResult tapped = tapMatchedNode(matchedNode, pkg, matchedBy);
+        if (tapped != null && tapped.ok) {
+            return tapped;
+        }
         return ActionResult.error(
             ResultCode.ACTION_FAILED,
-            "Element was found but no enabled clickable container was available.",
+            "Element was found but no clickable parent or verified coordinate tap was available.",
             pkg
         );
+    }
+
+    private ActionResult tapMatchedNode(
+        AccessibilityNodeInfo matchedNode,
+        String pkg,
+        String matchedBy
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N
+            || matchedNode == null || !matchedNode.isVisibleToUser() || !matchedNode.isEnabled()) {
+            return null;
+        }
+        Rect bounds = new Rect();
+        matchedNode.getBoundsInScreen(bounds);
+        if (bounds.isEmpty() || bounds.width() < 2 || bounds.height() < 2) {
+            return null;
+        }
+        float x = bounds.exactCenterX();
+        float y = bounds.exactCenterY();
+        ActionResult tap = dispatchGestureAndWait(x, y, x, y, 120, pkg);
+        if (tap != null && tap.ok) {
+            Log.i(TAG, "Coordinate tap verified matchedBy=" + matchedBy);
+            return ActionResult.success("Matched element tapped by verified screen coordinates.", pkg, "gesture_tap");
+        }
+        return tap;
     }
 
     private ActionResult performSetText(
@@ -2183,7 +2218,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         int action = "backward".equals(direction)
             ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        AccessibilityNodeInfo bestScrollable = null;
+        long bestArea = -1L;
+        Rect bounds = new Rect();
 
+        // ChatGPT can expose several nested scrollable nodes. The first one in
+        // tree order is often a small toolbar/composer. Choose the largest
+        // visible, enabled, non-editable vertical container instead.
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         try {
             queue.add(root);
@@ -2192,17 +2233,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 if (node == null) {
                     continue;
                 }
+                boolean kept = false;
                 try {
-                    if (node.isVisibleToUser() && node.isEnabled() && node.isScrollable()) {
-                        if (node.performAction(action)) {
-                            Log.i(TAG, "Scroll succeeded direction=" + direction);
-                            return ActionResult.success(
-                                "Scrolled " + direction + " successfully.",
-                                pkg,
-                                "scrollable"
-                            );
+                    if (node.isVisibleToUser() && node.isEnabled()
+                        && node.isScrollable() && !node.isEditable()) {
+                        node.getBoundsInScreen(bounds);
+                        long width = Math.max(0, bounds.width());
+                        long height = Math.max(0, bounds.height());
+                        long area = width * height;
+                        if (height > 0 && width > 0 && area > bestArea) {
+                            AccessibilityNodeInfo candidate = AccessibilityNodeInfo.obtain(node);
+                            if (bestScrollable != null) {
+                                safeRecycle(bestScrollable);
+                            }
+                            bestScrollable = candidate;
+                            bestArea = area;
                         }
                     }
+
                     int childCount = node.getChildCount();
                     for (int i = 0; i < childCount; i++) {
                         AccessibilityNodeInfo child = node.getChild(i);
@@ -2216,6 +2264,76 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     }
                 }
             }
+
+            // For ChatGPT, prefer a real swipe: its WebView can return true for
+            // ACTION_SCROLL_FORWARD without moving the visible conversation.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && targetApp != null && "chatgpt".equalsIgnoreCase(targetApp.trim())) {
+                Rect chatViewport = new Rect();
+                root.getBoundsInScreen(chatViewport);
+                if (chatViewport.isEmpty() || chatViewport.width() < 2 || chatViewport.height() < 2) {
+                    chatViewport.set(0, 0,
+                        getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels);
+                }
+                float swipeX = chatViewport.left + chatViewport.width() * 0.50f;
+                float swipeStartY = chatViewport.top + chatViewport.height()
+                    * ("backward".equals(direction) ? 0.30f : 0.76f);
+                float swipeEndY = chatViewport.top + chatViewport.height()
+                    * ("backward".equals(direction) ? 0.76f : 0.30f);
+                ActionResult chatSwipe = dispatchGestureAndWait(
+                    swipeX, swipeStartY, swipeX, swipeEndY, 420, pkg
+                );
+                if (chatSwipe != null && chatSwipe.ok) {
+                    Log.i(TAG, "ChatGPT conversation swipe completed direction=" + direction);
+                    return ActionResult.success(
+                        "ChatGPT conversation moved using a completed swipe gesture.",
+                        pkg,
+                        "chatgpt_swipe"
+                    );
+                }
+                Log.w(TAG, "ChatGPT swipe fallback not completed; trying accessibility scroll.");
+            }
+
+            if (bestScrollable != null && bestScrollable.performAction(action)) {
+                Log.i(TAG, "Accessibility scroll accepted direction=" + direction
+                    + " containerArea=" + bestArea);
+                return ActionResult.success(
+                    "Scroll action accepted by largest visible content container.",
+                    pkg,
+                    "largest_scrollable"
+                );
+            }
+
+            // ChatGPT's WebView sometimes reports no scrollable Accessibility node.
+            // Fall back to a real Android swipe over the active conversation viewport.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Rect viewport = new Rect();
+                root.getBoundsInScreen(viewport);
+                if (viewport.isEmpty() || viewport.width() < 2 || viewport.height() < 2) {
+                    viewport.set(0, 0,
+                        getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels);
+                }
+                float x = viewport.left + viewport.width() * 0.50f;
+                float startY = viewport.top + viewport.height()
+                    * ("backward".equals(direction) ? 0.30f : 0.76f);
+                float endY = viewport.top + viewport.height()
+                    * ("backward".equals(direction) ? 0.76f : 0.30f);
+                ActionResult gesture = dispatchGestureAndWait(
+                    x, startY, x, endY, 420, pkg
+                );
+                if (gesture != null && gesture.ok) {
+                    Log.i(TAG, "Scroll gesture dispatched direction=" + direction);
+                    return ActionResult.success(
+                        "Scrolled " + direction + " using conversation swipe gesture.",
+                        pkg,
+                        "conversation_swipe"
+                    );
+                }
+                Log.w(TAG, "Scroll fallback failed direction=" + direction
+                    + " detail=" + (gesture == null ? "timeout" : gesture.detail));
+            }
         } finally {
             while (!queue.isEmpty()) {
                 AccessibilityNodeInfo remaining = queue.poll();
@@ -2223,14 +2341,62 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     safeRecycle(remaining);
                 }
             }
+            safeRecycle(bestScrollable);
             safeRecycle(root);
         }
 
         return ActionResult.error(
             ResultCode.ELEMENT_NOT_FOUND,
-            "No scrollable container was able to scroll " + direction + ".",
+            "No suitable visible content container accepted scroll " + direction + ".",
             pkg
         );
+    }
+
+    /**
+     * Dispatches a real system gesture and waits for Android's completion callback.
+     * Called only from the Accessibility worker thread, never from the main thread.
+     */
+    private ActionResult dispatchGestureAndWait(
+        float startX,
+        float startY,
+        float endX,
+        float endY,
+        int durationMs,
+        String pkg
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return ActionResult.error(
+                ResultCode.UNSUPPORTED_ON_API_LEVEL,
+                "Touch gestures require Android 7.0 or newer.",
+                pkg
+            );
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<ActionResult> result = new AtomicReference<>();
+        Api24Gestures.dispatchSwipe(
+            this, startX, startY, endX, endY, durationMs, pkg,
+            value -> {
+                result.set(value);
+                latch.countDown();
+            }
+        );
+        try {
+            if (!latch.await(2800L, TimeUnit.MILLISECONDS)) {
+                return ActionResult.error(
+                    ResultCode.ACTION_FAILED,
+                    "Android did not confirm gesture completion before timeout.",
+                    pkg
+                );
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ActionResult.error(
+                ResultCode.ACTION_FAILED,
+                "Gesture wait was interrupted.",
+                pkg
+            );
+        }
+        return result.get();
     }
 
     private ActionResult performGoBack(String targetApp) {

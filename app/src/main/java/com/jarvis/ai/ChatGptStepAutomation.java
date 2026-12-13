@@ -225,7 +225,14 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText);
+        int expectedSceneCountForCapture = existingArtifacts != null
+            ? existingArtifacts.optInt("sceneCount", 0)
+            : 0;
+        ResponseWaitResult waited = waitForCompletedResponse(
+            baselineText,
+            promptText,
+            expectedSceneCountForCapture
+        );
         if (!waited.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": " + waited.detail,
@@ -287,13 +294,20 @@ public class ChatGptStepAutomation {
         );
     }
 
-    private ResponseWaitResult waitForCompletedResponse(String baselineText, String submittedPrompt) {
+    private ResponseWaitResult waitForCompletedResponse(
+        String baselineText,
+        String submittedPrompt,
+        int expectedSceneCount
+    ) {
+        final int maxResponseScrolls = 12;
         long deadline = System.currentTimeMillis() + responseTimeoutMs;
         String previousDiff = "";
         String accumulatedPrefix = "";
+        String lastScrolledSnapshot = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
-        boolean scrolledForTail = false;
+        int scrollAttempts = 0;
+        int noProgressScrolls = 0;
         boolean sawStreamingOrPending = false;
         boolean sawUserPromptOnly = false;
         boolean sawCaptureAttempt = false;
@@ -390,30 +404,54 @@ public class ChatGptStepAutomation {
                     if (merged.equals(previousDiff)) {
                         stablePolls++;
                         if (stablePolls >= 2) {
-                            UiElementInfo scrollBottomBtn =
-                                UiCheckHelper.findScrollToBottomButton(inspect.elements);
-                            if (!scrolledForTail && scrollBottomBtn != null) {
-                                scrolledForTail = true;
-                                accumulatedPrefix = merged;
-                                ActionOutcome clickBottom = driver.click(
-                                    scrollBottomBtn.viewId,
-                                    scrollBottomBtn.contentDesc,
-                                    scrollBottomBtn.text,
-                                    "chatgpt"
-                                );
-                                if (!clickBottom.ok) {
-                                    driver.scroll("forward", "chatgpt");
-                                }
-                                stablePolls = 1;
-                                continue;
+                            int capturedPromptCount = parsePromptList(merged).size();
+                            boolean expectedCountReached = expectedSceneCount <= 0
+                                || capturedPromptCount >= expectedSceneCount;
+
+                            if (expectedCountReached) {
+                                return ResponseWaitResult.success(merged);
                             }
+
+                            // ChatGPT may expose only the currently visible part of a long answer
+                            // through Accessibility. Scroll the conversation repeatedly and merge
+                            // each newly visible response segment before validating the scene count.
+                            if (scrollAttempts < maxResponseScrolls && noProgressScrolls < 2) {
+                                if (merged.equals(lastScrolledSnapshot)) {
+                                    noProgressScrolls++;
+                                } else {
+                                    lastScrolledSnapshot = merged;
+                                    noProgressScrolls = 0;
+                                }
+
+                                ActionOutcome scrolled = driver.scroll("forward", "chatgpt");
+                                if (!scrolled.ok) {
+                                    UiElementInfo scrollBottomBtn =
+                                        UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                                    if (scrollBottomBtn != null) {
+                                        scrolled = driver.click(
+                                            scrollBottomBtn.viewId,
+                                            scrollBottomBtn.contentDesc,
+                                            scrollBottomBtn.text,
+                                            "chatgpt"
+                                        );
+                                    }
+                                }
+                                if (scrolled.ok) {
+                                    accumulatedPrefix = merged;
+                                    previousDiff = "";
+                                    stablePolls = 0;
+                                    scrollAttempts++;
+                                    continue;
+                                }
+                            }
+
+                            // No further scroll is possible, or the viewport stopped changing.
+                            // Return what was actually captured; execute() will reject an
+                            // incomplete scene count instead of saving a partial prompt list.
                             return ResponseWaitResult.success(merged);
                         }
                     } else {
                         previousDiff = merged;
-                        if (scrolledForTail) {
-                            accumulatedPrefix = merged;
-                        }
                         stablePolls = 1;
                     }
                 } else {
@@ -518,7 +556,8 @@ public class ChatGptStepAutomation {
                 }
             }
         }
-        if (!prompts.isEmpty()) return prompts;
+        // JSON-shaped output must pass JSON parsing and scene validation; never downgrade it to one prompt.
+        if (!jsonCandidate.isEmpty()) return prompts;
 
         Pattern sceneHeading = Pattern.compile("(?im)^\\s*(?:#{1,6}\\s*)?(?:scene\\s*\\d+\\b|(?:image|animation)\\s+prompt\\s*\\d+\\b)[^\\n]*");
         Matcher matcher = sceneHeading.matcher(normalized);
@@ -549,23 +588,39 @@ public class ChatGptStepAutomation {
 
     private static void appendJsonPrompts(List<String> output, JSONArray items) {
         if (items == null) return;
+        List<String> parsed = new ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
             Object value = items.opt(i);
             if (value instanceof JSONObject) {
                 JSONObject item = (JSONObject) value;
+                // Require supplied scene numbers to be exactly 1..N in array order.
+                if (item.has("scene_number")
+                    && item.optInt("scene_number", -1) != i + 1) {
+                    output.clear();
+                    return;
+                }
                 String prompt = item.optString("prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("image_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("animation_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("content", "");
                 int durationSeconds = item.optInt("duration_seconds", 0);
                 if (durationSeconds == 4 || durationSeconds == 6 || durationSeconds == 8) {
-                    prompt = "Duration: " + durationSeconds + " seconds.\n" + prompt;
+                    prompt = "Duration: " + durationSeconds + " seconds.\\n" + prompt;
                 }
-                addCleanPrompt(output, prompt);
+                addCleanPrompt(parsed, prompt);
             } else if (value instanceof String) {
-                addCleanPrompt(output, (String) value);
+                addCleanPrompt(parsed, (String) value);
+            } else {
+                output.clear();
+                return;
             }
         }
+        // Reject partial JSON arrays instead of saving fewer prompts than supplied scenes.
+        if (parsed.size() != items.length()) {
+            output.clear();
+            return;
+        }
+        output.addAll(parsed);
     }
 
     private static void addCleanPrompt(List<String> output, String rawPrompt) {
@@ -584,6 +639,7 @@ public class ChatGptStepAutomation {
         String prompt = cleaned.toString().trim();
         if (prompt.length() >= 8 && !output.contains(prompt)) output.add(prompt);
     }
+
     private String resolvePromptTemplate(
         String projectId,
         org.json.JSONObject artifacts,

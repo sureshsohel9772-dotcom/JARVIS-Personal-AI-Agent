@@ -585,6 +585,23 @@ public class ChatGptStepAutomation {
         output.addAll(parsed);
     }
 
+    private static void addCleanPrompt(List<String> output, String rawPrompt) {
+        if (rawPrompt == null || rawPrompt.trim().isEmpty()) return;
+        StringBuilder cleaned = new StringBuilder();
+        String[] lines = rawPrompt.replace("\r\n", "\n").split("\n", -1);
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.startsWith("```") || line.matches("^[-*_]{3,}$")
+                || ChatGptResponseExtractor.isUiChromeText(line, false)
+                || ChatGptResponseExtractor.isKnownUiChromeLabel(line)
+                || ChatGptResponseExtractor.isPendingPlaceholder(line)) continue;
+            if (cleaned.length() > 0) cleaned.append('\n');
+            cleaned.append(rawLine);
+        }
+        String prompt = cleaned.toString().trim();
+        if (prompt.length() >= 8 && !output.contains(prompt)) output.add(prompt);
+    }
+
     private String resolvePromptTemplate(
         String projectId,
         org.json.JSONObject artifacts,

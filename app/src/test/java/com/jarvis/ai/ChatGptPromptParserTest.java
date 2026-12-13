@@ -25,6 +25,30 @@ public class ChatGptPromptParserTest {
     }
 
     @Test
+    public void rejectsJsonPromptsWithOutOfOrderSceneNumbers() {
+        String response = "{\"prompts\":["
+            + "{\"scene_number\":2,\"prompt\":\"Second scene prompt is complete.\"},"
+            + "{\"scene_number\":1,\"prompt\":\"First scene prompt is complete.\"}"
+            + "]}";
+
+        List<String> prompts = ChatGptStepAutomation.parsePromptList(response);
+
+        assertTrue(prompts.isEmpty());
+    }
+
+    @Test
+    public void rejectsJsonItemsWithoutACompletePrompt() {
+        String response = "{\"prompts\":["
+            + "{\"scene_number\":1,\"prompt\":\"First scene prompt is complete.\"},"
+            + "{\"scene_number\":2,\"prompt\":\"\"}"
+            + "]}";
+
+        List<String> prompts = ChatGptStepAutomation.parsePromptList(response);
+
+        assertTrue(prompts.isEmpty());
+    }
+
+    @Test
     public void keepsLegacyMultilinePromptTogetherWhenNoSceneHeadingsExist() {
         String response = "Create a detailed 16:9 infographic.\n"
             + "Use a navy Hindi headline.\n"

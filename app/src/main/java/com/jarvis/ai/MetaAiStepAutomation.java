@@ -472,32 +472,53 @@ public class MetaAiStepAutomation {
         if (elements == null) {
             return null;
         }
+        UiElementInfo best = null;
+        int bestScore = 0;
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || el.editable) {
                 continue;
             }
-            boolean hasActionIdentity = el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty();
+            boolean hasActionIdentity = el.clickable
+                || (el.viewId != null && !el.viewId.isEmpty())
+                || (el.contentDesc != null && !el.contentDesc.isEmpty());
             if (!hasActionIdentity) {
                 continue;
             }
-            String combined = (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
+            String combined = ((el.text == null ? "" : el.text) + " "
+                + (el.contentDesc == null ? "" : el.contentDesc) + " "
+                + (el.viewId == null ? "" : el.viewId)).toLowerCase(Locale.ROOT).trim();
+            // Never confuse the viewer's Done/Share/Close controls or generic
+            // "Save" actions with the actual image-download command.
             if (combined.contains("upload")
                 || combined.contains("download app")
                 || combined.contains("download chrome")
-                || combined.contains("save draft")) {
+                || combined.contains("save draft")
+                || combined.contains("done")
+                || combined.contains("share")
+                || combined.contains("cancel")
+                || combined.contains("close")
+                || combined.equals("save")
+                || combined.endsWith(":save")
+                || combined.endsWith("/save")) {
                 continue;
             }
-            if (combined.contains("download")
-                || combined.contains("save image")
-                || combined.contains("save photo")
+            int score = 0;
+            if (combined.contains("download image") || combined.contains("download photo")
+                || combined.contains("save image") || combined.contains("save photo")
                 || combined.contains("save to device")
-                || combined.contains("save_image")
-                || combined.contains("डाउनलोड")
-                || combined.contains("सेव")) {
-                return el;
+                || combined.contains("download_media") || combined.contains("save_image")
+                || combined.contains("डाउनलोड")) {
+                score = 3;
+            } else if (combined.equals("download") || combined.endsWith(":download")
+                || combined.endsWith("/download")) {
+                score = 2;
+            }
+            if (score > bestScore) {
+                best = el;
+                bestScore = score;
             }
         }
-        return null;
+        return best;
     }
 
     private static MediaPermissionController defaultGrantedController() {

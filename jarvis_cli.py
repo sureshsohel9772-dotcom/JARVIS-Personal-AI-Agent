@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from jarvis_core.agent import JarvisAgent
+from jarvis_core.google_flow import export_google_flow_handoff, launch_google_flow
 
 
 def show(data):
@@ -21,7 +22,7 @@ def main():
     create.add_argument("script_file")
     create.add_argument("voiceover_file")
 
-    for name in ("analyze", "prompts", "export", "start", "run"):
+    for name in ("analyze", "prompts", "export", "start", "run", "flow"):
         item = sub.add_parser(name)
         item.add_argument("project_id")
 
@@ -72,6 +73,21 @@ def main():
 
         elif args.command == "prompts":
             show(agent.create_prompt_package(args.project_id))
+
+        elif args.command == "flow":
+            project = agent.projects.load(args.project_id)
+            if project is None:
+                raise ValueError("Project नहीं मिला।")
+            path = export_google_flow_handoff(project)
+            launch = launch_google_flow()
+            show({
+                "ok": True,
+                "handoff_file": str(path),
+                "google_flow_url": "https://labs.google/fx/tools/flow",
+                "launched": launch["launched"],
+                "launch_detail": launch["detail"],
+                "next_step": "Google Flow में scene images और animation prompts इस्तेमाल करें।",
+            })
 
         elif args.command == "export":
             path = agent.export_chatgpt_requests(args.project_id)

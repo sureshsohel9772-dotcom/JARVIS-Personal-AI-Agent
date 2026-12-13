@@ -433,6 +433,11 @@ public class MetaAiAutoSaveTest {
         }
 
         @Override
+        public ActionOutcome swipe(String direction, String targetAlias) {
+            return ActionOutcome.success("swiped " + direction, targetAlias);
+        }
+
+        @Override
         public ActionOutcome goBack(String targetAlias) {
             return ActionOutcome.success("back", targetAlias);
         }

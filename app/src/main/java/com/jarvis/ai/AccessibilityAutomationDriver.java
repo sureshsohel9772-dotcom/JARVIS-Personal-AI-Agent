@@ -358,7 +358,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optInt("left", 0),
                 obj.optInt("top", 0),
                 obj.optInt("right", 0),
-                obj.optInt("bottom", 0)
+                obj.optInt("bottom", 0),
+                obj.optBoolean("canScrollForward", false)
             ));
         }
         return list;

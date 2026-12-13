@@ -11,6 +11,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Path;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +23,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -413,6 +420,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile JarvisAccessibilityService instance;
     private static volatile boolean serviceInterrupted = false;
     private static volatile String activeWindowPackage = "";
+    private volatile View activeClickIndicator;
 
     @Override
     protected void onServiceConnected() {
@@ -1066,6 +1074,88 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 callback
             );
         });
+    }
+
+    /** Displays a short-lived red target ring and arrow at the actual screen coordinate. */
+    private void showClickIndicator(float screenX, float screenY) {
+        Handler handler = getMainHandler();
+        if (handler == null) return;
+        handler.post(() -> {
+            try {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm == null) return;
+                View previous = activeClickIndicator;
+                if (previous != null) {
+                    try { wm.removeView(previous); } catch (RuntimeException ignored) {}
+                    activeClickIndicator = null;
+                }
+                final int markerSize = 96;
+                ClickIndicatorView marker = new ClickIndicatorView(this);
+                WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    markerSize,
+                    markerSize,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMIT,
+                    PixelFormat.TRANSLUCENT
+                );
+                params.gravity = Gravity.TOP | Gravity.LEFT;
+                params.x = Math.round(screenX - markerSize / 2.0f);
+                params.y = Math.round(screenY - markerSize / 2.0f);
+                wm.addView(marker, params);
+                activeClickIndicator = marker;
+                handler.postDelayed(() -> {
+                    if (activeClickIndicator == marker) {
+                        try { wm.removeView(marker); } catch (RuntimeException ignored) {}
+                        activeClickIndicator = null;
+                    }
+                }, 850L);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Click indicator could not be displayed: " + e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    /** Draws a red ring with a pointer; it is transparent to all touch input. */
+    private static final class ClickIndicatorView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ClickIndicatorView(Context context) {
+            super(context);
+            setWillNotDraw(false);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            float cx = getWidth() * 0.56f;
+            float cy = getHeight() * 0.56f;
+            paint.setColor(Color.argb(225, 235, 35, 45));
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3.5f * density);
+            canvas.drawCircle(cx, cy, 19f * density, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(cx, cy, 4.5f * density, paint);
+            android.graphics.Path arrow = new android.graphics.Path();
+            arrow.moveTo(12f * density, 8f * density);
+            arrow.lineTo(39f * density, 34f * density);
+            arrow.lineTo(29f * density, 35f * density);
+            arrow.lineTo(34f * density, 48f * density);
+            arrow.lineTo(27f * density, 51f * density);
+            arrow.lineTo(22f * density, 38f * density);
+            arrow.lineTo(15f * density, 46f * density);
+            arrow.close();
+            paint.setColor(Color.WHITE);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawPath(arrow, paint);
+            paint.setColor(Color.argb(240, 190, 20, 30));
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2f * density);
+            canvas.drawPath(arrow, paint);
+        }
     }
 
     private interface ServiceTask {
@@ -1787,6 +1877,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 );
             }
             if (current.isClickable() && current.isEnabled() && current.isVisibleToUser()) {
+                Rect clickBounds = new Rect();
+                current.getBoundsInScreen(clickBounds);
+                if (!clickBounds.isEmpty()) {
+                    showClickIndicator(clickBounds.exactCenterX(), clickBounds.exactCenterY());
+                }
                 boolean clicked = current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 if (current != root && current != matchedNode) {
                     safeRecycle(current);
@@ -2644,6 +2739,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
             path.moveTo(startX, startY);
             path.lineTo(endX, endY);
 
+            // Show a visible, non-interactive marker at the exact gesture target.
+            if (Math.abs(endX - startX) < 2.0f && Math.abs(endY - startY) < 2.0f) {
+                service.showClickIndicator(startX, startY);
+            }
             GestureDescription.StrokeDescription stroke =
                 new GestureDescription.StrokeDescription(path, 0, durationMs);
             GestureDescription gesture =

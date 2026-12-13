@@ -2,22 +2,42 @@ name: JARVIS Python Tests
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
-    branches: [main]
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Run Python tests
-        run: python -m unittest discover -s tests -v
+      - name: Run tests and save report
+        shell: bash
+        run: |
+          set +e
+          python -m unittest discover -s tests -v 2>&1 | tee test-report.txt
+          result=\${PIPESTATUS[0]}
+          {
+            echo "## JARVIS Python Test Report"
+            echo '```text'
+            tail -n 100 test-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-python-test-report
+          path: test-report.txt
+          if-no-files-found: warn
+          retention-days: 30

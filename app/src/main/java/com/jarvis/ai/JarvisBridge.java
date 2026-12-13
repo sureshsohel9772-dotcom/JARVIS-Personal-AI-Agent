@@ -74,6 +74,7 @@ public class JarvisBridge {
     public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
     public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
     public static final String ACTION_RUN_META_AI_IMAGE_TEST = "runMetaAiImageTest";
+    public static final String ACTION_SAVE_CURRENT_META_AI_IMAGE = "saveCurrentMetaAiImage";
 
     public static final String ACTION_SAVE_PROJECT = "saveProject";
     public static final String ACTION_SAVE_PROJECT_CHUNK = "saveProjectChunk";
@@ -123,6 +124,7 @@ public class JarvisBridge {
         a11yActions.add(ACTION_VERIFY_TARGET_PACKAGES);
         a11yActions.add(ACTION_CONFIRM_TARGET_PACKAGE);
         a11yActions.add(ACTION_RUN_META_AI_IMAGE_TEST);
+        a11yActions.add(ACTION_SAVE_CURRENT_META_AI_IMAGE);
         ACCESSIBILITY_ACTIONS = Collections.unmodifiableSet(a11yActions);
 
         Set<String> actions = new HashSet<>(a11yActions);
@@ -528,6 +530,10 @@ public class JarvisBridge {
                 }
                 case ACTION_RUN_META_AI_IMAGE_TEST: {
                     handleRunMetaAiImageTest(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SAVE_CURRENT_META_AI_IMAGE: {
+                    handleSaveCurrentMetaAiImage(requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_ACCESSIBILITY_INSPECT: {
@@ -2023,6 +2029,57 @@ public class JarvisBridge {
             MetaAiImageTestRunner runner = new MetaAiImageTestRunner(driver);
             MetaAiImageTestRunner.ImageTestResult result = runner.execute(prompt);
             deliverResponse(replyProxy, buildMetaAiImageTestPayload(requestId, action, result));
+        });
+    }
+
+    private void handleSaveCurrentMetaAiImage(
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        if (activity == null) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "ACTION_FAILED", "Activity is unavailable."
+            ));
+            return;
+        }
+        ioExecutor.execute(() -> {
+            MediaPermissionHelper.PermissionStatus permission =
+                MediaPermissionHelper.checkMediaPermission(activity);
+            if (permission != MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+                boolean prompted = activity instanceof MainActivity
+                    && ((MainActivity) activity).requestMediaPermissionsForWorkflow();
+                JSONObject payload = buildSimplePayload(
+                    requestId,
+                    action,
+                    false,
+                    permission == MediaPermissionHelper.PermissionStatus.PARTIAL_USER_SELECTED
+                        ? "MEDIA_PERMISSION_PARTIAL"
+                        : (prompted ? "MEDIA_PERMISSION_REQUESTED" : "MEDIA_PERMISSION_REQUIRED"),
+                    prompted
+                        ? "Photos/Images permission dialog opened. Allow all photos, then run Save Current Meta AI Image again."
+                        : "Allow full Photos/Images permission in Android Settings, then retry."
+                );
+                deliverResponse(replyProxy, payload);
+                return;
+            }
+
+            AutomationDriver driver = new AccessibilityAutomationDriver(activity);
+            MetaAiCurrentImageAutoSaver saver = new MetaAiCurrentImageAutoSaver(activity, driver);
+            MetaAiCurrentImageAutoSaver.Result result =
+                saver.execute(ProjectRepository.DEFAULT_PROJECT_ID);
+            JSONObject payload = buildSimplePayload(
+                requestId,
+                action,
+                result.ok,
+                result.code,
+                result.detail
+            );
+            try {
+                payload.put("importedCount", result.importedCount);
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
         });
     }
 

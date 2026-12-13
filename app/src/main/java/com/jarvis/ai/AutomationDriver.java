@@ -55,6 +55,14 @@ public interface AutomationDriver {
         }
 
         public UiElementInfo(
+            String viewId, String className, String contentDesc, String text, String hintText,
+            boolean clickable, boolean editable, boolean scrollable, boolean enabled, boolean canScrollForward
+        ) {
+            this(viewId, className, contentDesc, text, hintText, clickable, editable, scrollable,
+                enabled, 0, 0, 0, 0, canScrollForward);
+        }
+
+        public UiElementInfo(
             String viewId,
             String className,
             String contentDesc,
@@ -253,6 +261,8 @@ public interface AutomationDriver {
     );
 
     ActionOutcome scroll(String direction, String targetAlias);
+
+    ActionOutcome swipe(String direction, String targetAlias);
 
     ActionOutcome goBack(String targetAlias);
 

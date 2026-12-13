@@ -485,7 +485,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
   captureResponse: function(opts) { return callBridge("accessibilityCaptureResponse", opts || {}, 20000); },
   openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); },
   runMetaAiImageTest: function(prompt) { return callBridge("runMetaAiImageTest", { prompt: prompt || "" }, 35000); },
-  saveCurrentMetaAiImage: function() { return callBridge("saveCurrentMetaAiImage", {}, 30000); }
+  saveCurrentMetaAiImage: function() { return callBridge("saveCurrentMetaAiImage", {}, 90000); }
  };
 
  window.jarvisTaskEngine = {

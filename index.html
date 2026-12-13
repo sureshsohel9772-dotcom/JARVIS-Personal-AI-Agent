@@ -481,6 +481,9 @@ function openJarvisTarget(target, query, fallbackUrl) {
   },
   saveStepArtifacts: function(opts) {
    return callBridge("saveStepArtifacts", opts || {}, 20000);
+  },
+  requestMediaPermission: function() {
+   return callBridge("requestMediaPermission", {});
   }
  };
 })();
@@ -1136,6 +1139,7 @@ function getYoutubeMemory() {
     <button onclick="resumeJarvisTask()">▶ Resume</button>
     <button onclick="stopJarvisTask()">⏹ Stop</button>
     <button onclick="cancelActiveJarvisTask()">✖ Cancel</button>
+    <button id="grantMediaPermissionBtn" onclick="requestMediaPermissionFromDashboard()" style="display:none;background:#0ea5e9;color:#082f49;">📷 Allow Media Permission</button>
     <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
   </div>
   <div id="workflowArtifactsCard" style="margin:12px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;text-align:left;">
@@ -1288,7 +1292,9 @@ function renderTaskEngineSnapshot(snapshot) {
     taskLogEl.innerText = (shownTask.statusMessage || "Running...") + errText;
   }
 
+  const grantMediaBtnEl = document.getElementById("grantMediaPermissionBtn");
   const isWaiting = shownTask.state === "WAITING_USER";
+  const needsMediaPerm = isWaiting && (shownTask.waitingReason === "MEDIA_PERMISSION_REQUIRED" || shownTask.waitingReason === "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND");
   if (waitingBannerEl) {
     if (isWaiting) {
       waitingBannerEl.style.display = "block";
@@ -1298,6 +1304,9 @@ function renderTaskEngineSnapshot(snapshot) {
     } else {
       waitingBannerEl.style.display = "none";
     }
+  }
+  if (grantMediaBtnEl) {
+    grantMediaBtnEl.style.display = needsMediaPerm ? "inline-block" : "none";
   }
   if (confirmBtnEl) {
     confirmBtnEl.style.display = isWaiting ? "inline-block" : "none";
@@ -1366,6 +1375,14 @@ async function cancelActiveJarvisTask() {
 
 async function confirmWaitingStepFromDashboard() {
   const res = await window.jarvisTaskEngine.confirmStep("Confirmed by user from JARVIS dashboard");
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+async function requestMediaPermissionFromDashboard() {
+  if (!window.jarvisTaskEngine || !window.jarvisTaskEngine.requestMediaPermission) return;
+  const res = await window.jarvisTaskEngine.requestMediaPermission();
   if (res && res.snapshot) {
     renderTaskEngineSnapshot(res.snapshot);
   }

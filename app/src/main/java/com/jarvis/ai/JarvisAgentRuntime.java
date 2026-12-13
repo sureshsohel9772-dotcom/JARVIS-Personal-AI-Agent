@@ -1,6 +1,9 @@
 package com.jarvis.ai;
 
 import android.content.Context;
+import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
+import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
+import java.lang.ref.WeakReference;
 
 /**
  * Application-scoped runtime holding durable ProjectRepository, TaskStateStore, and TaskEngine
@@ -10,16 +13,32 @@ public final class JarvisAgentRuntime {
 
     private static volatile JarvisAgentRuntime instance;
 
+    private final Context appContext;
     private final ProjectRepository projectRepository;
     private final TaskStateStore taskStateStore;
     private final TaskEngine taskEngine;
+    private volatile WeakReference<MainActivity> activeMainActivity = new WeakReference<>(null);
 
     private JarvisAgentRuntime(Context context) {
-        Context appContext = context.getApplicationContext();
+        this.appContext = context.getApplicationContext();
         this.projectRepository = new ProjectRepository(appContext);
         this.taskStateStore = new TaskStateStore(appContext);
-        AndroidYouTubeStepExecutor executor =
-            new AndroidYouTubeStepExecutor(appContext, this.projectRepository);
+        MediaPermissionController permissionController = new MediaPermissionController() {
+            @Override
+            public PermissionStatus checkStatus() {
+                return MediaPermissionHelper.checkMediaPermission(appContext);
+            }
+
+            @Override
+            public boolean requestPermission() {
+                return requestMediaPermissionFromActiveUi();
+            }
+        };
+        AndroidYouTubeStepExecutor executor = new AndroidYouTubeStepExecutor(
+            appContext,
+            this.projectRepository,
+            permissionController
+        );
         this.taskEngine = new TaskEngine(this.taskStateStore, executor);
     }
 
@@ -50,5 +69,48 @@ public final class JarvisAgentRuntime {
 
     public TaskEngine getTaskEngine() {
         return taskEngine;
+    }
+
+    public void attachMainActivity(MainActivity activity) {
+        activeMainActivity = new WeakReference<>(activity);
+    }
+
+    public void detachMainActivity(MainActivity activity) {
+        MainActivity current = activeMainActivity.get();
+        if (current == null || current == activity) {
+            activeMainActivity = new WeakReference<>(null);
+        }
+    }
+
+    public boolean requestMediaPermissionFromActiveUi() {
+        MainActivity activity = activeMainActivity.get();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
+        return activity.requestMediaPermissionsForWorkflow();
+    }
+
+    public PermissionStatus getMediaPermissionStatus() {
+        return MediaPermissionHelper.checkMediaPermission(appContext);
+    }
+
+    public boolean onMediaPermissionUpdated() {
+        PermissionStatus status = getMediaPermissionStatus();
+        if (status == PermissionStatus.DENIED) {
+            return false;
+        }
+        TaskModels.TaskSnapshot snap = taskEngine.getSnapshot();
+        TaskModels.TaskStepRecord cur = snap.currentTask != null
+            ? snap.currentTask.getCurrentStep()
+            : null;
+        if (snap.currentTask != null
+            && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+            && cur != null
+            && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
+            return taskEngine.recheckWaitingStep(
+                "Media permission granted (" + status.name() + "); continuing Meta AI image auto-save."
+            );
+        }
+        return false;
     }
 }

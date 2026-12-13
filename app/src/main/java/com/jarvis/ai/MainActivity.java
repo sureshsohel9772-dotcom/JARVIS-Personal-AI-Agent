@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_RECORD_AUDIO = 1002;
     private static final int REQUEST_ARTIFACT_IMPORT = 1003;
+    private static final int REQUEST_MEDIA_IMAGES = 1004;
 
     private LinearLayout accessibilityBanner;
     private TextView accessibilityStatusText;
@@ -322,8 +323,10 @@ public class MainActivity extends Activity {
             accessibilityManager.addAccessibilityStateChangeListener(accessibilityStateListener);
         }
         JarvisAccessibilityService.addStatusListener(serviceStatusListener);
+        JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(this);
+        runtime.attachMainActivity(this);
         if (taskStateListener != null) {
-            JarvisAgentRuntime.getInstance(this).getTaskEngine().addListener(taskStateListener);
+            runtime.getTaskEngine().addListener(taskStateListener);
         }
     }
 
@@ -343,8 +346,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(this);
+        runtime.detachMainActivity(this);
         if (taskStateListener != null) {
-            JarvisAgentRuntime.getInstance(this).getTaskEngine().removeListener(taskStateListener);
+            runtime.getTaskEngine().removeListener(taskStateListener);
         }
         JarvisAccessibilityService.removeStatusListener(serviceStatusListener);
         if (accessibilityManager != null && accessibilityStateListener != null) {
@@ -665,6 +670,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    public boolean requestMediaPermissionsForWorkflow() {
+        if (isFinishing() || isDestroyed()) {
+            return false;
+        }
+        MediaPermissionHelper.PermissionStatus current = MediaPermissionHelper.checkMediaPermission(this);
+        if (current == MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+            return false;
+        }
+        runOnUiThread(() -> MediaPermissionHelper.requestMediaPermission(MainActivity.this, REQUEST_MEDIA_IMAGES));
+        return true;
+    }
+
     public String resolveDisplayName(Uri uri) {
         if (uri == null) {
             return "";
@@ -767,6 +784,14 @@ public class MainActivity extends Activity {
                 pendingAudioPermissionRequest.deny();
             }
             pendingAudioPermissionRequest = null;
+            return;
+        }
+        if (requestCode == REQUEST_MEDIA_IMAGES) {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(this);
+            boolean resumed = runtime.onMediaPermissionUpdated();
+            if (!resumed && jarvisBridge != null) {
+                jarvisBridge.notifyTaskStateChanged(runtime.getTaskEngine().getSnapshot());
+            }
         }
     }
 

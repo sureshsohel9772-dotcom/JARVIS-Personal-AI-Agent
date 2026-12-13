@@ -505,7 +505,7 @@ public class Phase2AutomationExecutorsTest {
 
         StepOutcome waitingImport = metaAi.execute("proj_meta");
         assertEquals(StepOutcome.Type.WAITING_USER, waitingImport.type);
-        assertEquals("MEDIA_IMPORT_REQUIRED", waitingImport.waitingReason);
+        assertEquals("MEDIASTORE_NEW_IMAGE_NOT_FOUND", waitingImport.waitingReason);
         assertEquals(Collections.singletonList(MetaAiStepAutomation.META_AI_URL), driver.launchedUrls);
 
         // Save verified image file on disk + metadata

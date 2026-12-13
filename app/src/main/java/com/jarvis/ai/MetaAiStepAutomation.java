@@ -3,9 +3,17 @@ package com.jarvis.ai;
 import com.jarvis.ai.ArtifactVerifier.ArtifactCheckResult;
 import com.jarvis.ai.AutomationDriver.ActionOutcome;
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.ImageArtifactImporter.ImageImportCandidate;
+import com.jarvis.ai.ImageArtifactImporter.ImportBatchResult;
+import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
+import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
+import com.jarvis.ai.MediaStoreImageScanner.DiscoveredImage;
+import com.jarvis.ai.MediaStoreImageScanner.MediaBaseline;
+import com.jarvis.ai.MediaStoreImageScanner.MediaScanner;
 import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
@@ -13,23 +21,31 @@ import org.json.JSONObject;
 
 /**
  * Phase 2 Step 6 Meta AI automation handler:
- * checks already-verified imported images in app-private storage, otherwise launches Meta AI
- * (app or Chrome https://www.meta.ai), submits saved Image Prompts where Accessibility exposes controls,
- * watches for download controls, and pauses in WAITING_USER until generated images are saved/imported
- * and verified with ArtifactVerifier + SHA-256.
+ * - Verifies already-saved generatedImages via ArtifactVerifier + SHA-256.
+ * - Enforces Android 12/13/14+ media permissions before MediaStore auto-save (returning WAITING_USER if denied).
+ * - Launches Meta AI, submits image prompt, waits for generation completion, finds & clicks Download/Save.
+ * - Snapshots pre-download MediaStore timestamp + IDs BEFORE clicking Download, queries ONLY new images
+ *   saved after that timestamp, copies them into ProjectRepository's artifacts/images, verifies real
+ *   image decode + size + SHA-256, deduplicates generatedImages in workflow_artifacts.json, and marks
+ *   COMPLETED strictly when verified new images are persisted.
  */
 public class MetaAiStepAutomation {
 
     public static final String META_AI_URL = "https://www.meta.ai";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long GENERATION_WAIT_MS = 12000L;
-    private static final long POLL_INTERVAL_MS = 1000L;
+    private static final long GENERATION_WAIT_MS = 18000L;
+    private static final long MEDIASTORE_WAIT_MS = 6000L;
+    private static final long POLL_INTERVAL_MS = 800L;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
     private final ArtifactVerifier artifactVerifier;
+    private final MediaPermissionController permissionController;
+    private final MediaScanner mediaScanner;
+    private final ImageArtifactImporter imageImporter;
     private final long foregroundTimeoutMs;
     private final long generationWaitMs;
+    private final long mediaStoreWaitMs;
     private final long pollIntervalMs;
 
     public MetaAiStepAutomation(
@@ -55,11 +71,69 @@ public class MetaAiStepAutomation {
         long generationWaitMs,
         long pollIntervalMs
     ) {
+        this(
+            projectRepository,
+            driver,
+            artifactVerifier,
+            defaultGrantedController(),
+            defaultEmptyMediaScanner(),
+            new ImageArtifactImporter(null, projectRepository, artifactVerifier),
+            foregroundTimeoutMs,
+            generationWaitMs,
+            MEDIASTORE_WAIT_MS,
+            pollIntervalMs
+        );
+    }
+
+    public MetaAiStepAutomation(
+        ProjectRepository projectRepository,
+        AutomationDriver driver,
+        ArtifactVerifier artifactVerifier,
+        MediaPermissionController permissionController,
+        MediaScanner mediaScanner,
+        ImageArtifactImporter imageImporter
+    ) {
+        this(
+            projectRepository,
+            driver,
+            artifactVerifier,
+            permissionController,
+            mediaScanner,
+            imageImporter,
+            FOREGROUND_TIMEOUT_MS,
+            GENERATION_WAIT_MS,
+            MEDIASTORE_WAIT_MS,
+            POLL_INTERVAL_MS
+        );
+    }
+
+    public MetaAiStepAutomation(
+        ProjectRepository projectRepository,
+        AutomationDriver driver,
+        ArtifactVerifier artifactVerifier,
+        MediaPermissionController permissionController,
+        MediaScanner mediaScanner,
+        ImageArtifactImporter imageImporter,
+        long foregroundTimeoutMs,
+        long generationWaitMs,
+        long mediaStoreWaitMs,
+        long pollIntervalMs
+    ) {
         this.projectRepository = projectRepository;
         this.driver = driver;
         this.artifactVerifier = artifactVerifier;
+        this.permissionController = permissionController != null
+            ? permissionController
+            : defaultGrantedController();
+        this.mediaScanner = mediaScanner != null
+            ? mediaScanner
+            : defaultEmptyMediaScanner();
+        this.imageImporter = imageImporter != null
+            ? imageImporter
+            : new ImageArtifactImporter(null, projectRepository, artifactVerifier);
         this.foregroundTimeoutMs = foregroundTimeoutMs;
         this.generationWaitMs = generationWaitMs;
+        this.mediaStoreWaitMs = mediaStoreWaitMs;
         this.pollIntervalMs = pollIntervalMs;
     }
 
@@ -85,6 +159,17 @@ public class MetaAiStepAutomation {
                 "Meta AI Image Verification विफल: " + existingSummary.failureDetail,
                 "IMAGE_ARTIFACT_VERIFICATION_FAILED",
                 "Meta AI images दोबारा डाउनलोड करके JARVIS में Import Images से चुनें।"
+            );
+        }
+
+        PermissionStatus permStatus = permissionController.checkStatus();
+        if (permStatus == PermissionStatus.DENIED) {
+            boolean dialogRequested = permissionController.requestPermission();
+            return StepOutcome.waitingUser(
+                "Meta AI image auto-save के लिए Media/Photos अनुमति आवश्यक है"
+                    + (dialogRequested ? " (अनुमति संवाद खोला गया है)।" : "।"),
+                "MEDIA_PERMISSION_REQUIRED",
+                "कृपया Photos/Images अनुमति दें — अनुमति मिलते ही प्रक्रिया अपने आप जारी रहेगी, या '🖼 Import Images' से चुनें।"
             );
         }
 
@@ -129,7 +214,7 @@ public class MetaAiStepAutomation {
             return StepOutcome.waitingUser(
                 "Meta AI पर Login / CAPTCHA सत्यापन दिखाई दिया।",
                 "LOGIN_OR_CAPTCHA_REQUIRED",
-                "Meta AI में Login/CAPTCHA पूरा करें, images जनरेट कर Import Images से चुनें।"
+                "Meta AI में Login/CAPTCHA पूरा करें, images जनरेट कर Download या Import Images दबाएँ।"
             );
         }
 
@@ -142,8 +227,10 @@ public class MetaAiStepAutomation {
             );
         }
 
-        int submittedCount = 0;
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
+        UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
+        boolean submittedPrompt = false;
+
         if (inputField != null) {
             String firstPrompt = prompts.get(0);
             ActionOutcome typed = driver.setText(
@@ -166,53 +253,164 @@ public class MetaAiStepAutomation {
                         "meta_ai"
                     );
                     if (clicked.ok) {
-                        submittedCount++;
-                        waitForGenerationAndTryDownload();
+                        submittedPrompt = true;
                     }
                 }
             }
+        } else if (immediateDownloadBtn == null) {
+            return StepOutcome.waitingUser(
+                "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
+                "DOWNLOAD_UI_NOT_FOUND",
+                "Meta AI में image जनरेट करके Download/Save बटन दबाएँ या '🖼 Import Images' से फ़ाइल चुनें।"
+            );
         }
 
-        String detail = submittedCount > 0
-            ? ("Meta AI में prompt सबमिट किया गया। Android Scoped Storage सुरक्षा के कारण डाउनलोड की गई images को सत्यापित करने हेतु Import Images से चुनना आवश्यक है।")
-            : ("Meta AI खोला गया (" + fg.targetPackage + "), लेकिन editable/generate या auto-save नियंत्रण पूरे नहीं मिले। कृपया images जनरेट कर डाउनलोड करें और JARVIS में Import Images दबाएँ।");
+        DownloadDiscoveryResult dlDiscovery = submittedPrompt
+            ? waitForGenerationAndFindDownloadButton()
+            : DownloadDiscoveryResult.found(immediateDownloadBtn);
 
+        if (dlDiscovery.blockingReason != null) {
+            return StepOutcome.waitingUser(
+                dlDiscovery.blockingDetail,
+                dlDiscovery.blockingReason,
+                "Meta AI स्क्रीन जांचें, images डाउनलोड करें और Confirm Step या '🖼 Import Images' दबाएँ।"
+            );
+        }
+
+        if (dlDiscovery.downloadButton == null) {
+            String detail = submittedPrompt
+                ? "Meta AI में prompt सबमिट किया गया, लेकिन Download/Save बटन UI में नहीं मिला।"
+                : "Meta AI स्क्रीन पर Download/Save बटन उपलब्ध नहीं है।";
+            return StepOutcome.waitingUser(
+                detail,
+                "DOWNLOAD_UI_NOT_FOUND",
+                "Meta AI में image पूरी होने पर Download/Save दबाएँ या JARVIS में '🖼 Import Images' से चुनें।"
+            );
+        }
+
+        // Capture timestamp & existing MediaStore IDs strictly BEFORE clicking Download
+        MediaBaseline baseline = mediaScanner.captureBaseline();
+        ActionOutcome dlClick = driver.click(
+            dlDiscovery.downloadButton.viewId,
+            dlDiscovery.downloadButton.contentDesc,
+            dlDiscovery.downloadButton.text,
+            "meta_ai"
+        );
+        if (!dlClick.ok) {
+            return StepOutcome.waitingUser(
+                "Meta AI Download/Save बटन पर क्लिक नहीं हो सका (" + dlClick.detail + ")।",
+                "DOWNLOAD_CLICK_FAILED",
+                "Meta AI में Download/Save बटन खुद दबाएँ और Confirm Step करें या '🖼 Import Images' चुनें।"
+            );
+        }
+
+        List<DiscoveredImage> rawDiscovered = mediaScanner.findNewImagesSince(baseline, mediaStoreWaitMs);
+        List<DiscoveredImage> newImages = MediaStoreImageScanner.filterNewMediaEntries(rawDiscovered, baseline);
+        if (newImages.isEmpty()) {
+            PermissionStatus latestPerm = permissionController.checkStatus();
+            if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
+                return StepOutcome.waitingUser(
+                    "Android 14+ में केवल सीमित 'Selected Photos' अनुमति होने से नई डाउनलोड image MediaStore में नहीं दिखी।",
+                    "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND",
+                    "App Settings में Photos अनुमति 'Allow all' करें या '🖼 Import Images' से डाउनलोड हुई image चुनें।"
+                );
+            }
+            return StepOutcome.waitingUser(
+                "Download क्लिक (timestamp=" + baseline.timestampSeconds + "s) के बाद MediaStore में कोई नई image नहीं मिली। पुरानी या गलत images import नहीं की गईं।",
+                "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
+                "सुनिश्चित करें कि image Gallery/Pictures में सेव हो चुकी है, फिर Confirm Step या '🖼 Import Images' दबाएँ।"
+            );
+        }
+
+        List<ImageImportCandidate> candidates = new ArrayList<>();
+        for (int i = 0; i < newImages.size(); i++) {
+            DiscoveredImage img = newImages.get(i);
+            String name = !img.displayName.trim().isEmpty()
+                ? img.displayName.trim()
+                : ("meta_ai_" + baseline.timestampSeconds + "_" + (i + 1) + ".png");
+            candidates.add(new ImageImportCandidate(
+                img.uri,
+                name,
+                ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
+                img.mediaStoreId,
+                img.dateAddedSec,
+                img.streamSupplier
+            ));
+        }
+
+        ImportBatchResult importResult = imageImporter.importAndVerifyImages(projectId, candidates);
+        JSONObject freshArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectId, freshArtifacts);
+
+        if (importResult.updated && importResult.importedCount > 0 && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
+            return StepOutcome.completed(
+                "Auto-saved & verified " + importResult.importedCount
+                    + " new Meta AI image(s) via MediaStore into artifacts/images (SHA-256 + decode OK"
+                    + (importResult.skippedDuplicateCount > 0
+                        ? ", skippedDuplicates=" + importResult.skippedDuplicateCount
+                        : "")
+                    + ")."
+            );
+        }
+
+        if (verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid && importResult.skippedDuplicateCount > 0) {
+            return StepOutcome.completed(
+                "Verified " + verifiedSummary.verifiedCount
+                    + " Meta AI image(s) already stored in artifacts/images (skipped duplicate)."
+            );
+        }
+
+        String failMsg = !importResult.failureNotes.isEmpty()
+            ? importResult.failureNotes
+            : (!verifiedSummary.failureDetail.isEmpty()
+                ? verifiedSummary.failureDetail
+                : "Copied image verification failed.");
         return StepOutcome.waitingUser(
-            detail,
-            "MEDIA_IMPORT_REQUIRED",
-            "Meta AI में सभी scene images डाउनलोड करें, फिर JARVIS में '🖼 Import Images' दबाकर चुनें ताकि SHA-256 सत्यापन हो सके।"
+            "नई Meta AI image का decode/size/SHA-256 सत्यापन विफल रहा: " + failMsg,
+            "IMAGE_ARTIFACT_VERIFICATION_FAILED",
+            "Meta AI में valid image दोबारा डाउनलोड करें या '🖼 Import Images' से चुनें।"
         );
     }
 
-    private void waitForGenerationAndTryDownload() {
-        long deadline = System.currentTimeMillis() + generationWaitMs;
-        while (System.currentTimeMillis() <= deadline) {
+    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton() {
+        long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
+        while (true) {
             if (pollIntervalMs > 0L) {
                 try {
                     Thread.sleep(pollIntervalMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return;
+                    return DownloadDiscoveryResult.empty();
                 }
             }
             ActionOutcome inspect = driver.inspectScreen("meta_ai");
             if (!inspect.ok) {
-                return;
+                if (System.currentTimeMillis() >= deadline) {
+                    return DownloadDiscoveryResult.empty();
+                }
+                continue;
             }
             if (UiCheckHelper.containsLoginOrCaptcha(inspect.elements)) {
-                return;
+                return DownloadDiscoveryResult.blocked(
+                    "LOGIN_OR_CAPTCHA_REQUIRED",
+                    "Meta AI पर Login / CAPTCHA सत्यापन दिखाई दिया।"
+                );
+            }
+            String err = UiCheckHelper.detectBlockingErrorText(inspect.elements);
+            if (!err.isEmpty()) {
+                return DownloadDiscoveryResult.blocked(
+                    "META_AI_ERROR_DETECTED",
+                    "Meta AI स्क्रीन पर त्रुटि दिखी: " + err
+                );
             }
             if (!UiCheckHelper.isGenerationStillInProgress(inspect.elements)) {
                 UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
                 if (downloadBtn != null) {
-                    driver.click(
-                        downloadBtn.viewId,
-                        downloadBtn.contentDesc,
-                        downloadBtn.text,
-                        "meta_ai"
-                    );
-                    return;
+                    return DownloadDiscoveryResult.found(downloadBtn);
                 }
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return DownloadDiscoveryResult.empty();
             }
         }
     }
@@ -270,20 +468,92 @@ public class MetaAiStepAutomation {
         return list;
     }
 
-    private static UiElementInfo findDownloadButton(List<UiElementInfo> elements) {
+    static UiElementInfo findDownloadButton(List<UiElementInfo> elements) {
         if (elements == null) {
             return null;
         }
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled) {
+            if (el == null || !el.enabled || el.editable) {
+                continue;
+            }
+            boolean hasActionIdentity = el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty();
+            if (!hasActionIdentity) {
                 continue;
             }
             String combined = (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
-            if (combined.contains("download") || combined.contains("save image")) {
+            if (combined.contains("upload")
+                || combined.contains("download app")
+                || combined.contains("download chrome")
+                || combined.contains("save draft")) {
+                continue;
+            }
+            if (combined.contains("download")
+                || combined.contains("save image")
+                || combined.contains("save photo")
+                || combined.contains("save to device")
+                || combined.contains("save_image")
+                || combined.contains("डाउनलोड")
+                || combined.contains("सेव")) {
                 return el;
             }
         }
         return null;
+    }
+
+    private static MediaPermissionController defaultGrantedController() {
+        return new MediaPermissionController() {
+            @Override
+            public PermissionStatus checkStatus() {
+                return PermissionStatus.FULL_GRANTED;
+            }
+
+            @Override
+            public boolean requestPermission() {
+                return false;
+            }
+        };
+    }
+
+    private static MediaScanner defaultEmptyMediaScanner() {
+        return new MediaScanner() {
+            @Override
+            public MediaBaseline captureBaseline() {
+                return new MediaBaseline(System.currentTimeMillis(), Collections.emptySet());
+            }
+
+            @Override
+            public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                return Collections.emptyList();
+            }
+        };
+    }
+
+    private static final class DownloadDiscoveryResult {
+        final UiElementInfo downloadButton;
+        final String blockingReason;
+        final String blockingDetail;
+
+        private DownloadDiscoveryResult(
+            UiElementInfo downloadButton,
+            String blockingReason,
+            String blockingDetail
+        ) {
+            this.downloadButton = downloadButton;
+            this.blockingReason = blockingReason;
+            this.blockingDetail = blockingDetail;
+        }
+
+        static DownloadDiscoveryResult found(UiElementInfo button) {
+            return new DownloadDiscoveryResult(button, null, null);
+        }
+
+        static DownloadDiscoveryResult blocked(String reason, String detail) {
+            return new DownloadDiscoveryResult(null, reason, detail);
+        }
+
+        static DownloadDiscoveryResult empty() {
+            return new DownloadDiscoveryResult(null, null, null);
+        }
     }
 
     private static final class ImageVerificationSummary {

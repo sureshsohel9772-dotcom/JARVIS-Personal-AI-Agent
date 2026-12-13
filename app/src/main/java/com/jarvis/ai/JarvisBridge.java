@@ -27,6 +27,7 @@ import java.io.UnsupportedEncodingException;
 import java.lang.ref.WeakReference;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -87,6 +88,7 @@ public class JarvisBridge {
     public static final String ACTION_CONFIRM_TASK_STEP = "confirmTaskStep";
     public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
+    public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
 
     public static final String STATUS_DIAGNOSTIC_UNAVAILABLE = "NOT_REGISTERED_DIAGNOSTIC";
     public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
@@ -138,6 +140,7 @@ public class JarvisBridge {
         actions.add(ACTION_CONFIRM_TASK_STEP);
         actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
+        actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
 
         PACKAGES.put("youtube", "com.google.android.youtube");
@@ -744,6 +747,10 @@ public class JarvisBridge {
                     handleSaveStepArtifacts(json, requestId, action, replyProxy);
                     return;
                 }
+                case ACTION_REQUEST_MEDIA_PERMISSION: {
+                    handleRequestMediaPermission(requestId, action, replyProxy);
+                    return;
+                }
                 default:
                     deliverResponse(
                         replyProxy,
@@ -1345,10 +1352,81 @@ public class JarvisBridge {
         ioExecutor.execute(() -> {
             ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
             ArtifactVerifier verifier = new ArtifactVerifier();
-            String subDir = "images".equals(safeType)
-                ? "images"
-                : ("clips".equals(safeType) ? "clips" : "final");
+            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
 
+            if ("images".equals(safeType)) {
+                List<ImageArtifactImporter.ImageImportCandidate> candidates = new ArrayList<>();
+                for (int i = 0; i < uris.size(); i++) {
+                    Uri uri = uris.get(i);
+                    if (uri == null) {
+                        continue;
+                    }
+                    String displayName = (activity instanceof MainActivity)
+                        ? ((MainActivity) activity).resolveDisplayName(uri)
+                        : "";
+                    if (displayName == null || displayName.trim().isEmpty()) {
+                        displayName = "images_" + System.currentTimeMillis() + "_" + (i + 1);
+                    }
+                    candidates.add(ImageArtifactImporter.ImageImportCandidate.fromUri(
+                        uri,
+                        displayName,
+                        ImageArtifactImporter.SOURCE_DOCUMENT_PICKER,
+                        -1L,
+                        0L
+                    ));
+                }
+
+                ImageArtifactImporter importer = new ImageArtifactImporter(activity, repo, verifier);
+                ImageArtifactImporter.ImportBatchResult batch = importer.importAndVerifyImages(projectId, candidates);
+
+                if (batch.totalVerifiedCount > 0) {
+                    TaskModels.TaskSnapshot snap = engine.getSnapshot();
+                    TaskModels.TaskStepRecord cur = snap.currentTask != null
+                        ? snap.currentTask.getCurrentStep()
+                        : null;
+                    if (snap.currentTask != null
+                        && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                        && cur != null
+                        && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
+                        engine.recheckWaitingStep("Imported & verified " + batch.totalVerifiedCount + " image(s).");
+                    }
+                }
+
+                JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
+                boolean ok = (batch.updated && batch.importedCount > 0) || (batch.skippedDuplicateCount > 0 && batch.totalVerifiedCount > 0);
+                String detail;
+                if (batch.importedCount > 0) {
+                    detail = "Verified & saved " + batch.importedCount + " new image artifact(s)"
+                        + (batch.skippedDuplicateCount > 0 ? (" (skipped " + batch.skippedDuplicateCount + " duplicate)") : "")
+                        + (!batch.failureNotes.isEmpty() ? (" (Skipped invalid: " + batch.failureNotes + ")") : ".");
+                } else if (batch.skippedDuplicateCount > 0 && batch.totalVerifiedCount > 0) {
+                    detail = "Selected image(s) already verified in artifacts/images (" + batch.skippedDuplicateCount + " duplicate skipped).";
+                } else if (!batch.failureNotes.isEmpty()) {
+                    detail = "Artifact verification failed: " + batch.failureNotes;
+                } else {
+                    detail = "No valid images imported.";
+                }
+
+                JSONObject payload = buildTaskControlPayload(
+                    requestId,
+                    ACTION_PICK_WORKFLOW_ARTIFACTS,
+                    ok,
+                    ok ? "ARTIFACTS_VERIFIED" : "ARTIFACT_VERIFICATION_FAILED",
+                    detail,
+                    engine.getSnapshot()
+                );
+                try {
+                    if (latestArtifacts != null) {
+                        payload.put("workflowArtifacts", latestArtifacts);
+                    }
+                } catch (JSONException ignored) {
+                }
+                dispatchToDashboard(payload);
+                emitWorkflowArtifactsEvent(projectId, latestArtifacts, detail, ok);
+                return;
+            }
+
+            String subDir = "clips".equals(safeType) ? "clips" : "final";
             JSONArray verifiedArray = new JSONArray();
             JSONObject verifiedFinal = null;
             int verifiedCount = 0;
@@ -1369,14 +1447,9 @@ public class JarvisBridge {
                 File savedFile = null;
                 try {
                     savedFile = repo.saveArtifactFromUri(activity, projectId, subDir, prefixedName, uri);
-                    ArtifactVerifier.ArtifactCheckResult check;
-                    if ("images".equals(safeType)) {
-                        check = verifier.verifyImageFile(savedFile, "");
-                    } else if ("clips".equals(safeType)) {
-                        check = verifier.verifyVideoClipFile(savedFile, "");
-                    } else {
-                        check = verifier.verifyFinalMp4Output(savedFile, "");
-                    }
+                    ArtifactVerifier.ArtifactCheckResult check = "clips".equals(safeType)
+                        ? verifier.verifyVideoClipFile(savedFile, "")
+                        : verifier.verifyFinalMp4Output(savedFile, "");
                     if (!check.verified) {
                         if (savedFile != null && savedFile.exists()) {
                             savedFile.delete();
@@ -1418,9 +1491,7 @@ public class JarvisBridge {
             boolean updated = false;
             if (finalVerifiedCount > 0) {
                 updated = repo.updateWorkflowArtifacts(projectId, art -> {
-                    if ("images".equals(safeType)) {
-                        art.put("generatedImages", finalArray);
-                    } else if ("clips".equals(safeType)) {
+                    if ("clips".equals(safeType)) {
                         art.put("generatedClips", finalArray);
                     } else if ("final_mp4".equals(safeType) && finalVideoMeta != null) {
                         art.put("finalExportedVideo", finalVideoMeta);
@@ -1428,7 +1499,6 @@ public class JarvisBridge {
                 });
             }
 
-            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
             if (updated && finalVerifiedCount > 0) {
                 TaskModels.TaskSnapshot snap = engine.getSnapshot();
                 TaskModels.TaskStepRecord cur = snap.currentTask != null
@@ -1437,10 +1507,7 @@ public class JarvisBridge {
                 if (snap.currentTask != null
                     && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
                     && cur != null) {
-                    if ("images".equals(safeType)
-                        && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
-                        engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " image(s).");
-                    } else if ("clips".equals(safeType)
+                    if ("clips".equals(safeType)
                         && TaskModels.ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(cur.stepKey)) {
                         engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " video clip(s).");
                     } else if ("final_mp4".equals(safeType)
@@ -1479,6 +1546,49 @@ public class JarvisBridge {
             dispatchToDashboard(payload);
             emitWorkflowArtifactsEvent(projectId, latestArtifacts, detail, ok);
         });
+    }
+
+    private void handleRequestMediaPermission(
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        MediaPermissionHelper.PermissionStatus currentStatus =
+            MediaPermissionHelper.checkMediaPermission(activity);
+        if (currentStatus == MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            runtime.onMediaPermissionUpdated();
+            JSONObject payload = buildTaskControlPayload(
+                requestId,
+                action,
+                true,
+                "MEDIA_PERMISSION_GRANTED",
+                "Media/Photos permission already granted; checking Meta AI step.",
+                runtime.getTaskEngine().getSnapshot()
+            );
+            deliverResponse(replyProxy, payload);
+            return;
+        }
+        if (!(activity instanceof MainActivity)) {
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(requestId, action, "PERMISSION_UI_UNAVAILABLE", "MainActivity permission UI unavailable.")
+            );
+            return;
+        }
+        boolean prompted = ((MainActivity) activity).requestMediaPermissionsForWorkflow();
+        TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+        JSONObject payload = buildTaskControlPayload(
+            requestId,
+            action,
+            prompted,
+            prompted ? "MEDIA_PERMISSION_REQUESTED" : "MEDIA_PERMISSION_UNAVAILABLE",
+            prompted
+                ? "Android Media/Photos permission dialog opened."
+                : "Could not open Android Media/Photos permission dialog.",
+            engine.getSnapshot()
+        );
+        deliverResponse(replyProxy, payload);
     }
 
     private void emitWorkflowArtifactsEvent(

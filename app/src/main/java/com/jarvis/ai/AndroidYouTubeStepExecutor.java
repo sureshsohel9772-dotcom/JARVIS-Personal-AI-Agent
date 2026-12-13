@@ -38,7 +38,22 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             context,
             projectRepository,
             new AccessibilityAutomationDriver(context),
-            new ArtifactVerifier()
+            new ArtifactVerifier(),
+            null
+        );
+    }
+
+    public AndroidYouTubeStepExecutor(
+        Context context,
+        ProjectRepository projectRepository,
+        MediaPermissionHelper.MediaPermissionController permissionController
+    ) {
+        this(
+            context,
+            projectRepository,
+            new AccessibilityAutomationDriver(context),
+            new ArtifactVerifier(),
+            permissionController
         );
     }
 
@@ -47,6 +62,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         ProjectRepository projectRepository,
         AutomationDriver automationDriver,
         ArtifactVerifier artifactVerifier
+    ) {
+        this(context, projectRepository, automationDriver, artifactVerifier, null);
+    }
+
+    public AndroidYouTubeStepExecutor(
+        Context context,
+        ProjectRepository projectRepository,
+        AutomationDriver automationDriver,
+        ArtifactVerifier artifactVerifier,
+        MediaPermissionHelper.MediaPermissionController permissionController
     ) {
         if (context == null) {
             throw new IllegalArgumentException("Context is required.");
@@ -65,10 +90,26 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         this.automationDriver = automationDriver;
         this.artifactVerifier = artifactVerifier;
         this.chatGptAutomation = new ChatGptStepAutomation(projectRepository, automationDriver);
+        MediaPermissionHelper.MediaPermissionController resolvedPermController = permissionController != null
+            ? permissionController
+            : new MediaPermissionHelper.MediaPermissionController() {
+                @Override
+                public MediaPermissionHelper.PermissionStatus checkStatus() {
+                    return MediaPermissionHelper.checkMediaPermission(appContext);
+                }
+
+                @Override
+                public boolean requestPermission() {
+                    return false;
+                }
+            };
         this.metaAiAutomation = new MetaAiStepAutomation(
             projectRepository,
             automationDriver,
-            artifactVerifier
+            artifactVerifier,
+            resolvedPermController,
+            MediaStoreImageScanner.createAndroidScanner(appContext, 600L),
+            new ImageArtifactImporter(appContext, projectRepository, artifactVerifier)
         );
         this.googleFlowAutomation = new GoogleFlowStepAutomation(
             projectRepository,

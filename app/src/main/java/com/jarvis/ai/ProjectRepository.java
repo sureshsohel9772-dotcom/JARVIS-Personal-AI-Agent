@@ -506,16 +506,33 @@ public class ProjectRepository {
         String preferredFileName,
         Uri sourceUri
     ) throws IOException {
-        String projectId = normalizeProjectId(rawProjectId);
-        if (context == null || projectId == null || sourceUri == null) {
-            throw new IllegalArgumentException("Valid context, projectId, and URI are required.");
-        }
-        if (subDirName == null || !subDirName.matches("^[a-zA-Z0-9_-]{1,32}$")) {
-            throw new SecurityException("Invalid artifact subdirectory.");
+        if (context == null || sourceUri == null) {
+            throw new IllegalArgumentException("Valid context and URI are required.");
         }
         ContentResolver resolver = context.getContentResolver();
         if (resolver == null) {
             throw new IOException("ContentResolver unavailable.");
+        }
+        try (InputStream in = resolver.openInputStream(sourceUri)) {
+            if (in == null) {
+                throw new IOException("Unable to open artifact input stream.");
+            }
+            return saveArtifactFromStream(rawProjectId, subDirName, preferredFileName, in);
+        }
+    }
+
+    public File saveArtifactFromStream(
+        String rawProjectId,
+        String subDirName,
+        String preferredFileName,
+        InputStream in
+    ) throws IOException {
+        String projectId = normalizeProjectId(rawProjectId);
+        if (projectId == null || in == null) {
+            throw new IllegalArgumentException("Valid projectId and InputStream are required.");
+        }
+        if (subDirName == null || !subDirName.matches("^[a-zA-Z0-9_-]{1,32}$")) {
+            throw new SecurityException("Invalid artifact subdirectory.");
         }
         synchronized (lock) {
             File projectDir = resolveProjectDir(projectId);
@@ -528,10 +545,7 @@ public class ProjectRepository {
             File dest = resolveConfinedChild(targetDir, safeName);
             File tmp = resolveConfinedChild(targetDir, safeName + ".tmp");
 
-            try (InputStream in = resolver.openInputStream(sourceUri)) {
-                if (in == null) {
-                    throw new IOException("Unable to open artifact input stream.");
-                }
+            try {
                 byte[] buffer = new byte[BUFFER_SIZE];
                 long total = 0L;
                 try (FileOutputStream out = new FileOutputStream(tmp)) {

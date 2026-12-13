@@ -37,6 +37,7 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TASK_STEP));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_PICK_WORKFLOW_ARTIFACTS));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_STEP_ARTIFACTS));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_REQUEST_MEDIA_PERMISSION));
 
         assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_ACCESSIBILITY_INSPECT
@@ -61,6 +62,9 @@ public class JarvisBridgeValidationTest {
         ));
         assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_SAVE_STEP_ARTIFACTS
+        ));
+        assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_REQUEST_MEDIA_PERMISSION
         ));
 
         assertFalse(JarvisBridge.isSupportedAction("execShell"));
@@ -241,6 +245,8 @@ public class JarvisBridgeValidationTest {
         assertTrue(html.contains("runMetaAiImageTestViaAccessibilityBridge"));
         assertTrue(html.contains("window.jarvisAccessibility.runMetaAiImageTest"));
         assertTrue(html.contains("Status: WAITING_USER"));
+        assertTrue(html.contains("id=\"grantMediaPermissionBtn\""));
+        assertTrue(html.contains("requestMediaPermissionFromDashboard"));
         assertTrue(html.indexOf("parseMetaAiImageTestCommand(cmd)") < html.indexOf("jarvis-ai-backen.sureshsohel9772.workers.dev"));
     }
 

@@ -398,11 +398,32 @@ public class MetaAiStepAutomation {
             );
         }
 
-        if (verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid && importResult.skippedDuplicateCount > 0) {
-            return StepOutcome.completed(
-                "Verified " + verifiedSummary.verifiedCount
-                    + " Meta AI image(s) already stored in artifacts/images (skipped duplicate)."
+        if (verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid
+            && importResult.skippedDuplicateCount > 0) {
+            // Recover safely if the image import succeeded but the app stopped
+            // before its prompt cursor was persisted.
+            final int recoveredPromptCount = Math.min(
+                prompts.size(),
+                Math.max(nextPromptIndex, verifiedSummary.verifiedCount)
             );
+            boolean recovered = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                current.put("metaAiNextPromptIndex", recoveredPromptCount);
+                current.put("metaAiPromptCount", prompts.size());
+            });
+            if (recovered && recoveredPromptCount >= prompts.size()) {
+                return StepOutcome.completed(
+                    "All " + prompts.size() + " Meta AI prompts completed; "
+                        + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
+                );
+            }
+            if (recovered) {
+                return StepOutcome.waitingUser(
+                    "पहले से सेव image verify हुई। अगला prompt " + (recoveredPromptCount + 1)
+                        + "/" + prompts.size() + " बाकी है।",
+                    "META_AI_NEXT_PROMPT_READY",
+                    "Meta AI में prompt composer पर लौटें और JARVIS में Confirm Step दबाएँ।"
+                );
+            }
         }
 
         String failMsg = !importResult.failureNotes.isEmpty()

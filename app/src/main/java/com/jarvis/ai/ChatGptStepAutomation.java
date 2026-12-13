@@ -77,11 +77,14 @@ public class ChatGptStepAutomation {
         org.json.JSONObject existingArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
         if (existingArtifacts != null && existingArtifacts.optBoolean(verifiedFlagKey, false)) {
             JSONArray savedPrompts = existingArtifacts.optJSONArray(promptsArrayKey);
-            String savedRaw = existingArtifacts.optString(rawResponseKey, "");
-            if ((savedPrompts != null && savedPrompts.length() > 0) || !savedRaw.trim().isEmpty()) {
+            int expectedSceneCount = existingArtifacts.optInt("sceneCount", 0);
+            boolean savedCountValid = savedPrompts != null
+                && savedPrompts.length() > 0
+                && (expectedSceneCount <= 0 || savedPrompts.length() == expectedSceneCount);
+            if (savedCountValid) {
                 return StepOutcome.completed(
                     stepLabel + " verified from persisted workflow artifacts ("
-                        + (savedPrompts != null ? savedPrompts.length() : 0) + " prompt items)."
+                        + savedPrompts.length() + "/" + expectedSceneCount + " scene prompts)."
                 );
             }
         }
@@ -242,9 +245,21 @@ public class ChatGptStepAutomation {
         List<String> extractedPrompts = parsePromptList(waited.responseText);
         if (extractedPrompts.isEmpty()) {
             return StepOutcome.waitingUser(
-                stepLabel + ": ChatGPT से कोई सार्थक prompt लाइन प्राप्त नहीं हुई।",
+                stepLabel + ": ChatGPT से कोई सार्थक prompt प्राप्त नहीं हुआ।",
                 "EMPTY_RESPONSE",
-                "ChatGPT का जवाब जांचें और Dashboard में पेस्ट करके सेव करें।"
+                "ChatGPT का जवाब जांचें और पूरा JSON prompt output आने के बाद फिर Confirm Step दबाएँ।"
+            );
+        }
+        int expectedSceneCount = existingArtifacts != null
+            ? existingArtifacts.optInt("sceneCount", 0)
+            : 0;
+        if (expectedSceneCount > 0 && extractedPrompts.size() != expectedSceneCount) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": ChatGPT ने " + extractedPrompts.size() + "/" + expectedSceneCount
+                    + " scene prompts दिए। अधूरा output सेव नहीं किया गया।",
+                "CHATGPT_PROMPT_COUNT_MISMATCH",
+                "ChatGPT में सभी " + expectedSceneCount
+                    + " scenes के लिए एक-एक पूरा prompt वाला JSON जवाब पूरा होने दें, फिर Confirm Step दबाएँ।"
             );
         }
 
@@ -542,6 +557,10 @@ public class ChatGptStepAutomation {
                 if (prompt.trim().isEmpty()) prompt = item.optString("image_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("animation_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("content", "");
+                int durationSeconds = item.optInt("duration_seconds", 0);
+                if (durationSeconds == 4 || durationSeconds == 6 || durationSeconds == 8) {
+                    prompt = "Duration: " + durationSeconds + " seconds.\n" + prompt;
+                }
                 addCleanPrompt(output, prompt);
             } else if (value instanceof String) {
                 addCleanPrompt(output, (String) value);

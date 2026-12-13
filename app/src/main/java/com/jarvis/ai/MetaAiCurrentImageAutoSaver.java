@@ -80,11 +80,17 @@ public final class MetaAiCurrentImageAutoSaver {
             );
         }
 
-        ActionOutcome screen = driver.inspectScreen("meta_ai");
+        if (!driver.launchApp("meta_ai")) {
+            return Result.waiting(
+                "META_AI_LAUNCH_FAILED",
+                "Meta AI ऐप दोबारा foreground में नहीं लाया जा सका।"
+            );
+        }
+        ActionOutcome screen = driver.waitForForeground("meta_ai", 8000L);
         if (!screen.ok) {
             return Result.waiting(
                 "META_AI_SCREEN_UNAVAILABLE",
-                "Meta AI की मौजूदा स्क्रीन inspect नहीं हो सकी: " + screen.detail
+                "Meta AI की मौजूदा image conversation foreground में नहीं आई: " + screen.detail
             );
         }
         if (screen.targetPackage == null || !expectedPackage.equals(screen.targetPackage)) {

@@ -90,6 +90,30 @@ public final class MetaAiCurrentImageAutoSaver {
         return best;
     }
 
+    /**
+     * Meta AI's full-screen image viewer may expose the Share control to Accessibility
+     * while its neighboring icon-only Download control has no label/node. Use Share
+     * strictly as a positional anchor; never click it. The Download icon is immediately
+     * to its left on the viewer toolbar.
+     */
+    private static UiElementInfo findTopToolbarShareAnchor(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        UiElementInfo best = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable) continue;
+            String identity = ((el.contentDesc == null ? "" : el.contentDesc) + " "
+                + (el.text == null ? "" : el.text) + " "
+                + (el.viewId == null ? "" : el.viewId)).toLowerCase(java.util.Locale.ROOT);
+            if (!identity.contains("share")) continue;
+            int width = el.right - el.left;
+            int height = el.bottom - el.top;
+            if (width < 60 || height < 35 || el.top < 40 || el.top > 360
+                || el.left < 0 || el.right <= el.left || el.bottom <= el.top) continue;
+            if (best == null || el.left > best.left) best = el;
+        }
+        return best;
+    }
+
     public Result execute(String projectId) {
         MediaPermissionHelper.PermissionStatus permission =
             MediaPermissionHelper.checkMediaPermission(context);
@@ -138,11 +162,30 @@ public final class MetaAiCurrentImageAutoSaver {
         }
 
         UiElementInfo downloadButton = MetaAiStepAutomation.findDownloadButton(screen.elements);
+        MediaStoreImageScanner.MediaScanner scanner =
+            MediaStoreImageScanner.createAndroidScanner(context, 300L);
+        MediaStoreImageScanner.MediaBaseline baseline = scanner.captureBaseline();
+        boolean downloadTappedByCoordinate = false;
 
-        // Meta AI often hides the image actions until the generated image is opened.
-        // Tap only an explicitly clickable image/photo preview, never a generic card,
-        // avatar, or Share control; then inspect the newly revealed action row.
+        // In Meta AI's full-screen viewer, Download can be an unlabeled icon while
+        // Share remains accessible. Anchor to Share's bounds and tap the neighboring
+        // Download icon to its left; never click the Share element itself.
         if (downloadButton == null) {
+            UiElementInfo shareAnchor = findTopToolbarShareAnchor(screen.elements);
+            if (shareAnchor != null) {
+                float shareWidth = shareAnchor.right - shareAnchor.left;
+                float downloadX = shareAnchor.left - (shareWidth * 0.48f);
+                float downloadY = (shareAnchor.top + shareAnchor.bottom) / 2.0f;
+                ActionOutcome toolbarTap = driver.tapAt(downloadX, downloadY, "meta_ai");
+                if (toolbarTap.ok) {
+                    downloadTappedByCoordinate = true;
+                }
+            }
+        }
+
+        // If this is not the full-screen viewer, open only a confidently identified
+        // generated-image preview, then inspect the revealed action toolbar.
+        if (downloadButton == null && !downloadTappedByCoordinate) {
             UiElementInfo imagePreview = findGeneratedImagePreview(screen.elements);
             if (imagePreview == null) {
                 return Result.waiting(
@@ -187,28 +230,26 @@ public final class MetaAiCurrentImageAutoSaver {
             } while (android.os.SystemClock.elapsedRealtime() < deadline);
         }
 
-        if (downloadButton == null) {
+        if (downloadButton == null && !downloadTappedByCoordinate) {
             return Result.waiting(
                 "DOWNLOAD_UI_NOT_FOUND",
-                "Image खोलने के बाद भी Meta AI का Download/Save control नहीं मिला। Share बटन नहीं दबाया गया।"
+                "Meta AI में Download control का सुरक्षित selector या Share-toolbar anchor नहीं मिला। Share बटन नहीं दबाया गया।"
             );
         }
 
-        MediaStoreImageScanner.MediaScanner scanner =
-            MediaStoreImageScanner.createAndroidScanner(context, 300L);
-        MediaStoreImageScanner.MediaBaseline baseline = scanner.captureBaseline();
-
-        ActionOutcome clicked = driver.click(
-            downloadButton.viewId,
-            downloadButton.contentDesc,
-            downloadButton.text,
-            "meta_ai"
-        );
-        if (!clicked.ok) {
-            return Result.waiting(
-                "DOWNLOAD_CLICK_FAILED",
-                "Meta AI Download/Save control पर क्लिक नहीं हो सका: " + clicked.detail
+        if (!downloadTappedByCoordinate) {
+            ActionOutcome clicked = driver.click(
+                downloadButton.viewId,
+                downloadButton.contentDesc,
+                downloadButton.text,
+                "meta_ai"
             );
+            if (!clicked.ok) {
+                return Result.waiting(
+                    "DOWNLOAD_CLICK_FAILED",
+                    "Meta AI Download/Save control पर क्लिक नहीं हो सका: " + clicked.detail
+                );
+            }
         }
 
         List<MediaStoreImageScanner.DiscoveredImage> discovered =

@@ -928,6 +928,11 @@ public class Phase2AutomationExecutorsTest {
         }
 
         @Override
+        public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            return ActionOutcome.success("tap", targetAlias);
+        }
+
+        @Override
         public ActionOutcome captureVisibleResponse(String targetAlias) {
             return captureQueue.isEmpty()
                 ? ActionOutcome.capture("ok", targetAlias, "")

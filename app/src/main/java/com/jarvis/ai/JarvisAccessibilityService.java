@@ -2265,6 +2265,36 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
 
+            // For ChatGPT, prefer a real swipe: its WebView can return true for
+            // ACTION_SCROLL_FORWARD without moving the visible conversation.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && targetApp != null && "chatgpt".equalsIgnoreCase(targetApp.trim())) {
+                Rect chatViewport = new Rect();
+                root.getBoundsInScreen(chatViewport);
+                if (chatViewport.isEmpty() || chatViewport.width() < 2 || chatViewport.height() < 2) {
+                    chatViewport.set(0, 0,
+                        getResources().getDisplayMetrics().widthPixels,
+                        getResources().getDisplayMetrics().heightPixels);
+                }
+                float swipeX = chatViewport.left + chatViewport.width() * 0.50f;
+                float swipeStartY = chatViewport.top + chatViewport.height()
+                    * ("backward".equals(direction) ? 0.30f : 0.76f);
+                float swipeEndY = chatViewport.top + chatViewport.height()
+                    * ("backward".equals(direction) ? 0.76f : 0.30f);
+                ActionResult chatSwipe = dispatchGestureAndWait(
+                    swipeX, swipeStartY, swipeX, swipeEndY, 420, pkg
+                );
+                if (chatSwipe != null && chatSwipe.ok) {
+                    Log.i(TAG, "ChatGPT conversation swipe completed direction=" + direction);
+                    return ActionResult.success(
+                        "ChatGPT conversation moved using a completed swipe gesture.",
+                        pkg,
+                        "chatgpt_swipe"
+                    );
+                }
+                Log.w(TAG, "ChatGPT swipe fallback not completed; trying accessibility scroll.");
+            }
+
             if (bestScrollable != null && bestScrollable.performAction(action)) {
                 Log.i(TAG, "Accessibility scroll accepted direction=" + direction
                     + " containerArea=" + bestArea);

@@ -7,7 +7,11 @@ import com.jarvis.ai.TaskModels.StepOutcome;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Phase 2 Step 4 & Step 5 ChatGPT automation handler:
@@ -477,28 +481,90 @@ public class ChatGptStepAutomation {
     }
 
     static List<String> parsePromptList(String responseText) {
-        List<String> list = new ArrayList<>();
+        List<String> prompts = new ArrayList<>();
         if (responseText == null || responseText.trim().isEmpty()) {
-            return list;
+            return prompts;
         }
-        String[] lines = responseText.replace("\r\n", "\n").split("\\n+");
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()
-                || ChatGptResponseExtractor.isUiChromeText(trimmed, false)
-                || ChatGptResponseExtractor.isKnownUiChromeLabel(trimmed)
-                || ChatGptResponseExtractor.isPendingPlaceholder(trimmed)
-                || trimmed.startsWith("```")
-                || trimmed.matches("^[-*_]{3,}$")) {
-                continue;
-            }
-            if (trimmed.length() >= 8) {
-                list.add(trimmed);
+        String normalized = responseText.replace("\r\n", "\n").trim();
+        String jsonCandidate = extractJsonCandidate(normalized);
+        if (!jsonCandidate.isEmpty()) {
+            try {
+                JSONObject root = new JSONObject(jsonCandidate);
+                JSONArray items = root.optJSONArray("prompts");
+                if (items == null) items = root.optJSONArray("image_prompts");
+                if (items == null) items = root.optJSONArray("animation_prompts");
+                if (items == null) items = root.optJSONArray("items");
+                appendJsonPrompts(prompts, items);
+            } catch (JSONException ignored) {
+                try {
+                    appendJsonPrompts(prompts, new JSONArray(jsonCandidate));
+                } catch (JSONException ignoredArray) {
+                    // Fall back to scene-heading parsing for older ChatGPT responses.
+                }
             }
         }
-        return list;
+        if (!prompts.isEmpty()) return prompts;
+
+        Pattern sceneHeading = Pattern.compile("(?im)^\\s*(?:#{1,6}\\s*)?(?:scene\\s*\\d+\\b|(?:image|animation)\\s+prompt\\s*\\d+\\b)[^\\n]*");
+        Matcher matcher = sceneHeading.matcher(normalized);
+        List<Integer> starts = new ArrayList<>();
+        while (matcher.find()) starts.add(matcher.start());
+        if (!starts.isEmpty()) {
+            for (int i = 0; i < starts.size(); i++) {
+                int end = i + 1 < starts.size() ? starts.get(i + 1) : normalized.length();
+                addCleanPrompt(prompts, normalized.substring(starts.get(i), end));
+            }
+        } else {
+            // A multi-line prompt is one prompt, not one prompt per line.
+            addCleanPrompt(prompts, normalized);
+        }
+        return prompts;
     }
 
+    private static String extractJsonCandidate(String text) {
+        if (text == null || text.isEmpty()) return "";
+        int objectStart = text.indexOf('{');
+        int arrayStart = text.indexOf('[');
+        int start = objectStart < 0 ? arrayStart
+            : arrayStart < 0 ? objectStart : Math.min(objectStart, arrayStart);
+        if (start < 0) return "";
+        int end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+        return end >= start ? text.substring(start, end + 1).trim() : "";
+    }
+
+    private static void appendJsonPrompts(List<String> output, JSONArray items) {
+        if (items == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            Object value = items.opt(i);
+            if (value instanceof JSONObject) {
+                JSONObject item = (JSONObject) value;
+                String prompt = item.optString("prompt", "");
+                if (prompt.trim().isEmpty()) prompt = item.optString("image_prompt", "");
+                if (prompt.trim().isEmpty()) prompt = item.optString("animation_prompt", "");
+                if (prompt.trim().isEmpty()) prompt = item.optString("content", "");
+                addCleanPrompt(output, prompt);
+            } else if (value instanceof String) {
+                addCleanPrompt(output, (String) value);
+            }
+        }
+    }
+
+    private static void addCleanPrompt(List<String> output, String rawPrompt) {
+        if (rawPrompt == null || rawPrompt.trim().isEmpty()) return;
+        StringBuilder cleaned = new StringBuilder();
+        String[] lines = rawPrompt.replace("\r\n", "\n").split("\n", -1);
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.startsWith("```") || line.matches("^[-*_]{3,}$")
+                || ChatGptResponseExtractor.isUiChromeText(line, false)
+                || ChatGptResponseExtractor.isKnownUiChromeLabel(line)
+                || ChatGptResponseExtractor.isPendingPlaceholder(line)) continue;
+            if (cleaned.length() > 0) cleaned.append('\n');
+            cleaned.append(rawLine);
+        }
+        String prompt = cleaned.toString().trim();
+        if (prompt.length() >= 8 && !output.contains(prompt)) output.add(prompt);
+    }
     private String resolvePromptTemplate(
         String projectId,
         org.json.JSONObject artifacts,

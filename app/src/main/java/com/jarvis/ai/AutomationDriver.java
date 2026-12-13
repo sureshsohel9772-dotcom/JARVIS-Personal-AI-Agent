@@ -20,6 +20,10 @@ public interface AutomationDriver {
         public final boolean editable;
         public final boolean scrollable;
         public final boolean enabled;
+        public final int left;
+        public final int top;
+        public final int right;
+        public final int bottom;
 
         public UiElementInfo(
             String viewId,
@@ -31,7 +35,7 @@ public interface AutomationDriver {
             boolean scrollable,
             boolean enabled
         ) {
-            this(viewId, className, contentDesc, text, "", clickable, editable, scrollable, enabled);
+            this(viewId, className, contentDesc, text, "", clickable, editable, scrollable, enabled, 0, 0, 0, 0);
         }
 
         public UiElementInfo(
@@ -45,6 +49,24 @@ public interface AutomationDriver {
             boolean scrollable,
             boolean enabled
         ) {
+            this(viewId, className, contentDesc, text, hintText, clickable, editable, scrollable, enabled, 0, 0, 0, 0);
+        }
+
+        public UiElementInfo(
+            String viewId,
+            String className,
+            String contentDesc,
+            String text,
+            String hintText,
+            boolean clickable,
+            boolean editable,
+            boolean scrollable,
+            boolean enabled,
+            int left,
+            int top,
+            int right,
+            int bottom
+        ) {
             this.viewId = viewId != null ? viewId : "";
             this.className = className != null ? className : "";
             this.contentDesc = contentDesc != null ? contentDesc : "";
@@ -54,6 +76,10 @@ public interface AutomationDriver {
             this.editable = editable;
             this.scrollable = scrollable;
             this.enabled = enabled;
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
         }
     }
 
@@ -204,6 +230,8 @@ public interface AutomationDriver {
     );
 
     ActionOutcome scroll(String direction, String targetAlias);
+
+    ActionOutcome tapAt(float x, float y, String targetAlias);
 
     ActionOutcome captureVisibleResponse(String targetAlias);
 

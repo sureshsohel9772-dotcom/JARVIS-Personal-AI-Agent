@@ -1258,14 +1258,22 @@ public class JarvisAccessibilityService extends AccessibilityService {
                             : "";
                         boolean clickable = node.isClickable();
                         boolean scrollable = node.isScrollable();
+                        String className = safeString(node.getClassName());
+                        boolean imageView = className.toLowerCase(Locale.ROOT).contains("imageview");
+                        Rect nodeBounds = new Rect();
+                        node.getBoundsInScreen(nodeBounds);
 
-                        if (clickable || editable || scrollable
+                        if (clickable || editable || scrollable || imageView
                             || !viewId.isEmpty() || !contentDesc.isEmpty()
                             || !visibleText.isEmpty() || !hintText.isEmpty()) {
                             JSONObject item = new JSONObject();
                             try {
                                 item.put("viewId", viewId);
-                                item.put("className", safeString(node.getClassName()));
+                                item.put("className", className);
+                                item.put("left", nodeBounds.left);
+                                item.put("top", nodeBounds.top);
+                                item.put("right", nodeBounds.right);
+                                item.put("bottom", nodeBounds.bottom);
                                 item.put("clickable", clickable);
                                 item.put("editable", editable);
                                 item.put("scrollable", scrollable);

@@ -49,7 +49,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private static final String TAG = "JARVIS_A11Y";
     private static final int MAX_PARENT_TRAVERSAL_DEPTH = 8;
-    private static final int MAX_INSPECTED_NODES = 80;
+    private static final int MAX_INSPECTED_NODES = 240;
     private static final int MAX_PREVIEW_LENGTH = 60;
     private static final int MAX_CAPTURED_NODES = 300;
     private static final int MAX_CAPTURED_CHARS = 32768;

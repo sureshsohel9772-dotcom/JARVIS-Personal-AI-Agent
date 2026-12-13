@@ -286,6 +286,11 @@ public class ChatGptScrollingVerificationTest {
         }
 
         @Override
+        public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            return ActionOutcome.success("Tapped", targetAlias);
+        }
+
+        @Override
         public ActionOutcome scroll(String direction, String targetAlias) {
             scrollForwardCalls++;
             if (scrollForwardShouldFail) {

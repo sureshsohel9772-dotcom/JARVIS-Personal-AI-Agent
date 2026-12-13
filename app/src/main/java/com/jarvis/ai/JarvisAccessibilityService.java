@@ -1367,6 +1367,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 item.put("clickable", clickable);
                                 item.put("editable", editable);
                                 item.put("scrollable", scrollable);
+                                item.put("canScrollForward", hasAccessibilityAction(
+                                    node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                                ));
                                 item.put("enabled", node.isEnabled());
                                 if (!contentDesc.isEmpty()) {
                                     item.put("contentDesc", contentDesc);
@@ -2169,6 +2172,22 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
         }
         return found;
+    }
+
+    private static boolean hasAccessibilityAction(AccessibilityNodeInfo node, int actionId) {
+        if (node == null) {
+            return false;
+        }
+        List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
+        if (actions == null) {
+            return false;
+        }
+        for (AccessibilityNodeInfo.AccessibilityAction action : actions) {
+            if (action != null && action.getId() == actionId) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ActionResult performScroll(String direction, String targetApp) {

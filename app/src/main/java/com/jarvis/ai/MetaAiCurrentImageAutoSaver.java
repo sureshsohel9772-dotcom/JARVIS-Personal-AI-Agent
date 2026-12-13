@@ -177,7 +177,7 @@ public final class MetaAiCurrentImageAutoSaver {
             UiElementInfo shareAnchor = findTopToolbarShareAnchor(screen.elements);
             if (shareAnchor != null) {
                 float shareWidth = shareAnchor.right - shareAnchor.left;
-                float downloadX = shareAnchor.left - (shareWidth * 0.48f);
+                float downloadX = shareAnchor.left - (shareWidth * 0.90f);
                 float downloadY = (shareAnchor.top + shareAnchor.bottom) / 2.0f;
                 ActionOutcome toolbarTap = driver.tapAt(downloadX, downloadY, "meta_ai");
                 if (toolbarTap.ok) {

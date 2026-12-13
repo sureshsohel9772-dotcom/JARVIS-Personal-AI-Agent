@@ -2183,7 +2183,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         int action = "backward".equals(direction)
             ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        AccessibilityNodeInfo bestScrollable = null;
+        long bestArea = -1L;
+        Rect bounds = new Rect();
 
+        // ChatGPT can expose several nested scrollable nodes. The first one in
+        // tree order is often a small toolbar/composer. Choose the largest
+        // visible, enabled, non-editable vertical container instead.
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         try {
             queue.add(root);
@@ -2192,17 +2198,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 if (node == null) {
                     continue;
                 }
+                boolean kept = false;
                 try {
-                    if (node.isVisibleToUser() && node.isEnabled() && node.isScrollable()) {
-                        if (node.performAction(action)) {
-                            Log.i(TAG, "Scroll succeeded direction=" + direction);
-                            return ActionResult.success(
-                                "Scrolled " + direction + " successfully.",
-                                pkg,
-                                "scrollable"
-                            );
+                    if (node.isVisibleToUser() && node.isEnabled()
+                        && node.isScrollable() && !node.isEditable()) {
+                        node.getBoundsInScreen(bounds);
+                        long width = Math.max(0, bounds.width());
+                        long height = Math.max(0, bounds.height());
+                        long area = width * height;
+                        if (height > 0 && width > 0 && area > bestArea) {
+                            AccessibilityNodeInfo candidate = AccessibilityNodeInfo.obtain(node);
+                            if (bestScrollable != null) {
+                                safeRecycle(bestScrollable);
+                            }
+                            bestScrollable = candidate;
+                            bestArea = area;
                         }
                     }
+
                     int childCount = node.getChildCount();
                     for (int i = 0; i < childCount; i++) {
                         AccessibilityNodeInfo child = node.getChild(i);
@@ -2216,6 +2229,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     }
                 }
             }
+
+            if (bestScrollable != null && bestScrollable.performAction(action)) {
+                Log.i(TAG, "Scroll succeeded direction=" + direction
+                    + " containerArea=" + bestArea);
+                return ActionResult.success(
+                    "Scrolled " + direction + " using largest visible content container.",
+                    pkg,
+                    "largest_scrollable"
+                );
+            }
         } finally {
             while (!queue.isEmpty()) {
                 AccessibilityNodeInfo remaining = queue.poll();
@@ -2223,12 +2246,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     safeRecycle(remaining);
                 }
             }
+            safeRecycle(bestScrollable);
             safeRecycle(root);
         }
 
         return ActionResult.error(
             ResultCode.ELEMENT_NOT_FOUND,
-            "No scrollable container was able to scroll " + direction + ".",
+            "No suitable visible content container accepted scroll " + direction + ".",
             pkg
         );
     }

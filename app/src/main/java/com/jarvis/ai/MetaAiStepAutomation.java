@@ -245,15 +245,64 @@ public class MetaAiStepAutomation {
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
         boolean submittedPrompt = false;
 
-        // Never mistake the previously generated image's Download control for
-        // the next prompt. If Meta AI is still in the image viewer, stop safely.
+        // After a verified download, Meta AI commonly remains in its image
+        // viewer. Use the Accessibility global Back action only while the
+        // approved Meta AI window is foreground, then positively detect the
+        // prompt composer before typing anything.
         if (nextPromptIndex > 0 && inputField == null) {
-            return StepOutcome.waitingUser(
-                "Image " + nextPromptIndex + "/" + prompts.size()
-                    + " verified. Meta AI अभी image viewer में है; अगला prompt भेजने से पहले prompt composer चाहिए।",
-                "META_AI_RETURN_TO_PROMPT_COMPOSER",
-                "Meta AI में Back दबाकर prompt लिखने वाली screen पर लौटें, फिर JARVIS में Confirm Step दबाएँ।"
-            );
+            ActionOutcome back = driver.goBack("meta_ai");
+            if (!back.ok) {
+                return StepOutcome.waitingUser(
+                    "पिछली image verify है, लेकिन Meta AI viewer से सुरक्षित Back नहीं हो सका ("
+                        + back.detail + ")।",
+                    "META_AI_RETURN_TO_PROMPT_COMPOSER",
+                    "Meta AI में Back दबाकर prompt composer खोलें, फिर JARVIS में Confirm Step दबाएँ।"
+                );
+            }
+
+            long composerDeadline = System.currentTimeMillis() + 8000L;
+            while (System.currentTimeMillis() < composerDeadline) {
+                ActionOutcome afterBack = driver.inspectScreen("meta_ai");
+                if (afterBack.ok) {
+                    if (UiCheckHelper.containsLoginOrCaptcha(afterBack.elements)) {
+                        return StepOutcome.waitingUser(
+                            "Back के बाद Meta AI ने Login/CAPTCHA दिखाया।",
+                            "LOGIN_OR_CAPTCHA_REQUIRED",
+                            "Meta AI में Login पूरा करें, फिर JARVIS में Confirm Step दबाएँ।"
+                        );
+                    }
+                    String afterBackError = UiCheckHelper.detectBlockingErrorText(afterBack.elements);
+                    if (!afterBackError.isEmpty()) {
+                        return StepOutcome.waitingUser(
+                            "Back के बाद Meta AI पर त्रुटि दिखी: " + afterBackError,
+                            "META_AI_ERROR_DETECTED",
+                            "Meta AI की त्रुटि हल करें और फिर Confirm Step दबाएँ।"
+                        );
+                    }
+                    inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
+                    if (inputField != null) {
+                        break;
+                    }
+                }
+                try {
+                    Thread.sleep(Math.max(250L, Math.min(500L, pollIntervalMs)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.waitingUser(
+                        "Meta AI composer की प्रतीक्षा रोक दी गई।",
+                        "META_AI_COMPOSER_WAIT_INTERRUPTED",
+                        "Meta AI में prompt composer खोलें और Confirm Step दबाएँ।"
+                    );
+                }
+            }
+
+            if (inputField == null) {
+                return StepOutcome.waitingUser(
+                    "Back action हुआ, लेकिन Meta AI prompt composer 8 सेकंड में verify नहीं हुआ।",
+                    "META_AI_RETURN_TO_PROMPT_COMPOSER",
+                    "Meta AI में prompt लिखने वाली screen खोलें; उसके बाद JARVIS में Confirm Step दबाएँ।"
+                );
+            }
         }
 
         if (inputField != null) {

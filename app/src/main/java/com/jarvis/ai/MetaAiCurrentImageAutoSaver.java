@@ -55,6 +55,25 @@ public final class MetaAiCurrentImageAutoSaver {
         this.verifier = new ArtifactVerifier();
     }
 
+    private static UiElementInfo findGeneratedImagePreview(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable) continue;
+            String cls = el.className == null ? "" : el.className.toLowerCase(java.util.Locale.ROOT);
+            String identity = ((el.contentDesc == null ? "" : el.contentDesc) + " "
+                + (el.text == null ? "" : el.text) + " "
+                + (el.viewId == null ? "" : el.viewId)).toLowerCase(java.util.Locale.ROOT);
+            if (identity.contains("share") || identity.contains("profile")
+                || identity.contains("avatar") || identity.contains("send")) continue;
+            boolean imageView = cls.endsWith("imageview") || cls.contains(".imageview");
+            boolean describedImage = identity.contains("generated image")
+                || identity.contains("image preview") || identity.contains("photo preview")
+                || identity.contains("generated photo");
+            if (imageView || describedImage) return el;
+        }
+        return null;
+    }
+
     public Result execute(String projectId) {
         MediaPermissionHelper.PermissionStatus permission =
             MediaPermissionHelper.checkMediaPermission(context);
@@ -103,10 +122,54 @@ public final class MetaAiCurrentImageAutoSaver {
         }
 
         UiElementInfo downloadButton = MetaAiStepAutomation.findDownloadButton(screen.elements);
+
+        // Meta AI often hides the image actions until the generated image is opened.
+        // Tap only an explicitly clickable image/photo preview, never a generic card,
+        // avatar, or Share control; then inspect the newly revealed action row.
+        if (downloadButton == null) {
+            UiElementInfo imagePreview = findGeneratedImagePreview(screen.elements);
+            if (imagePreview == null) {
+                return Result.waiting(
+                    "IMAGE_PREVIEW_NOT_FOUND",
+                    "Meta AI स्क्रीन पर टैप करने योग्य generated image preview नहीं मिला।"
+                );
+            }
+            ActionOutcome imageTap = driver.click(
+                imagePreview.viewId,
+                imagePreview.contentDesc,
+                imagePreview.text,
+                "meta_ai"
+            );
+            if (!imageTap.ok) {
+                return Result.waiting(
+                    "IMAGE_PREVIEW_TAP_FAILED",
+                    "Meta AI generated image खोलने के लिए टैप नहीं हो सका: " + imageTap.detail
+                );
+            }
+
+            // Give the image viewer/action toolbar time to appear, then re-inspect.
+            long deadline = android.os.SystemClock.elapsedRealtime() + 2500L;
+            do {
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return Result.waiting("IMAGE_ACTIONS_INTERRUPTED", "Image actions खुलने से पहले प्रक्रिया रुक गई।");
+                }
+                ActionOutcome refreshed = driver.inspectScreen("meta_ai");
+                if (refreshed.ok) {
+                    downloadButton = MetaAiStepAutomation.findDownloadButton(refreshed.elements);
+                    if (downloadButton != null) {
+                        break;
+                    }
+                }
+            } while (android.os.SystemClock.elapsedRealtime() < deadline);
+        }
+
         if (downloadButton == null) {
             return Result.waiting(
                 "DOWNLOAD_UI_NOT_FOUND",
-                "मौजूदा Meta AI image screen पर Download/Save control नहीं मिला।"
+                "Image खोलने के बाद भी Meta AI का Download/Save control नहीं मिला। Share बटन नहीं दबाया गया।"
             );
         }
 

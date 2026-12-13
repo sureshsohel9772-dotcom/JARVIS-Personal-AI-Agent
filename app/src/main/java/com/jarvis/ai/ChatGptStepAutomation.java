@@ -518,7 +518,8 @@ public class ChatGptStepAutomation {
                 }
             }
         }
-        if (!prompts.isEmpty()) return prompts;
+        // JSON-shaped output must pass JSON parsing and scene validation; never downgrade it to one prompt.
+        if (!jsonCandidate.isEmpty()) return prompts;
 
         Pattern sceneHeading = Pattern.compile("(?im)^\\s*(?:#{1,6}\\s*)?(?:scene\\s*\\d+\\b|(?:image|animation)\\s+prompt\\s*\\d+\\b)[^\\n]*");
         Matcher matcher = sceneHeading.matcher(normalized);

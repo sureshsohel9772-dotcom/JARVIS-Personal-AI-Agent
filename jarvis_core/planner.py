@@ -16,6 +16,29 @@ class CommandPlanner:
     """Convert Hindi or English user commands into structured plans."""
 
     COMMANDS = {
+        "import_final_prompts": (
+            "import prompts",
+            "import chatgpt",
+            "प्रॉम्प्ट इंपोर्ट",
+            "फाइनल प्रॉम्प्ट जोड़ो",
+        ),
+        "export_chatgpt_requests": (
+            "export prompts",
+            "export chatgpt",
+            "chatgpt file",
+            "प्रॉम्प्ट एक्सपोर्ट",
+            "प्रॉम्प्ट फाइल बनाओ",
+        ),
+        "create_prompt_package": (
+            "create prompts",
+            "make prompts",
+            "generate prompts",
+            "prompts बनाओ",
+            "प्रॉम्प्ट बनाओ",
+            "प्रॉम्प्ट तैयार करो",
+            "chatgpt prompts",
+            "image prompts",
+        ),
         "start_youtube_workflow": (
             "youtube workflow",
             "youtube video",
@@ -66,7 +89,13 @@ class CommandPlanner:
         if project_match:
             entities["project_id"] = project_match.group(1)
 
-        if intent in ("start_youtube_workflow", "create_project"):
+        if intent in (
+            "start_youtube_workflow",
+            "create_project",
+            "create_prompt_package",
+            "export_chatgpt_requests",
+            "import_final_prompts",
+        ):
             if "project_id" not in entities:
                 return AgentPlan(
                     intent=intent,

@@ -6,6 +6,8 @@ from pathlib import Path
 
 from .models import TaskStatus, WorkflowTask
 from .workflow import get_workflow
+from .script_analyzer import HindiScriptAnalyzer
+from .voiceover import verify_voiceover
 
 
 class TaskEngine:
@@ -16,6 +18,8 @@ class TaskEngine:
         self.tasks = []
         self._paused = False
         self._cancelled = False
+        self.project_store = None
+        self.script_analyzer = HindiScriptAnalyzer()
         self._load()
 
     def _save(self):
@@ -88,6 +92,45 @@ class TaskEngine:
             self._save()
             return True
 
+    def _execute_step(self, task, step):
+        if step.name == "validate_project":
+            if self.project_store is None:
+                raise RuntimeError("ProjectStore उपलब्ध नहीं है।")
+            project = self.project_store.load(task.project_id)
+            if project is None:
+                raise ValueError("Project नहीं मिला।")
+            if not project.script.strip():
+                raise ValueError("Hindi script खाली है।")
+            if not project.voiceover_path:
+                raise ValueError("Original voiceover जोड़ें।")
+            if not verify_voiceover(
+                project.voiceover_path,
+                project.voiceover_sha256,
+            ):
+                raise ValueError("Voiceover बदल गया है या verification failed है।")
+            task.artifacts.append({
+                "step": step.name,
+                "voiceover_verified": True,
+            })
+
+        elif step.name == "analyze_script":
+            if self.project_store is None:
+                raise RuntimeError("ProjectStore उपलब्ध नहीं है।")
+            project = self.project_store.load(task.project_id)
+            if project is None:
+                raise ValueError("Project नहीं मिला।")
+            if not project.scenes:
+                project.scenes = self.script_analyzer.analyze(project.script)
+                self.project_store.save(project)
+            task.artifacts.append({
+                "step": step.name,
+                "scene_count": len(project.scenes),
+                "scenes": [
+                    {"number": scene.number, "text": scene.text}
+                    for scene in project.scenes
+                ],
+            })
+
     def run_next(self, project_id):
         with self._lock:
             task = self.next_task()
@@ -116,8 +159,14 @@ class TaskEngine:
                 self._save()
                 return task
 
-            task.current_step += 1
-            self._save()
+            try:
+                self._execute_step(task, step)
+                task.current_step += 1
+                self._save()
+            except Exception:
+                task.status = TaskStatus.FAILED
+                self._save()
+                raise
 
         task.status = TaskStatus.COMPLETED
         self._save()

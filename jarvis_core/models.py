@@ -19,6 +19,7 @@ class Project:
     script: str
     voiceover_path: Optional[str] = None
     voiceover_sha256: Optional[str] = None
+    scenes: list = field(default_factory=list)
 
 
 @dataclass

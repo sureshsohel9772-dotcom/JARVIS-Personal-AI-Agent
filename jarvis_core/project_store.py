@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Optional
 
 from .models import Project
+from .script_analyzer import ScriptScene
 
 
 class ProjectStore:
@@ -17,6 +18,10 @@ class ProjectStore:
             "script": project.script,
             "voiceover_path": project.voiceover_path,
             "voiceover_sha256": project.voiceover_sha256,
+            "scenes": [
+                {"number": scene.number, "text": scene.text}
+                for scene in project.scenes
+            ],
         }
         path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2),
@@ -30,4 +35,8 @@ class ProjectStore:
             return None
 
         data = json.loads(path.read_text(encoding="utf-8"))
-        return Project(**data)
+        scenes = [
+            ScriptScene(number=item["number"], text=item["text"])
+            for item in data.pop("scenes", [])
+        ]
+        return Project(**data, scenes=scenes)

@@ -18,6 +18,7 @@ class ProjectStore:
             "script": project.script,
             "voiceover_path": project.voiceover_path,
             "voiceover_sha256": project.voiceover_sha256,
+            "prompt_package": project.prompt_package,
             "scenes": [
                 {"number": scene.number, "text": scene.text}
                 for scene in project.scenes

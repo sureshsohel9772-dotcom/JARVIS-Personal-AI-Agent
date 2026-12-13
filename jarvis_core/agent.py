@@ -4,6 +4,9 @@ from .task_engine import TaskEngine
 from .models import Project
 from .script_analyzer import HindiScriptAnalyzer
 from .voiceover import calculate_sha256, verify_voiceover
+from .prompt_engine import build_prompt_package, save_chatgpt_handoff
+from pathlib import Path
+import json
 
 
 class JarvisAgent:
@@ -54,6 +57,84 @@ class JarvisAgent:
 
     def cancel(self, task_id):
         return self.tasks.cancel(task_id)
+
+
+    def analyze_project_script(self, project_id):
+        project = self.projects.load(project_id)
+        if project is None:
+            raise ValueError("Project नहीं मिला।")
+        project.scenes = HindiScriptAnalyzer().analyze(project.script)
+        self.projects.save(project)
+        return project.scenes
+
+    def create_prompt_package(self, project_id):
+        project = self.projects.load(project_id)
+        if project is None:
+            raise ValueError("Project नहीं मिला।")
+        if not project.scenes:
+            project.scenes = HindiScriptAnalyzer().analyze(project.script)
+        package = build_prompt_package(project.scenes)
+        project.prompt_package = package
+        self.projects.save(project)
+        return package
+
+    def export_chatgpt_requests(self, project_id):
+        project = self.projects.load(project_id)
+        if project is None:
+            raise ValueError("Project नहीं मिला।")
+        if not project.prompt_package:
+            self.create_prompt_package(project_id)
+            project = self.projects.load(project_id)
+        path = Path("data/exports") / f"{project_id}_chatgpt.md"
+        return save_chatgpt_handoff(project.prompt_package, path)
+
+    def save_final_prompts(self, project_id, scene_number,
+                           image_prompt, animation_prompt):
+        project = self.projects.load(project_id)
+        if project is None or not project.prompt_package:
+            raise ValueError("Prompt package नहीं मिला।")
+        scenes = project.prompt_package["scenes"]
+        target = next(
+            (x for x in scenes if x["scene_number"] == scene_number),
+            None
+        )
+        if target is None:
+            raise ValueError("Scene number गलत है।")
+        if not image_prompt.strip() or not animation_prompt.strip():
+            raise ValueError("दोनों final prompts जरूरी हैं।")
+        target["image_prompt"] = image_prompt
+        target["animation_prompt"] = animation_prompt
+        target["final_prompts_saved"] = True
+        self.projects.save(project)
+        return target
+
+    def import_final_prompts(self, project_id, json_file):
+        project = self.projects.load(project_id)
+        if project is None or not project.prompt_package:
+            raise ValueError("पहले prompt package बनाएं।")
+        data = json.loads(Path(json_file).read_text(encoding="utf-8"))
+        if data.get("project_id") != project_id:
+            raise ValueError("यह दूसरे Project की file है।")
+        updates = data.get("scenes", [])
+        existing = {
+            x["scene_number"]: x
+            for x in project.prompt_package["scenes"]
+        }
+        validated = []
+        for item in updates:
+            number = item.get("scene_number")
+            if number not in existing:
+                raise ValueError("गलत scene number: " + str(number))
+            image = item.get("image_prompt", "")
+            animation = item.get("animation_prompt", "")
+            if not isinstance(image, str) or not image.strip():
+                raise ValueError("Image prompt खाली है।")
+            if not isinstance(animation, str) or not animation.strip():
+                raise ValueError("Animation prompt खाली है।")
+            validated.append((number, image, animation))
+        for number, image, animation in validated:
+            self.save_final_prompts(project_id, number, image, animation)
+        return {"ok": True, "imported_scene_count": len(validated)}
 
     def handle_command(
         self,
@@ -127,6 +208,24 @@ class JarvisAgent:
                     "project_id": project.project_id,
                     "scene_count": len(project.scenes),
                 }
+
+
+            if plan.intent == "create_prompt_package":
+                package = self.create_prompt_package(project_id)
+                return {
+                    "ok": True,
+                    "project_id": project_id,
+                    "scene_count": package["scene_count"],
+                    "status": package["status"],
+                }
+
+            if plan.intent == "export_chatgpt_requests":
+                path = self.export_chatgpt_requests(project_id)
+                return {"ok": True, "export_path": str(path)}
+
+            if plan.intent == "import_final_prompts":
+                return {"ok": False, "message":
+                        "Import के लिए JSON file path आवश्यक है।"}
 
             if plan.intent == "start_youtube_workflow":
                 if not project_id:

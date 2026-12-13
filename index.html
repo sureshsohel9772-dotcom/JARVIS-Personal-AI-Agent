@@ -135,7 +135,7 @@ async function openMetaAiFromHome() {
 
 function isMetaAiCurrentImageSaveCommand(rawCmd) {
  const value = String(rawCmd || "").trim().toLowerCase();
- const mentionsMetaAi = /meta\\s*ai|मेटा\\s*एआई/.test(value);
+ const mentionsMetaAi = /meta\s*ai|मेटा\s*एआई/.test(value);
  const mentionsImage = /image|photo|picture|इमेज|तस्वीर|फोटो/.test(value);
  const mentionsSave = /save|download|autosave|auto\\s*save|सेव|डाउनलोड|सहेज/.test(value);
  return mentionsMetaAi && mentionsImage && mentionsSave;

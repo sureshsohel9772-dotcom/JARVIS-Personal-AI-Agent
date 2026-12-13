@@ -107,7 +107,10 @@ public final class MetaAiCurrentImageAutoSaver {
             if (!identity.contains("share")) continue;
             int width = el.right - el.left;
             int height = el.bottom - el.top;
-            if (width < 60 || height < 35 || el.top < 40 || el.top > 360
+            // Meta AI exposes toolbar icon hit-targets at compact sizes on some
+            // Android builds (often 24–48 px), not the 60x35 px assumed earlier.
+            // Accept any sane, non-empty top-toolbar Share bounds; never click this node.
+            if (width < 18 || height < 18 || el.top < 0 || el.top > 520
                 || el.left < 0 || el.right <= el.left || el.bottom <= el.top) continue;
             if (best == null || el.left > best.left) best = el;
         }
@@ -259,7 +262,7 @@ public final class MetaAiCurrentImageAutoSaver {
         if (fresh.isEmpty()) {
             return Result.waiting(
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
-                "Download क्लिक हुआ, लेकिन 15 सेकंड में Gallery/MediaStore में नई image नहीं मिली।"
+                "Download action के बाद 45 सेकंड में Gallery/MediaStore में नई image नहीं मिली।"
             );
         }
 

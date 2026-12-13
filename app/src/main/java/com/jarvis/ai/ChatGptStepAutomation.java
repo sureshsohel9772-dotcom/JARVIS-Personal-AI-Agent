@@ -549,41 +549,41 @@ public class ChatGptStepAutomation {
 
     private static void appendJsonPrompts(List<String> output, JSONArray items) {
         if (items == null) return;
+        List<String> parsed = new ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
             Object value = items.opt(i);
             if (value instanceof JSONObject) {
                 JSONObject item = (JSONObject) value;
+                // Require supplied scene numbers to be exactly 1..N in array order.
+                if (item.has("scene_number")
+                    && item.optInt("scene_number", -1) != i + 1) {
+                    output.clear();
+                    return;
+                }
                 String prompt = item.optString("prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("image_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("animation_prompt", "");
                 if (prompt.trim().isEmpty()) prompt = item.optString("content", "");
                 int durationSeconds = item.optInt("duration_seconds", 0);
                 if (durationSeconds == 4 || durationSeconds == 6 || durationSeconds == 8) {
-                    prompt = "Duration: " + durationSeconds + " seconds.\n" + prompt;
+                    prompt = "Duration: " + durationSeconds + " seconds.\\n" + prompt;
                 }
-                addCleanPrompt(output, prompt);
+                addCleanPrompt(parsed, prompt);
             } else if (value instanceof String) {
-                addCleanPrompt(output, (String) value);
+                addCleanPrompt(parsed, (String) value);
+            } else {
+                output.clear();
+                return;
             }
         }
+        // Reject partial JSON arrays instead of saving fewer prompts than supplied scenes.
+        if (parsed.size() != items.length()) {
+            output.clear();
+            return;
+        }
+        output.addAll(parsed);
     }
 
-    private static void addCleanPrompt(List<String> output, String rawPrompt) {
-        if (rawPrompt == null || rawPrompt.trim().isEmpty()) return;
-        StringBuilder cleaned = new StringBuilder();
-        String[] lines = rawPrompt.replace("\r\n", "\n").split("\n", -1);
-        for (String rawLine : lines) {
-            String line = rawLine.trim();
-            if (line.startsWith("```") || line.matches("^[-*_]{3,}$")
-                || ChatGptResponseExtractor.isUiChromeText(line, false)
-                || ChatGptResponseExtractor.isKnownUiChromeLabel(line)
-                || ChatGptResponseExtractor.isPendingPlaceholder(line)) continue;
-            if (cleaned.length() > 0) cleaned.append('\n');
-            cleaned.append(rawLine);
-        }
-        String prompt = cleaned.toString().trim();
-        if (prompt.length() >= 8 && !output.contains(prompt)) output.add(prompt);
-    }
     private String resolvePromptTemplate(
         String projectId,
         org.json.JSONObject artifacts,

@@ -369,11 +369,12 @@ public class MetaAiStepAutomation {
 
         if (importResult.updated && importResult.importedCount > 0
             && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
-            final int completedPromptCount = nextPromptIndex + 1;
+            final int verifiedPromptIndex = nextPromptIndex;
+            final int completedPromptCount = verifiedPromptIndex + 1;
             boolean cursorSaved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
                 current.put("metaAiNextPromptIndex", completedPromptCount);
                 current.put("metaAiPromptCount", prompts.size());
-                current.put("metaAiLastVerifiedPromptIndex", nextPromptIndex);
+                current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
             });
             if (!cursorSaved) {
                 return StepOutcome.waitingUser(

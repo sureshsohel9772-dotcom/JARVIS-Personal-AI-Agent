@@ -153,8 +153,9 @@ public final class UiCheckHelper {
         if (elements == null || elements.isEmpty()) {
             return null;
         }
+        UiElementInfo fallbackCreateBtn = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled) {
+            if (el == null || !el.enabled || el.editable) {
                 continue;
             }
             String combined = combinedLower(el);
@@ -166,17 +167,21 @@ public final class UiCheckHelper {
                 || combined.contains("camera")) {
                 continue;
             }
+            boolean hasButtonIdentity = el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty();
+            if (!hasButtonIdentity) {
+                continue;
+            }
             if (combined.contains("send")
                 || combined.contains("submit")
-                || combined.contains("generate")
-                || combined.contains("create")
                 || el.viewId.toLowerCase(Locale.ROOT).contains("send")) {
-                if (el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty()) {
-                    return el;
-                }
+                return el;
+            }
+            if (fallbackCreateBtn == null
+                && (combined.contains("generate") || combined.contains("create"))) {
+                fallbackCreateBtn = el;
             }
         }
-        return null;
+        return fallbackCreateBtn;
     }
 
     public static String selectorDescription(UiElementInfo el) {

@@ -50,7 +50,7 @@ button{
 
  <button onclick="sendCommand()">Send</button>
  <button onclick="startVoice()">🎤 बोलें</button>
- <button type="button" onclick="openMetaAiFromHome()" style="width:100%;margin-top:10px;padding:13px;background:#0866ff;color:#fff;border:0;border-radius:10px;font-size:16px;font-weight:bold;">🟦 Meta AI खोलें</button>
+ <button id="openMetaAiBtn" type="button" onclick="openMetaAiFromHome()" style="width:100%;margin-top:10px;padding:13px;background:#0866ff;color:#fff;border:0;border-radius:10px;font-size:16px;font-weight:bold;">🟦 Meta AI खोलें</button>
 
  <div id="reply">नमस्ते! मैं आपकी सहायता के लिए तैयार हूँ।</div>
 </div>
@@ -91,24 +91,162 @@ style="width:100%;padding:14px;background:#22c55e;color:#042411;border:0;border-
 </button>
 </div>
 <script>
-async function openMetaAiFromHome() {
+async function openMetaAiViaAccessibilityBridge() {
  const replyEl = document.getElementById("reply");
- if (replyEl) replyEl.innerText = "Meta AI खोलने का अनुरोध भेज रहा हूँ...";
- try {
-  if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.openTarget !== "function") {
-   if (replyEl) replyEl.innerText = "Meta AI bridge उपलब्ध नहीं है।";
-   return;
-  }
-  const res = await executeDashboardAccessibilityTask(
-   "Meta AI खोलना",
-   () => window.jarvisAccessibility.openTarget("meta_ai", "")
-  );
-  if (replyEl && (!res || !res.ok)) {
-   replyEl.innerText = "Meta AI नहीं खुला। " + ((res && res.detail) || "Bridge से पुष्टि नहीं मिली।");
-  }
- } catch (err) {
-  if (replyEl) replyEl.innerText = "Meta AI खोलने में त्रुटि: " + String(err);
+ if (replyEl) replyEl.innerText = "Android Accessibility Bridge से वास्तविक Meta AI ऐप खोला जा रहा है...";
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.openTarget !== "function") {
+  const missing = { ok: false, status: "ERROR", code: "BRIDGE_UNAVAILABLE", detail: "Meta AI Android Accessibility bridge उपलब्ध नहीं है।" };
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.detail;
+  return missing;
  }
+ const res = await executeDashboardAccessibilityTask(
+  "Meta AI खोलना",
+  async () => {
+   const res = await window.jarvisAccessibility.openTarget("meta_ai", "");
+   const isNativeLaunch = Boolean(res && res.ok && res.launchMethod === "native_app" && res.targetPackage);
+   if (!isNativeLaunch) {
+    return {
+     ok: false,
+     status: (res && res.status) || "ERROR",
+     code: (res && res.code) || "UNVERIFIED_LAUNCH",
+     detail: (res && res.detail) || "Meta AI ऐप का वास्तविक launch सत्यापित नहीं हो सका।"
+    };
+   }
+   return res;
+  }
+ );
+ if (replyEl && (!res || !res.ok)) {
+  replyEl.innerText = "⚠️ Meta AI नहीं खुला (" + ((res && res.code) || "UNVERIFIED_LAUNCH") + "): "
+   + ((res && res.detail) || "Bridge से पुष्टि नहीं मिली।");
+ }
+ return res;
+}
+
+async function openMetaAiFromHome() {
+ try {
+  const res = await openMetaAiViaAccessibilityBridge();
+  return res;
+ } catch (err) {
+  const replyEl = document.getElementById("reply");
+  if (replyEl) replyEl.innerText = "Meta AI खोलने में त्रुटि: " + String(err);
+  return { ok: false, status: "ERROR", code: "JS_ERROR", detail: String(err) };
+ }
+}
+
+function parseMetaAiImageTestCommand(rawCmd) {
+ const cleaned = String(rawCmd || "").trim();
+ if (!cleaned) return null;
+ const colonIdx = cleaned.indexOf(":");
+ const head = (colonIdx !== -1 ? cleaned.slice(0, colonIdx) : cleaned)
+  .replace(/[.!?।]+$/g, "")
+  .replace(/\s+/g, " ")
+  .trim()
+  .toLowerCase();
+ const tailPrompt = colonIdx !== -1 ? cleaned.slice(colonIdx + 1).trim() : "";
+
+ const mentionsMetaAi = /(?:^|\s)meta\s*ai(?:\s|$)|मेटा\s*एआई/i.test(head);
+ if (!mentionsMetaAi) return null;
+
+ const hasImageGenIntent =
+  /image\s*gen(?:eration)?\s*test|इमेज\s*जनरेशन\s*टेस्ट|image\s*generation|इमेज\s*जनरेशन|generate\s*(?:an?\s*)?image|create\s*(?:an?\s*)?image|image\s*test|test\s*image|image\s*bana[o]?|इमेज\s*बनाओ|तस्वीर\s*बनाओ/i.test(head)
+  || (/(?:image|इमेज|तस्वीर|photo)/i.test(head) && /(?:shuru|start|run|karo|chalao|generate|create|banao|शुरू|करो|बनाओ|टेस्ट)/i.test(head));
+
+ if (!hasImageGenIntent) return null;
+ return { prompt: tailPrompt };
+}
+
+async function runMetaAiImageTestViaAccessibilityBridge(promptText) {
+ const replyEl = document.getElementById("reply");
+ const taskStatusEl = document.getElementById("taskStatus");
+ if (replyEl) {
+  replyEl.innerText = "Android Accessibility Bridge से Meta AI खोलकर prompt व Send की वास्तविक जांच हो रही है...";
+ }
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.runMetaAiImageTest !== "function") {
+  const missing = {
+   ok: false,
+   status: "ERROR",
+   code: "BRIDGE_UNAVAILABLE",
+   detail: "Meta AI image generation Accessibility bridge इस वातावरण में उपलब्ध नहीं है।",
+   appOpened: false,
+   promptEntered: false,
+   sendClicked: false,
+   uiConfirmed: false
+  };
+  if (taskStatusEl) taskStatusEl.innerText = "Status: Error";
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.code + ": " + missing.detail;
+  setA11yPanelResult("Meta AI Image Generation Test", false, missing.detail, "#ef4444", "#fecaca");
+  speak("Meta AI Accessibility bridge उपलब्ध नहीं है।");
+  return missing;
+ }
+
+ const res = await executeDashboardAccessibilityTask(
+  "Meta AI Image Generation Test",
+  async () => {
+   const raw = await window.jarvisAccessibility.runMetaAiImageTest(promptText || "");
+   if (!raw) {
+    return {
+     ok: false,
+     status: "ERROR",
+     code: "NO_BRIDGE_RESPONSE",
+     detail: "Meta AI bridge से कोई प्रतिक्रिया नहीं मिली।",
+     appOpened: false,
+     promptEntered: false,
+     sendClicked: false,
+     uiConfirmed: false
+    };
+   }
+   const uiConfirmed = raw.ok === true
+    && raw.status === "COMPLETED"
+    && raw.promptEntered === true
+    && raw.sendClicked === true
+    && raw.uiConfirmed === true;
+   if (!uiConfirmed && raw.ok === true) {
+    return Object.assign({}, raw, {
+     ok: false,
+     status: "WAITING_USER",
+     code: raw.code || "UI_CONFIRMATION_MISSING",
+     detail: raw.detail || "केवल ऐप खुलने पर image generation success नहीं मानी जा सकती; prompt/Send UI confirmation नहीं मिली।"
+    });
+   }
+   return raw;
+  }
+ );
+
+ const verifiedSuccess = Boolean(
+  res
+   && res.ok === true
+   && res.status === "COMPLETED"
+   && res.promptEntered === true
+   && res.sendClicked === true
+   && res.uiConfirmed === true
+ );
+
+ if (verifiedSuccess) {
+  const pkgInfo = res.targetPackage ? (" (" + res.targetPackage + ")") : "";
+  const signalInfo = res.confirmationSignal ? (" [" + res.confirmationSignal + "]") : "";
+  const msg = "✅ Meta AI image generation की पुष्टि हो गई" + pkgInfo + signalInfo + ": " + (res.detail || "");
+  if (replyEl) replyEl.innerText = msg;
+  speak("Meta AI में इमेज जनरेशन शुरू हो गया है और UI से पुष्टि मिल गई है।");
+  return res;
+ }
+
+ const finalStatus = (res && res.status === "WAITING_USER") ? "WAITING_USER" : "ERROR";
+ const instr = (res && res.instruction) ? ("\nसुझाव: " + res.instruction) : "";
+ const honestMsg = (finalStatus === "WAITING_USER" ? "⏳ WAITING_USER" : "⚠️ ERROR")
+  + " (" + ((res && res.code) || finalStatus) + "): "
+  + ((res && res.detail) || "Meta AI UI पर prompt या Send action की पुष्टि नहीं हुई।")
+  + instr;
+ if (replyEl) replyEl.innerText = honestMsg;
+ speak(
+  finalStatus === "WAITING_USER"
+   ? "Meta AI पर आपकी कार्रवाई या UI selector की पुष्टि की प्रतीक्षा है।"
+   : "Meta AI इमेज जनरेशन टेस्ट विफल रहा।"
+ );
+ return res;
+}
+
+function runMetaAiImageTestFromDashboard() {
+ return runMetaAiImageTestViaAccessibilityBridge("");
 }
 
 function openJarvisTarget(target, query, fallbackUrl) {
@@ -208,7 +346,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
    if (data.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
     window.renderWorkflowArtifactsSummary(data.workflowArtifacts, data.detail || "", data.ok);
    }
-  } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget")) {
+  } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget" || data.action === "runMetaAiImageTest")) {
    window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
   }
  }
@@ -313,7 +451,8 @@ function openJarvisTarget(target, query, fallbackUrl) {
   back: function(targetApp) { return callBridge("accessibilityBack", { targetApp: targetApp || "" }); },
   swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
   captureResponse: function(opts) { return callBridge("accessibilityCaptureResponse", opts || {}, 20000); },
-  openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); }
+  openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); },
+  runMetaAiImageTest: function(prompt) { return callBridge("runMetaAiImageTest", { prompt: prompt || "" }, 35000); }
  };
 
  window.jarvisTaskEngine = {
@@ -403,7 +542,23 @@ async function executeDashboardAccessibilityTask(taskLabel, actionPromiseOrFacto
  }
 
  const detailText = res && res.detail ? res.detail : "No response received.";
- if (res && res.ok) {
+ const isWaitingUser = Boolean(
+  res && !res.ok && (
+   res.status === "WAITING_USER"
+   || res.code === "LOGIN_OR_CAPTCHA_REQUIRED"
+   || res.code === "INPUT_SELECTOR_NOT_FOUND"
+   || res.code === "SEND_BUTTON_NOT_CONFIRMED"
+   || res.code === "POST_TYPE_INSPECT_FAILED"
+   || res.code === "POST_SEND_CONFIRMATION_UNAVAILABLE"
+   || res.code === "SEND_NOT_CONFIRMED"
+   || res.code === "META_AI_FOREGROUND_TIMEOUT"
+   || res.code === "ACCESSIBILITY_DISCONNECTED"
+   || res.code === "SERVICE_DISABLED"
+   || res.code === "SERVICE_DISCONNECTED"
+  )
+ );
+ const isSuccess = Boolean(res && res.ok && res.status !== "WAITING_USER" && res.status !== "ERROR");
+ if (isSuccess) {
   if (taskStatusEl) taskStatusEl.innerText = "Status: Completed";
   if (taskProgressEl) taskProgressEl.style.width = "100%";
   if (progressTextEl) progressTextEl.innerText = "Progress: 100%";
@@ -414,6 +569,17 @@ async function executeDashboardAccessibilityTask(taskLabel, actionPromiseOrFacto
   if (taskLogEl) taskLogEl.innerText = fullMsg;
   if (replyEl) replyEl.innerText = fullMsg;
   setA11yPanelResult(taskLabel, true, fullMsg, "#22c55e", "#bbf7d0");
+ } else if (isWaitingUser) {
+  const codeInfo = res && res.code ? (res.code + ": ") : "";
+  const instrInfo = res && res.instruction ? (" | " + res.instruction) : "";
+  const waitPct = (res && res.promptEntered) ? "70%" : ((res && res.appOpened) ? "45%" : "15%");
+  if (taskStatusEl) taskStatusEl.innerText = "Status: WAITING_USER";
+  if (taskProgressEl) taskProgressEl.style.width = waitPct;
+  if (progressTextEl) progressTextEl.innerText = "Progress: " + waitPct;
+  const waitMsg = "⏳ WAITING_USER — " + codeInfo + detailText + instrInfo;
+  if (taskLogEl) taskLogEl.innerText = waitMsg;
+  if (replyEl) replyEl.innerText = waitMsg;
+  setA11yPanelResult(taskLabel, false, waitMsg, "#f59e0b", "#fde68a");
  } else {
   const codeInfo = res && res.code ? (res.code + ": ") : "";
   const isUnregistered = res && res.code === "SERVICE_NOT_REGISTERED";
@@ -495,6 +661,12 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
 }
  // JARVIS ACTION: YouTube Search
  // JARVIS ACTION: Open Websites
+ // JARVIS ACTION: Meta AI Image Generation Test (intercept BEFORE time/search/Cloudflare handlers)
+const metaAiImageCmd = parseMetaAiImageTestCommand(cmd);
+if (metaAiImageCmd) {
+  await runMetaAiImageTestViaAccessibilityBridge(metaAiImageCmd.prompt);
+  return;
+}
  // JARVIS ACTION: Time and Date
 
 if (/समय|टाइम|कितने बजे|time|date|तारीख|आज कौन सा दिन|आज कौन-सा दिन/i.test(cmd)) {
@@ -636,13 +808,10 @@ if (searchMatch) {
 }
 
 // JARVIS ACTION: Open Meta AI / Google Flow / VN Editor
-// Accept Hindi, English and common Roman-Hindi text/voice variants.
+// Accept Hindi, English and common Roman-Hindi text/voice variants for opening Meta AI.
 const normalizedCommand = cmd.replace(/[.!?।]+$/g, "").trim().toLowerCase();
-if (/^(?:(?:open|launch)\s+)?meta\s*ai(?:\s+(?:खोलो|खोल\s*दो|खोलना|khol[o]?|khol\s*do|kholna|open|launch))?$|^meta\s*ai\s+(?:खोलो|खोल\s*दो|khol[o]?|khol\s*do|kholna)$/i.test(normalizedCommand)) {
-  const res = await executeDashboardAccessibilityTask(
-    "Meta AI खोलना",
-    () => window.jarvisAccessibility.openTarget("meta_ai", "")
-  );
+if (/^(?:(?:open|launch)\s+)?meta\s*ai(?:\s+(?:खोलो|खोल\s*दो|खोलना|kholo|khol|khol\s*do|kholna|open|launch))?$|^meta\s*ai\s+(?:खोलो|खोल\s*दो|kholo|khol|khol\s*do|kholna)$/i.test(normalizedCommand)) {
+  const res = await openMetaAiViaAccessibilityBridge();
   speak(res && res.ok ? "Meta AI खोल रहा हूँ।" : "Meta AI नहीं खुल सका।");
   return;
 }
@@ -1015,6 +1184,7 @@ function getYoutubeMemory() {
       <button type="button" onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
       <button type="button" onclick="backFromDashboard()">⬅ Back</button>
       <button type="button" onclick="verifyTargetsFromDashboard()">✅ Verify Apps</button>
+      <button id="runMetaAiImageTestBtn" type="button" onclick="runMetaAiImageTestFromDashboard()">🎨 Test Meta AI Image</button>
     </div>
     <div style="margin-top:8px;">
       <input id="a11ySelectorInput" placeholder="View ID, Text, Hint, या __PRIMARY_EDITABLE__" style="margin:6px 0;padding:10px;">

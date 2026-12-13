@@ -429,6 +429,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         instance = this;
         SERVICE_CONNECTED.set(true);
         serviceInterrupted = false;
+        syncConfiguredPackageNames();
         updateActivePackageFromRoot();
         Log.i(TAG, "Accessibility service connected");
         notifyStatusListeners();
@@ -691,11 +692,38 @@ public class JarvisAccessibilityService extends AccessibilityService {
         SharedPreferences prefs =
             context.getSharedPreferences(PREFS_VERIFIED_TARGETS, Context.MODE_PRIVATE);
         prefs.edit().putString(prefKey, pkg).apply();
+        JarvisAccessibilityService current = instance;
+        if (current != null) {
+            current.syncConfiguredPackageNames();
+        }
         return ActionResult.success(
             "Device-verified package saved for " + alias + ": " + pkg,
             pkg,
             "verified_target"
         );
+    }
+
+    private void syncConfiguredPackageNames() {
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info == null) {
+                return;
+            }
+            Set<String> pkgs = new HashSet<>(CONFIRMED_TARGET_PACKAGES);
+            Context appCtx = getApplicationContext();
+            String verifiedMeta = getVerifiedTargetPackage(appCtx, "meta_ai");
+            if (!isBlank(verifiedMeta)) {
+                pkgs.add(verifiedMeta.trim());
+            }
+            String verifiedVn = getVerifiedTargetPackage(appCtx, "vn_editor");
+            if (!isBlank(verifiedVn)) {
+                pkgs.add(verifiedVn.trim());
+            }
+            info.packageNames = pkgs.toArray(new String[0]);
+            setServiceInfo(info);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to sync AccessibilityService packageNames: " + e.getClass().getSimpleName());
+        }
     }
 
     static String preferenceKeyForAlias(String alias) {

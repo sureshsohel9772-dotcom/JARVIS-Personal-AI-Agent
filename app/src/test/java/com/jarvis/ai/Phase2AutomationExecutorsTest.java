@@ -709,6 +709,123 @@ public class Phase2AutomationExecutorsTest {
         assertTrue(finalPassed.detail.contains("audio=present"));
     }
 
+    @Test
+    public void metaAiImageTestRunnerNeverClaimsSuccessJustBecauseAppOpenedOrLacksSendConfirmation() {
+        // 1. Accessibility disconnected -> WAITING_USER
+        MockDriver disconnectedDriver = new MockDriver();
+        disconnectedDriver.registered = true;
+        disconnectedDriver.connected = false;
+        MetaAiImageTestRunner.ImageTestResult disconnected =
+            new MetaAiImageTestRunner(disconnectedDriver, 20L, 0L, 0L).execute("");
+        assertFalse(disconnected.ok);
+        assertEquals(MetaAiImageTestRunner.Status.WAITING_USER, disconnected.status);
+        assertEquals("ACCESSIBILITY_DISCONNECTED", disconnected.code);
+
+        // 2. Native Meta AI package unavailable -> ERROR, no Chrome fallback
+        MockDriver unavailableDriver = new MockDriver();
+        unavailableDriver.registered = true;
+        unavailableDriver.connected = true;
+        MetaAiImageTestRunner.ImageTestResult unavailable =
+            new MetaAiImageTestRunner(unavailableDriver, 20L, 0L, 0L).execute("");
+        assertFalse(unavailable.ok);
+        assertEquals(MetaAiImageTestRunner.Status.ERROR, unavailable.status);
+        assertEquals("TARGET_APP_UNAVAILABLE", unavailable.code);
+        assertTrue(unavailableDriver.launchedApps.isEmpty());
+
+        // 3. App opens (com.facebook.stella), but NO input selector -> WAITING_USER (never success!)
+        MockDriver noInputDriver = new MockDriver();
+        noInputDriver.registered = true;
+        noInputDriver.connected = true;
+        noInputDriver.verifiedPackages.put("meta_ai", "com.facebook.stella");
+        noInputDriver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.facebook.stella",
+            Collections.singletonList(
+                new UiElementInfo("banner", "TextView", "Welcome to Meta AI", "Welcome", false, false, false, true)
+            )
+        );
+        MetaAiImageTestRunner.ImageTestResult noInput =
+            new MetaAiImageTestRunner(noInputDriver, 20L, 0L, 0L).execute("");
+        assertFalse(noInput.ok);
+        assertEquals(MetaAiImageTestRunner.Status.WAITING_USER, noInput.status);
+        assertEquals("INPUT_SELECTOR_NOT_FOUND", noInput.code);
+        assertTrue(noInput.appOpened);
+        assertFalse(noInput.promptEntered);
+        assertFalse(noInput.sendClicked);
+        assertFalse(noInput.uiConfirmed);
+        assertEquals(0, noInputDriver.setTextCalls);
+        assertEquals(0, noInputDriver.clickCalls);
+
+        // 4. Input box has "Create image" hint (editable=true) and no enabled Send button -> skipped by findEnabledSendButton -> WAITING_USER
+        MockDriver noSendDriver = new MockDriver();
+        noSendDriver.registered = true;
+        noSendDriver.connected = true;
+        noSendDriver.verifiedPackages.put("meta_ai", "com.facebook.stella");
+        List<UiElementInfo> inputOnlyScreen = Collections.singletonList(
+            new UiElementInfo("com.facebook.stella:id/composer", "EditText", "Create image prompt", "", "Ask Meta AI or Create", true, true, false, true)
+        );
+        noSendDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", inputOnlyScreen);
+        noSendDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", inputOnlyScreen));
+        MetaAiImageTestRunner.ImageTestResult noSend =
+            new MetaAiImageTestRunner(noSendDriver, 20L, 0L, 0L).execute("Sunset mountains");
+        assertFalse(noSend.ok);
+        assertEquals(MetaAiImageTestRunner.Status.WAITING_USER, noSend.status);
+        assertEquals("SEND_BUTTON_NOT_CONFIRMED", noSend.code);
+        assertTrue(noSend.appOpened);
+        assertTrue(noSend.promptEntered);
+        assertFalse(noSend.sendClicked);
+        assertFalse(noSend.uiConfirmed);
+        assertEquals(1, noSendDriver.setTextCalls);
+        assertEquals(0, noSendDriver.clickCalls);
+
+        // 5. Send clicked, but UI stays unchanged with Send still enabled -> WAITING_USER (SEND_NOT_CONFIRMED)
+        MockDriver unconfirmedSendDriver = new MockDriver();
+        unconfirmedSendDriver.registered = true;
+        unconfirmedSendDriver.connected = true;
+        unconfirmedSendDriver.verifiedPackages.put("meta_ai", "com.facebook.stella");
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("com.facebook.stella:id/composer", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true),
+            new UiElementInfo("com.facebook.stella:id/send_btn", "ImageButton", "Send", "", "", true, false, false, true)
+        );
+        unconfirmedSendDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", readyScreen);
+        unconfirmedSendDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", readyScreen)); // post-type
+        unconfirmedSendDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", readyScreen)); // post-send unchanged!
+        MetaAiImageTestRunner.ImageTestResult unconfirmed =
+            new MetaAiImageTestRunner(unconfirmedSendDriver, 20L, 0L, 0L).execute("Sunset mountains");
+        assertFalse(unconfirmed.ok);
+        assertEquals(MetaAiImageTestRunner.Status.WAITING_USER, unconfirmed.status);
+        assertEquals("SEND_NOT_CONFIRMED", unconfirmed.code);
+        assertTrue(unconfirmed.sendClicked);
+        assertFalse(unconfirmed.uiConfirmed);
+
+        // 6. Full confirmed flow: native launch + input verified + Send clicked + generating/stop UI confirmed -> COMPLETED
+        MockDriver okDriver = new MockDriver();
+        okDriver.registered = true;
+        okDriver.connected = true;
+        okDriver.verifiedPackages.put("meta_ai", "com.facebook.stella");
+        List<UiElementInfo> generatingScreen = Arrays.asList(
+            new UiElementInfo("com.facebook.stella:id/composer", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true),
+            new UiElementInfo("", "TextView", "", "Creating image...", "", false, false, false, true),
+            new UiElementInfo("com.facebook.stella:id/stop_btn", "ImageButton", "Stop generating", "", "", true, false, false, true)
+        );
+        okDriver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", readyScreen);
+        okDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", readyScreen)); // post-type
+        okDriver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", generatingScreen)); // post-send confirmed!
+        MetaAiImageTestRunner.ImageTestResult confirmed =
+            new MetaAiImageTestRunner(okDriver, 20L, 0L, 0L).execute("");
+        assertTrue(confirmed.ok);
+        assertEquals(MetaAiImageTestRunner.Status.COMPLETED, confirmed.status);
+        assertEquals("com.facebook.stella", confirmed.targetPackage);
+        assertEquals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT, confirmed.promptUsed);
+        assertTrue(confirmed.appOpened);
+        assertTrue(confirmed.promptEntered);
+        assertTrue(confirmed.sendClicked);
+        assertTrue(confirmed.uiConfirmed);
+        assertEquals("generation_in_progress", confirmed.confirmationSignal);
+        assertEquals(1, okDriver.setTextCalls);
+        assertEquals(1, okDriver.clickCalls);
+    }
+
     private ProjectRepository createProjectWithScriptAndAudio(String projectId) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         byte[] audio = "original-hindi-voiceover-bytes".getBytes(StandardCharsets.UTF_8);

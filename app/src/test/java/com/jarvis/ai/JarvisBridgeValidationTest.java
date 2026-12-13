@@ -22,6 +22,7 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_ACCESSIBILITY_CAPTURE_RESPONSE));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_TARGET_PACKAGES));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CONFIRM_TARGET_PACKAGE));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_RUN_META_AI_IMAGE_TEST));
 
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT_CHUNK));
@@ -42,6 +43,9 @@ public class JarvisBridgeValidationTest {
         ));
         assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_ACCESSIBILITY_CAPTURE_RESPONSE
+        ));
+        assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
+            JarvisBridge.ACTION_RUN_META_AI_IMAGE_TEST
         ));
         assertFalse(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_SAVE_PROJECT
@@ -233,6 +237,56 @@ public class JarvisBridgeValidationTest {
         assertTrue(html.contains("res.launchMethod === \"native_app\""));
         assertTrue(html.contains("kholo"));
         assertTrue(html.contains("UNVERIFIED_LAUNCH"));
+        assertTrue(html.contains("parseMetaAiImageTestCommand"));
+        assertTrue(html.contains("runMetaAiImageTestViaAccessibilityBridge"));
+        assertTrue(html.contains("window.jarvisAccessibility.runMetaAiImageTest"));
+        assertTrue(html.contains("Status: WAITING_USER"));
+        assertTrue(html.indexOf("parseMetaAiImageTestCommand(cmd)") < html.indexOf("jarvis-ai-backen.sureshsohel9772.workers.dev"));
+    }
+
+    @Test
+    public void metaAiImageTestPayloadNeverMarksOkTrueWithoutPromptSendAndUiConfirmation() throws Exception {
+        MetaAiImageTestRunner.ImageTestResult openedOnly = MetaAiImageTestRunner.ImageTestResult.waitingUser(
+            "INPUT_SELECTOR_NOT_FOUND",
+            "Meta AI opened without prompt selector",
+            "Open chat screen",
+            "com.facebook.stella",
+            "Sunset mountain",
+            true,
+            false,
+            false
+        );
+        org.json.JSONObject waitingJson = JarvisBridge.buildMetaAiImageTestPayload(
+            "req_1",
+            JarvisBridge.ACTION_RUN_META_AI_IMAGE_TEST,
+            openedOnly
+        );
+        assertFalse(waitingJson.getBoolean("ok"));
+        assertEquals("WAITING_USER", waitingJson.getString("status"));
+        assertEquals("INPUT_SELECTOR_NOT_FOUND", waitingJson.getString("code"));
+        assertTrue(waitingJson.getBoolean("appOpened"));
+        assertFalse(waitingJson.getBoolean("promptEntered"));
+        assertFalse(waitingJson.getBoolean("sendClicked"));
+        assertFalse(waitingJson.getBoolean("uiConfirmed"));
+
+        MetaAiImageTestRunner.ImageTestResult confirmed = MetaAiImageTestRunner.ImageTestResult.completed(
+            "com.facebook.stella",
+            "Sunset mountain",
+            "generation_in_progress",
+            "Verified"
+        );
+        org.json.JSONObject okJson = JarvisBridge.buildMetaAiImageTestPayload(
+            "req_2",
+            JarvisBridge.ACTION_RUN_META_AI_IMAGE_TEST,
+            confirmed
+        );
+        assertTrue(okJson.getBoolean("ok"));
+        assertEquals("COMPLETED", okJson.getString("status"));
+        assertTrue(okJson.getBoolean("appOpened"));
+        assertTrue(okJson.getBoolean("promptEntered"));
+        assertTrue(okJson.getBoolean("sendClicked"));
+        assertTrue(okJson.getBoolean("uiConfirmed"));
+        assertEquals("generation_in_progress", okJson.getString("confirmationSignal"));
     }
 
     @Test

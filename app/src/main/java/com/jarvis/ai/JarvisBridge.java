@@ -72,6 +72,7 @@ public class JarvisBridge {
     public static final String ACTION_ACCESSIBILITY_CAPTURE_RESPONSE = "accessibilityCaptureResponse";
     public static final String ACTION_VERIFY_TARGET_PACKAGES = "verifyTargetPackages";
     public static final String ACTION_CONFIRM_TARGET_PACKAGE = "confirmTargetPackage";
+    public static final String ACTION_RUN_META_AI_IMAGE_TEST = "runMetaAiImageTest";
 
     public static final String ACTION_SAVE_PROJECT = "saveProject";
     public static final String ACTION_SAVE_PROJECT_CHUNK = "saveProjectChunk";
@@ -119,6 +120,7 @@ public class JarvisBridge {
         a11yActions.add(ACTION_ACCESSIBILITY_CAPTURE_RESPONSE);
         a11yActions.add(ACTION_VERIFY_TARGET_PACKAGES);
         a11yActions.add(ACTION_CONFIRM_TARGET_PACKAGE);
+        a11yActions.add(ACTION_RUN_META_AI_IMAGE_TEST);
         ACCESSIBILITY_ACTIONS = Collections.unmodifiableSet(a11yActions);
 
         Set<String> actions = new HashSet<>(a11yActions);
@@ -519,6 +521,10 @@ public class JarvisBridge {
                             packageName
                         );
                     deliverActionResult(replyProxy, requestId, action, result);
+                    return;
+                }
+                case ACTION_RUN_META_AI_IMAGE_TEST: {
+                    handleRunMetaAiImageTest(json, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_ACCESSIBILITY_INSPECT: {
@@ -1866,6 +1872,93 @@ public class JarvisBridge {
             ? ("वास्तविक Meta AI ऐप (" + pkg + ") Android Accessibility Bridge से खुल गया।")
             : ("वास्तविक Meta AI ऐप (" + pkg + ") Android Intent से लॉन्च किया गया।");
         return BridgeResult.success(detail, pkg, "native_app", foregroundVerified);
+    }
+
+    private void handleRunMetaAiImageTest(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        if (activity == null) {
+            deliverResponse(
+                replyProxy,
+                buildMetaAiImageTestPayload(
+                    requestId,
+                    action,
+                    MetaAiImageTestRunner.ImageTestResult.error(
+                        "ACTION_FAILED",
+                        "Activity is unavailable.",
+                        "",
+                        "",
+                        "",
+                        false,
+                        false,
+                        false
+                    )
+                )
+            );
+            return;
+        }
+        final String prompt = boundText(json.optString("prompt", ""), MAX_INPUT_TEXT_LENGTH).trim();
+        ioExecutor.execute(() -> {
+            String resolvedPkg = resolveInstalledMetaAiPackage(activity);
+            if (!resolvedPkg.isEmpty()) {
+                String existing = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
+                if (!resolvedPkg.equals(existing)) {
+                    JarvisAccessibilityService.confirmVerifiedTargetPackage(activity, "meta_ai", resolvedPkg);
+                }
+            }
+            AutomationDriver driver = new AccessibilityAutomationDriver(activity);
+            MetaAiImageTestRunner runner = new MetaAiImageTestRunner(driver);
+            MetaAiImageTestRunner.ImageTestResult result = runner.execute(prompt);
+            deliverResponse(replyProxy, buildMetaAiImageTestPayload(requestId, action, result));
+        });
+    }
+
+    static JSONObject buildMetaAiImageTestPayload(
+        String requestId,
+        String action,
+        MetaAiImageTestRunner.ImageTestResult result
+    ) {
+        JSONObject json = new JSONObject();
+        try {
+            json.put("type", "jarvis_bridge_response");
+            json.put("action", action != null ? action : ACTION_RUN_META_AI_IMAGE_TEST);
+            if (requestId != null && !requestId.isEmpty()) {
+                json.put("requestId", requestId);
+            }
+            boolean confirmedOk = result != null
+                && result.ok
+                && result.status == MetaAiImageTestRunner.Status.COMPLETED
+                && result.promptEntered
+                && result.sendClicked
+                && result.uiConfirmed;
+            json.put("ok", confirmedOk);
+            json.put("status", result != null ? result.status.name() : "ERROR");
+            json.put("code", result != null ? result.code : "ACTION_FAILED");
+            json.put("detail", result != null ? result.detail : "Unknown Meta AI image test error.");
+            if (result != null) {
+                if (!result.instruction.isEmpty()) {
+                    json.put("instruction", result.instruction);
+                }
+                if (!result.targetPackage.isEmpty()) {
+                    json.put("targetPackage", result.targetPackage);
+                }
+                if (!result.promptUsed.isEmpty()) {
+                    json.put("promptUsed", result.promptUsed);
+                }
+                json.put("appOpened", result.appOpened);
+                json.put("promptEntered", result.promptEntered);
+                json.put("sendClicked", result.sendClicked);
+                json.put("uiConfirmed", result.uiConfirmed);
+                if (!result.confirmationSignal.isEmpty()) {
+                    json.put("confirmationSignal", result.confirmationSignal);
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+        return json;
     }
 
     private void dispatchOpenTarget(

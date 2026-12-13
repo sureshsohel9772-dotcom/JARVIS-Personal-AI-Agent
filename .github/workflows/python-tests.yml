@@ -24,7 +24,7 @@ jobs:
         run: |
           set +e
           python -m unittest discover -s tests -v 2>&1 | tee test-report.txt
-          result=\${PIPESTATUS[0]}
+          result=${PIPESTATUS[0]}
           {
             echo "## JARVIS Python Test Report"
             echo '```text'

@@ -365,6 +365,60 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    /** Metadata for choosing the primary vertical conversation scroller. */
+    static final class ScrollableCandidate {
+        final String viewId;
+        final String className;
+        final boolean visible;
+        final boolean vertical;
+        final int left, top, right, bottom, childCount;
+        final boolean enabled;
+
+        ScrollableCandidate(String viewId, String className, boolean visible, boolean vertical,
+                int left, int top, int right, int bottom, int childCount, boolean enabled) {
+            this.viewId = viewId == null ? "" : viewId;
+            this.className = className == null ? "" : className;
+            this.visible = visible;
+            this.vertical = vertical;
+            this.left = left; this.top = top; this.right = right; this.bottom = bottom;
+            this.childCount = childCount;
+            this.enabled = enabled;
+        }
+    }
+
+    static List<Integer> selectBestScrollableContainerIndices(
+            List<ScrollableCandidate> candidates, String direction, int screenWidth, int screenHeight) {
+        List<Integer> result = new ArrayList<>();
+        if (candidates == null) return result;
+        List<Integer> scores = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            ScrollableCandidate item = candidates.get(i);
+            if (item == null || !item.visible || !item.enabled || !item.vertical
+                    || item.right <= item.left || item.bottom <= item.top) continue;
+            int area = (item.right - item.left) * (item.bottom - item.top);
+            int score = area + Math.max(0, item.childCount) * 10000;
+            String id = item.viewId.toLowerCase(Locale.ROOT);
+            if (id.contains("message") || id.contains("conversation") || id.contains("chat")) score += 100000000;
+            if (id.contains("chip") || id.contains("suggestion") || id.contains("toolbar")) score -= 100000000;
+            int at = result.size();
+            while (at > 0 && scores.get(at - 1) < score) at--;
+            result.add(at, i);
+            scores.add(at, score);
+        }
+        return result;
+    }
+
+    static int[] resolveContentSafeSwipeRect(
+            int screenLeft, int screenTop, int screenRight, int screenBottom,
+            int contentLeft, int contentTop, int contentRight, int contentBottom, int composerTopY) {
+        int left = Math.max(screenLeft, contentLeft) + 12;
+        int top = Math.max(screenTop, contentTop) + 20;
+        int right = Math.min(screenRight, contentRight) - 12;
+        int bottom = Math.min(Math.min(screenBottom, contentBottom), composerTopY) - 20;
+        if (right <= left || bottom <= top) return new int[] {screenLeft, screenTop, screenRight, screenBottom};
+        return new int[] {left, top, right, bottom};
+    }
+
     static final class NodeCandidate {
         final String viewId;
         final String contentDesc;

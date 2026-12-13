@@ -113,23 +113,36 @@ public final class YouTubeWorkflowPlanner {
 
     public static String buildChatGptImagePrompt(String title, List<String> scenes) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Create 16:9 4K clean professional infographic image prompts for each scene of \"")
+        sb.append("You are the visual prompt designer for a Hindi YouTube business-education video titled \"")
             .append(title != null ? title : "My YouTube Project")
-            .append("\". Keep distinct composition per scene and no unnecessary characters.\n\n");
+            .append("\". Create exactly ONE complete, detailed image-generation prompt for EACH numbered scene below. ")
+            .append("Preserve each scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. ")
+            .append("Every prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. ")
+            .append("STYLE RULES for every scene: 16:9 aspect ratio, 4K; very pale/white dotted background; navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. ")
+            .append("Include people only when a technician/customer/person is genuinely required by that scene; never add filler characters. Use a distinct composition per scene. No unrelated text or decorative filler icons. ")
+            .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete multi-sentence prompt\"}]}. ")
+            .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL prompt as one JSON string, not separate lines or items.\n\n");
         for (int i = 0; i < scenes.size(); i++) {
-            sb.append("Scene ").append(i + 1).append(": ").append(scenes.get(i)).append('\n');
+            sb.append("SCENE ").append(i + 1).append(" — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n")
+                .append(scenes.get(i)).append("\n\n");
         }
         return sb.toString().trim();
     }
 
     public static String buildChatGptAnimationPrompt(String title, List<String> scenes) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Create progressive reveal animation prompts (4s/6s/8s durations, sound effects only, no human voice, no background music) for \"")
+        sb.append("You are the scene-specific animation prompt designer for the Hindi YouTube video titled \"")
             .append(title != null ? title : "My YouTube Project")
-            .append("\".\n\n");
+            .append("\". Create exactly ONE complete animation prompt for EACH scene below, matching its image and exact script meaning. ")
+            .append("Choose only 4, 6, or 8 seconds; always use the shortest duration that clearly communicates the scene (4 simple, 6 moderate, 8 only complex). Never use 5, 7, or 9 seconds. ")
+            .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. ")
+            .append("Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. ")
+            .append("No human voice or background music; sound effects only. ")
+            .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,\"prompt\":\"complete animation instructions\"}]}. ")
+            .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL animation prompt as one JSON string.\n\n");
         for (int i = 0; i < scenes.size(); i++) {
-            sb.append("Scene ").append(i + 1).append(": ").append(scenes.get(i)).append('\n');
+            sb.append("SCENE ").append(i + 1).append(" — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n")
+                .append(scenes.get(i)).append("\n\n");
         }
         return sb.toString().trim();
     }
-}

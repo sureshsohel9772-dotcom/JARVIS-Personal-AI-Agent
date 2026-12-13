@@ -50,6 +50,7 @@ button{
 
  <button onclick="sendCommand()">Send</button>
  <button onclick="startVoice()">🎤 बोलें</button>
+ <button type="button" onclick="openMetaAiFromHome()" style="width:100%;margin-top:10px;padding:13px;background:#0866ff;color:#fff;border:0;border-radius:10px;font-size:16px;font-weight:bold;">🟦 Meta AI खोलें</button>
 
  <div id="reply">नमस्ते! मैं आपकी सहायता के लिए तैयार हूँ।</div>
 </div>
@@ -90,6 +91,26 @@ style="width:100%;padding:14px;background:#22c55e;color:#042411;border:0;border-
 </button>
 </div>
 <script>
+async function openMetaAiFromHome() {
+ const replyEl = document.getElementById("reply");
+ if (replyEl) replyEl.innerText = "Meta AI खोलने का अनुरोध भेज रहा हूँ...";
+ try {
+  if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.openTarget !== "function") {
+   if (replyEl) replyEl.innerText = "Meta AI bridge उपलब्ध नहीं है।";
+   return;
+  }
+  const res = await executeDashboardAccessibilityTask(
+   "Meta AI खोलना",
+   () => window.jarvisAccessibility.openTarget("meta_ai", "")
+  );
+  if (replyEl && (!res || !res.ok)) {
+   replyEl.innerText = "Meta AI नहीं खुला। " + ((res && res.detail) || "Bridge से पुष्टि नहीं मिली।");
+  }
+ } catch (err) {
+  if (replyEl) replyEl.innerText = "Meta AI खोलने में त्रुटि: " + String(err);
+ }
+}
+
 function openJarvisTarget(target, query, fallbackUrl) {
  if (window.JarvisAndroid && typeof window.JarvisAndroid.postMessage === "function") {
   window.JarvisAndroid.postMessage(JSON.stringify({

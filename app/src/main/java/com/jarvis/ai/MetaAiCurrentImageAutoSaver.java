@@ -57,21 +57,37 @@ public final class MetaAiCurrentImageAutoSaver {
 
     private static UiElementInfo findGeneratedImagePreview(List<UiElementInfo> elements) {
         if (elements == null) return null;
+        UiElementInfo best = null;
+        long bestArea = 0L;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable || el.editable) continue;
+            if (el == null || !el.enabled || el.editable) continue;
             String cls = el.className == null ? "" : el.className.toLowerCase(java.util.Locale.ROOT);
             String identity = ((el.contentDesc == null ? "" : el.contentDesc) + " "
                 + (el.text == null ? "" : el.text) + " "
                 + (el.viewId == null ? "" : el.viewId)).toLowerCase(java.util.Locale.ROOT);
             if (identity.contains("share") || identity.contains("profile")
-                || identity.contains("avatar") || identity.contains("send")) continue;
-            boolean imageView = cls.endsWith("imageview") || cls.contains(".imageview");
+                || identity.contains("avatar") || identity.contains("send")
+                || identity.contains("download") || identity.contains("close")) continue;
+            boolean imageView = cls.contains("imageview");
             boolean describedImage = identity.contains("generated image")
                 || identity.contains("image preview") || identity.contains("photo preview")
                 || identity.contains("generated photo");
-            if (imageView || describedImage) return el;
+            long width = Math.max(0, el.right - el.left);
+            long height = Math.max(0, el.bottom - el.top);
+            long area = width * height;
+            if ((imageView || describedImage) && area > bestArea) {
+                best = el;
+                bestArea = area;
+            }
+            // Some Meta AI builds render the image inside a large, unlabeled clickable web/compose card.
+            if (el.clickable && area > bestArea && area >= 180000L
+                && width >= 280L && height >= 280L
+                && el.top > 100 && el.bottom > el.top) {
+                best = el;
+                bestArea = area;
+            }
         }
-        return null;
+        return best;
     }
 
     public Result execute(String projectId) {
@@ -134,12 +150,17 @@ public final class MetaAiCurrentImageAutoSaver {
                     "Meta AI स्क्रीन पर टैप करने योग्य generated image preview नहीं मिला।"
                 );
             }
-            ActionOutcome imageTap = driver.click(
-                imagePreview.viewId,
-                imagePreview.contentDesc,
-                imagePreview.text,
-                "meta_ai"
-            );
+            float centerX = (imagePreview.left + imagePreview.right) / 2.0f;
+            float centerY = (imagePreview.top + imagePreview.bottom) / 2.0f;
+            ActionOutcome imageTap = (imagePreview.right > imagePreview.left
+                && imagePreview.bottom > imagePreview.top)
+                ? driver.tapAt(centerX, centerY, "meta_ai")
+                : driver.click(
+                    imagePreview.viewId,
+                    imagePreview.contentDesc,
+                    imagePreview.text,
+                    "meta_ai"
+                );
             if (!imageTap.ok) {
                 return Result.waiting(
                     "IMAGE_PREVIEW_TAP_FAILED",

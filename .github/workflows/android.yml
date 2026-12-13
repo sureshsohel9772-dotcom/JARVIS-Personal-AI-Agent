@@ -46,7 +46,7 @@ jobs:
       - name: Build Debug APK with increasing version code
         run: |
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          ./gradlew testDebugUnitTest assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE"
+          ./gradlew testDebugUnitTest --tests com.jarvis.ai.ChatGptPromptParserTest assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

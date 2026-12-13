@@ -55,22 +55,15 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
 
 
 def launch_google_flow():
-    """Ask Android to open Google Flow; never claims success without OS result."""
     try:
         result = subprocess.run(
-            [
-                "am", "start",
-                "-a", "android.intent.action.VIEW",
-                "-d", GOOGLE_FLOW_URL,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+            ["am", "start", "--user", "0", "-n",
+             "com.google.android.apps.labs.whisk/.MainActivity"],
+            capture_output=True, text=True, timeout=15, check=False
         )
-        return {
-            "launched": result.returncode == 0,
-            "detail": (result.stdout or result.stderr or "").strip(),
-        }
+        detail = (result.stdout or result.stderr).strip()
+        return {"launched": result.returncode == 0,
+                "detail": detail, "browser_fallback": False}
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"launched": False, "detail": str(exc)}
+        return {"launched": False, "detail": str(exc),
+                "browser_fallback": False}

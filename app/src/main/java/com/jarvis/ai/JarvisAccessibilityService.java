@@ -1089,7 +1089,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     try { wm.removeView(previous); } catch (RuntimeException ignored) {}
                     activeClickIndicator = null;
                 }
-                final int markerSize = 96;
+                final int markerSize = 140;
                 ClickIndicatorView marker = new ClickIndicatorView(this);
                 WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     markerSize,
@@ -1111,7 +1111,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         try { wm.removeView(marker); } catch (RuntimeException ignored) {}
                         activeClickIndicator = null;
                     }
-                }, 850L);
+                }, 5000L);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Click indicator could not be displayed: " + e.getClass().getSimpleName());
             }
@@ -1135,25 +1135,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
             float cy = getHeight() * 0.56f;
             paint.setColor(Color.argb(225, 235, 35, 45));
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.5f * density);
-            canvas.drawCircle(cx, cy, 19f * density, paint);
+            paint.setStrokeWidth(5f * density);
+            canvas.drawCircle(cx, cy, 27f * density, paint);
             paint.setStyle(Paint.Style.FILL);
-            canvas.drawCircle(cx, cy, 4.5f * density, paint);
+            canvas.drawCircle(cx, cy, 6.5f * density, paint);
             android.graphics.Path arrow = new android.graphics.Path();
-            arrow.moveTo(12f * density, 8f * density);
-            arrow.lineTo(39f * density, 34f * density);
-            arrow.lineTo(29f * density, 35f * density);
-            arrow.lineTo(34f * density, 48f * density);
-            arrow.lineTo(27f * density, 51f * density);
-            arrow.lineTo(22f * density, 38f * density);
-            arrow.lineTo(15f * density, 46f * density);
+            arrow.moveTo(16f * density, 11f * density);
+            arrow.lineTo(57f * density, 49f * density);
+            arrow.lineTo(43f * density, 50f * density);
+            arrow.lineTo(49f * density, 68f * density);
+            arrow.lineTo(40f * density, 72f * density);
+            arrow.lineTo(33f * density, 53f * density);
+            arrow.lineTo(22f * density, 65f * density);
             arrow.close();
             paint.setColor(Color.WHITE);
             paint.setStyle(Paint.Style.FILL);
             canvas.drawPath(arrow, paint);
             paint.setColor(Color.argb(240, 190, 20, 30));
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2f * density);
+            paint.setStrokeWidth(3f * density);
             canvas.drawPath(arrow, paint);
         }
     }

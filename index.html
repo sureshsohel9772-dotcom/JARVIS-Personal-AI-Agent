@@ -636,10 +636,12 @@ if (searchMatch) {
 }
 
 // JARVIS ACTION: Open Meta AI / Google Flow / VN Editor
-if (/^(?:open\s+)?meta\s*ai(?:\s*(?:खोलो|खोल दो|open))?$|^meta\s*ai\s+खोलो$/i.test(cmd)) {
+// Accept Hindi, English and common Roman-Hindi text/voice variants.
+const normalizedCommand = cmd.replace(/[.!?।]+$/g, "").trim().toLowerCase();
+if (/^(?:(?:open|launch)\s+)?meta\s*ai(?:\s+(?:खोलो|खोल\s*दो|खोलना|khol[o]?|khol\s*do|kholna|open|launch))?$|^meta\s*ai\s+(?:खोलो|खोल\s*दो|khol[o]?|khol\s*do|kholna)$/i.test(normalizedCommand)) {
   const res = await executeDashboardAccessibilityTask(
     "Meta AI खोलना",
-    window.jarvisAccessibility.openTarget("meta_ai", "")
+    () => window.jarvisAccessibility.openTarget("meta_ai", "")
   );
   speak(res && res.ok ? "Meta AI खोल रहा हूँ।" : "Meta AI नहीं खुल सका।");
   return;

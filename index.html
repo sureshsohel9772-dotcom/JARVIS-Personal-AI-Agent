@@ -133,6 +133,38 @@ async function openMetaAiFromHome() {
  }
 }
 
+function isMetaAiCurrentImageSaveCommand(rawCmd) {
+ const value = String(rawCmd || "").trim().toLowerCase();
+ const mentionsMetaAi = /meta\\s*ai|मेटा\\s*एआई/.test(value);
+ const mentionsImage = /image|photo|picture|इमेज|तस्वीर|फोटो/.test(value);
+ const mentionsSave = /save|download|autosave|auto\\s*save|सेव|डाउनलोड|सहेज/.test(value);
+ return mentionsMetaAi && mentionsImage && mentionsSave;
+}
+
+async function saveCurrentMetaAiImageViaBridge() {
+ const replyEl = document.getElementById("reply");
+ if (replyEl) replyEl.innerText = "Meta AI की मौजूदा image conversation खोलकर Download और verified auto-save किया जा रहा है...";
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.saveCurrentMetaAiImage !== "function") {
+  const missing = { ok: false, code: "BRIDGE_UNAVAILABLE", detail: "Current Meta AI image save bridge उपलब्ध नहीं है।" };
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.code + ": " + missing.detail;
+  return missing;
+ }
+ const result = await executeDashboardAccessibilityTask(
+  "Save Current Meta AI Image",
+  async () => await window.jarvisAccessibility.saveCurrentMetaAiImage()
+ );
+ if (result && result.ok === true && result.code === "META_AI_IMAGE_AUTOSAVED") {
+  const msg = "✅ " + result.detail;
+  if (replyEl) replyEl.innerText = msg;
+  speak("Meta AI image JARVIS project में सेव और verify हो गई है।");
+ } else {
+  const msg = "⏳ " + ((result && result.code) || "WAITING_USER") + ": "
+   + ((result && result.detail) || "Image अभी सेव नहीं हुई।");
+  if (replyEl) replyEl.innerText = msg;
+ }
+ return result;
+}
+
 function parseMetaAiImageTestCommand(rawCmd) {
  const cleaned = String(rawCmd || "").trim();
  if (!cleaned) return null;
@@ -452,7 +484,8 @@ function openJarvisTarget(target, query, fallbackUrl) {
   swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
   captureResponse: function(opts) { return callBridge("accessibilityCaptureResponse", opts || {}, 20000); },
   openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); },
-  runMetaAiImageTest: function(prompt) { return callBridge("runMetaAiImageTest", { prompt: prompt || "" }, 35000); }
+  runMetaAiImageTest: function(prompt) { return callBridge("runMetaAiImageTest", { prompt: prompt || "" }, 35000); },
+  saveCurrentMetaAiImage: function() { return callBridge("saveCurrentMetaAiImage", {}, 30000); }
  };
 
  window.jarvisTaskEngine = {
@@ -665,6 +698,10 @@ if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|ख
  // JARVIS ACTION: YouTube Search
  // JARVIS ACTION: Open Websites
  // JARVIS ACTION: Meta AI Image Generation Test (intercept BEFORE time/search/Cloudflare handlers)
+if (isMetaAiCurrentImageSaveCommand(cmd)) {
+ await saveCurrentMetaAiImageViaBridge();
+ return;
+}
 const metaAiImageCmd = parseMetaAiImageTestCommand(cmd);
 if (metaAiImageCmd) {
   await runMetaAiImageTestViaAccessibilityBridge(metaAiImageCmd.prompt);

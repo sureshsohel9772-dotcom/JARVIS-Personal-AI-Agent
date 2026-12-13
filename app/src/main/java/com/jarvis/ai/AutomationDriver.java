@@ -19,6 +19,8 @@ public interface AutomationDriver {
         public final boolean clickable;
         public final boolean editable;
         public final boolean scrollable;
+        /** True when the node advertises Android ACTION_SCROLL_FORWARD. */
+        public final boolean canScrollForward;
         public final boolean enabled;
         public final int left;
         public final int top;
@@ -67,6 +69,26 @@ public interface AutomationDriver {
             int right,
             int bottom
         ) {
+            this(viewId, className, contentDesc, text, hintText, clickable, editable,
+                scrollable, enabled, left, top, right, bottom, false);
+        }
+
+        public UiElementInfo(
+            String viewId,
+            String className,
+            String contentDesc,
+            String text,
+            String hintText,
+            boolean clickable,
+            boolean editable,
+            boolean scrollable,
+            boolean enabled,
+            int left,
+            int top,
+            int right,
+            int bottom,
+            boolean canScrollForward
+        ) {
             this.viewId = viewId != null ? viewId : "";
             this.className = className != null ? className : "";
             this.contentDesc = contentDesc != null ? contentDesc : "";
@@ -75,6 +97,7 @@ public interface AutomationDriver {
             this.clickable = clickable;
             this.editable = editable;
             this.scrollable = scrollable;
+            this.canScrollForward = canScrollForward;
             this.enabled = enabled;
             this.left = left;
             this.top = top;

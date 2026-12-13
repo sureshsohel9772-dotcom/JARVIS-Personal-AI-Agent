@@ -215,7 +215,43 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
         );
         awaitLatch(latch);
-        return convertResult(ref.get(), false);
+        ActionOutcome accessibilityResult = convertResult(ref.get(), false);
+        if (accessibilityResult.ok) {
+            return accessibilityResult;
+        }
+
+        // ChatGPT and some WebView containers expose no usable scroll action.
+        // Fall back to a real vertical Accessibility gesture instead of stopping.
+        final CountDownLatch gestureLatch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> gestureRef = new AtomicReference<>();
+        String swipeDirection = "backward".equalsIgnoreCase(direction) ? "down" : "up";
+        JarvisAccessibilityService.performSwipe(
+            appContext,
+            swipeDirection,
+            null,
+            null,
+            null,
+            null,
+            350,
+            targetAlias,
+            result -> {
+                gestureRef.set(result);
+                gestureLatch.countDown();
+            }
+        );
+        awaitLatch(gestureLatch);
+        ActionOutcome gestureResult = convertResult(gestureRef.get(), false);
+        if (gestureResult.ok) {
+            return gestureResult;
+        }
+        return ActionOutcome.error(
+            "SCROLL_AND_GESTURE_FAILED",
+            "Accessibility scroll failed (" + accessibilityResult.detail
+                + "); gesture fallback failed (" + gestureResult.detail + ").",
+            gestureResult.targetPackage.isEmpty()
+                ? accessibilityResult.targetPackage
+                : gestureResult.targetPackage
+        );
     }
 
     @Override

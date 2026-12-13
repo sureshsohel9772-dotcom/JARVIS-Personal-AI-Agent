@@ -149,11 +149,6 @@ public class MetaAiStepAutomation {
         }
 
         ImageVerificationSummary existingSummary = verifyPersistedImages(projectId, artifacts);
-        if (existingSummary.verifiedCount > 0 && existingSummary.allValid) {
-            return StepOutcome.completed(
-                "Verified " + existingSummary.verifiedCount + " generated Meta AI image(s) with SHA-256."
-            );
-        }
         if (existingSummary.failureDetail != null && !existingSummary.failureDetail.isEmpty()) {
             return StepOutcome.waitingUser(
                 "Meta AI Image Verification विफल: " + existingSummary.failureDetail,
@@ -161,7 +156,26 @@ public class MetaAiStepAutomation {
                 "Meta AI images दोबारा डाउनलोड करके JARVIS में Import Images से चुनें।"
             );
         }
-
+        // Keep a durable prompt cursor. Older projects fall back to the number of
+        // verified images already imported, so one saved image no longer completes
+        // a multi-prompt job prematurely.
+        int nextPromptIndex = artifacts != null
+            ? artifacts.optInt("metaAiNextPromptIndex", existingSummary.verifiedCount)
+            : existingSummary.verifiedCount;
+        nextPromptIndex = Math.max(0, Math.min(nextPromptIndex, prompts.size()));
+        if (nextPromptIndex >= prompts.size()) {
+            if (existingSummary.verifiedCount >= prompts.size() && existingSummary.allValid) {
+                return StepOutcome.completed(
+                    "All " + prompts.size() + " Meta AI images are saved and SHA-256 verified."
+                );
+            }
+            return StepOutcome.waitingUser(
+                "सभी prompts process हुए, लेकिन verified image count कम है (" 
+                    + existingSummary.verifiedCount + "/" + prompts.size() + ")।",
+                "META_AI_IMAGE_COUNT_MISMATCH",
+                "Missing image को Meta AI से डाउनलोड करके JARVIS में Import Images करें।"
+            );
+        }
         PermissionStatus permStatus = permissionController.checkStatus();
         if (permStatus == PermissionStatus.DENIED) {
             boolean dialogRequested = permissionController.requestPermission();
@@ -231,8 +245,19 @@ public class MetaAiStepAutomation {
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
         boolean submittedPrompt = false;
 
+        // Never mistake the previously generated image's Download control for
+        // the next prompt. If Meta AI is still in the image viewer, stop safely.
+        if (nextPromptIndex > 0 && inputField == null) {
+            return StepOutcome.waitingUser(
+                "Image " + nextPromptIndex + "/" + prompts.size()
+                    + " verified. Meta AI अभी image viewer में है; अगला prompt भेजने से पहले prompt composer चाहिए।",
+                "META_AI_RETURN_TO_PROMPT_COMPOSER",
+                "Meta AI में Back दबाकर prompt लिखने वाली screen पर लौटें, फिर JARVIS में Confirm Step दबाएँ।"
+            );
+        }
+
         if (inputField != null) {
-            String firstPrompt = prompts.get(0);
+            String firstPrompt = prompts.get(nextPromptIndex);
             ActionOutcome typed = driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
@@ -342,14 +367,33 @@ public class MetaAiStepAutomation {
         JSONObject freshArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
         ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectId, freshArtifacts);
 
-        if (importResult.updated && importResult.importedCount > 0 && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
-            return StepOutcome.completed(
-                "Auto-saved & verified " + importResult.importedCount
-                    + " new Meta AI image(s) via MediaStore into artifacts/images (SHA-256 + decode OK"
-                    + (importResult.skippedDuplicateCount > 0
-                        ? ", skippedDuplicates=" + importResult.skippedDuplicateCount
-                        : "")
-                    + ")."
+        if (importResult.updated && importResult.importedCount > 0
+            && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
+            final int completedPromptCount = nextPromptIndex + 1;
+            boolean cursorSaved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                current.put("metaAiNextPromptIndex", completedPromptCount);
+                current.put("metaAiPromptCount", prompts.size());
+                current.put("metaAiLastVerifiedPromptIndex", nextPromptIndex);
+            });
+            if (!cursorSaved) {
+                return StepOutcome.waitingUser(
+                    "Image verify हुई, लेकिन अगले prompt का progress सुरक्षित नहीं हो पाया।",
+                    "META_AI_PROGRESS_SAVE_FAILED",
+                    "JARVIS में workflow फिर से खोलकर Confirm Step दबाएँ; duplicate image import SHA-256 से रोकी जाएगी।"
+                );
+            }
+            if (completedPromptCount >= prompts.size()
+                && verifiedSummary.verifiedCount >= prompts.size()) {
+                return StepOutcome.completed(
+                    "All " + prompts.size() + " Meta AI prompts completed; "
+                        + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
+                );
+            }
+            return StepOutcome.waitingUser(
+                "Image " + completedPromptCount + "/" + prompts.size()
+                    + " JARVIS में सेव और SHA-256 verified हुई। अगला prompt तैयार है।",
+                "META_AI_NEXT_PROMPT_READY",
+                "Meta AI में image viewer से Back करके prompt composer पर लौटें, फिर JARVIS में Confirm Step दबाएँ।"
             );
         }
 

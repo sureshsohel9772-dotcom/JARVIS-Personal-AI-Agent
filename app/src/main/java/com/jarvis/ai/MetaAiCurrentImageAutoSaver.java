@@ -253,7 +253,7 @@ public final class MetaAiCurrentImageAutoSaver {
         }
 
         List<MediaStoreImageScanner.DiscoveredImage> discovered =
-            scanner.findNewImagesSince(baseline, 15000L);
+            scanner.findNewImagesSince(baseline, 45000L);
         List<MediaStoreImageScanner.DiscoveredImage> fresh =
             MediaStoreImageScanner.filterNewMediaEntries(discovered, baseline);
         if (fresh.isEmpty()) {

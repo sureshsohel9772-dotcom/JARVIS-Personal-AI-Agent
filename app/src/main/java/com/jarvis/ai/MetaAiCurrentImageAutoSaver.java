@@ -1,6 +1,8 @@
 package com.jarvis.ai;
 
 import android.content.Context;
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;

@@ -215,6 +215,30 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
         );
         awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome goBack(String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.goBack(appContext, targetAlias, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome scroll(String direction, String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        awaitLatch(latch);
         ActionOutcome accessibilityResult = convertResult(ref.get(), false);
         if (accessibilityResult.ok) {
             return accessibilityResult;
@@ -252,30 +276,6 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 ? accessibilityResult.targetPackage
                 : gestureResult.targetPackage
         );
-    }
-
-    @Override
-    public ActionOutcome goBack(String targetAlias) {
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
-        JarvisAccessibilityService.goBack(appContext, targetAlias, res -> {
-            ref.set(res);
-            latch.countDown();
-        });
-        awaitLatch(latch);
-        return convertResult(ref.get(), false);
-    }
-
-    @Override
-    public ActionOutcome scroll(String direction, String targetAlias) {
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
-        JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
-            ref.set(res);
-            latch.countDown();
-        });
-        awaitLatch(latch);
-        return convertResult(ref.get(), false);
     }
 
     @Override

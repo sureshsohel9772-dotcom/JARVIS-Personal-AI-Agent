@@ -219,6 +219,20 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome swipe(String direction, String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(
+            appContext, direction, null, null, null, null, 350, targetAlias, result -> {
+                ref.set(result);
+                latch.countDown();
+            }
+        );
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome goBack(String targetAlias) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();

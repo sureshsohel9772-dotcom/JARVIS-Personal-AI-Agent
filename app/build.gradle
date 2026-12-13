@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+def jarvisVersionCode = providers.gradleProperty('JARVIS_VERSION_CODE').getOrElse('1000')
+
 android {
     namespace 'com.jarvis.ai'
     compileSdk 35
@@ -11,8 +13,8 @@ android {
         minSdk 23
         targetSdk 35
         // GitHub Actions supplies a monotonically increasing version code.
-        versionCode (project.findProperty('JARVIS_VERSION_CODE') ?: '1000').toInteger()
-        versionName "1.0.${project.findProperty('JARVIS_VERSION_CODE') ?: '1000'}"
+        versionCode jarvisVersionCode.toInteger()
+        versionName "1.0.${jarvisVersionCode}"
     }
 
     compileOptions {

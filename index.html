@@ -1373,12 +1373,34 @@ window.renderTaskEngineSnapshot = renderTaskEngineSnapshot;
 
 async function startYoutubeWorkflowFromDashboard() {
   const statusEl = document.getElementById("taskLog");
-  if (statusEl) statusEl.innerText = "9-Step YouTube Workflow शुरू किया जा रहा है...";
-  const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
-  } else if (res && !res.ok && statusEl) {
-    statusEl.innerText = "⚠️ " + (res.detail || "Workflow start failed.");
+  const runButtons = document.querySelectorAll('button[onclick="startYoutubeWorkflowFromDashboard()"]');
+  runButtons.forEach(function(button) { button.disabled = true; });
+  if (statusEl) statusEl.innerText = "JARVIS मौजूदा YouTube workflow की स्थिति जाँच रहा है...";
+  try {
+    const current = await window.jarvisTaskEngine.getTaskStatus();
+    const snapshot = current && current.snapshot;
+    const active = snapshot && snapshot.currentTask;
+    let res;
+    if (active && active.state === "WAITING_USER") {
+      if (statusEl) statusEl.innerText = "Step " + (active.currentStepIndex + 1) + " दोबारा जाँचा जा रहा है...";
+      res = await window.jarvisTaskEngine.confirmStep("Run Workflow pressed: recheck current waiting step; do not skip verification.");
+    } else if (active && (active.state === "RUNNING" || active.state === "QUEUED" || active.state === "PAUSED")) {
+      res = current;
+      if (statusEl) statusEl.innerText = "मौजूदा workflow पहले से सक्रिय है; नया task नहीं बनाया गया।";
+    } else {
+      if (statusEl) statusEl.innerText = "9-Step YouTube Workflow शुरू किया जा रहा है...";
+      res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
+    }
+    if (res && res.snapshot) {
+      renderTaskEngineSnapshot(res.snapshot);
+      if (statusEl && res.ok === false) statusEl.innerText = "⚠️ " + (res.detail || "Workflow action failed.");
+    } else if (statusEl) {
+      statusEl.innerText = "⚠️ JARVIS से valid task status नहीं मिला। कृपया फिर प्रयास करें।";
+    }
+  } catch (error) {
+    if (statusEl) statusEl.innerText = "⚠️ Workflow error: " + (error && error.message ? error.message : String(error));
+  } finally {
+    runButtons.forEach(function(button) { button.disabled = false; });
   }
 }
 

@@ -225,7 +225,14 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText);
+        int expectedSceneCountForCapture = existingArtifacts != null
+            ? existingArtifacts.optInt("sceneCount", 0)
+            : 0;
+        ResponseWaitResult waited = waitForCompletedResponse(
+            baselineText,
+            promptText,
+            expectedSceneCountForCapture
+        );
         if (!waited.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": " + waited.detail,
@@ -287,13 +294,20 @@ public class ChatGptStepAutomation {
         );
     }
 
-    private ResponseWaitResult waitForCompletedResponse(String baselineText, String submittedPrompt) {
+    private ResponseWaitResult waitForCompletedResponse(
+        String baselineText,
+        String submittedPrompt,
+        int expectedSceneCount
+    ) {
+        final int maxResponseScrolls = 12;
         long deadline = System.currentTimeMillis() + responseTimeoutMs;
         String previousDiff = "";
         String accumulatedPrefix = "";
+        String lastScrolledSnapshot = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
-        boolean scrolledForTail = false;
+        int scrollAttempts = 0;
+        int noProgressScrolls = 0;
         boolean sawStreamingOrPending = false;
         boolean sawUserPromptOnly = false;
         boolean sawCaptureAttempt = false;
@@ -390,30 +404,54 @@ public class ChatGptStepAutomation {
                     if (merged.equals(previousDiff)) {
                         stablePolls++;
                         if (stablePolls >= 2) {
-                            UiElementInfo scrollBottomBtn =
-                                UiCheckHelper.findScrollToBottomButton(inspect.elements);
-                            if (!scrolledForTail && scrollBottomBtn != null) {
-                                scrolledForTail = true;
-                                accumulatedPrefix = merged;
-                                ActionOutcome clickBottom = driver.click(
-                                    scrollBottomBtn.viewId,
-                                    scrollBottomBtn.contentDesc,
-                                    scrollBottomBtn.text,
-                                    "chatgpt"
-                                );
-                                if (!clickBottom.ok) {
-                                    driver.scroll("forward", "chatgpt");
-                                }
-                                stablePolls = 1;
-                                continue;
+                            int capturedPromptCount = parsePromptList(merged).size();
+                            boolean expectedCountReached = expectedSceneCount <= 0
+                                || capturedPromptCount >= expectedSceneCount;
+
+                            if (expectedCountReached) {
+                                return ResponseWaitResult.success(merged);
                             }
+
+                            // ChatGPT may expose only the currently visible part of a long answer
+                            // through Accessibility. Scroll the conversation repeatedly and merge
+                            // each newly visible response segment before validating the scene count.
+                            if (scrollAttempts < maxResponseScrolls && noProgressScrolls < 2) {
+                                if (merged.equals(lastScrolledSnapshot)) {
+                                    noProgressScrolls++;
+                                } else {
+                                    lastScrolledSnapshot = merged;
+                                    noProgressScrolls = 0;
+                                }
+
+                                ActionOutcome scrolled = driver.scroll("forward", "chatgpt");
+                                if (!scrolled.ok) {
+                                    UiElementInfo scrollBottomBtn =
+                                        UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                                    if (scrollBottomBtn != null) {
+                                        scrolled = driver.click(
+                                            scrollBottomBtn.viewId,
+                                            scrollBottomBtn.contentDesc,
+                                            scrollBottomBtn.text,
+                                            "chatgpt"
+                                        );
+                                    }
+                                }
+                                if (scrolled.ok) {
+                                    accumulatedPrefix = merged;
+                                    previousDiff = "";
+                                    stablePolls = 0;
+                                    scrollAttempts++;
+                                    continue;
+                                }
+                            }
+
+                            // No further scroll is possible, or the viewport stopped changing.
+                            // Return what was actually captured; execute() will reject an
+                            // incomplete scene count instead of saving a partial prompt list.
                             return ResponseWaitResult.success(merged);
                         }
                     } else {
                         previousDiff = merged;
-                        if (scrolledForTail) {
-                            accumulatedPrefix = merged;
-                        }
                         stablePolls = 1;
                     }
                 } else {

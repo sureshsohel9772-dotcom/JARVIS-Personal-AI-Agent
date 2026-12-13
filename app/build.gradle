@@ -10,8 +10,9 @@ android {
         applicationId 'com.jarvis.ai'
         minSdk 23
         targetSdk 35
-        versionCode 1
-        versionName '1.0'
+        // GitHub Actions supplies a monotonically increasing version code.
+        versionCode (project.findProperty('JARVIS_VERSION_CODE') ?: '1000').toInteger()
+        versionName "1.0.${project.findProperty('JARVIS_VERSION_CODE') ?: '1000'}"
     }
 
     compileOptions {

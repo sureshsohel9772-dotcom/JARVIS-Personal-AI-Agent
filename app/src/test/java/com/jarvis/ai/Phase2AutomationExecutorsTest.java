@@ -232,6 +232,37 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationRecoversOnceAfterTransientForegroundInspectionMisses() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_foreground_recovery");
+        seedScenes(repo, "proj_foreground_recovery");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        List<UiElementInfo> readyScreen = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
+        for (int i = 0; i < 4; i++) {
+            driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "temporary window miss", ""));
+        }
+        String response = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"एक पूरा 16:9 infographic prompt.\"}]}";
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "")); // baseline
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", response));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", response));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 5L, 1500L, 0L)
+            .execute("proj_foreground_recovery", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.waitForegroundCalls); // initial launch wait + one recovery wait
+        assertTrue(repo.loadWorkflowArtifacts("proj_foreground_recovery")
+            .optBoolean("chatgptImagePromptsVerified", false));
+    }
+
+    @Test
     public void chatGptAutomationToleratesTransientWindowMissesAndFiltersUserBubbleAndChrome() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_capture");
         seedScenes(repo, "proj_compose_capture");
@@ -940,6 +971,7 @@ public class Phase2AutomationExecutorsTest {
         final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
         int setTextCalls = 0;
         int clickCalls = 0;
+        int waitForegroundCalls = 0;
         String lastSetTextSelectorText = "";
         final List<String> setTextValues = new ArrayList<>();
 
@@ -967,6 +999,7 @@ public class Phase2AutomationExecutorsTest {
 
         @Override
         public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+            waitForegroundCalls++;
             return waitForegroundResult;
         }
 

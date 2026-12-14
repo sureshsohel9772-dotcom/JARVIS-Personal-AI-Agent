@@ -44,6 +44,19 @@ public class ChatGptPromptParserTest {
     }
 
     @Test
+    public void rejectsTransientStatusTextAsAnImagePrompt() {
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
+            "Greeting A response", 2, false
+        ));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
+            "Creating a response", 2, false
+        ));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
+            "Generating a response", 2, false
+        ));
+    }
+
+    @Test
     public void animationSceneRequiresAllowedDuration() {
         String valid = "{\"prompts\":[{\"scene_number\":4,\"duration_seconds\":6,\"prompt\":\"Animate Scene 4.\"}]}";
         String invalid = "{\"prompts\":[{\"scene_number\":4,\"duration_seconds\":5,\"prompt\":\"Animate Scene 4.\"}]}";

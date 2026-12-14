@@ -254,6 +254,8 @@ public class ImageArtifactImporter {
                         mergedMediaIds.add(mId);
                     }
                     latestSource = entry.optString("source", "");
+                    // Preserve explicit scene association in import order (Scene 1, Scene 2, ...).
+                    entry.put("sceneNumber", merged.length() + 1);
                     merged.put(entry);
                 }
 

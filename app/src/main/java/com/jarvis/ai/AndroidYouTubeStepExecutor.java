@@ -240,13 +240,18 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             if (scriptChanged) {
                 existing.remove("chatgptImagePrompts");
                 existing.remove("chatgptImagePromptsRaw");
+                existing.remove("chatgptImagePromptsRawByScene");
                 existing.remove("chatgptImagePromptsSha256");
                 existing.put("chatgptImagePromptsVerified", false);
 
                 existing.remove("chatgptAnimationPrompts");
                 existing.remove("chatgptAnimationPromptsRaw");
+                existing.remove("chatgptAnimationPromptsRawByScene");
                 existing.remove("chatgptAnimationPromptsSha256");
                 existing.put("chatgptAnimationPromptsVerified", false);
+
+                // A new script starts a new scene sequence; never resume Meta AI at an old scene.
+                existing.put("metaAiNextPromptIndex", 0);
 
                 existing.remove("generatedImages");
                 existing.remove("generatedClips");

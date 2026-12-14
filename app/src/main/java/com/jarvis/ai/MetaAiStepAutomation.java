@@ -33,7 +33,7 @@ public class MetaAiStepAutomation {
 
     public static final String META_AI_URL = "https://www.meta.ai";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long GENERATION_WAIT_MS = 18000L;
+    private static final long GENERATION_WAIT_MS = 90000L;
     private static final long MEDIASTORE_WAIT_MS = 6000L;
     private static final long POLL_INTERVAL_MS = 800L;
 
@@ -504,7 +504,7 @@ public class MetaAiStepAutomation {
     private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton() {
         // Meta AI reveals the Download/Share toolbar only after opening the
         // generated artwork. Open the large generated image once, then rescan.
-        long deadline = System.currentTimeMillis() + Math.max(90000L, generationWaitMs);
+        long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         boolean generatedImageOpened = false;
         while (true) {
             if (pollIntervalMs > 0L) {

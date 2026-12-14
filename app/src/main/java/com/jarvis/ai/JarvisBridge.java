@@ -1578,7 +1578,7 @@ public class JarvisBridge {
                 totalClipCount = finalMergedClips.length();
                 for (String duplicatePath : merge.duplicatePaths) {
                     File duplicateFile = repo.resolveArtifactFile(projectId, duplicatePath);
-                    if (duplicateFile.exists()) duplicateFile.delete();
+                    if (duplicateFile != null && duplicateFile.exists()) duplicateFile.delete();
                 }
                 if (newClipCount > 0 || duplicateClipCount > 0) {
                     updated = repo.updateWorkflowArtifacts(projectId, art ->

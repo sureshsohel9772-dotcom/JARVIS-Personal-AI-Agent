@@ -35,6 +35,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public void cancelPendingOperations() {
+        JarvisAccessibilityService.cancelPendingAutomationOperations();
+    }
+
+    @Override
     public boolean isAccessibilityRegistered() {
         return JarvisBridge.isAccessibilityServiceRegistered(appContext);
     }

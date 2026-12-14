@@ -334,7 +334,7 @@ public class TaskEngineTest {
     }
 
     @Test
-    public void cancellingRunningTaskInterruptsItAndContinuesFifoQueue() throws Exception {
+    public void cancellingRunningTaskInterruptsItAndKeepsFifoQueuePaused() throws Exception {
         File stateDir = tempFolder.newFolder("tasks_cancel_interrupt");
         TaskStateStore store = new TaskStateStore(stateDir);
         CountDownLatch firstStarted = new CountDownLatch(1);
@@ -364,16 +364,10 @@ public class TaskEngineTest {
         assertTrue(firstStarted.await(3, TimeUnit.SECONDS));
         assertTrue(engine.cancelTask(first.taskId));
         assertTrue("Cancel must interrupt the active step", firstInterrupted.await(3, TimeUnit.SECONDS));
-        assertTrue("The next FIFO task should continue after Cancel", secondStarted.await(3, TimeUnit.SECONDS));
-        assertTrue(
-            "The next FIFO task should reach its WAITING_USER gate",
-            awaitCurrentTaskState(engine, "p2", TaskState.WAITING_USER, 3000L)
-        );
+        assertFalse("Cancel must not auto-start the next FIFO task", secondStarted.await(500, TimeUnit.MILLISECONDS));
 
         TaskSnapshot snapshot = engine.getSnapshot();
-        assertNotNull(snapshot.currentTask);
-        assertEquals("p2", snapshot.currentTask.projectId);
-        assertEquals(TaskState.WAITING_USER, snapshot.currentTask.state);
+        assertNull("The cancelled workflow must no longer be active", snapshot.currentTask);
         boolean cancelledInHistory = false;
         for (TaskRecord item : snapshot.recentHistory) {
             if (first.taskId.equals(item.taskId) && item.state == TaskState.CANCELLED) {

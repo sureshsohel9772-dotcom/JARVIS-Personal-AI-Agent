@@ -269,7 +269,7 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText);
+        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount);
         if (!waited.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": " + waited.detail,
@@ -358,36 +358,53 @@ public class ChatGptStepAutomation {
         );
     }
 
-    private ResponseWaitResult waitForCompletedResponse(String baselineText, String submittedPrompt) {
+    private ResponseWaitResult waitForCompletedResponse(
+        String baselineText,
+        String submittedPrompt,
+        int expectedSceneCount
+    ) {
         long deadline = System.currentTimeMillis() + responseTimeoutMs;
         String previousDiff = "";
         String accumulatedPrefix = "";
+        String pendingScrollSignature = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
-        boolean scrolledForTail = false;
+        int scrollForwardAttempts = 0;
+        int unchangedAfterSwipe = 0;
+        boolean scrollButtonClicked = false;
+        boolean gestureFallbackUsed = false;
         boolean sawStreamingOrPending = false;
         boolean sawUserPromptOnly = false;
         boolean sawCaptureAttempt = false;
+        final int maxScrollForwardAttempts = 2;
 
         while (System.currentTimeMillis() <= deadline) {
             if (Thread.currentThread().isInterrupted()) {
-                return ResponseWaitResult.fail("TASK_INTERRUPTED", "ChatGPT automation was interrupted by Pause, Stop, or Cancel.");
+                return ResponseWaitResult.fail(
+                    "TASK_INTERRUPTED",
+                    "ChatGPT automation was interrupted by Stop or Cancel."
+                );
             }
             if (pollIntervalMs > 0L) {
                 try {
                     Thread.sleep(pollIntervalMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return ResponseWaitResult.fail("INTERRUPTED", "Interrupted while waiting for ChatGPT.");
+                    return ResponseWaitResult.fail(
+                        "INTERRUPTED",
+                        "Interrupted while waiting for ChatGPT."
+                    );
                 }
             }
 
             ActionOutcome inspect = driver.inspectScreen("chatgpt");
             if (!inspect.ok) {
-                if ("SERVICE_DISABLED".equals(inspect.code) || "SERVICE_DISCONNECTED".equals(inspect.code)) {
+                if ("SERVICE_DISABLED".equals(inspect.code)
+                    || "SERVICE_DISCONNECTED".equals(inspect.code)) {
                     return ResponseWaitResult.fail(
                         "ACCESSIBILITY_DISCONNECTED",
-                        "Accessibility Service disconnected while waiting for ChatGPT (" + inspect.detail + ")।"
+                        "Accessibility Service disconnected while waiting for ChatGPT ("
+                            + inspect.detail + ")।"
                     );
                 }
                 consecutiveInspectMisses++;
@@ -407,100 +424,171 @@ public class ChatGptStepAutomation {
                     "जवाब की प्रतीक्षा के दौरान Login/CAPTCHA दिखाई दिया।"
                 );
             }
-            String err = UiCheckHelper.detectBlockingErrorText(inspect.elements);
-            if (!err.isEmpty()) {
+            String blockingError = UiCheckHelper.detectBlockingErrorText(inspect.elements);
+            if (!blockingError.isEmpty()) {
                 return ResponseWaitResult.fail(
                     "CHATGPT_ERROR_DETECTED",
-                    "ChatGPT में त्रुटि आई: " + err
+                    "ChatGPT में त्रुटि आई: " + blockingError
                 );
             }
 
             boolean streaming = UiCheckHelper.isGenerationStillInProgress(inspect.elements);
-            if (streaming) {
-                sawStreamingOrPending = true;
-            }
+            if (streaming) sawStreamingOrPending = true;
 
             ActionOutcome captured = driver.captureVisibleResponse("chatgpt");
             boolean emptyOutcome = !captured.ok
-                && ("EMPTY_RESPONSE".equals(captured.code) || "RESPONSE_NOT_FOUND".equals(captured.code));
-            if (captured.ok || emptyOutcome) {
-                sawCaptureAttempt = true;
-                boolean pendingOnly = captured.pendingOnly;
-                boolean userPromptOnly = captured.userPromptOnly;
-                String diff = "";
+                && ("EMPTY_RESPONSE".equals(captured.code)
+                    || "RESPONSE_NOT_FOUND".equals(captured.code));
+            if (!captured.ok && !emptyOutcome) continue;
+            sawCaptureAttempt = true;
 
-                if (!captured.segments.isEmpty()) {
-                    ChatGptResponseExtractor.ExtractionResult extracted =
-                        ChatGptResponseExtractor.extractAssistantResponse(
-                            captured.segments,
-                            baselineText,
-                            submittedPrompt,
-                            captured.screenWidth,
-                            captured.screenHeight,
-                            captured.composerTopY
-                        );
-                    pendingOnly = pendingOnly || extracted.pendingOnly;
-                    userPromptOnly = userPromptOnly || extracted.userPromptOnly;
-                    diff = extracted.assistantText;
-                } else if (captured.ok) {
-                    diff = extractNewResponseDelta(captured.capturedText, baselineText, submittedPrompt);
-                    if (diff.isEmpty() && !captured.capturedText.trim().isEmpty()) {
-                        userPromptOnly = true;
-                    }
-                }
-                if (!diff.isEmpty() && ChatGptResponseExtractor.isOnlyUiChrome(diff)) {
-                    diff = "";
-                }
-
-                if (pendingOnly) {
-                    sawStreamingOrPending = true;
-                }
-                if (userPromptOnly) {
-                    sawUserPromptOnly = true;
-                }
-
-                String merged = mergeResponseParts(accumulatedPrefix, diff);
-                if (!streaming && !pendingOnly && !merged.isEmpty()) {
-                    if (merged.equals(previousDiff)) {
-                        stablePolls++;
-                        if (stablePolls >= 2) {
-                            UiElementInfo scrollBottomBtn =
-                                UiCheckHelper.findScrollToBottomButton(inspect.elements);
-                            if (!scrolledForTail && scrollBottomBtn != null) {
-                                scrolledForTail = true;
-                                accumulatedPrefix = merged;
-                                ActionOutcome clickBottom = driver.click(
-                                    scrollBottomBtn.viewId,
-                                    scrollBottomBtn.contentDesc,
-                                    scrollBottomBtn.text,
-                                    "chatgpt"
-                                );
-                                if (!clickBottom.ok) {
-                                    driver.scroll("forward", "chatgpt");
-                                }
-                                stablePolls = 1;
-                                continue;
-                            }
-                            return ResponseWaitResult.success(merged);
-                        }
-                    } else {
-                        previousDiff = merged;
-                        if (scrolledForTail) {
-                            accumulatedPrefix = merged;
-                        }
-                        stablePolls = 1;
-                    }
-                } else {
-                    previousDiff = merged;
-                    stablePolls = 0;
+            boolean pendingOnly = captured.pendingOnly;
+            boolean userPromptOnly = captured.userPromptOnly;
+            String diff = "";
+            if (!captured.segments.isEmpty()) {
+                ChatGptResponseExtractor.ExtractionResult extracted =
+                    ChatGptResponseExtractor.extractAssistantResponse(
+                        captured.segments,
+                        baselineText,
+                        submittedPrompt,
+                        captured.screenWidth,
+                        captured.screenHeight,
+                        captured.composerTopY
+                    );
+                pendingOnly = pendingOnly || extracted.pendingOnly;
+                userPromptOnly = userPromptOnly || extracted.userPromptOnly;
+                diff = extracted.assistantText;
+            } else if (captured.ok) {
+                diff = extractNewResponseDelta(
+                    captured.capturedText,
+                    baselineText,
+                    submittedPrompt
+                );
+                if (diff.isEmpty() && !captured.capturedText.trim().isEmpty()) {
+                    userPromptOnly = true;
                 }
             }
+            if (!diff.isEmpty() && ChatGptResponseExtractor.isOnlyUiChrome(diff)) {
+                diff = "";
+            }
+            if (pendingOnly) sawStreamingOrPending = true;
+            if (userPromptOnly) sawUserPromptOnly = true;
+
+            String merged = mergeResponseParts(accumulatedPrefix, diff);
+            if (merged.isEmpty()) continue;
+
+            String viewportSignature = ChatGptResponseVerification.buildViewportSignature(
+                merged, captured, inspect.elements
+            );
+            if (!pendingScrollSignature.isEmpty()) {
+                if (!pendingScrollSignature.equals(viewportSignature)) {
+                    pendingScrollSignature = "";
+                    gestureFallbackUsed = false;
+                    unchangedAfterSwipe = 0;
+                    accumulatedPrefix = merged;
+                } else if (gestureFallbackUsed) {
+                    unchangedAfterSwipe++;
+                } else {
+                    // ACTION_SCROLL_FORWARD reported success but the viewport did not move.
+                    // Try one safe upward gesture before deciding the screen is stuck.
+                    ActionOutcome swipe = driver.swipe("up", "chatgpt");
+                    gestureFallbackUsed = true;
+                    if (!swipe.ok && scrollForwardAttempts >= maxScrollForwardAttempts) {
+                        return scrollBottomNotReached(merged, expectedSceneCount);
+                    }
+                    stablePolls = 0;
+                    previousDiff = merged;
+                    continue;
+                }
+            }
+
+            if (streaming || pendingOnly) {
+                previousDiff = merged;
+                stablePolls = 0;
+                continue;
+            }
+
+            if (merged.equals(previousDiff)) {
+                stablePolls++;
+            } else {
+                previousDiff = merged;
+                stablePolls = 1;
+            }
+            if (stablePolls < 2) continue;
+
+            ChatGptResponseVerification.JsonState jsonState =
+                ChatGptResponseVerification.inspectJsonCompleteness(merged);
+            boolean bottomActionBar =
+                UiCheckHelper.hasAssistantBottomActionBar(inspect.elements)
+                    || ChatGptResponseVerification.hasBottomActionBarInCapture(captured);
+            boolean hasScrollableContainer = hasScrollableContainer(inspect.elements);
+            UiElementInfo scrollBottomButton =
+                UiCheckHelper.findScrollToBottomButton(inspect.elements);
+
+            if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
+                && (!hasScrollableContainer || bottomActionBar)) {
+                return scrollBottomNotReached(merged, expectedSceneCount);
+            }
+
+            if (!bottomActionBar && (scrollBottomButton != null || hasScrollableContainer)) {
+                if (scrollForwardAttempts >= maxScrollForwardAttempts
+                    && gestureFallbackUsed
+                    && unchangedAfterSwipe >= 1) {
+                    return scrollBottomNotReached(merged, expectedSceneCount);
+                }
+
+                if (scrollBottomButton != null && !scrollButtonClicked) {
+                    scrollButtonClicked = true;
+                    ActionOutcome clickBottom = driver.click(
+                        scrollBottomButton.viewId,
+                        scrollBottomButton.contentDesc,
+                        scrollBottomButton.text,
+                        "chatgpt"
+                    );
+                    if (!clickBottom.ok) {
+                        ActionOutcome scroll = driver.scroll("forward", "chatgpt");
+                        scrollForwardAttempts++;
+                        if (!scroll.ok) {
+                            ActionOutcome swipe = driver.swipe("up", "chatgpt");
+                            gestureFallbackUsed = true;
+                            if (!swipe.ok) return scrollBottomNotReached(merged, expectedSceneCount);
+                        }
+                    }
+                } else {
+                    ActionOutcome scroll = driver.scroll("forward", "chatgpt");
+                    scrollForwardAttempts++;
+                    if (!scroll.ok) {
+                        ActionOutcome swipe = driver.swipe("up", "chatgpt");
+                        gestureFallbackUsed = true;
+                        if (!swipe.ok) return scrollBottomNotReached(merged, expectedSceneCount);
+                    } else {
+                        gestureFallbackUsed = false;
+                    }
+                }
+
+                pendingScrollSignature = viewportSignature;
+                accumulatedPrefix = merged;
+                previousDiff = merged;
+                stablePolls = 0;
+                continue;
+            }
+
+            if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON) {
+                return scrollBottomNotReached(merged, expectedSceneCount);
+            }
+            return ResponseWaitResult.success(merged);
         }
 
         if (!previousDiff.isEmpty()) {
             ActionOutcome finalInspect = driver.inspectScreen("chatgpt");
             if (finalInspect.ok && !UiCheckHelper.isGenerationStillInProgress(finalInspect.elements)) {
-                return ResponseWaitResult.success(previousDiff);
+                ChatGptResponseVerification.JsonState state =
+                    ChatGptResponseVerification.inspectJsonCompleteness(previousDiff);
+                if (state == ChatGptResponseVerification.JsonState.COMPLETE_JSON
+                    || state == ChatGptResponseVerification.JsonState.NOT_JSON) {
+                    return ResponseWaitResult.success(previousDiff);
+                }
+                return scrollBottomNotReached(previousDiff, expectedSceneCount);
             }
         }
 
@@ -510,10 +598,31 @@ public class ChatGptStepAutomation {
                 "ChatGPT स्क्रीन से assistant का जवाब नहीं मिला (केवल आपका prompt या UI टेक्स्ट दिखा)।"
             );
         }
-
         return ResponseWaitResult.fail(
             "CHATGPT_RESPONSE_TIMEOUT",
-            "ChatGPT का पूरा जवाब समय सीमा (" + (responseTimeoutMs / 1000) + "s) में सत्यापित नहीं हुआ।"
+            "ChatGPT का पूरा जवाब समय सीमा (" + (responseTimeoutMs / 1000)
+                + "s) में सत्यापित नहीं हुआ।"
+        );
+    }
+
+    private static boolean hasScrollableContainer(List<UiElementInfo> elements) {
+        if (elements == null) return false;
+        for (UiElementInfo element : elements) {
+            if (element != null && element.enabled && element.scrollable) return true;
+        }
+        return false;
+    }
+
+    private static ResponseWaitResult scrollBottomNotReached(
+        String responseText,
+        int expectedSceneCount
+    ) {
+        int capturedScenes = ChatGptResponseVerification.countCapturedScenes(responseText);
+        return ResponseWaitResult.fail(
+            "SCROLL_BOTTOM_NOT_REACHED",
+            "ChatGPT response का bottom सत्यापित नहीं हुआ ("
+                + capturedScenes + "/" + Math.max(1, expectedSceneCount)
+                + " script scenes का content दिखाई दिया)। अधूरा JSON सेव नहीं किया गया।"
         );
     }
 

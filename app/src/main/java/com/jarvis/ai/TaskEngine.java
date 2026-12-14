@@ -30,6 +30,10 @@ public class TaskEngine {
 
     public interface StepExecutor {
         StepOutcome execute(TaskRecord task, TaskStepRecord step);
+
+        /** Called when the active step must stop before its next UI action. */
+        default void cancelCurrentStep() {
+        }
     }
 
     public interface TaskListener {
@@ -42,6 +46,8 @@ public class TaskEngine {
     private final Object stateLock = new Object();
     private final CopyOnWriteArraySet<TaskListener> listeners = new CopyOnWriteArraySet<>();
     private final ExecutorService workerExecutor;
+    private volatile Thread workerThread;
+    private boolean queuePaused;
 
     private final ArrayDeque<TaskRecord> fifoQueue = new ArrayDeque<>();
     private final List<TaskRecord> recentHistory = new ArrayList<>();
@@ -110,6 +116,8 @@ public class TaskEngine {
                     activeTask = restored;
                 }
             }
+            // A queue without an active task is a stopped queue; require Resume after restart.
+            queuePaused = activeTask == null && !fifoQueue.isEmpty();
         }
     }
 
@@ -201,7 +209,7 @@ public class TaskEngine {
             if (shutdownRequested) {
                 throw new IllegalStateException("TaskEngine has been shut down.");
             }
-            if (activeTask == null) {
+            if (activeTask == null && !queuePaused) {
                 activeTask = task;
                 activeTask.state = TaskState.RUNNING;
                 activeTask.statusMessage = "Starting step 1/" + copiedSteps.size() + "...";
@@ -223,9 +231,14 @@ public class TaskEngine {
     public boolean pause() {
         TaskSnapshot snapshotToEmit = null;
         boolean changed = false;
+        boolean interruptStep = false;
+        Thread threadToInterrupt = null;
         synchronized (stateLock) {
             if (activeTask != null && (activeTask.state == TaskState.RUNNING
                 || activeTask.state == TaskState.QUEUED)) {
+                TaskStepRecord currentStep = activeTask.getCurrentStep();
+                interruptStep = currentStep != null && currentStep.status == StepStatus.RUNNING;
+                threadToInterrupt = interruptStep ? workerThread : null;
                 long now = System.currentTimeMillis();
                 activeTask.state = TaskState.PAUSED;
                 activeTask.statusMessage = "Paused by user.";
@@ -236,6 +249,10 @@ public class TaskEngine {
                 stateLock.notifyAll();
                 changed = true;
             }
+        }
+        if (interruptStep) {
+            stepExecutor.cancelCurrentStep();
+            if (threadToInterrupt != null) threadToInterrupt.interrupt();
         }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
@@ -251,6 +268,7 @@ public class TaskEngine {
                 return false;
             }
             if (activeTask != null && activeTask.state == TaskState.PAUSED) {
+                queuePaused = false;
                 long now = System.currentTimeMillis();
                 activeTask.state = TaskState.RUNNING;
                 activeTask.statusMessage = "Resumed by user.";
@@ -262,6 +280,7 @@ public class TaskEngine {
                 stateLock.notifyAll();
                 changed = true;
             } else if (activeTask == null && !fifoQueue.isEmpty()) {
+                queuePaused = false;
                 promoteNextQueuedTaskLocked();
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
@@ -283,15 +302,27 @@ public class TaskEngine {
     public boolean stop() {
         TaskSnapshot snapshotToEmit = null;
         boolean changed = false;
+        boolean interruptStep = false;
+        Thread threadToInterrupt = null;
         synchronized (stateLock) {
-            if (activeTask != null) {
-                cancelTaskRecordLocked(activeTask, "Stopped by user.");
-                archiveAndClearActiveLocked();
+            if (activeTask != null || !fifoQueue.isEmpty()) {
+                queuePaused = true;
+                if (activeTask != null) {
+                    TaskStepRecord currentStep = activeTask.getCurrentStep();
+                    interruptStep = currentStep != null && currentStep.status == StepStatus.RUNNING;
+                    threadToInterrupt = interruptStep ? workerThread : null;
+                    cancelTaskRecordLocked(activeTask, "Stopped by user.");
+                    archiveAndClearActiveLocked();
+                }
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
                 stateLock.notifyAll();
                 changed = true;
             }
+        }
+        if (interruptStep) {
+            stepExecutor.cancelCurrentStep();
+            if (threadToInterrupt != null) threadToInterrupt.interrupt();
         }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
@@ -310,12 +341,17 @@ public class TaskEngine {
         String targetId = taskId.trim();
         TaskSnapshot snapshotToEmit = null;
         boolean changed = false;
+        boolean interruptStep = false;
+        Thread threadToInterrupt = null;
 
         synchronized (stateLock) {
             if (activeTask != null && targetId.equals(activeTask.taskId)) {
+                TaskStepRecord currentStep = activeTask.getCurrentStep();
+                interruptStep = currentStep != null && currentStep.status == StepStatus.RUNNING;
+                threadToInterrupt = interruptStep ? workerThread : null;
                 cancelTaskRecordLocked(activeTask, "Cancelled by user.");
                 archiveAndClearActiveLocked();
-                promoteNextQueuedTaskLocked();
+                if (!queuePaused) promoteNextQueuedTaskLocked();
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
                 scheduleWorkerIfNeededLocked();
@@ -338,6 +374,10 @@ public class TaskEngine {
             }
         }
 
+        if (interruptStep) {
+            stepExecutor.cancelCurrentStep();
+            if (threadToInterrupt != null) threadToInterrupt.interrupt();
+        }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
         }
@@ -471,6 +511,17 @@ public class TaskEngine {
     }
 
     private void runWorkerLoop() {
+        workerThread = Thread.currentThread();
+        try {
+            runWorkerLoopInternal();
+        } finally {
+            if (workerThread == Thread.currentThread()) {
+                workerThread = null;
+            }
+        }
+    }
+
+    private void runWorkerLoopInternal() {
         while (true) {
             TaskRecord taskToRun;
             TaskStepRecord stepToRun;
@@ -549,6 +600,9 @@ public class TaskEngine {
                 outcome = StepOutcome.fatalError(
                     "Unexpected step error: " + e.getClass().getSimpleName()
                 );
+            } finally {
+                // Clear the cancellation interrupt before the worker processes the next task.
+                Thread.interrupted();
             }
 
             boolean shouldWaitRetry = false;
@@ -726,7 +780,7 @@ public class TaskEngine {
     }
 
     private void promoteNextQueuedTaskLocked() {
-        if (activeTask != null || fifoQueue.isEmpty()) {
+        if (queuePaused || activeTask != null || fifoQueue.isEmpty()) {
             return;
         }
         TaskRecord next = fifoQueue.removeFirst();

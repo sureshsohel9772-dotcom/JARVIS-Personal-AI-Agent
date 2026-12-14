@@ -659,6 +659,7 @@ public class ChatGptStepAutomation {
         String pendingScrollSignature = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
+        boolean foregroundRecoveryAttempted = false;
         int scrollForwardAttempts = 0;
         int unchangedAfterSwipe = 0;
         boolean scrollButtonClicked = false;
@@ -709,9 +710,37 @@ public class ChatGptStepAutomation {
                 }
                 consecutiveInspectMisses++;
                 if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
+                    if (!foregroundRecoveryAttempted) {
+                        foregroundRecoveryAttempted = true;
+                        // One bounded foreground re-check handles a brief app/window switch
+                        // without relaunching ChatGPT or resending the prompt.
+                        long recoveryTimeoutMs = Math.min(
+                            3000L,
+                            Math.max(500L, responseTimeoutMs / 4L)
+                        );
+                        ActionOutcome recovered = driver.waitForForeground(
+                            "chatgpt",
+                            recoveryTimeoutMs
+                        );
+                        if (recovered.ok) {
+                            consecutiveInspectMisses = 0;
+                            continue;
+                        }
+                        String recoveredPackage = recovered.targetPackage != null
+                            ? recovered.targetPackage.trim().toLowerCase(java.util.Locale.ROOT)
+                            : "";
+                        if ("com.jarvis.ai".equals(recoveredPackage)
+                            || recoveredPackage.startsWith("com.jarvis.ai.")) {
+                            return ResponseWaitResult.fail(
+                                "JARVIS_FOREGROUND",
+                                "JARVIS Dashboard foreground में है। ChatGPT को सामने लाकर Resume करें; prompt दोबारा अपने-आप नहीं भेजा जाएगा।"
+                            );
+                        }
+                    }
                     return ResponseWaitResult.fail(
                         "TARGET_APP_LOST",
-                        "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
+                        "ChatGPT स्क्रीन से हट गया (" + inspect.detail
+                            + ")। एक बार foreground recovery की कोशिश भी सफल नहीं हुई।"
                     );
                 }
                 continue;

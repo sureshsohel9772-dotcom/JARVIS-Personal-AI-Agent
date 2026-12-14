@@ -327,15 +327,18 @@ public final class UiCheckHelper {
                 continue;
             }
             String combined = combinedLower(el);
-            if (combined.contains("search")) {
-                continue;
-            }
-            if (combined.contains("message")
+            boolean strongComposerHint = combined.contains("message")
                 || combined.contains("ask")
                 || combined.contains("prompt")
                 || combined.contains("describe")
-                || combined.contains("imagine")
-                || combined.contains("chat")) {
+                || combined.contains("imagine");
+            // Some ChatGPT composer hints include the word "search" (for example,
+            // "Search or ask anything"). Do not discard those when they also identify
+            // the message composer; still reject standalone browser/search fields.
+            if (combined.contains("search") && !strongComposerHint) {
+                continue;
+            }
+            if (strongComposerHint || combined.contains("chat")) {
                 return el;
             }
             if (firstEditable == null) {

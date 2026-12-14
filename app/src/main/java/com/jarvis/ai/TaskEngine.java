@@ -231,28 +231,21 @@ public class TaskEngine {
     public boolean pause() {
         TaskSnapshot snapshotToEmit = null;
         boolean changed = false;
-        boolean interruptStep = false;
-        Thread threadToInterrupt = null;
         synchronized (stateLock) {
             if (activeTask != null && (activeTask.state == TaskState.RUNNING
                 || activeTask.state == TaskState.QUEUED)) {
-                TaskStepRecord currentStep = activeTask.getCurrentStep();
-                interruptStep = currentStep != null && currentStep.status == StepStatus.RUNNING;
-                threadToInterrupt = interruptStep ? workerThread : null;
                 long now = System.currentTimeMillis();
+                // Pause at a safe step boundary. Do not interrupt a partially submitted
+                // external-app action; completed artifacts are rechecked before resuming.
                 activeTask.state = TaskState.PAUSED;
-                activeTask.statusMessage = "Paused by user.";
+                activeTask.statusMessage = "Paused by user; current safe step will finish before waiting.";
                 activeTask.updatedAtMs = now;
-                activeTask.addHistory(formatTimestamp(now) + " Task paused by user.");
+                activeTask.addHistory(formatTimestamp(now) + " Task pause requested by user.");
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
                 stateLock.notifyAll();
                 changed = true;
             }
-        }
-        if (interruptStep) {
-            stepExecutor.cancelCurrentStep();
-            if (threadToInterrupt != null) threadToInterrupt.interrupt();
         }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);

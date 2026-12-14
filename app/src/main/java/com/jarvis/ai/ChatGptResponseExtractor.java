@@ -715,23 +715,31 @@ public final class ChatGptResponseExtractor {
         String trimmedPrompt = submittedPrompt != null
             ? submittedPrompt.replace("\r\n", "\n").trim()
             : "";
+        boolean submittedPromptLocated = false;
         if (!trimmedPrompt.isEmpty()) {
             int exactPromptIdx = candidate.lastIndexOf(trimmedPrompt);
             if (exactPromptIdx >= 0) {
                 candidate = candidate.substring(exactPromptIdx + trimmedPrompt.length()).trim();
+                submittedPromptLocated = true;
             } else {
                 String firstLine = extractFirstMeaningfulLine(trimmedPrompt);
                 if (!firstLine.isEmpty()) {
                     int firstIdx = candidate.indexOf(firstLine);
                     if (firstIdx >= 0) {
                         candidate = candidate.substring(firstIdx + firstLine.length()).trim();
+                        submittedPromptLocated = true;
                     }
                 }
             }
         }
 
         Set<String> submittedLines = extractNormalizedLineSet(trimmedPrompt, 12);
-        Set<String> baselineLines = extractNormalizedLineSet(baselineText, 12);
+        // Once the submitted prompt is located, all following text is the new turn.
+        // Do not remove a valid assistant line merely because it also appeared in
+        // an older answer included in the baseline capture.
+        Set<String> baselineLines = submittedPromptLocated
+            ? Collections.<String>emptySet()
+            : extractNormalizedLineSet(baselineText, 12);
         List<String> cleanLines = new ArrayList<>();
 
         for (String rawLine : candidate.split("\\n+")) {

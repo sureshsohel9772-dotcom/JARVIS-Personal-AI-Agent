@@ -894,6 +894,8 @@ public class ProjectRepository {
 
     private static String clipIdentity(JSONObject item) {
         String sha = item.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        String name = item.optString("fileName", "").trim().toLowerCase(Locale.ROOT);
+        if (!sha.isEmpty() && !name.isEmpty()) return "sha:" + sha + "|name:" + name;
         if (!sha.isEmpty()) return "sha:" + sha;
         String path = item.optString("relativePath", item.optString("filePath", "")).trim();
         if (!path.isEmpty()) return "path:" + path;

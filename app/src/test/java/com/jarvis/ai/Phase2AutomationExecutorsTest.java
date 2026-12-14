@@ -188,6 +188,37 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void chatGptAutomationReportsJarvisForegroundInsteadOfTargetAppLost() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_jarvis_foreground");
+        seedScenes(repo, "proj_jarvis_foreground");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        List<UiElementInfo> ready = Arrays.asList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("", "android.widget.Button", "Send prompt", "", "", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", ready);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type verification
+        driver.inspectQueue.add(ActionOutcome.error(
+            "TARGET_APP_UNAVAILABLE",
+            "Current foreground window is JARVIS",
+            "com.jarvis.ai"
+        ));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_jarvis_foreground", true);
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("JARVIS_FOREGROUND", outcome.waitingReason);
+        assertEquals(1, driver.clickCalls);
+        assertFalse(repo.loadWorkflowArtifacts("proj_jarvis_foreground")
+            .optBoolean("chatgptImagePromptsVerified", false));
+    }
+
+    @Test
     public void chatGptAutomationToleratesTransientWindowMissesAndFiltersUserBubbleAndChrome() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_capture");
         seedScenes(repo, "proj_compose_capture");

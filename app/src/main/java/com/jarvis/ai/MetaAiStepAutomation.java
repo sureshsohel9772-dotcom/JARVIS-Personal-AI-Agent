@@ -688,13 +688,13 @@ public class MetaAiStepAutomation {
             }
         } else {
             String raw = artifacts.optString("chatgptImagePromptsRaw", "").trim();
-            if (isStatusPlaceholder(raw)) return "1";
+            if (!raw.isEmpty() && isStatusPlaceholder(raw)) return "1";
         }
         return "";
     }
 
     static boolean isStatusPlaceholder(String value) {
-        if (value == null || value.trim().isEmpty()) return true;
+        if (value == null || value.trim().isEmpty()) return false;
         String normalized = value.toLowerCase(Locale.ROOT)
             .replaceAll("[^a-z0-9]+", " ").trim();
         return normalized.equals("greeting a response")

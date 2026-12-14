@@ -68,7 +68,7 @@ public class Phase2AutomationExecutorsTest {
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Previous chat greeting"));
         for (int i = 0; i < 3; i++) {
             driver.captureQueue.add(ActionOutcome.capture(
-                "ok", "com.openai.chatgpt", "Previous chat greeting\\n" + scene1Json
+                "ok", "com.openai.chatgpt", "Previous chat greeting\n" + scene1Json
             ));
         }
 
@@ -89,12 +89,12 @@ public class Phase2AutomationExecutorsTest {
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
         driver.captureQueue.add(ActionOutcome.capture(
-            "ok", "com.openai.chatgpt", "Previous chat greeting\\n" + scene1Json
+            "ok", "com.openai.chatgpt", "Previous chat greeting\n" + scene1Json
         ));
         for (int i = 0; i < 3; i++) {
             driver.captureQueue.add(ActionOutcome.capture(
                 "ok", "com.openai.chatgpt",
-                "Previous chat greeting\\n" + scene1Json + "\\n" + scene2Json
+                "Previous chat greeting\n" + scene1Json + "\n" + scene2Json
             ));
         }
 
@@ -216,7 +216,7 @@ public class Phase2AutomationExecutorsTest {
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));
 
         String oneSceneJson = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"सुनहरा सूर्योदय 16:9 infographic.\"}]}";
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "ChatGPT\\nAsk anything"));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "ChatGPT\nAsk anything"));
         driver.captureQueue.add(ActionOutcome.capture(
             "ok", "com.openai.chatgpt", "",
             Arrays.asList(

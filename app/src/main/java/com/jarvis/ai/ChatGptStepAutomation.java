@@ -1053,7 +1053,7 @@ public class ChatGptStepAutomation {
                     || trimmed.startsWith("```")) {
                     continue;
                 }
-                if (body.length() > 0) body.append('\\n');
+                if (body.length() > 0) body.append('\n');
                 body.append(line);
             }
             String promptBody = body.toString().trim();
@@ -1062,7 +1062,7 @@ public class ChatGptStepAutomation {
                 || isGenericConversationalReply(promptBody)) {
                 return "";
             }
-            return "Duration: " + duration + " seconds.\\n" + promptBody;
+            return "Duration: " + duration + " seconds.\n" + promptBody;
         }
         List<String> fallback = parsePromptList(normalizedInput);
         if (fallback.size() != 1

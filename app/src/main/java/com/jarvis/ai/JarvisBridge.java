@@ -984,19 +984,48 @@ public class JarvisBridge {
         String action,
         JavaScriptReplyProxy replyProxy
     ) {
-        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String projectId = boundText(
+            json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64
+        );
         TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-        TaskModels.TaskRecord created = engine.enqueueYouTubeProductionTask(projectId);
+        TaskModels.TaskSnapshot before = engine.getSnapshot();
+
+        // A repeated tap must not enqueue duplicate workflows for the same project.
+        TaskModels.TaskRecord existing = null;
+        if (before.currentTask != null
+            && projectId.equals(before.currentTask.projectId)
+            && before.currentTask.state != TaskModels.TaskState.CANCELLED
+            && before.currentTask.state != TaskModels.TaskState.FAILED
+            && before.currentTask.state != TaskModels.TaskState.COMPLETED) {
+            existing = before.currentTask;
+        }
+        if (existing == null) {
+            for (TaskModels.TaskRecord queued : before.queuedTasks) {
+                if (queued != null && projectId.equals(queued.projectId)
+                    && queued.state == TaskModels.TaskState.QUEUED) {
+                    existing = queued;
+                    break;
+                }
+            }
+        }
+
+        boolean createdNow = existing == null;
+        TaskModels.TaskRecord task = createdNow
+            ? engine.enqueueYouTubeProductionTask(projectId)
+            : existing;
         JSONObject payload = buildTaskControlPayload(
             requestId,
             action,
             true,
-            created.state.name(),
-            "YouTube 9-step workflow queued/started.",
+            task.state.name(),
+            createdNow
+                ? "YouTube 9-step workflow queued/started."
+                : "इस Project का Workflow पहले से active/queued है; duplicate Task नहीं बनाया गया।",
             engine.getSnapshot()
         );
         try {
-            payload.put("task", created.toJson());
+            payload.put("task", task.toJson());
+            payload.put("alreadyRunning", !createdNow);
         } catch (JSONException ignored) {
         }
         deliverResponse(replyProxy, payload);

@@ -44,6 +44,16 @@ public class ChatGptPromptParserTest {
     }
 
     @Test
+    public void repairsLiteralNewlinesInsidePromptJsonString() {
+        String response = "{\"prompts\":[{\"scene_number\":1,"
+            + "\"prompt\":\"A detailed infographic.\n"
+            + "Navy Hindi headline and cyan arrows.\"}]}";
+        String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, false);
+        assertTrue(parsed.contains("A detailed infographic."));
+        assertTrue(parsed.contains("Navy Hindi headline and cyan arrows."));
+    }
+
+    @Test
     public void rejectsTransientStatusTextAsAnImagePrompt() {
         assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
             "Greeting A response", 2, false

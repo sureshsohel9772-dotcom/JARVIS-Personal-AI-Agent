@@ -49,6 +49,23 @@ class TestPromptImport(unittest.TestCase):
         self.assertEqual(scene["animation_prompt"], "Final animation")
         self.assertTrue(scene["final_prompts_saved"])
 
+    def test_command_handler_imports_one_scene_json(self):
+        path = self.make_json({
+            "project_id": "demo1",
+            "scenes": [{
+                "scene_number": 1,
+                "image_prompt": "Image from command",
+                "animation_prompt": "Animation from command",
+            }],
+        })
+        result = self.agent.handle_command(
+            "import prompts project demo1",
+            json_file=path,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["imported_scene_count"], 1)
+        self.assertEqual(result["scene_number"], 1)
+
     def test_wrong_project_is_rejected(self):
         path = self.make_json({
             "project_id": "other",

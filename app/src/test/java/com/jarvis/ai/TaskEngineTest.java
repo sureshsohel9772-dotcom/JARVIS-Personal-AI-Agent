@@ -278,6 +278,124 @@ public class TaskEngineTest {
         assertTrue(AndroidYouTubeStepExecutor.containsLoginOrCaptchaIndicator(signInElements));
     }
 
+    @Test
+    public void stopInterruptsRunningStepAndLeavesQueuedTasksPausedUntilResume() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_stop_queue_pause");
+        TaskStateStore store = new TaskStateStore(stateDir);
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch firstInterrupted = new CountDownLatch(1);
+        CountDownLatch queuedTaskStarted = new CountDownLatch(1);
+        CountDownLatch neverRelease = new CountDownLatch(1);
+
+        StepExecutor executor = (task, step) -> {
+            if ("blocking".equals(step.stepKey)) {
+                firstStarted.countDown();
+                try {
+                    neverRelease.await();
+                } catch (InterruptedException e) {
+                    firstInterrupted.countDown();
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.retryableError("Interrupted by Stop");
+                }
+            }
+            queuedTaskStarted.countDown();
+            return StepOutcome.waitingUser("Queued task reached gate", "TEST_GATE", "Confirm");
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 10L);
+        engine.enqueueCustomTask("Active", "TEST", "p1", simpleSteps("blocking"));
+        engine.enqueueCustomTask("Queued", "TEST", "p2", simpleSteps("queued"));
+
+        assertTrue(firstStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(engine.stop());
+        assertTrue("Stop must interrupt the in-flight step", firstInterrupted.await(3, TimeUnit.SECONDS));
+        assertFalse("Queued task must remain paused after Stop",
+            queuedTaskStarted.await(200, TimeUnit.MILLISECONDS));
+
+        TaskSnapshot stopped = engine.getSnapshot();
+        assertEquals(null, stopped.currentTask);
+        assertEquals(1, stopped.queuedTasks.size());
+        assertEquals(TaskState.QUEUED, stopped.queuedTasks.get(0).state);
+
+        // A stopped queue must remain paused after process recreation.
+        engine.shutdown();
+        TaskEngine restarted = new TaskEngine(store, executor, 10L);
+        assertEquals(null, restarted.getSnapshot().currentTask);
+        assertEquals(1, restarted.getSnapshot().queuedTasks.size());
+        assertTrue(restarted.resume());
+        assertTrue("Resume should start the queued task after restart",
+            queuedTaskStarted.await(3, TimeUnit.SECONDS));
+        assertEquals(TaskState.WAITING_USER, restarted.getSnapshot().currentTask.state);
+        restarted.shutdown();
+    }
+
+    @Test
+    public void cancellingRunningTaskInterruptsItAndContinuesFifoQueue() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_cancel_interrupt");
+        TaskStateStore store = new TaskStateStore(stateDir);
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch firstInterrupted = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        CountDownLatch neverRelease = new CountDownLatch(1);
+
+        StepExecutor executor = (task, step) -> {
+            if ("blocking".equals(step.stepKey)) {
+                firstStarted.countDown();
+                try {
+                    neverRelease.await();
+                } catch (InterruptedException e) {
+                    firstInterrupted.countDown();
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.retryableError("Interrupted by Cancel");
+                }
+            }
+            secondStarted.countDown();
+            return StepOutcome.waitingUser("Second task reached gate", "TEST_GATE", "Confirm");
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 10L);
+        TaskRecord first = engine.enqueueCustomTask("First", "TEST", "p1", simpleSteps("blocking"));
+        engine.enqueueCustomTask("Second", "TEST", "p2", simpleSteps("second"));
+
+        assertTrue(firstStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(engine.cancelTask(first.taskId));
+        assertTrue("Cancel must interrupt the active step", firstInterrupted.await(3, TimeUnit.SECONDS));
+        assertTrue("The next FIFO task should continue after Cancel", secondStarted.await(3, TimeUnit.SECONDS));
+
+        TaskSnapshot snapshot = engine.getSnapshot();
+        assertNotNull(snapshot.currentTask);
+        assertEquals("p2", snapshot.currentTask.projectId);
+        assertEquals(TaskState.WAITING_USER, snapshot.currentTask.state);
+        boolean cancelledInHistory = false;
+        for (TaskRecord item : snapshot.recentHistory) {
+            if (first.taskId.equals(item.taskId) && item.state == TaskState.CANCELLED) {
+                cancelledInHistory = true;
+            }
+        }
+        assertTrue(cancelledInHistory);
+        engine.shutdown();
+    }
+
+    @Test
+    public void singleScenePromptBuilderIncludesOnlyRequestedScene() {
+        String image = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            "My YouTube Project", 3, "तीसरे दृश्य की मूल हिंदी पंक्ति।"
+        );
+        assertTrue(image.contains("Scene 3 ONLY"));
+        assertTrue(image.contains("\"scene_number\":3"));
+        assertTrue(image.contains("तीसरे दृश्य की मूल हिंदी पंक्ति।"));
+        assertFalse(image.contains("SCENE 1 —"));
+        assertFalse(image.contains("SCENE 2 —"));
+
+        String animation = YouTubeWorkflowPlanner.buildChatGptAnimationPromptForScene(
+            "My YouTube Project", 4, "चौथे दृश्य की मूल हिंदी पंक्ति।"
+        );
+        assertTrue(animation.contains("Scene 4 ONLY"));
+        assertTrue(animation.contains("duration_seconds"));
+        assertTrue(animation.contains("चौथे दृश्य की मूल हिंदी पंक्ति।"));
+        assertFalse(animation.contains("SCENE 1 —"));
+    }
+
     private static List<TaskStepRecord> simpleSteps(String... keys) {
         List<TaskStepRecord> list = new ArrayList<>();
         for (int i = 0; i < keys.length; i++) {

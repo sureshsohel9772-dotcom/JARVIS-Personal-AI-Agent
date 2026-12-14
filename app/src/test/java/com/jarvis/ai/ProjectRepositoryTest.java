@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
@@ -135,6 +136,44 @@ public class ProjectRepositoryTest {
             originalAudio,
             repo.readVerifiedVoiceOverBytes("proj_preserve", 1024 * 1024)
         ));
+    }
+
+    @Test
+    public void clipMergeAppendsInSceneOrderAndDeduplicatesBySha256() throws Exception {
+        JSONArray existing = new JSONArray();
+        JSONObject first = new JSONObject();
+        first.put("relativePath", "artifacts/clips/scene_1.mp4");
+        first.put("sha256", "same-sha");
+        first.put("sceneNumber", 9);
+        existing.put(first);
+
+        JSONArray additions = new JSONArray();
+        JSONObject duplicate = new JSONObject();
+        duplicate.put("relativePath", "artifacts/clips/duplicate-copy.mp4");
+        duplicate.put("sha256", "same-sha");
+        additions.put(duplicate);
+
+        JSONObject second = new JSONObject();
+        second.put("relativePath", "artifacts/clips/scene_2.mp4");
+        second.put("sha256", "second-sha");
+        additions.put(second);
+
+        ProjectRepository.ClipMergeResult result =
+            ProjectRepository.mergeClipArtifacts(existing, additions);
+
+        assertEquals(2, result.mergedClips.length());
+        assertEquals(1, result.appendedCount);
+        assertEquals(1, result.duplicateCount);
+        assertEquals(
+            "artifacts/clips/duplicate-copy.mp4",
+            result.duplicatePaths.get(0)
+        );
+        assertEquals(1, result.mergedClips.getJSONObject(0).optInt("sceneNumber"));
+        assertEquals(2, result.mergedClips.getJSONObject(1).optInt("sceneNumber"));
+        assertEquals(
+            "second-sha",
+            result.mergedClips.getJSONObject(1).optString("sha256")
+        );
     }
 
     @Test

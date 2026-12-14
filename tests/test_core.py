@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from jarvis_core.agent import JarvisAgent
+from jarvis_core.project_store import ProjectStore
 from jarvis_core.workflow import get_workflow
 
 
@@ -28,6 +29,14 @@ class JarvisCoreTests(unittest.TestCase):
             self.assertEqual(loaded.script, project.script)
             self.assertEqual(loaded.voiceover_path, str(audio))
             self.assertTrue(loaded.voiceover_sha256)
+
+    def test_project_store_rejects_path_traversal_ids(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = ProjectStore(temp)
+            with self.assertRaises(ValueError):
+                store.load("../outside")
+            with self.assertRaises(ValueError):
+                store.load("folder/name")
 
 
 if __name__ == "__main__":

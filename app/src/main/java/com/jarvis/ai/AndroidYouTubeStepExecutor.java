@@ -120,6 +120,11 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     }
 
     @Override
+    public void cancelCurrentStep() {
+        automationDriver.cancelPendingOperations();
+    }
+
+    @Override
     public StepOutcome execute(TaskRecord task, TaskStepRecord step) {
         if (task == null || step == null) {
             return StepOutcome.fatalError("Missing task or step metadata.");

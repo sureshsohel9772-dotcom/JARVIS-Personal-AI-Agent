@@ -127,7 +127,9 @@ public final class MediaStoreImageScanner {
             if (row.mediaStoreId > 0L && baseline.existingMediaIds.contains(row.mediaStoreId)) {
                 continue;
             }
-            if (row.dateAddedSec < baseline.timestampSeconds) {
+            // DATE_ADDED is only second-precision. Treat the baseline second itself
+            // as pre-existing/ambiguous so stale images cannot be imported as fresh output.
+            if (row.dateAddedSec <= baseline.timestampSeconds) {
                 continue;
             }
             // DATE_TAKEN is embedded capture metadata, not the time the file

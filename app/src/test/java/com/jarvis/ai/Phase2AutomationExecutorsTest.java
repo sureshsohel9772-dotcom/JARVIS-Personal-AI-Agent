@@ -37,7 +37,7 @@ public class Phase2AutomationExecutorsTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
-    public void chatGptAutomationCompletesAndSavesVerifiedImageAndAnimationPrompts() throws Exception {
+    public void chatGptAutomationGeneratesOneSceneAtATimeAndVerifiesAfterAllScenes() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_chatgpt");
         seedScenes(repo, "proj_chatgpt");
 
@@ -45,55 +45,73 @@ public class Phase2AutomationExecutorsTest {
         driver.registered = true;
         driver.connected = true;
 
-        List<UiElementInfo> chatScreenBeforeSend = Arrays.asList(
-            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
-            new UiElementInfo("com.openai.chatgpt:id/send_btn", "ImageButton", "Send prompt", "Send", true, false, false, true)
+        List<UiElementInfo> ready = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("send", "ImageButton", "Send prompt", "Send", true, false, false, true)
         );
-        List<UiElementInfo> streamingScreen = Arrays.asList(
-            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
-            new UiElementInfo("com.openai.chatgpt:id/stop_btn", "Button", "Stop generating", "Stop", true, false, false, true)
+        List<UiElementInfo> streaming = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("stop", "Button", "Stop generating", "Stop", true, false, false, true)
         );
-        List<UiElementInfo> doneScreen = Collections.singletonList(
-            new UiElementInfo("com.openai.chatgpt:id/prompt_input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true)
+        List<UiElementInfo> done = Collections.singletonList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true)
         );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", ready);
 
-        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", chatScreenBeforeSend);
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", chatScreenBeforeSend)); // post-type confirm
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streamingScreen));      // poll 1: still streaming
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));           // poll 2: done
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));           // poll 3: stable
+        String scene1Json = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Clean 16:9 4K infographic explaining solar orbit.\"}]}";
+        String scene2Json = "{\"prompts\":[{\"scene_number\":2,\"prompt\":\"Minimalist 4K cross-section of Earth magnetosphere.\"}]}";
 
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Previous chat greeting")); // baseline
-        driver.captureQueue.add(ActionOutcome.capture(
-            "ok",
-            "com.openai.chatgpt",
-            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit."
-        ));
-        driver.captureQueue.add(ActionOutcome.capture(
-            "ok",
-            "com.openai.chatgpt",
-            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit.\nScene 2 Image: Minimalist 4K cross-section of Earth magnetosphere."
-        ));
-        driver.captureQueue.add(ActionOutcome.capture(
-            "ok",
-            "com.openai.chatgpt",
-            "Previous chat greeting\nScene 1 Image: Clean 16:9 4K infographic explaining solar orbit.\nScene 2 Image: Minimalist 4K cross-section of Earth magnetosphere."
-        ));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streaming));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Previous chat greeting"));
+        for (int i = 0; i < 3; i++) {
+            driver.captureQueue.add(ActionOutcome.capture(
+                "ok", "com.openai.chatgpt", "Previous chat greeting\n" + scene1Json
+            ));
+        }
 
         ChatGptStepAutomation automation = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L);
-        StepOutcome outcome = automation.execute("proj_chatgpt", true);
+        StepOutcome firstScene = automation.execute("proj_chatgpt", true);
+        assertEquals(StepOutcome.Type.WAITING_USER, firstScene.type);
+        assertEquals("NEXT_SCENE_READY", firstScene.waitingReason);
+        assertEquals(1, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(0).contains("Scene 1 ONLY"));
+        assertFalse(driver.setTextValues.get(0).contains("SCENE 2 —"));
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
-        assertEquals(Collections.singletonList("chatgpt"), driver.launchedApps);
-        assertEquals(1, driver.setTextCalls);
-        assertEquals(1, driver.clickCalls);
+        JSONObject partial = repo.loadWorkflowArtifacts("proj_chatgpt");
+        assertFalse(partial.optBoolean("chatgptImagePromptsVerified", false));
+        assertEquals(1, partial.optJSONArray("chatgptImagePrompts").length());
 
-        JSONObject savedArtifacts = repo.loadWorkflowArtifacts("proj_chatgpt");
-        assertTrue(savedArtifacts.optBoolean("chatgptImagePromptsVerified", false));
-        JSONArray prompts = savedArtifacts.optJSONArray("chatgptImagePrompts");
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streaming));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.captureQueue.add(ActionOutcome.capture(
+            "ok", "com.openai.chatgpt", "Previous chat greeting\n" + scene1Json
+        ));
+        for (int i = 0; i < 3; i++) {
+            driver.captureQueue.add(ActionOutcome.capture(
+                "ok", "com.openai.chatgpt",
+                "Previous chat greeting\n" + scene1Json + "\n" + scene2Json
+            ));
+        }
+
+        StepOutcome secondScene = automation.execute("proj_chatgpt", true);
+        assertEquals(StepOutcome.Type.COMPLETED, secondScene.type);
+        assertEquals(2, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(1).contains("Scene 2 ONLY"));
+        assertFalse(driver.setTextValues.get(1).contains("SCENE 1 —"));
+        assertEquals(2, driver.clickCalls);
+
+        JSONObject completed = repo.loadWorkflowArtifacts("proj_chatgpt");
+        assertTrue(completed.optBoolean("chatgptImagePromptsVerified", false));
+        JSONArray prompts = completed.optJSONArray("chatgptImagePrompts");
         assertEquals(2, prompts.length());
-        assertTrue(prompts.getString(0).contains("Scene 1 Image"));
-        assertFalse(savedArtifacts.optString("chatgptImagePromptsSha256", "").isEmpty());
+        assertTrue(prompts.getString(0).contains("solar orbit"));
+        assertTrue(prompts.getString(1).contains("magnetosphere"));
+        assertFalse(completed.optString("chatgptImagePromptsSha256", "").isEmpty());
     }
 
     @Test
@@ -114,15 +132,18 @@ public class Phase2AutomationExecutorsTest {
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeHintOnlyScreen));
 
+        String oneSceneJson = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Scene 1 image prompt line.\"}]}";
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line.\nScene 2 Image prompt line."));
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "Scene 1 Image prompt line.\nScene 2 Image prompt line."));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", oneSceneJson));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", oneSceneJson));
 
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
             .execute("proj_compose_hint", true);
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("NEXT_SCENE_READY", outcome.waitingReason);
         assertEquals("Message ChatGPT", driver.lastSetTextSelectorText);
+        assertTrue(driver.setTextValues.get(0).contains("Scene 1 ONLY"));
     }
 
     @Test
@@ -179,66 +200,51 @@ public class Phase2AutomationExecutorsTest {
             new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
             new UiElementInfo("", "android.widget.Button", "Send prompt", "", "", true, false, false, true)
         );
-        List<UiElementInfo> composeStopOnlyScreen = Arrays.asList(
+        List<UiElementInfo> streamingScreen = Arrays.asList(
             new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
             new UiElementInfo("", "android.widget.Button", "Stop", "", "", true, false, false, true)
         );
-        List<UiElementInfo> doneWithScrollBtn = Arrays.asList(
-            new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true),
-            new UiElementInfo("", "android.widget.Button", "Scroll to bottom", "", "", true, false, false, true)
+        List<UiElementInfo> doneScreen = Collections.singletonList(
+            new UiElementInfo("", "android.widget.EditText", "", "", "Ask anything", true, true, false, true)
         );
 
         driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type confirm
-        driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "keyboard dismissing", "")); // transient miss 1
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", composeStopOnlyScreen)); // Compose Stop icon
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneWithScrollBtn)); // stable 1
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneWithScrollBtn)); // stable 2 -> triggers Scroll to bottom
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // tail settled
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
+        driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "keyboard dismissing", ""));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streamingScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen));
 
-        // Baseline capture (chrome only)
+        String oneSceneJson = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"सुनहरा सूर्योदय 16:9 infographic.\"}]}";
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "ChatGPT\nAsk anything"));
-        // Poll during Stop streaming (user prompt + Thinking)
         driver.captureQueue.add(ActionOutcome.capture(
-            "ok",
-            "com.openai.chatgpt",
-            "",
+            "ok", "com.openai.chatgpt", "",
             Arrays.asList(
                 new ChatGptResponseExtractor.ResponseSegment("Generate image prompts for Surya Namaskar", "", "TextView", 320, 260, 1020, 360, false, true),
                 new ChatGptResponseExtractor.ResponseSegment("Thinking...", "", "TextView", 60, 420, 320, 480, false, true)
             ),
-            1080,
-            2100,
-            1880
+            1080, 2100, 1880
         ));
-        // Poll done 1 + 2 (Scene 1 visible)
         List<ChatGptResponseExtractor.ResponseSegment> scene1Segments = Arrays.asList(
             new ChatGptResponseExtractor.ResponseSegment("ChatGPT", "", "TextView", 120, 40, 350, 100, false, false),
             new ChatGptResponseExtractor.ResponseSegment("Generate image prompts for Surya Namaskar", "", "TextView", 320, 260, 1020, 360, false, true),
-            new ChatGptResponseExtractor.ResponseSegment("Scene 1 Image: Golden sunrise 16:9 infographic.", "", "TextView", 60, 420, 1000, 620, false, true),
+            new ChatGptResponseExtractor.ResponseSegment(oneSceneJson, "", "TextView", 60, 420, 1000, 620, false, true),
             new ChatGptResponseExtractor.ResponseSegment("ChatGPT can make mistakes. Check important info.", "", "TextView", 120, 1800, 960, 1850, false, false)
         );
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", scene1Segments, 1080, 2100, 1880));
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", scene1Segments, 1080, 2100, 1880));
-        // After clicking Scroll to bottom -> Scene 2 revealed and settled
-        List<ChatGptResponseExtractor.ResponseSegment> tailSegments = Arrays.asList(
-            new ChatGptResponseExtractor.ResponseSegment("Scene 2 Image: Earth magnetic field lines 16:9 4K.", "", "TextView", 60, 380, 1000, 580, false, true),
-            new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 80, 640, 200, 700, true, true)
-        );
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", tailSegments, 1080, 2100, 1880));
-        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", "", tailSegments, 1080, 2100, 1880));
 
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
             .execute("proj_compose_capture", true);
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
-        assertEquals(2, driver.clickCalls); // Send + Scroll to bottom
-
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("NEXT_SCENE_READY", outcome.waitingReason);
+        assertEquals(1, driver.clickCalls); // Send only; no batch prompt or extra scroll.
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_compose_capture");
         JSONArray prompts = artifacts.optJSONArray("chatgptImagePrompts");
-        assertEquals(2, prompts.length());
-        assertTrue(prompts.getString(0).contains("Scene 1 Image"));
-        assertTrue(prompts.getString(1).contains("Scene 2 Image"));
+        assertEquals(1, prompts.length());
+        assertTrue(prompts.getString(0).contains("सुनहरा सूर्योदय"));
+        assertFalse(artifacts.optBoolean("chatgptImagePromptsVerified", false));
         assertFalse(artifacts.optString("chatgptImagePromptsRaw", "").contains("ChatGPT can make mistakes"));
     }
 
@@ -350,7 +356,7 @@ public class Phase2AutomationExecutorsTest {
         ));
         List<ChatGptResponseExtractor.ResponseSegment> fullHindiSegments = Arrays.asList(
             new ChatGptResponseExtractor.ResponseSegment(
-                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।\nScene 2: पृथ्वी का चमकता चुंबकीय क्षेत्र और सौर हवाएँ, 16:9 इन्फ़ोग्राफ़िक।",
+                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।",
                 "", "android.webkit.WebView", 56, 380, 1020, 620, false, true, 1, 0, 360, 1080, 920, true
             ),
             new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 840, 160, 900, true, true, 1, 0, 360, 1080, 920, true),
@@ -363,9 +369,11 @@ public class Phase2AutomationExecutorsTest {
 
         StepOutcome recovered = new ChatGptStepAutomation(repo2, recoveryDriver, 50L, 500L, 0L)
             .execute("proj_recover_hindi", true);
-        assertEquals(StepOutcome.Type.COMPLETED, recovered.type);
+        assertEquals(StepOutcome.Type.WAITING_USER, recovered.type);
+        assertEquals("NEXT_SCENE_READY", recovered.waitingReason);
         JSONObject art = repo2.loadWorkflowArtifacts("proj_recover_hindi");
-        assertTrue(art.optBoolean("chatgptImagePromptsVerified", false));
+        assertFalse(art.optBoolean("chatgptImagePromptsVerified", false));
+        assertEquals(1, art.optJSONArray("chatgptImagePrompts").length());
         String rawSaved = art.optString("chatgptImagePromptsRaw", "");
         assertTrue(rawSaved.contains("सुनहरा सूर्योदय"));
         assertFalse(rawSaved.contains("More actions"));
@@ -536,7 +544,17 @@ public class Phase2AutomationExecutorsTest {
         MockDriver driver = new MockDriver();
         driver.registered = true;
         driver.connected = true;
-        ArtifactVerifier verifier = new ArtifactVerifier(alwaysValidProbe());
+        ArtifactVerifier verifier = new ArtifactVerifier(new MediaProbe() {
+            @Override
+            public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(true, 1920, 1080, "image/png", "ok");
+            }
+
+            @Override
+            public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(true, true, false, 4000L, 1920, 1080, "video/mp4", "ok");
+            }
+        });
         GoogleFlowStepAutomation flow = new GoogleFlowStepAutomation(repo, driver, verifier, 50L);
 
         // Missing animation prompts & images
@@ -544,10 +562,13 @@ public class Phase2AutomationExecutorsTest {
         assertEquals(StepOutcome.Type.WAITING_USER, noAnim.type);
         assertEquals("MISSING_ANIMATION_PROMPTS", noAnim.waitingReason);
 
-        repo.updateWorkflowArtifacts("proj_flow", art -> art.put(
-            "chatgptAnimationPrompts",
-            new JSONArray().put("Slow zoom in with soft whoosh SFX (4s)")
-        ));
+        repo.updateWorkflowArtifacts("proj_flow", art -> {
+            art.put(
+                "chatgptAnimationPrompts",
+                new JSONArray().put("Duration: 4 seconds. Slow zoom in with soft whoosh SFX.")
+            );
+            art.put("chatgptAnimationPromptsVerified", true);
+        });
         StepOutcome noImgs = flow.execute("proj_flow");
         assertEquals(StepOutcome.Type.WAITING_USER, noImgs.type);
         assertEquals("MISSING_SOURCE_IMAGES", noImgs.waitingReason);
@@ -876,6 +897,7 @@ public class Phase2AutomationExecutorsTest {
         int setTextCalls = 0;
         int clickCalls = 0;
         String lastSetTextSelectorText = "";
+        final List<String> setTextValues = new ArrayList<>();
 
         @Override
         public boolean isAccessibilityRegistered() {
@@ -913,6 +935,7 @@ public class Phase2AutomationExecutorsTest {
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
             setTextCalls++;
             lastSetTextSelectorText = text != null ? text : "";
+            setTextValues.add(inputText != null ? inputText : "");
             return ActionOutcome.success("ok", targetAlias);
         }
 

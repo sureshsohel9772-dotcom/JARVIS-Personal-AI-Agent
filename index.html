@@ -1171,11 +1171,11 @@ function getYoutubeMemory() {
   <p id="progressText">Progress: 0%</p>
   <div id="taskWaitingBanner" style="display:none;margin:10px 0;padding:12px;border-radius:10px;background:#422006;border:1px solid #f59e0b;color:#fde68a;text-align:left;"></div>
   <div>
-    <button onclick="startYoutubeWorkflowFromDashboard()">🎬 Run Workflow</button>
-    <button onclick="pauseJarvisTask()">⏸ Pause</button>
-    <button onclick="resumeJarvisTask()">▶ Resume</button>
-    <button onclick="stopJarvisTask()">⏹ Stop</button>
-    <button onclick="cancelActiveJarvisTask()">✖ Cancel</button>
+    <button type="button" onclick="startYoutubeWorkflowFromDashboard()">🎬 Run Workflow</button>
+    <button type="button" onclick="pauseJarvisTask()">⏸ Pause</button>
+    <button type="button" onclick="resumeJarvisTask()">▶ Resume</button>
+    <button type="button" onclick="stopJarvisTask()">⏹ Stop</button>
+    <button type="button" onclick="cancelActiveJarvisTask()">✖ Cancel</button>
     <button id="grantMediaPermissionBtn" onclick="requestMediaPermissionFromDashboard()" style="display:none;background:#0ea5e9;color:#082f49;">📷 Allow Media Permission</button>
     <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
   </div>
@@ -1188,14 +1188,17 @@ function getYoutubeMemory() {
       <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4</button>
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
+    <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
+      Images और Google Flow clips को Scene 1 → Scene N क्रम में Import करें। हर clip Import होने पर JARVIS अगला Scene शुरू करेगा।
+    </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
       <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
         <option value="image">Image Prompts (Step 4)</option>
         <option value="animation">Animation Prompts (Step 5)</option>
       </select>
-      <textarea id="manualPromptText" rows="4" placeholder="ChatGPT से कॉपी किए गए scene prompts यहाँ पेस्ट करें..." style="width:95%;padding:8px;border-radius:8px;border:0;"></textarea>
+      <textarea id="manualPromptText" rows="4" placeholder="केवल अभी वाले Scene का एक prompt JSON यहाँ पेस्ट करें..." style="width:95%;padding:8px;border-radius:8px;border:0;"></textarea>
       <div style="margin-top:6px;">
-        <button onclick="saveManualPromptsFromDashboard()">💾 Save Prompts &amp; Verify</button>
+        <button onclick="saveManualPromptsFromDashboard()">💾 Save Current Scene Prompt</button>
       </div>
     </div>
   </div>
@@ -1427,39 +1430,61 @@ async function startYoutubeWorkflowFromDashboard() {
   }
 }
 
-async function pauseJarvisTask() {
-  const res = await window.jarvisTaskEngine.pause();
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
+async function runTaskControlFromDashboard(label, actionFactory) {
+  const logEl = document.getElementById("taskLog");
+  try {
+    const res = await actionFactory();
+    if (res && res.snapshot) {
+      renderTaskEngineSnapshot(res.snapshot);
+    }
+    const detail = res && (res.detail || res.message)
+      ? (res.detail || res.message)
+      : (res && res.ok ? "Action completed." : "Action was not accepted.");
+    if (logEl) {
+      logEl.innerText = (res && res.ok ? "✅ " : "⚠️ ") + label + ": " + detail;
+    }
+    return res;
+  } catch (error) {
+    const detail = error && error.message ? error.message : String(error);
+    if (logEl) logEl.innerText = "❌ " + label + ": " + detail;
+    return { ok: false, code: "TASK_CONTROL_EXCEPTION", detail: detail };
   }
+}
+
+async function pauseJarvisTask() {
+  return runTaskControlFromDashboard("Pause", function() {
+    return window.jarvisTaskEngine.pause();
+  });
 }
 
 async function resumeJarvisTask() {
-  const res = await window.jarvisTaskEngine.resume();
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
-  }
+  return runTaskControlFromDashboard("Resume", function() {
+    return window.jarvisTaskEngine.resume();
+  });
 }
 
 async function stopJarvisTask() {
-  const res = await window.jarvisTaskEngine.stop();
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
-  }
+  return runTaskControlFromDashboard("Stop", function() {
+    return window.jarvisTaskEngine.stop();
+  });
 }
 
 async function cancelActiveJarvisTask() {
-  const res = await window.jarvisTaskEngine.cancel(currentActiveTaskId);
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
+  if (!currentActiveTaskId) {
+    const logEl = document.getElementById("taskLog");
+    if (logEl) logEl.innerText = "⚠️ Cancel: कोई active Task नहीं है; कोई action नहीं भेजा गया।";
+    return { ok: false, code: "NO_ACTIVE_TASK", detail: "No active task to cancel." };
   }
+  const taskId = currentActiveTaskId;
+  return runTaskControlFromDashboard("Cancel", function() {
+    return window.jarvisTaskEngine.cancel(taskId);
+  });
 }
 
 async function confirmWaitingStepFromDashboard() {
-  const res = await window.jarvisTaskEngine.confirmStep("Confirmed by user from JARVIS dashboard");
-  if (res && res.snapshot) {
-    renderTaskEngineSnapshot(res.snapshot);
-  }
+  return runTaskControlFromDashboard("Confirm Step", function() {
+    return window.jarvisTaskEngine.confirmStep("Confirmed by user from JARVIS dashboard");
+  });
 }
 
 async function requestMediaPermissionFromDashboard() {
@@ -1512,7 +1537,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag) {
       " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
       " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
     "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
-      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + " verified") : "⏳ 0"),
+      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
     "• Final MP4: " + finalLine
   ];
   if (statusNote) {

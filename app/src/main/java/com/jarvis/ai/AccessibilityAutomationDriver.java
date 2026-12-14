@@ -35,6 +35,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public void cancelPendingOperations() {
+        JarvisAccessibilityService.cancelPendingAutomationOperations();
+    }
+
+    @Override
     public boolean isAccessibilityRegistered() {
         return JarvisBridge.isAccessibilityServiceRegistered(appContext);
     }
@@ -51,6 +56,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public boolean launchApp(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return false;
         if (targetAlias == null) {
             return false;
         }
@@ -58,6 +64,20 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         PackageManager pm = appContext.getPackageManager();
         if (pm == null) {
             return false;
+        }
+
+        if (isGoogleFlowAlias(key)) {
+            Intent flowLaunch = pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            if (flowLaunch != null) {
+                try {
+                    flowLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    appContext.startActivity(flowLaunch);
+                    return true;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            String flowUrl = JarvisBridge.getFallbackUrlForTarget(key);
+            return flowUrl != null && launchUrl(flowUrl, key);
         }
 
         String pkg = resolveLaunchPackage(key);
@@ -82,13 +102,26 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public boolean launchUrl(String url, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return false;
         if (url == null || !url.startsWith("https://")) {
             return false;
+        }
+        PackageManager pm = appContext.getPackageManager();
+        if (isGoogleFlowAlias(targetAlias) && pm != null) {
+            Intent flowLaunch = pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            if (flowLaunch != null) {
+                try {
+                    flowLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    appContext.startActivity(flowLaunch);
+                    return true;
+                } catch (RuntimeException ignored) {
+                    // Fall through to the official Flow web URL in Chrome.
+                }
+            }
         }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            PackageManager pm = appContext.getPackageManager();
             if (pm != null && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHROME) != null) {
                 intent.setPackage(JarvisAccessibilityService.PKG_CHROME);
             }
@@ -108,6 +141,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         long deadline = SystemClock.elapsedRealtime() + Math.max(500L, timeoutMs);
         ActionOutcome last = ActionOutcome.error(
             "TARGET_APP_UNAVAILABLE",
@@ -144,13 +178,14 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome inspectScreen(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, res -> {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -162,6 +197,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String inputText,
         String targetAlias
     ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.setText(
@@ -176,7 +212,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -187,6 +223,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String text,
         String targetAlias
     ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.clickElement(
@@ -200,12 +237,13 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
     @Override
     public ActionOutcome tapAt(float x, float y, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.performSwipe(
@@ -214,12 +252,13 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
     @Override
     public ActionOutcome swipe(String direction, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.performSwipe(
@@ -228,31 +267,33 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
     @Override
     public ActionOutcome goBack(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.goBack(appContext, targetAlias, res -> {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
     @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         ActionOutcome accessibilityResult = convertResult(ref.get(), false);
         if (accessibilityResult.ok) {
             return accessibilityResult;
@@ -277,7 +318,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 gestureLatch.countDown();
             }
         );
-        awaitLatch(gestureLatch);
+        if (!awaitLatch(gestureLatch)) return awaitFailure();
         ActionOutcome gestureResult = convertResult(gestureRef.get(), false);
         if (gestureResult.ok) {
             return gestureResult;
@@ -294,13 +335,14 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome captureVisibleResponse(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.readApprovedResponseText(appContext, targetAlias, res -> {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), true);
     }
 
@@ -313,8 +355,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         if ("chatgpt".equals(key)) {
             return JarvisAccessibilityService.PKG_CHATGPT;
         }
-        if ("chrome".equals(key) || "google_flow".equals(key) || "flow".equals(key)) {
+        if ("chrome".equals(key)) {
             return JarvisAccessibilityService.PKG_CHROME;
+        }
+        if (isGoogleFlowAlias(key)) {
+            PackageManager pm = appContext.getPackageManager();
+            return pm != null
+                && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW) != null
+                ? JarvisAccessibilityService.PKG_GOOGLE_FLOW
+                : JarvisAccessibilityService.PKG_CHROME;
         }
         if ("meta_ai".equals(key) || "metaai".equals(key)) {
             String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
@@ -333,12 +382,38 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         return null;
     }
 
-    private static void awaitLatch(CountDownLatch latch) {
+    private static boolean isGoogleFlowAlias(String alias) {
+        if (alias == null) return false;
+        String key = alias.trim().toLowerCase(Locale.ROOT);
+        return "google_flow".equals(key) || "flow".equals(key);
+    }
+
+    private static ActionOutcome cancelledOutcome(String targetAlias) {
+        return ActionOutcome.error(
+            "CANCELLED",
+            "Accessibility operation cancelled before dispatch.",
+            targetAlias
+        );
+    }
+
+    private static boolean awaitLatch(CountDownLatch latch) {
         try {
-            latch.await(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return latch.await(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
+    }
+
+    private static ActionOutcome awaitFailure() {
+        boolean cancelled = Thread.currentThread().isInterrupted();
+        return ActionOutcome.error(
+            cancelled ? "CANCELLED" : "TIMEOUT",
+            cancelled
+                ? "Accessibility operation cancelled by JARVIS."
+                : "Accessibility operation timed out.",
+            ""
+        );
     }
 
     private static ActionOutcome convertResult(

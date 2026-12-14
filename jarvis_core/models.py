@@ -30,3 +30,4 @@ class WorkflowTask:
     status: TaskStatus = TaskStatus.QUEUED
     current_step: int = 0
     artifacts: list = field(default_factory=list)
+    cancel_requested: bool = False

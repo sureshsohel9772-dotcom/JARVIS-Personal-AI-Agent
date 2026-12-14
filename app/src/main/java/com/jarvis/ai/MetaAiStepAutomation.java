@@ -305,6 +305,13 @@ public class MetaAiStepAutomation {
             }
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.waitingUser(
+                "Meta AI automation interrupted before prompt entry.",
+                "TASK_INTERRUPTED",
+                "Task status जाँचें; Resume करने पर वर्तमान Scene फिर से verify होगा।"
+            );
+        }
         if (inputField != null) {
             String firstPrompt = prompts.get(nextPromptIndex);
             ActionOutcome typed = driver.setText(
@@ -319,7 +326,7 @@ public class MetaAiStepAutomation {
                 UiElementInfo submitBtn = postType.ok
                     ? UiCheckHelper.findEnabledSendButton(postType.elements)
                     : null;
-                if (submitBtn != null) {
+                if (submitBtn != null && !Thread.currentThread().isInterrupted()) {
                     ActionOutcome clicked = driver.click(
                         submitBtn.viewId,
                         submitBtn.contentDesc,
@@ -364,6 +371,13 @@ public class MetaAiStepAutomation {
 
         // Capture timestamp & existing MediaStore IDs strictly BEFORE clicking Download
         MediaBaseline baseline = mediaScanner.captureBaseline();
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.waitingUser(
+                "Meta AI automation interrupted before Download/Save.",
+                "TASK_INTERRUPTED",
+                "Task status जाँचें; कोई अगला download action नहीं भेजा गया।"
+            );
+        }
         ActionOutcome dlClick = driver.click(
             dlDiscovery.downloadButton.viewId,
             dlDiscovery.downloadButton.contentDesc,

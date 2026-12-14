@@ -7,20 +7,22 @@ import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Phase 2 Step 7 Google Flow automation handler:
- * checks prerequisites (verified generatedImages + saved chatgptAnimationPrompts),
- * checks already-verified video clips in app-private storage, otherwise launches Google Flow
- * (https://labs.google/fx/tools/flow), attempts accessible prompt entry where supported,
- * and pauses in WAITING_USER until generated clips are imported and verified (duration, resolution, SHA-256).
+ * Phase 2 Step 7 Google Flow automation handler.
+ * It enters one scene's animation prompt at a time and does not complete until every
+ * scene clip is imported in order and its file, SHA-256 and expected 4/6/8 second
+ * duration have been verified.
  */
 public class GoogleFlowStepAutomation {
 
     public static final String GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
+    private static final long DURATION_TOLERANCE_MS = 500L;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -60,58 +62,81 @@ public class GoogleFlowStepAutomation {
         List<String> animationPrompts = readSavedAnimationPrompts(artifacts);
         if (animationPrompts.isEmpty()) {
             return StepOutcome.waitingUser(
-                "Google Flow Video Generation: ChatGPT Animation Prompts अभी सेव नहीं हैं।",
+                "Google Flow Video Generation: verified Animation Prompts उपलब्ध नहीं हैं।",
                 "MISSING_ANIMATION_PROMPTS",
                 "पहले Step 5 (ChatGPT Animation Prompts) पूरा करें।"
             );
         }
+        if (!artifacts.optBoolean("chatgptAnimationPromptsVerified", false)) {
+            return StepOutcome.waitingUser(
+                "Google Flow Video Generation: सभी scene-specific Animation Prompts verify नहीं हुए हैं।",
+                "ANIMATION_PROMPTS_INCOMPLETE",
+                "पहले ChatGPT Step 5 के सभी scenes पूरे करें।"
+            );
+        }
 
         JSONArray images = artifacts.optJSONArray("generatedImages");
-        if (images == null || images.length() == 0) {
+        if (images == null || images.length() < animationPrompts.size()) {
             return StepOutcome.waitingUser(
-                "Google Flow Video Generation: पहले Step 6 की verified Meta AI images आवश्यक हैं।",
+                "Google Flow Video Generation: " + animationPrompts.size()
+                    + " scenes के matching verified Meta AI images अभी उपलब्ध नहीं हैं।",
                 "MISSING_SOURCE_IMAGES",
-                "पहले Meta AI images जनरेट व JARVIS में Import करें।"
+                "हर Scene की एक matching Meta AI image JARVIS में Import करें।"
             );
         }
 
-        ClipVerificationSummary clipSummary = verifyPersistedClips(projectId, artifacts);
-        if (clipSummary.verifiedCount > 0 && clipSummary.allValid) {
-            return StepOutcome.completed(
-                "Verified " + clipSummary.verifiedCount + " Google Flow video clip(s) with duration & SHA-256."
-            );
-        }
+        ClipVerificationSummary clipSummary = verifyPersistedClips(
+            projectId, artifacts, animationPrompts
+        );
         if (clipSummary.failureDetail != null && !clipSummary.failureDetail.isEmpty()) {
             return StepOutcome.waitingUser(
                 "Google Flow Clip Verification विफल: " + clipSummary.failureDetail,
                 "CLIP_ARTIFACT_VERIFICATION_FAILED",
-                "वैध video clips डाउनलोड करके JARVIS में '🎞 Import Video Clips' से चुनें।"
+                "गलत/अधूरे clips हटाकर सही Scene order और 4s/6s/8s duration वाले clips Import करें।"
+            );
+        }
+        if (clipSummary.verifiedCount > animationPrompts.size()) {
+            return StepOutcome.waitingUser(
+                "Google Flow में अपेक्षित scenes से अधिक clips सेव हैं।",
+                "CLIP_COUNT_MISMATCH",
+                "Project के clip imports की जाँच करें।"
+            );
+        }
+        if (clipSummary.verifiedCount == animationPrompts.size() && clipSummary.allValid) {
+            return StepOutcome.completed(
+                "सभी " + clipSummary.verifiedCount + "/" + animationPrompts.size()
+                    + " Google Flow clips scene order, duration और SHA-256 के साथ verified हैं।"
             );
         }
 
+        final int nextPromptIndex = clipSummary.verifiedCount;
         if (!driver.isAccessibilityRegistered() || !driver.isAccessibilityConnected()) {
             return StepOutcome.waitingUser(
                 "Google Flow Video Generation: Accessibility उपलब्ध नहीं है।",
                 "ACCESSIBILITY_UNAVAILABLE",
-                "Chrome में Google Flow (" + GOOGLE_FLOW_URL + ") खोलें, 4s/6s/8s clips बनाएं और JARVIS में '🎞 Import Video Clips' दबाएँ।"
+                "Google Flow native app खोलें (न मिले तो Chrome में " + GOOGLE_FLOW_URL
+                    + "), Scene " + (nextPromptIndex + 1)
+                    + " की matching image upload करें और clip JARVIS में Import करें।"
             );
         }
 
         boolean launched = driver.launchUrl(GOOGLE_FLOW_URL, "google_flow");
         if (!launched) {
             return StepOutcome.waitingUser(
-                "Google Flow URL खोला नहीं जा सका।",
+                "Google Flow app/website खोला नहीं जा सका।",
                 "GOOGLE_FLOW_LAUNCH_FAILED",
-                "Chrome में " + GOOGLE_FLOW_URL + " खोलें और generated clips JARVIS में Import करें।"
+                "Google Flow app खोलें; app उपलब्ध न हो तो Chrome में " + GOOGLE_FLOW_URL
+                    + " खोलकर Scene " + (nextPromptIndex + 1) + " का clip बनाएं।"
             );
         }
 
         ActionOutcome fg = driver.waitForForeground("google_flow", foregroundTimeoutMs);
         if (!fg.ok) {
             return StepOutcome.waitingUser(
-                "Google Flow समय पर Chrome foreground में नहीं आया (" + fg.detail + ")।",
+                "Google Flow app/Chrome समय पर foreground में नहीं आया (" + fg.detail + ")।",
                 "GOOGLE_FLOW_FOREGROUND_TIMEOUT",
-                "Chrome में Google Flow खोलें, Login/CAPTCHA पूरा करें और clips Import करें।"
+                "Google Flow app में Login/CAPTCHA पूरा करें, फिर Scene "
+                    + (nextPromptIndex + 1) + " का clip generate करके Import करें।"
             );
         }
 
@@ -119,7 +144,8 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow में Google Login / CAPTCHA सत्यापन दिखाई दिया।",
                 "LOGIN_OR_CAPTCHA_REQUIRED",
-                "Chrome में Login/CAPTCHA पूरा करें, clips डाउनलोड कर JARVIS में '🎞 Import Video Clips' दबाएँ।"
+                "Google Flow app में Login/CAPTCHA पूरा करें, फिर Scene "
+                    + (nextPromptIndex + 1) + " का clip generate करके Import करें।"
             );
         }
 
@@ -128,7 +154,8 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow स्क्रीन पर त्रुटि दिखी: " + err,
                 "GOOGLE_FLOW_ERROR_DETECTED",
-                "त्रुटि ठीक करके clips बनाएं और JARVIS में Import करें।"
+                "त्रुटि ठीक करके Scene " + (nextPromptIndex + 1)
+                    + " का clip बनाएं और JARVIS में Import करें।"
             );
         }
 
@@ -139,33 +166,57 @@ public class GoogleFlowStepAutomation {
                 inputField.viewId,
                 inputField.contentDesc,
                 UiCheckHelper.resolveInputSelectorText(inputField),
-                animationPrompts.get(0),
+                animationPrompts.get(nextPromptIndex),
                 "google_flow"
             );
             promptEntered = typed.ok;
         }
 
         String msg = promptEntered
-            ? ("Google Flow खुला है और पहला Animation Prompt दर्ज हुआ। Image attachment व 4s/6s/8s clip generation/download पूरा करें।")
-            : ("Google Flow (" + fg.targetPackage + ") खोला गया। Image अपलोड, Animation Prompt और 4s/6s/8s clip download पूरा करें।");
+            ? ("Google Flow में Scene " + (nextPromptIndex + 1) + "/" + animationPrompts.size()
+                + " का Animation Prompt दर्ज हुआ। उसी Scene की image attach करें, "
+                + "4s/6s/8s clip generate/download करें।")
+            : ("Google Flow (" + fg.targetPackage + ") खुला है। Scene "
+                + (nextPromptIndex + 1) + " की matching image और Animation Prompt इस्तेमाल करें।");
 
         return StepOutcome.waitingUser(
             msg,
             "CLIP_IMPORT_REQUIRED",
-            "सभी video clips डाउनलोड करने के बाद JARVIS Dashboard में '🎞 Import Video Clips' दबाकर चुनें ताकि duration और SHA-256 सत्यापित हो सके।"
+            "Scene " + (nextPromptIndex + 1) + " का clip डाउनलोड करके JARVIS में Import करें। "
+                + "Import के बाद JARVIS अगला Scene अपने आप शुरू करेगा; यदि रुका दिखे तो Confirm Step दबाएँ। "
+                + "सभी clips के बाद Step पूरा होगा।"
         );
     }
 
-    private ClipVerificationSummary verifyPersistedClips(String projectId, JSONObject artifacts) {
+    private ClipVerificationSummary verifyPersistedClips(
+        String projectId,
+        JSONObject artifacts,
+        List<String> animationPrompts
+    ) {
         JSONArray clips = artifacts.optJSONArray("generatedClips");
         if (clips == null || clips.length() == 0) {
             return new ClipVerificationSummary(0, false, "");
         }
+        if (clips.length() > animationPrompts.size()) {
+            return new ClipVerificationSummary(
+                0, false, "Imported clip count exceeds the Animation Prompt scene count."
+            );
+        }
+
         int verifiedCount = 0;
         for (int i = 0; i < clips.length(); i++) {
             JSONObject entry = clips.optJSONObject(i);
             if (entry == null) {
                 return new ClipVerificationSummary(verifiedCount, false, "Invalid clip metadata.");
+            }
+            int storedSceneNumber = entry.optInt("sceneNumber", i + 1);
+            if (storedSceneNumber != i + 1) {
+                return new ClipVerificationSummary(
+                    verifiedCount,
+                    false,
+                    "Clip #" + (i + 1) + " is marked as Scene " + storedSceneNumber
+                        + "; clips must be imported in scene order."
+                );
             }
             String path = entry.optString("relativePath", entry.optString("filePath", ""));
             String expectedSha = entry.optString("sha256", "");
@@ -178,9 +229,33 @@ public class GoogleFlowStepAutomation {
                     "Clip #" + (i + 1) + ": " + check.detail
                 );
             }
+
+            int expectedDuration = parseExpectedDurationSeconds(animationPrompts.get(i));
+            if (expectedDuration != 4 && expectedDuration != 6 && expectedDuration != 8) {
+                return new ClipVerificationSummary(
+                    verifiedCount, false,
+                    "Animation Prompt #" + (i + 1) + " has no valid 4/6/8 second duration."
+                );
+            }
+            long expectedDurationMs = expectedDuration * 1000L;
+            if (Math.abs(check.durationMs - expectedDurationMs) > DURATION_TOLERANCE_MS) {
+                return new ClipVerificationSummary(
+                    verifiedCount, false,
+                    "Clip #" + (i + 1) + " duration is " + check.durationMs
+                        + "ms; expected about " + expectedDurationMs + "ms."
+                );
+            }
             verifiedCount++;
         }
-        return new ClipVerificationSummary(verifiedCount, verifiedCount > 0, "");
+        return new ClipVerificationSummary(verifiedCount, verifiedCount == clips.length(), "");
+    }
+
+    private static int parseExpectedDurationSeconds(String prompt) {
+        if (prompt == null) return 0;
+        Matcher matcher = Pattern.compile(
+            "(?i)duration\\s*:\\s*(4|6|8)\\s*seconds?"
+        ).matcher(prompt);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
     }
 
     private static List<String> readSavedAnimationPrompts(JSONObject artifacts) {
@@ -192,12 +267,6 @@ public class GoogleFlowStepAutomation {
                 if (!item.isEmpty()) {
                     list.add(item);
                 }
-            }
-        }
-        if (list.isEmpty()) {
-            String raw = artifacts.optString("chatgptAnimationPromptsRaw", "").trim();
-            if (!raw.isEmpty()) {
-                list.add(raw);
             }
         }
         return list;

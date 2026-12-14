@@ -149,6 +149,8 @@ public class JarvisBridge {
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
         PACKAGES.put("chatgpt", JarvisAccessibilityService.PKG_CHATGPT);
         PACKAGES.put("chrome", JarvisAccessibilityService.PKG_CHROME);
+        PACKAGES.put("google_flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        PACKAGES.put("flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
 
         URLS.put("youtube", "https://www.youtube.com");
         URLS.put("google", "https://www.google.com");
@@ -669,7 +671,7 @@ public class JarvisBridge {
                         action,
                         paused,
                         paused ? "PAUSED" : "NO_ACTIVE_RUNNING_TASK",
-                        paused ? "Task paused." : "No running task to pause.",
+                        paused ? "Pause requested; the current safe step will finish before the workflow waits." : "No running task to pause.",
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
@@ -697,7 +699,7 @@ public class JarvisBridge {
                         action,
                         stopped,
                         stopped ? "CANCELLED" : "NO_ACTIVE_TASK",
-                        stopped ? "Active task stopped." : "No active task to stop.",
+                        stopped ? "Active task cancelled; queued tasks are paused until Resume." : "No active task or queued task to stop.",
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
@@ -984,19 +986,48 @@ public class JarvisBridge {
         String action,
         JavaScriptReplyProxy replyProxy
     ) {
-        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String projectId = boundText(
+            json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64
+        );
         TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-        TaskModels.TaskRecord created = engine.enqueueYouTubeProductionTask(projectId);
+        TaskModels.TaskSnapshot before = engine.getSnapshot();
+
+        // A repeated tap must not enqueue duplicate workflows for the same project.
+        TaskModels.TaskRecord existing = null;
+        if (before.currentTask != null
+            && projectId.equals(before.currentTask.projectId)
+            && before.currentTask.state != TaskModels.TaskState.CANCELLED
+            && before.currentTask.state != TaskModels.TaskState.FAILED
+            && before.currentTask.state != TaskModels.TaskState.COMPLETED) {
+            existing = before.currentTask;
+        }
+        if (existing == null) {
+            for (TaskModels.TaskRecord queued : before.queuedTasks) {
+                if (queued != null && projectId.equals(queued.projectId)
+                    && queued.state == TaskModels.TaskState.QUEUED) {
+                    existing = queued;
+                    break;
+                }
+            }
+        }
+
+        boolean createdNow = existing == null;
+        TaskModels.TaskRecord task = createdNow
+            ? engine.enqueueYouTubeProductionTask(projectId)
+            : existing;
         JSONObject payload = buildTaskControlPayload(
             requestId,
             action,
             true,
-            created.state.name(),
-            "YouTube 9-step workflow queued/started.",
+            task.state.name(),
+            createdNow
+                ? "YouTube 9-step workflow queued/started."
+                : "इस Project का Workflow पहले से active/queued है; duplicate Task नहीं बनाया गया।",
             engine.getSnapshot()
         );
         try {
-            payload.put("task", created.toJson());
+            payload.put("task", task.toJson());
+            payload.put("alreadyRunning", !createdNow);
         } catch (JSONException ignored) {
         }
         deliverResponse(replyProxy, payload);
@@ -1066,81 +1097,141 @@ public class JarvisBridge {
         String action,
         JavaScriptReplyProxy replyProxy
     ) {
-        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
-        final String promptKind = boundText(json.optString("promptKind", "image"), 24).trim().toLowerCase(Locale.ROOT);
+        final String projectId = boundText(
+            json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64
+        );
+        final String promptKind = boundText(
+            json.optString("promptKind", "image"), 24
+        ).trim().toLowerCase(Locale.ROOT);
         final String rawText = boundText(json.optString("rawText", ""), 65536).trim();
+        if (!"image".equals(promptKind) && !"animation".equals(promptKind)) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "INVALID_ARGUMENT",
+                "promptKind must be image or animation."
+            ));
+            return;
+        }
         if (rawText.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(rawText)) {
-            deliverResponse(
-                replyProxy,
-                buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "Prompt text is empty or contains only ChatGPT UI chrome."
-                )
-            );
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "EMPTY_RESPONSE",
+                "Prompt text is empty or contains only ChatGPT UI chrome."
+            ));
             return;
         }
-        final boolean isImage = !"animation".equals(promptKind);
-        final List<String> parsed = ChatGptStepAutomation.parsePromptList(rawText);
-        if (parsed.isEmpty()) {
-            deliverResponse(
-                replyProxy,
-                buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "At least one meaningful assistant prompt line is required."
-                )
-            );
-            return;
-        }
+
+        final boolean isImage = "image".equals(promptKind);
+        final String promptsKey = isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts";
+        final String rawKey = isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw";
+        final String shaKey = isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256";
+        final String verifiedKey = isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified";
+
         ioExecutor.execute(() -> {
             ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
-            String sha = ProjectRepository.computeSha256Hex(rawText.getBytes(StandardCharsets.UTF_8));
-            boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
-                JSONArray arr = new JSONArray();
-                for (String line : parsed) {
-                    arr.put(line);
-                }
-                art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
-                art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", rawText);
-                art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
-                art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
-            });
-            JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
-            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-            if (saved) {
-                TaskModels.TaskSnapshot snap = engine.getSnapshot();
-                TaskModels.TaskStepRecord cur = snap.currentTask != null
-                    ? snap.currentTask.getCurrentStep()
-                    : null;
-                if (snap.currentTask != null
-                    && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-                    && cur != null
-                    && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
-                        || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
-                    engine.recheckWaitingStep("Prompts saved by user.");
-                }
+            JSONObject current = repo.loadWorkflowArtifacts(projectId);
+            int sceneCount = current != null ? current.optInt("sceneCount", 0) : 0;
+            JSONArray existing = current != null ? current.optJSONArray(promptsKey) : null;
+            int nextIndex = existing != null ? existing.length() : 0;
+            if (sceneCount <= 0 || nextIndex >= sceneCount) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "NO_PENDING_SCENE",
+                    sceneCount <= 0
+                        ? "पहले Script Scene Segmentation पूरा करें।"
+                        : "इस prompt type के सभी scene prompts पहले ही सेव हैं।"
+                ));
+                return;
             }
+
+            int expectedSceneNumber = nextIndex + 1;
+            String prompt = ChatGptStepAutomation.parseSingleScenePrompt(
+                rawText, expectedSceneNumber, !isImage
+            );
+            if (prompt.isEmpty()) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "SCENE_PROMPT_JSON_INVALID",
+                    "एक बार में केवल Scene " + expectedSceneNumber
+                        + " का एक prompt दें। JSON में ठीक एक item और scene_number "
+                        + expectedSceneNumber + " होना चाहिए।"
+                ));
+                return;
+            }
+
+            final boolean[] appended = {false};
+            final String promptToSave = prompt;
+            final String rawToSave = rawText;
+            boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
+                JSONArray arr = art.optJSONArray(promptsKey);
+                if (arr == null) arr = new JSONArray();
+                if (arr.length() == nextIndex) {
+                    arr.put(promptToSave);
+                    appended[0] = true;
+                } else if (arr.length() == nextIndex + 1
+                    && promptToSave.equals(arr.optString(nextIndex, ""))) {
+                    appended[0] = true;
+                }
+                if (!appended[0]) return;
+
+                art.put(promptsKey, arr);
+                art.put(rawKey, rawToSave);
+                JSONArray rawByScene = art.optJSONArray(rawKey + "ByScene");
+                if (rawByScene == null) rawByScene = new JSONArray();
+                if (rawByScene.length() == nextIndex) rawByScene.put(rawToSave);
+                art.put(rawKey + "ByScene", rawByScene);
+                art.put(shaKey, ProjectRepository.computeSha256Hex(
+                    arr.toString().getBytes(StandardCharsets.UTF_8)
+                ));
+                art.put(verifiedKey, arr.length() == sceneCount);
+            });
+
+            JSONObject updatedArtifacts = saved && appended[0]
+                ? repo.loadWorkflowArtifacts(projectId)
+                : null;
+            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+            if (updatedArtifacts == null) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "SAVE_FAILED",
+                    "Scene " + expectedSceneNumber + " prompt क्रम से सेव नहीं हो सका।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+
+            TaskModels.TaskSnapshot snap = engine.getSnapshot();
+            TaskModels.TaskStepRecord cur = snap.currentTask != null
+                ? snap.currentTask.getCurrentStep()
+                : null;
+            if (snap.currentTask != null
+                && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                && cur != null
+                && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
+                    || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
+                engine.recheckWaitingStep("Scene " + expectedSceneNumber + " prompt saved by user.");
+            }
+
+            JSONArray savedArray = updatedArtifacts.optJSONArray(promptsKey);
+            int savedCount = savedArray != null ? savedArray.length() : 0;
+            String detail = "Scene " + expectedSceneNumber + "/" + sceneCount
+                + " का एक " + (isImage ? "image" : "animation")
+                + " prompt सेव और SHA-256 verified है।"
+                + (savedCount < sceneCount
+                    ? " अगला Scene अलग से generate होगा।"
+                    : " सभी scenes पूरे हो गए।");
             JSONObject payload = buildTaskControlPayload(
                 requestId,
                 action,
-                saved,
-                saved ? "PROMPTS_SAVED" : "SAVE_FAILED",
-                saved
-                    ? ("Saved " + parsed.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
-                    : "Failed to save prompts.",
+                true,
+                "PROMPT_SCENE_SAVED",
+                detail,
                 engine.getSnapshot()
             );
             try {
-                if (updatedArtifacts != null) {
-                    payload.put("workflowArtifacts", updatedArtifacts);
-                }
+                payload.put("workflowArtifacts", updatedArtifacts);
+                payload.put("sceneNumber", expectedSceneNumber);
+                payload.put("savedSceneCount", savedCount);
+                payload.put("sceneCount", sceneCount);
             } catch (JSONException ignored) {
             }
             deliverResponse(replyProxy, payload);
-            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, payload.optString("detail", ""), saved);
+            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
         });
     }
 
@@ -1253,72 +1344,19 @@ public class JarvisBridge {
                 return;
             }
 
-            if (parsedPrompts.isEmpty()) {
-                JSONObject err = buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "Captured text too short or lacked meaningful prompt lines to save to workflow."
-                );
-                try {
-                    err.put("assistantResponse", assistantResponse);
-                    err.put("capturedText", assistantResponse);
-                } catch (JSONException ignored) {
-                }
-                deliverResponse(replyProxy, err);
+            JSONObject saveRequest = new JSONObject();
+            try {
+                saveRequest.put("projectId", projectId);
+                saveRequest.put("promptKind", promptKind);
+                saveRequest.put("rawText", assistantResponse);
+            } catch (JSONException e) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "INVALID_ARGUMENT", "Could not prepare captured prompt for saving."
+                ));
                 return;
             }
-
-            final boolean isImage = !"animation".equals(promptKind);
-            ioExecutor.execute(() -> {
-                ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
-                String sha = ProjectRepository.computeSha256Hex(
-                    assistantResponse.getBytes(StandardCharsets.UTF_8)
-                );
-                boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
-                    JSONArray arr = new JSONArray();
-                    for (String line : parsedPrompts) {
-                        arr.put(line);
-                    }
-                    art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
-                    art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", assistantResponse);
-                    art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
-                    art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
-                });
-                JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
-                TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-                if (saved) {
-                    TaskModels.TaskSnapshot snap = engine.getSnapshot();
-                    TaskModels.TaskStepRecord cur = snap.currentTask != null
-                        ? snap.currentTask.getCurrentStep()
-                        : null;
-                    if (snap.currentTask != null
-                        && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-                        && cur != null
-                        && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
-                            || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
-                        engine.recheckWaitingStep("Captured ChatGPT response saved to workflow artifacts.");
-                    }
-                }
-                String detail = saved
-                    ? ("Captured & saved " + parsedPrompts.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
-                    : "Response captured, but saving to workflow artifacts failed.";
-                deliverCapturedResponsePayload(
-                    replyProxy,
-                    requestId,
-                    action,
-                    result.targetPackage,
-                    assistantResponse,
-                    parsedPrompts,
-                    saved,
-                    updatedArtifacts,
-                    engine.getSnapshot(),
-                    detail
-                );
-                if (saved) {
-                    emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
-                }
-            });
+            // Reuse the strict one-scene append/validation path used by the manual prompt drawer.
+            handleSaveStepArtifacts(saveRequest, requestId, action, replyProxy);
         });
     }
 
@@ -1521,20 +1559,42 @@ public class JarvisBridge {
             }
 
             final int finalVerifiedCount = verifiedCount;
-            final JSONArray finalArray = verifiedArray;
             final JSONObject finalVideoMeta = verifiedFinal;
+            int newClipCount = 0;
+            int duplicateClipCount = 0;
+            int totalClipCount = 0;
             boolean updated = false;
-            if (finalVerifiedCount > 0) {
-                updated = repo.updateWorkflowArtifacts(projectId, art -> {
-                    if ("clips".equals(safeType)) {
-                        art.put("generatedClips", finalArray);
-                    } else if ("final_mp4".equals(safeType) && finalVideoMeta != null) {
-                        art.put("finalExportedVideo", finalVideoMeta);
-                    }
-                });
+
+            if ("clips".equals(safeType)) {
+                JSONObject previousArtifacts = repo.loadWorkflowArtifacts(projectId);
+                JSONArray previousClips = previousArtifacts != null
+                    ? previousArtifacts.optJSONArray("generatedClips")
+                    : null;
+                ProjectRepository.ClipMergeResult merge =
+                    ProjectRepository.mergeClipArtifacts(previousClips, verifiedArray);
+                final JSONArray finalMergedClips = merge.mergedClips;
+                newClipCount = merge.appendedCount;
+                duplicateClipCount = merge.duplicateCount;
+                totalClipCount = finalMergedClips.length();
+                for (String duplicatePath : merge.duplicatePaths) {
+                    File duplicateFile = repo.resolveArtifactFile(projectId, duplicatePath);
+                    if (duplicateFile != null && duplicateFile.exists()) duplicateFile.delete();
+                }
+                if (newClipCount > 0 || duplicateClipCount > 0) {
+                    updated = repo.updateWorkflowArtifacts(projectId, art ->
+                        art.put("generatedClips", finalMergedClips)
+                    );
+                }
+            } else if ("final_mp4".equals(safeType) && finalVerifiedCount > 0 && finalVideoMeta != null) {
+                updated = repo.updateWorkflowArtifacts(projectId, art ->
+                    art.put("finalExportedVideo", finalVideoMeta)
+                );
             }
 
-            if (updated && finalVerifiedCount > 0) {
+            int totalVerifiedCount = "clips".equals(safeType)
+                ? totalClipCount
+                : finalVerifiedCount;
+            if (updated && totalVerifiedCount > 0) {
                 TaskModels.TaskSnapshot snap = engine.getSnapshot();
                 TaskModels.TaskStepRecord cur = snap.currentTask != null
                     ? snap.currentTask.getCurrentStep()
@@ -1544,7 +1604,9 @@ public class JarvisBridge {
                     && cur != null) {
                     if ("clips".equals(safeType)
                         && TaskModels.ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(cur.stepKey)) {
-                        engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " video clip(s).");
+                        engine.recheckWaitingStep(
+                            "Imported & verified " + totalVerifiedCount + " video clip(s) in scene order."
+                        );
                     } else if ("final_mp4".equals(safeType)
                         && TaskModels.ProductionStepType.VN_EDITOR_HANDOFF.name().equals(cur.stepKey)) {
                         engine.confirmWaitingStep("Final MP4 imported & queued for Step 9 verification.");
@@ -1556,13 +1618,27 @@ public class JarvisBridge {
             }
 
             JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
-            boolean ok = updated && finalVerifiedCount > 0;
-            String detail = ok
-                ? ("Verified & saved " + finalVerifiedCount + " " + safeType + " artifact(s)"
-                    + (failureNotes.length() > 0 ? (" (Skipped invalid: " + failureNotes + ")") : "."))
-                : (failureNotes.length() > 0
-                    ? ("Artifact verification failed: " + failureNotes)
-                    : "No valid artifacts imported.");
+            boolean ok = "clips".equals(safeType)
+                ? (newClipCount > 0 || duplicateClipCount > 0)
+                : finalVerifiedCount > 0;
+            String detail;
+            if ("clips".equals(safeType) && newClipCount > 0) {
+                detail = "Verified & saved " + newClipCount + " new video clip(s); "
+                    + totalClipCount + " total scene clip(s) now stored in order."
+                    + (duplicateClipCount > 0 ? (" Skipped " + duplicateClipCount + " duplicate clip(s).") : "");
+            } else if ("clips".equals(safeType) && duplicateClipCount > 0) {
+                detail = "Selected clip(s) were already verified; " + totalClipCount
+                    + " total scene clip(s) remain stored in order.";
+            } else if ("final_mp4".equals(safeType) && finalVerifiedCount > 0) {
+                detail = "Verified & saved final MP4 export.";
+            } else if (failureNotes.length() > 0) {
+                detail = "Artifact verification failed: " + failureNotes;
+            } else {
+                detail = "No valid artifacts imported.";
+            }
+            if ("clips".equals(safeType) && failureNotes.length() > 0) {
+                detail += " Skipped invalid clips: " + failureNotes + ".";
+            }
 
             JSONObject payload = buildTaskControlPayload(
                 requestId,
@@ -1575,6 +1651,10 @@ public class JarvisBridge {
             try {
                 if (latestArtifacts != null) {
                     payload.put("workflowArtifacts", latestArtifacts);
+                }
+                if ("clips".equals(safeType)) {
+                    payload.put("newClipCount", newClipCount);
+                    payload.put("totalClipCount", totalClipCount);
                 }
             } catch (JSONException ignored) {
             }
@@ -1729,6 +1809,8 @@ public class JarvisBridge {
         PackageManager pm = activity != null ? activity.getPackageManager() : null;
         boolean chatGptInstalled = pm != null
             && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHATGPT) != null;
+        boolean googleFlowInstalled = pm != null
+            && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW) != null;
         String verifiedMetaAi = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
         String detectedMetaAi = resolveInstalledMetaAiPackage(activity);
         String verifiedVn = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "vn_editor");
@@ -1745,6 +1827,9 @@ public class JarvisBridge {
             payload.put("chatGptPackage", JarvisAccessibilityService.PKG_CHATGPT);
             payload.put("chatGptLaunchable", chatGptInstalled);
             payload.put("chromePackage", JarvisAccessibilityService.PKG_CHROME);
+            payload.put("googleFlowPackage", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            payload.put("googleFlowLaunchable", googleFlowInstalled);
+            payload.put("googleFlowLaunchMode", googleFlowInstalled ? "native_app" : "chrome_web_fallback");
             payload.put("metaAiVerifiedPackage", verifiedMetaAi);
             payload.put("metaAiDetectedPackage", detectedMetaAi);
             payload.put("metaAiLaunchable", !detectedMetaAi.isEmpty());
@@ -1758,7 +1843,8 @@ public class JarvisBridge {
                 "detail",
                 "ChatGPT (" + JarvisAccessibilityService.PKG_CHATGPT + "): "
                     + (chatGptInstalled ? "detected" : "not detected via PackageManager")
-                    + " | Chrome (" + JarvisAccessibilityService.PKG_CHROME + "): used for Google Flow"
+                    + " | Google Flow (" + JarvisAccessibilityService.PKG_GOOGLE_FLOW + "): "
+                    + (googleFlowInstalled ? "native app detected" : "not detected; Chrome web fallback")
                     + " | Meta AI app: " + metaSummary
                     + " | VN Editor: " + (verifiedVn.isEmpty() ? "unverified (check App Info on device to verify package ID)" : verifiedVn)
             );

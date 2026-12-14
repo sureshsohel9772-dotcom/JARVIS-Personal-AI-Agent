@@ -33,8 +33,8 @@ public class ChatGptScrollingVerificationTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
-    public void repeatedScrollsReachActualBottomOfFourSceneJsonEvenWhenLastLinesLackScrollButton() throws Exception {
-        ProjectRepository repo = createFourSceneProject("proj_4scene_json");
+    public void repeatedScrollsReachActualBottomOfOneSceneJsonEvenWhenLastLinesLackScrollButton() throws Exception {
+        ProjectRepository repo = createSingleSceneProject("proj_one_scene_scroll");
 
         ScriptedScrollDriver driver = new ScriptedScrollDriver();
         List<UiElementInfo> readyScreen = Arrays.asList(
@@ -54,41 +54,38 @@ public class ChatGptScrollingVerificationTest {
         driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
 
-        // Viewport 1: stops at scene 1 (no Scroll-to-bottom button, canScrollForward=true, 1/4 scenes)
-        String page1 = "{\n  \"scenes\": [\n    {\n      \"scene\": 1,\n      \"prompt\": \"Golden solar core 16:9 infographic\"\n    },";
-        // Viewport 2: scene 2
-        String page2 = "    {\n      \"scene\": 1,\n      \"prompt\": \"Golden solar core 16:9 infographic\"\n    },\n    {\n      \"scene\": 2,\n      \"prompt\": \"Earth magnetic shield cross-section\"\n    },";
-        // Viewport 3: scene 3 + partial scene 4 (5-7 trailing lines & closing braces still below!)
-        String page3 = "    {\n      \"scene\": 3,\n      \"prompt\": \"Aurora borealis glowing upper atmosphere\"\n    },\n    {\n      \"scene\": 4,\n      \"prompt\": \"Satellite solar telemetry\"";
-        // Viewport 4: final closing lines + closing JSON braces + Copy action bar
-        String page4 = "    {\n      \"scene\": 4,\n      \"prompt\": \"Satellite solar telemetry\"\n    }\n  ]\n}";
+        String promptLine = "      \"prompt\": \"A long, detailed 16:9 4K infographic prompt with pale dotted background, navy Hindi headline, cyan arrows, hand-drawn panels and light-blue shading.\"";
+        String page1 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n" + promptLine;
+        String page2 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n" + promptLine + "\n    }";
+        String page3 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n" + promptLine + "\n    }\n  ]";
+        String page4 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n" + promptLine + "\n    }\n  ]\n}";
 
         driver.inspectPages = Arrays.asList(
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen), // page 0 (initial stable)
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen), // page 1 (after scroll 1)
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen), // page 2 (after scroll 2)
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", bottomActionScreen)        // page 3 (after scroll 3 -> bottom!)
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen),
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen),
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollableNoButtonScreen),
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", bottomActionScreen)
         );
         driver.capturePages = Arrays.asList(
-            ActionOutcome.capture("ok", "com.openai.chatgpt", page1), // page 0
-            ActionOutcome.capture("ok", "com.openai.chatgpt", page2), // page 1
-            ActionOutcome.capture("ok", "com.openai.chatgpt", page3), // page 2
-            ActionOutcome.capture("ok", "com.openai.chatgpt", page4)  // page 3
+            ActionOutcome.capture("ok", "com.openai.chatgpt", page1),
+            ActionOutcome.capture("ok", "com.openai.chatgpt", page2),
+            ActionOutcome.capture("ok", "com.openai.chatgpt", page3),
+            ActionOutcome.capture("ok", "com.openai.chatgpt", page4)
         );
         driver.baselineCapture = ActionOutcome.capture("ok", "com.openai.chatgpt", "");
 
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L)
-            .execute("proj_4scene_json", true);
+            .execute("proj_one_scene_scroll", true);
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(3, driver.scrollForwardCalls);
         assertEquals(0, driver.swipeCalls);
 
-        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_4scene_json");
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_one_scene_scroll");
         assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
-        assertEquals("4/4", artifacts.optString("chatgptImagePromptsProgress", ""));
         JSONArray prompts = artifacts.optJSONArray("chatgptImagePrompts");
-        assertEquals(4, prompts.length());
+        assertEquals(1, prompts.length());
+        assertTrue(prompts.getString(0).contains("long, detailed"));
         assertEquals(JsonState.COMPLETE_JSON, ChatGptResponseVerification.inspectJsonCompleteness(
             artifacts.optString("chatgptImagePromptsRaw", "")
         ));
@@ -96,10 +93,10 @@ public class ChatGptScrollingVerificationTest {
 
     @Test
     public void usesGestureFallbackWhenAccessibilityScrollFailsOrDoesNotMoveViewport() throws Exception {
-        ProjectRepository repo = createFourSceneProject("proj_gesture_fallback");
+        ProjectRepository repo = createSingleSceneProject("proj_gesture_fallback");
 
         ScriptedScrollDriver driver = new ScriptedScrollDriver();
-        driver.scrollForwardShouldFail = true; // Simulate Compose/WebView rejecting ACTION_SCROLL_FORWARD
+        driver.scrollForwardShouldFail = true;
 
         List<UiElementInfo> readyScreen = Arrays.asList(
             new UiElementInfo("input", "EditText", "Prompt", "Message ChatGPT", true, true, false, true),
@@ -116,14 +113,13 @@ public class ChatGptScrollingVerificationTest {
         );
 
         driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
-
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
         driver.inspectPages = Arrays.asList(
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollingScreen), // page 0 (scroll fails)
-            ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen)       // page 1 (after swipe fallback)
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", scrollingScreen),
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", doneScreen)
         );
-        String page1 = "Scene 1: First solar ray visual 16:9.\nScene 2: Magnetic belt shield diagram.";
-        String page2 = "Scene 2: Magnetic belt shield diagram.\nScene 3: Upper atmosphere ions.\nScene 4: Orbital weather satellite.";
+        String page1 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n      \"prompt\": \"Single-scene prompt begins";
+        String page2 = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n      \"prompt\": \"Single-scene prompt begins and is now complete.\"\n    }\n  ]\n}";
         driver.capturePages = Arrays.asList(
             ActionOutcome.capture("ok", "com.openai.chatgpt", page1),
             ActionOutcome.capture("ok", "com.openai.chatgpt", page2)
@@ -137,12 +133,13 @@ public class ChatGptScrollingVerificationTest {
         assertEquals(1, driver.scrollForwardCalls);
         assertEquals(1, driver.swipeCalls);
         assertEquals(Collections.singletonList("up"), driver.swipeDirections);
-        assertEquals(4, repo.loadWorkflowArtifacts("proj_gesture_fallback").optJSONArray("chatgptImagePrompts").length());
+        assertEquals(1, repo.loadWorkflowArtifacts("proj_gesture_fallback")
+            .optJSONArray("chatgptImagePrompts").length());
     }
 
     @Test
-    public void neverFalselyCompletesWhenStuckAtOneOfFourOrUnclosedJsonAndReportsWaitingState() throws Exception {
-        ProjectRepository repo = createFourSceneProject("proj_stuck_1_of_4");
+    public void neverFalselyCompletesWhenStuckOnTruncatedSingleSceneJsonAndReportsWaitingState() throws Exception {
+        ProjectRepository repo = createSingleSceneProject("proj_stuck_one_scene");
 
         ScriptedScrollDriver driver = new ScriptedScrollDriver();
         List<UiElementInfo> readyScreen = Arrays.asList(
@@ -156,26 +153,25 @@ public class ChatGptScrollingVerificationTest {
         );
 
         driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen);
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen)); // post-type
-
-        // Only Scene 1/4 JSON visible; viewport refuses to move on scroll/swipe!
-        String partialJson = "{\n  \"scenes\": [\n    {\n      \"scene\": 1,\n      \"prompt\": \"Only first scene captured\"";
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen));
+        String partialJson = "{\n  \"prompts\": [\n    {\n      \"scene_number\": 1,\n      \"prompt\": \"Only first scene captured";
         driver.staticInspect = ActionOutcome.inspection("ok", "com.openai.chatgpt", stuckScreen);
         driver.staticCapture = ActionOutcome.capture("ok", "com.openai.chatgpt", partialJson);
         driver.baselineCapture = ActionOutcome.capture("ok", "com.openai.chatgpt", "");
 
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L)
-            .execute("proj_stuck_1_of_4", true);
+            .execute("proj_stuck_one_scene", true);
 
         assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
         assertEquals("SCROLL_BOTTOM_NOT_REACHED", outcome.waitingReason);
-        assertTrue(outcome.detail.contains("1/4"));
+        assertTrue(outcome.detail.contains("1/1"));
         assertTrue(driver.scrollForwardCalls >= 2);
         assertTrue(driver.swipeCalls >= 2);
 
-        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_stuck_1_of_4");
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_stuck_one_scene");
         assertFalse(artifacts.optBoolean("chatgptImagePromptsVerified", false));
-        assertEquals("1/4", artifacts.optString("chatgptImagePromptsProgress", ""));
+        JSONArray prompts = artifacts.optJSONArray("chatgptImagePrompts");
+        assertTrue(prompts == null || prompts.length() == 0);
     }
 
     @Test
@@ -196,6 +192,26 @@ public class ChatGptScrollingVerificationTest {
         String truncated = "{\n  \"scenes\": [\n    {\n      \"scene\": 1,\n      \"prompt\": \"Only scene one\"\n    }";
         assertEquals(JsonState.TRUNCATED_JSON, ChatGptResponseVerification.inspectJsonCompleteness(truncated));
         assertEquals(1, ChatGptResponseVerification.countCapturedScenes(truncated));
+    }
+
+    private ProjectRepository createSingleSceneProject(String projectId) {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        byte[] audio = "voice-over-bytes".getBytes(StandardCharsets.UTF_8);
+        String script = "यह एक ही Scene का मूल हिंदी विवरण है।";
+        ProjectResult res = repo.saveProject(
+            projectId,
+            "Single Scene",
+            script,
+            "voice.mp3",
+            "audio/mpeg",
+            audio
+        );
+        assertTrue(res.ok);
+        ProjectResult loaded = repo.loadProject(projectId);
+        List<String> scenes = YouTubeWorkflowPlanner.segmentScriptIntoScenes(loaded.project.originalScript);
+        assertEquals(1, scenes.size());
+        repo.saveWorkflowArtifacts(projectId, YouTubeWorkflowPlanner.buildWorkflowArtifactsJson(loaded.project, scenes));
+        return repo;
     }
 
     private ProjectRepository createFourSceneProject(String projectId) {

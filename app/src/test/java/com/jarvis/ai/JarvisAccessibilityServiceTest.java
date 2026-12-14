@@ -44,6 +44,7 @@ public class JarvisAccessibilityServiceTest {
     public void allowlistIsStrictlyScopedAndDoesNotGuessUnverifiedApps() {
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.openai.chatgpt", "", ""));
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.android.chrome", "", ""));
+        assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.apps.labs.whisk", "", ""));
         assertTrue(JarvisAccessibilityService.isApprovedTargetPackage("com.google.android.documentsui", "", ""));
         assertFalse(JarvisAccessibilityService.isApprovedTargetPackage("com.android.documentsui", "", ""));
 
@@ -68,6 +69,9 @@ public class JarvisAccessibilityServiceTest {
             "com.android.chrome", "google_flow", "", ""
         ));
         assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+            "com.google.android.apps.labs.whisk", "google_flow", "", ""
+        ));
+        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
             "com.android.chrome", "meta_ai", "", ""
         ));
 
@@ -88,9 +92,10 @@ public class JarvisAccessibilityServiceTest {
         ));
 
         // CONFIRMED_TARGET_PACKAGES must strictly match XML packageNames
-        assertEquals(3, JarvisAccessibilityService.getConfirmedTargetPackages().size());
+        assertEquals(4, JarvisAccessibilityService.getConfirmedTargetPackages().size());
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.openai.chatgpt"));
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.chrome"));
+        assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.google.android.apps.labs.whisk"));
         assertTrue(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.google.android.documentsui"));
         assertFalse(JarvisAccessibilityService.getConfirmedTargetPackages().contains("com.android.documentsui"));
 
@@ -285,7 +290,7 @@ public class JarvisAccessibilityServiceTest {
                 "com.openai.chatgpt:id/chip_bar",
                 "androidx.recyclerview.widget.RecyclerView",
                 true,
-                false,
+                true,
                 0,
                 160,
                 1080,

@@ -42,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -76,6 +77,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     public static final String PKG_CHATGPT = "com.openai.chatgpt";
     public static final String PKG_CHROME = "com.android.chrome";
+    public static final String PKG_GOOGLE_FLOW = "com.google.android.apps.labs.whisk";
     public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
 
     private static final Set<String> CONFIRMED_TARGET_PACKAGES;
@@ -86,6 +88,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         Set<String> confirmed = new HashSet<>();
         confirmed.add(PKG_CHATGPT);
         confirmed.add(PKG_CHROME);
+        confirmed.add(PKG_GOOGLE_FLOW);
         confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
         CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
 
@@ -100,8 +103,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         Map<String, Set<String>> aliases = new HashMap<>();
         aliases.put("chatgpt", setOf(PKG_CHATGPT, PKG_CHROME));
-        aliases.put("google_flow", setOf(PKG_CHROME));
-        aliases.put("flow", setOf(PKG_CHROME));
+        aliases.put("google_flow", setOf(PKG_GOOGLE_FLOW, PKG_CHROME));
+        aliases.put("flow", setOf(PKG_GOOGLE_FLOW, PKG_CHROME));
         aliases.put("chrome", setOf(PKG_CHROME));
         aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
@@ -109,6 +112,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     public static Set<String> getConfirmedTargetPackages() {
         return CONFIRMED_TARGET_PACKAGES;
+    }
+
+    /** Invalidates queued workflow UI actions after Pause, Stop, or Cancel. */
+    public static void cancelPendingAutomationOperations() {
+        AUTOMATION_EPOCH.incrementAndGet();
+    }
+
+    private static boolean isAutomationOperationCancelled() {
+        Long operationEpoch = ACTIVE_AUTOMATION_EPOCH.get();
+        return operationEpoch != null && operationEpoch.longValue() != AUTOMATION_EPOCH.get();
+    }
+
+    private static ActionResult automationCancelledResult(String targetPackage) {
+        return ActionResult.error(
+            ResultCode.ACTION_FAILED,
+            "Automation action cancelled before it could change the target app.",
+            targetPackage != null ? targetPackage : ""
+        );
     }
 
     private static Set<String> setOf(String... values) {
@@ -468,6 +489,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static ExecutorService workerExecutor;
     private static volatile Handler mainHandler;
     private static final AtomicBoolean SERVICE_CONNECTED = new AtomicBoolean(false);
+    private static final AtomicLong AUTOMATION_EPOCH = new AtomicLong(0L);
+    private static final ThreadLocal<Long> ACTIVE_AUTOMATION_EPOCH = new ThreadLocal<>();
     private static final CopyOnWriteArraySet<StatusListener> STATUS_LISTENERS =
         new CopyOnWriteArraySet<>();
 
@@ -1237,10 +1260,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         final JarvisAccessibilityService service = availability.service;
+        final long operationEpoch = AUTOMATION_EPOCH.get();
         executor.execute(() -> {
+            if (operationEpoch != AUTOMATION_EPOCH.get()) {
+                deliverResult(callback, automationCancelledResult(""));
+                return;
+            }
+            ACTIVE_AUTOMATION_EPOCH.set(operationEpoch);
             ActionResult result;
             try {
-                result = task.run(service);
+                result = isAutomationOperationCancelled()
+                    ? automationCancelledResult("")
+                    : task.run(service);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Accessibility task failed safely: " + e.getClass().getSimpleName());
                 result = ActionResult.error(
@@ -1248,6 +1279,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     "Accessibility action could not be completed safely.",
                     ""
                 );
+            } finally {
+                ACTIVE_AUTOMATION_EPOCH.remove();
             }
             deliverResult(callback, result);
         });
@@ -1923,6 +1956,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
     ) {
         AccessibilityNodeInfo current = matchedNode;
         for (int depth = 0; depth <= MAX_PARENT_TRAVERSAL_DEPTH && current != null; depth++) {
+            if (isAutomationOperationCancelled()) {
+                return automationCancelledResult(pkg);
+            }
             if (isSensitiveNode(current)) {
                 if (current != root && current != matchedNode) {
                     safeRecycle(current);
@@ -1938,6 +1974,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 current.getBoundsInScreen(clickBounds);
                 if (!clickBounds.isEmpty()) {
                     showClickIndicator(clickBounds.exactCenterX(), clickBounds.exactCenterY());
+                }
+                if (isAutomationOperationCancelled()) {
+                    return automationCancelledResult(pkg);
                 }
                 boolean clicked = current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 if (current != root && current != matchedNode) {
@@ -2029,15 +2068,19 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 );
             }
 
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
             if (editableNode.isClickable() && !editableNode.isFocused()) {
                 editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
             if (editableNode.isFocusable() && !editableNode.isFocused()) {
                 editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             }
             sleepQuietly(80L);
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
             editableNode.refresh();
 
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
             Bundle args = new Bundle();
             args.putCharSequence(
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
@@ -2048,8 +2091,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 args
             );
             if (!setPerformed) {
+                if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
                 editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 sleepQuietly(120L);
+                if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
                 editableNode.refresh();
                 setPerformed = editableNode.performAction(
                     AccessibilityNodeInfo.ACTION_SET_TEXT,
@@ -2253,6 +2298,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         AccessibilityNodeInfo root = window.root;
         String pkg = window.packageName;
+        if (isAutomationOperationCancelled()) {
+            safeRecycle(root);
+            return automationCancelledResult(pkg);
+        }
         int action = "backward".equals(direction)
             ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;

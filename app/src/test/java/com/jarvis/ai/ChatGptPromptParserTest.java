@@ -25,6 +25,34 @@ public class ChatGptPromptParserTest {
     }
 
     @Test
+    public void acceptsExactlyOneMatchingScenePrompt() {
+        String response = "{\"prompts\":[{\"scene_number\":3,\"prompt\":\"Complete Scene 3 image prompt.\"}]}";
+        assertEquals(
+            "Complete Scene 3 image prompt.",
+            ChatGptStepAutomation.parseSingleScenePrompt(response, 3, false)
+        );
+    }
+
+    @Test
+    public void rejectsMultipleOrMismatchedScenePrompts() {
+        String twoScenes = "{\"prompts\":["
+            + "{\"scene_number\":1,\"prompt\":\"First prompt.\"},"
+            + "{\"scene_number\":2,\"prompt\":\"Second prompt.\"}]}";
+        String wrongScene = "{\"prompts\":[{\"scene_number\":2,\"prompt\":\"Wrong scene.\"}]}";
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(twoScenes, 1, false));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(wrongScene, 1, false));
+    }
+
+    @Test
+    public void animationSceneRequiresAllowedDuration() {
+        String valid = "{\"prompts\":[{\"scene_number\":4,\"duration_seconds\":6,\"prompt\":\"Animate Scene 4.\"}]}";
+        String invalid = "{\"prompts\":[{\"scene_number\":4,\"duration_seconds\":5,\"prompt\":\"Animate Scene 4.\"}]}";
+        assertTrue(ChatGptStepAutomation.parseSingleScenePrompt(valid, 4, true)
+            .startsWith("Duration: 6 seconds."));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(invalid, 4, true));
+    }
+
+    @Test
     public void keepsLegacyMultilinePromptTogetherWhenNoSceneHeadingsExist() {
         String response = "Create a detailed 16:9 infographic.\n"
             + "Use a navy Hindi headline.\n"

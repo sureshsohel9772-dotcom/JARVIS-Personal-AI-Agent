@@ -149,6 +149,8 @@ public class JarvisBridge {
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
         PACKAGES.put("chatgpt", JarvisAccessibilityService.PKG_CHATGPT);
         PACKAGES.put("chrome", JarvisAccessibilityService.PKG_CHROME);
+        PACKAGES.put("google_flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        PACKAGES.put("flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
 
         URLS.put("youtube", "https://www.youtube.com");
         URLS.put("google", "https://www.google.com");
@@ -1765,6 +1767,8 @@ public class JarvisBridge {
         PackageManager pm = activity != null ? activity.getPackageManager() : null;
         boolean chatGptInstalled = pm != null
             && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHATGPT) != null;
+        boolean googleFlowInstalled = pm != null
+            && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW) != null;
         String verifiedMetaAi = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "meta_ai");
         String detectedMetaAi = resolveInstalledMetaAiPackage(activity);
         String verifiedVn = JarvisAccessibilityService.getVerifiedTargetPackage(activity, "vn_editor");
@@ -1781,6 +1785,9 @@ public class JarvisBridge {
             payload.put("chatGptPackage", JarvisAccessibilityService.PKG_CHATGPT);
             payload.put("chatGptLaunchable", chatGptInstalled);
             payload.put("chromePackage", JarvisAccessibilityService.PKG_CHROME);
+            payload.put("googleFlowPackage", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            payload.put("googleFlowLaunchable", googleFlowInstalled);
+            payload.put("googleFlowLaunchMode", googleFlowInstalled ? "native_app" : "chrome_web_fallback");
             payload.put("metaAiVerifiedPackage", verifiedMetaAi);
             payload.put("metaAiDetectedPackage", detectedMetaAi);
             payload.put("metaAiLaunchable", !detectedMetaAi.isEmpty());
@@ -1794,7 +1801,8 @@ public class JarvisBridge {
                 "detail",
                 "ChatGPT (" + JarvisAccessibilityService.PKG_CHATGPT + "): "
                     + (chatGptInstalled ? "detected" : "not detected via PackageManager")
-                    + " | Chrome (" + JarvisAccessibilityService.PKG_CHROME + "): used for Google Flow"
+                    + " | Google Flow (" + JarvisAccessibilityService.PKG_GOOGLE_FLOW + "): "
+                    + (googleFlowInstalled ? "native app detected" : "not detected; Chrome web fallback")
                     + " | Meta AI app: " + metaSummary
                     + " | VN Editor: " + (verifiedVn.isEmpty() ? "unverified (check App Info on device to verify package ID)" : verifiedVn)
             );

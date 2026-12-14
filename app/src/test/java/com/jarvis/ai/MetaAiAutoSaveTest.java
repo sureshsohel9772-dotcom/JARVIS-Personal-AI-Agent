@@ -353,7 +353,8 @@ public class MetaAiAutoSaveTest {
         );
         StepOutcome completed = okAuto.execute("proj_auto");
         assertEquals(StepOutcome.Type.COMPLETED, completed.type);
-        assertTrue(completed.detail.contains("Auto-saved & verified 1 new Meta AI image"));
+        assertTrue(completed.detail.contains("All 1 Meta AI prompts completed"));
+        assertTrue(completed.detail.contains("images saved and SHA-256 verified"));
 
         JSONObject savedArt = repo.loadWorkflowArtifacts("proj_auto");
         JSONArray savedImages = savedArt.optJSONArray("generatedImages");

@@ -2074,6 +2074,10 @@ window.addEventListener("load", function() {
   const heading=body.querySelector('h1');
   const subtitle=heading?.nextElementSibling;
   if(heading) heading.insertAdjacentElement('afterend',nav); else body.prepend(nav);
+  // Attach Control Center before moving remaining dashboard sections.
+  // Without this, insertAdjacentElement on the detached control node silently fails
+  // and both page containers remain outside the document (blank screens).
+  nav.insertAdjacentElement('afterend',control);
   control.appendChild(chat);
   control.appendChild(project);
   const reserved=new Set([heading,subtitle,nav,control,tools,chat,project]);

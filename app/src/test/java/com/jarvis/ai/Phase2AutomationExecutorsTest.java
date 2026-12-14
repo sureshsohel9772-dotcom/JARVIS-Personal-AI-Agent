@@ -187,6 +187,18 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void animationPromptParserHandlesCapturedJsonWithTrailingUiAndTextDuration() {
+        String response = "Here is the requested prompt:\\n"
+            + "{\\\"prompts\\\":[{\\\"scene_number\\\":\\\"1\\\","
+            + "\\\"duration_seconds\\\":\\\"4 seconds\\\","
+            + "\\\"prompt\\\":\\\"Begin blank, reveal दोस्तों progressively, then clear.\\\"}]} "
+            + "Copy";
+        String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true);
+        assertTrue(parsed.startsWith("Duration: 4 seconds."));
+        assertTrue(parsed.contains("Begin blank, reveal दोस्तों progressively, then clear."));
+    }
+
+    @Test
     public void chatGptAutomationResolvesComposeHintOnlyEditableFieldSelectorSafely() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_hint");
         seedScenes(repo, "proj_compose_hint");

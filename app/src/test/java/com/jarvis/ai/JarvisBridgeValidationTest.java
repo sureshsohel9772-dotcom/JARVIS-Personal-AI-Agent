@@ -123,6 +123,9 @@ public class JarvisBridgeValidationTest {
 
         assertEquals("com.openai.chatgpt", JarvisBridge.getNativePackageForTarget("chatgpt"));
         assertEquals("com.android.chrome", JarvisBridge.getNativePackageForTarget("chrome"));
+        assertEquals("com.google.android.apps.labs.whisk", JarvisBridge.getNativePackageForTarget("google_flow"));
+        assertEquals("com.google.android.apps.labs.whisk", JarvisBridge.getNativePackageForTarget("flow"));
+        assertEquals("https://labs.google/fx/tools/flow", JarvisBridge.getFallbackUrlForTarget("google_flow"));
     }
 
     @Test

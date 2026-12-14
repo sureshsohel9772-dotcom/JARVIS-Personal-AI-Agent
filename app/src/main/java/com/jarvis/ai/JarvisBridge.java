@@ -769,12 +769,12 @@ public class JarvisBridge {
                 buildErrorPayload("", "", "INVALID_ARGUMENT", "Malformed JSON payload")
             );
         } catch (RuntimeException e) {
-            Log.e(TAG, "Bridge action failed: " + action, e);
+            Log.e(TAG, "Bridge action failed", e);
             deliverResponse(
                 replyProxy,
                 buildErrorPayload(
-                    requestId,
-                    action,
+                    "",
+                    "",
                     "BRIDGE_INTERNAL_ERROR",
                     "Android Bridge action failed: " + e.getClass().getSimpleName()
                 )

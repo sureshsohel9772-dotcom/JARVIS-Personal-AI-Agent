@@ -178,6 +178,48 @@ public class TaskEngineTest {
     }
 
     @Test
+    public void resumePublishesTaskLogSnapshotBeforeRecheckingExternalStep() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_resume_snapshot_order");
+        TaskStateStore store = new TaskStateStore(stateDir);
+        AtomicInteger attempts = new AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicBoolean resumeSnapshotDelivered =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean executorSawResumeSnapshot =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+        CountDownLatch waitingReached = new CountDownLatch(1);
+        CountDownLatch resumedExecutionReached = new CountDownLatch(1);
+
+        TaskEngine engine = new TaskEngine(store, (task, step) -> {
+            if (attempts.incrementAndGet() == 1) {
+                return StepOutcome.waitingUser("Waiting for user", "NEXT_SCENE_READY", "Scene 1 saved; next is Scene 2.");
+            }
+            executorSawResumeSnapshot.set(resumeSnapshotDelivered.get());
+            resumedExecutionReached.countDown();
+            return StepOutcome.waitingUser("Waiting after recheck", "NEXT_SCENE_READY", "Continue.");
+        }, 10L);
+
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask != null
+                && snapshot.currentTask.state == TaskState.WAITING_USER) {
+                waitingReached.countDown();
+            }
+            if (snapshot.currentTask != null
+                && snapshot.currentTask.state == TaskState.RUNNING
+                && snapshot.currentTask.statusMessage.startsWith("Resume:")) {
+                resumeSnapshotDelivered.set(true);
+            }
+        });
+
+        engine.enqueueCustomTask("Resume Snapshot Order", "TEST", "p1", simpleSteps("chatgpt_prompt_step"));
+        assertTrue("Task should reach NEXT_SCENE_READY", waitingReached.await(3, TimeUnit.SECONDS));
+        assertTrue("Resume should be accepted", engine.resume());
+        assertTrue("Resumed executor should run", resumedExecutionReached.await(3, TimeUnit.SECONDS));
+        assertTrue("Task snapshot must be delivered before the external step executor runs",
+            executorSawResumeSnapshot.get());
+        engine.shutdown();
+    }
+
+    @Test
     public void pauseResumeStopAndCancelWorkPredictably() throws Exception {
         File stateDir = tempFolder.newFolder("tasks_controls");
         TaskStateStore store = new TaskStateStore(stateDir);

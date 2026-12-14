@@ -334,20 +334,6 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
-    public ActionOutcome swipe(String direction, String targetAlias) {
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
-        JarvisAccessibilityService.performSwipe(
-            appContext, direction, null, null, null, null, 350, targetAlias, res -> {
-                ref.set(res);
-                latch.countDown();
-            }
-        );
-        awaitLatch(latch);
-        return convertResult(ref.get(), false);
-    }
-
-    @Override
     public ActionOutcome captureVisibleResponse(String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
@@ -496,7 +482,6 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optBoolean("editable", false),
                 obj.optBoolean("scrollable", false),
                 obj.optBoolean("enabled", true),
-                obj.optBoolean("canScrollForward", false),
                 obj.optInt("left", 0),
                 obj.optInt("top", 0),
                 obj.optInt("right", 0),

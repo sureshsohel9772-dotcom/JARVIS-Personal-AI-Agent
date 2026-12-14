@@ -94,9 +94,9 @@ public class ChatGptPromptParserTest {
 
     @Test
     public void ignoresUnrelatedBracesBeforeValidAnimationJson() {
-        String response = "UI metadata {not-json}\\n"
-            + "{\\"prompts\\":[{\\"scene_number\\":1,\\"duration_seconds\\":8,"
-            + "\\"prompt\\":\\"Animate the exact scene.\\"}]}";
+        String response = "UI metadata {not-json}\n"
+            + "{\"prompts\":[{\"scene_number\":1,\"duration_seconds\":8,"
+            + "\"prompt\":\"Animate the exact scene.\"}]}";
         assertTrue(ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true)
             .startsWith("Duration: 8 seconds."));
     }

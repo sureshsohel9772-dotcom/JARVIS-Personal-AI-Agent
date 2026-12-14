@@ -176,8 +176,8 @@ public class ChatGptScrollingVerificationTest {
 
     @Test
     public void runtimeMergePreservesRepeatedJsonStructureAcrossScrollPages() throws Exception {
-        String page1 = "{\\n  \\"items\\": [\\n    {\\n      \\"value\\": 1\\n    },";
-        String page2 = "    {\\n      \\"value\\": 2\\n    }\\n  ]\\n}";
+        String page1 = "{\n  \"items\": [\n    {\n      \"value\": 1\n    },";
+        String page2 = "    {\n      \"value\": 2\n    }\n  ]\n}";
 
         String merged = ChatGptStepAutomation.mergeResponseParts(page1, page2);
 

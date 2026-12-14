@@ -74,25 +74,62 @@ public class ChatGptStepAutomation {
             ? "chatgptImagePromptsSha256"
             : "chatgptAnimationPromptsSha256";
 
-        org.json.JSONObject existingArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
-        if (existingArtifacts != null && existingArtifacts.optBoolean(verifiedFlagKey, false)) {
-            JSONArray savedPrompts = existingArtifacts.optJSONArray(promptsArrayKey);
-            int expectedSceneCount = existingArtifacts.optInt("sceneCount", 0);
-            boolean savedCountValid = savedPrompts != null
-                && savedPrompts.length() > 0
-                && (expectedSceneCount <= 0 || savedPrompts.length() == expectedSceneCount);
-            if (savedCountValid) {
-                return StepOutcome.completed(
-                    stepLabel + " verified from persisted workflow artifacts ("
-                        + savedPrompts.length() + "/" + expectedSceneCount + " scene prompts)."
+        JSONObject existingArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        int expectedSceneCount = existingArtifacts != null
+            ? existingArtifacts.optInt("sceneCount", 0)
+            : 0;
+        if (expectedSceneCount <= 0) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": Scene count उपलब्ध नहीं है।",
+                "SCENE_SEGMENTATION_MISSING",
+                "पहले Original Script सेव करके Scene Segmentation पूरा करें।"
+            );
+        }
+
+        JSONArray savedPrompts = existingArtifacts != null
+            ? existingArtifacts.optJSONArray(promptsArrayKey)
+            : null;
+        int savedSceneCount = savedPrompts != null ? savedPrompts.length() : 0;
+        if (savedSceneCount > expectedSceneCount) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": Saved prompt list में अपेक्षित scenes से अधिक entries हैं।",
+                "SCENE_PROMPT_STORE_INVALID",
+                "Project artifacts की जाँच करें; कोई prompt अपने-आप overwrite नहीं किया गया।"
+            );
+        }
+        for (int i = 0; i < savedSceneCount; i++) {
+            if (savedPrompts.optString(i, "").trim().isEmpty()) {
+                return StepOutcome.waitingUser(
+                    stepLabel + ": Scene " + (i + 1) + " का saved prompt खाली है।",
+                    "SCENE_PROMPT_STORE_INVALID",
+                    "अधूरी prompt entry ठीक करें; अगला Scene अभी शुरू नहीं किया गया।"
                 );
             }
         }
 
-        String promptText = resolvePromptTemplate(projectId, existingArtifacts, imagePrompts);
+        if (savedSceneCount == expectedSceneCount) {
+            if (existingArtifacts != null && !existingArtifacts.optBoolean(verifiedFlagKey, false)) {
+                projectRepository.updateWorkflowArtifacts(projectId, artifacts ->
+                    artifacts.put(verifiedFlagKey, true)
+                );
+            }
+            return StepOutcome.completed(
+                stepLabel + " verified (" + savedSceneCount + "/" + expectedSceneCount
+                    + " scenes saved in order)."
+            );
+        }
+
+        final int sceneIndex = savedSceneCount;
+        final int sceneNumber = sceneIndex + 1;
+        String promptText = resolvePromptTemplate(
+            projectId,
+            existingArtifacts,
+            imagePrompts,
+            sceneIndex
+        );
         if (promptText.isEmpty()) {
             return StepOutcome.waitingUser(
-                stepLabel + ": Prompt template तैयार नहीं है।",
+                stepLabel + ": Scene " + sceneNumber + " का prompt template तैयार नहीं है।",
                 "PROMPT_TEMPLATE_MISSING",
                 "पहले Original Script सेव करके Scene Segmentation पूरा करें।"
             );
@@ -211,6 +248,13 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": Scene " + sceneNumber + " भेजने से पहले Task रोक दिया गया।",
+                "TASK_INTERRUPTED",
+                "Task की स्थिति जाँचें; Resume करने पर यही Scene फिर से verify होगा।"
+            );
+        }
         ActionOutcome clickRes = driver.click(
             sendButton.viewId,
             sendButton.contentDesc,
@@ -242,48 +286,75 @@ public class ChatGptStepAutomation {
             );
         }
 
-        List<String> extractedPrompts = parsePromptList(waited.responseText);
-        if (extractedPrompts.isEmpty()) {
+        String extractedPrompt = parseSingleScenePrompt(
+            waited.responseText,
+            sceneNumber,
+            !imagePrompts
+        );
+        if (extractedPrompt.isEmpty()) {
             return StepOutcome.waitingUser(
-                stepLabel + ": ChatGPT से कोई सार्थक prompt प्राप्त नहीं हुआ।",
-                "EMPTY_RESPONSE",
-                "ChatGPT का जवाब जांचें और पूरा JSON prompt output आने के बाद फिर Confirm Step दबाएँ।"
-            );
-        }
-        int expectedSceneCount = existingArtifacts != null
-            ? existingArtifacts.optInt("sceneCount", 0)
-            : 0;
-        if (expectedSceneCount > 0 && extractedPrompts.size() != expectedSceneCount) {
-            return StepOutcome.waitingUser(
-                stepLabel + ": ChatGPT ने " + extractedPrompts.size() + "/" + expectedSceneCount
-                    + " scene prompts दिए। अधूरा output सेव नहीं किया गया।",
-                "CHATGPT_PROMPT_COUNT_MISMATCH",
-                "ChatGPT में सभी " + expectedSceneCount
-                    + " scenes के लिए एक-एक पूरा prompt वाला JSON जवाब पूरा होने दें, फिर Confirm Step दबाएँ।"
+                stepLabel + ": ChatGPT का जवाब Scene " + sceneNumber
+                    + " के लिए ठीक एक valid prompt JSON item नहीं था।",
+                "SCENE_PROMPT_JSON_INVALID",
+                "Scene " + sceneNumber + " के लिए केवल एक prompt वाला JSON दें और scene_number "
+                    + sceneNumber + " रखें। अगला Scene अभी नहीं बनाया जाएगा।"
             );
         }
 
-        String rawSha = ProjectRepository.computeSha256Hex(
-            waited.responseText.getBytes(StandardCharsets.UTF_8)
-        );
+        final String promptToSave = extractedPrompt;
+        final String rawResponse = waited.responseText;
+        final boolean[] appended = {false};
         boolean saved = projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
-            JSONArray arr = new JSONArray();
-            for (String p : extractedPrompts) {
-                arr.put(p);
+            JSONArray arr = artifacts.optJSONArray(promptsArrayKey);
+            if (arr == null) arr = new JSONArray();
+            if (arr.length() == sceneIndex) {
+                arr.put(promptToSave);
+                appended[0] = true;
+            } else if (arr.length() == sceneIndex + 1
+                && promptToSave.equals(arr.optString(sceneIndex, ""))) {
+                // Idempotent recovery if the same scene was saved immediately before a retry.
+                appended[0] = true;
             }
+            if (!appended[0]) return;
+
             artifacts.put(promptsArrayKey, arr);
-            artifacts.put(rawResponseKey, waited.responseText);
-            artifacts.put(shaKey, rawSha);
-            artifacts.put(verifiedFlagKey, true);
+            artifacts.put(rawResponseKey, rawResponse);
+            JSONArray rawByScene = artifacts.optJSONArray(rawResponseKey + "ByScene");
+            if (rawByScene == null) rawByScene = new JSONArray();
+            if (rawByScene.length() == sceneIndex) rawByScene.put(rawResponse);
+            artifacts.put(rawResponseKey + "ByScene", rawByScene);
+            artifacts.put(shaKey, ProjectRepository.computeSha256Hex(
+                arr.toString().getBytes(StandardCharsets.UTF_8)
+            ));
+            artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
         });
 
-        if (!saved) {
-            return StepOutcome.retryableError("Failed to save captured ChatGPT prompts to repository.");
+        if (!saved || !appended[0]) {
+            return StepOutcome.retryableError(
+                "Scene " + sceneNumber + " prompt could not be appended in strict scene order."
+            );
+        }
+
+        JSONObject savedArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        JSONArray finalPrompts = savedArtifacts != null
+            ? savedArtifacts.optJSONArray(promptsArrayKey)
+            : null;
+        int finalCount = finalPrompts != null ? finalPrompts.length() : 0;
+        String savedSha = savedArtifacts != null ? savedArtifacts.optString(shaKey, "") : "";
+        if (finalCount < expectedSceneCount) {
+            return StepOutcome.waitingUser(
+                stepLabel + ": Scene " + sceneNumber + "/" + expectedSceneCount
+                    + " का एक prompt सेव और verify हो गया।",
+                "NEXT_SCENE_READY",
+                "Scene " + sceneNumber + " पूरा है। अगला Scene " + (sceneNumber + 1)
+                    + " बनाने के लिए Confirm Step दबाएँ। एक बार में केवल एक Scene बनेगा।"
+            );
         }
 
         return StepOutcome.completed(
-            stepLabel + ": " + extractedPrompts.size() + " prompt items captured & saved (sha256="
-                + shortSha(rawSha) + ")."
+            stepLabel + ": सभी " + finalCount + "/" + expectedSceneCount
+                + " scene prompts क्रम से सेव और verify हो गए (sha256="
+                + shortSha(savedSha) + ")."
         );
     }
 
@@ -495,6 +566,44 @@ public class ChatGptStepAutomation {
         );
     }
 
+    static String parseSingleScenePrompt(
+        String responseText,
+        int expectedSceneNumber,
+        boolean animation
+    ) {
+        if (responseText == null || responseText.trim().isEmpty()) return "";
+        String candidate = extractJsonCandidate(responseText.replace("\r\n", "\n").trim());
+        if (!candidate.isEmpty()) {
+            try {
+                JSONObject root = new JSONObject(candidate);
+                JSONArray items = root.optJSONArray("prompts");
+                if (items == null) items = root.optJSONArray("image_prompts");
+                if (items == null) items = root.optJSONArray("animation_prompts");
+                if (items == null) items = root.optJSONArray("items");
+                if (items == null || items.length() != 1) return "";
+                JSONObject item = items.optJSONObject(0);
+                if (item == null || item.optInt("scene_number", -1) != expectedSceneNumber) {
+                    return "";
+                }
+                String prompt = item.optString("prompt", "").trim();
+                if (prompt.isEmpty()) prompt = item.optString(
+                    animation ? "animation_prompt" : "image_prompt", ""
+                ).trim();
+                if (prompt.isEmpty()) return "";
+                if (animation) {
+                    int duration = item.optInt("duration_seconds", 0);
+                    if (duration != 4 && duration != 6 && duration != 8) return "";
+                    return "Duration: " + duration + " seconds.\n" + prompt;
+                }
+                return prompt;
+            } catch (JSONException ignored) {
+                // Permit a plain-text response only when it unambiguously contains one prompt.
+            }
+        }
+        List<String> fallback = parsePromptList(responseText);
+        return fallback.size() == 1 ? fallback.get(0) : "";
+    }
+
     static List<String> parsePromptList(String responseText) {
         List<String> prompts = new ArrayList<>();
         if (responseText == null || responseText.trim().isEmpty()) {
@@ -586,28 +695,36 @@ public class ChatGptStepAutomation {
     }
     private String resolvePromptTemplate(
         String projectId,
-        org.json.JSONObject artifacts,
-        boolean imagePrompts
+        JSONObject artifacts,
+        boolean imagePrompts,
+        int sceneIndex
     ) {
-        String key = imagePrompts ? "imagePromptTemplate" : "animationPromptTemplate";
-        if (artifacts != null) {
-            String existing = artifacts.optString(key, "");
-            if (!existing.trim().isEmpty()) {
-                return existing.trim();
+        String title = artifacts != null
+            ? artifacts.optString("title", "My YouTube Project")
+            : "My YouTube Project";
+        String sceneScript = "";
+        JSONArray sceneArray = artifacts != null ? artifacts.optJSONArray("scenes") : null;
+        if (sceneArray != null && sceneIndex >= 0 && sceneIndex < sceneArray.length()) {
+            JSONObject scene = sceneArray.optJSONObject(sceneIndex);
+            if (scene != null) sceneScript = scene.optString("scriptExcerpt", "").trim();
+        }
+        if (sceneScript.isEmpty()) {
+            ProjectResult loaded = projectRepository.loadProject(projectId);
+            if (loaded.ok && loaded.project != null) {
+                title = loaded.project.title;
+                List<String> scenes = YouTubeWorkflowPlanner.segmentScriptIntoScenes(
+                    loaded.project.originalScript
+                );
+                if (sceneIndex >= 0 && sceneIndex < scenes.size()) {
+                    sceneScript = scenes.get(sceneIndex);
+                }
             }
         }
-        ProjectResult loaded = projectRepository.loadProject(projectId);
-        if (loaded.ok && loaded.project != null) {
-            List<String> scenes = YouTubeWorkflowPlanner.segmentScriptIntoScenes(
-                loaded.project.originalScript
-            );
-            if (!scenes.isEmpty()) {
-                return imagePrompts
-                    ? YouTubeWorkflowPlanner.buildChatGptImagePrompt(loaded.project.title, scenes)
-                    : YouTubeWorkflowPlanner.buildChatGptAnimationPrompt(loaded.project.title, scenes);
-            }
-        }
-        return "";
+        if (sceneScript.isEmpty()) return "";
+        int sceneNumber = sceneIndex + 1;
+        return imagePrompts
+            ? YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(title, sceneNumber, sceneScript)
+            : YouTubeWorkflowPlanner.buildChatGptAnimationPromptForScene(title, sceneNumber, sceneScript);
     }
 
     private static String shortSha(String hex) {

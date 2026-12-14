@@ -73,7 +73,6 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(loaded.script, exact_script)
         self.assertEqual(loaded.scenes, scenes)
 
-        # Legacy JSON file without "scenes" key still loads cleanly
         legacy_path = self.data_dir / "projects" / "legacy-01.json"
         legacy_path.write_text(
             json.dumps(
@@ -94,8 +93,6 @@ class TestHindiScriptIntegration(unittest.TestCase):
         exact_script = "दृश्य एक की लाइन। दृश्य दो की लाइन।"
         agent = JarvisAgent(str(self.data_dir))
         created = agent.create_project("yt-01", exact_script, str(self.audio))
-
-        # Simulate a legacy stored project whose scenes were initially empty
         created.scenes = []
         agent.projects.save(created)
         self.assertEqual(agent.projects.load("yt-01").scenes, [])
@@ -103,7 +100,6 @@ class TestHindiScriptIntegration(unittest.TestCase):
         task = agent.start_youtube_workflow("yt-01")
         result_task = agent.run_next_step("yt-01")
 
-        # Runs validate_project (step 0) and analyze_script (step 1), then waits at create_prompts (step 2)
         self.assertEqual(result_task.task_id, task.task_id)
         self.assertEqual(result_task.status, TaskStatus.WAITING_USER)
         self.assertEqual(result_task.current_step, 2)
@@ -119,25 +115,44 @@ class TestHindiScriptIntegration(unittest.TestCase):
         )
 
         analyze_artifacts = [
-            item
-            for item in result_task.artifacts
+            item for item in result_task.artifacts
             if isinstance(item, dict) and item.get("step") == "analyze_script"
         ]
         self.assertEqual(len(analyze_artifacts), 1)
         self.assertEqual(analyze_artifacts[0]["scene_count"], 2)
         self.assertEqual(analyze_artifacts[0]["scenes"][0]["text"], "दृश्य एक की लाइन।")
 
+    def test_saving_each_scene_prompts_advances_workflow_only_after_all_scenes(self):
+        agent = JarvisAgent(str(self.data_dir))
+        agent.create_project(
+            "prompt-workflow",
+            "पहला दृश्य।\n\nदूसरा दृश्य।",
+            str(self.audio),
+        )
+        agent.create_prompt_package("prompt-workflow")
+        task = agent.start_youtube_workflow("prompt-workflow")
+        waiting = agent.run_next_step("prompt-workflow")
+        self.assertEqual(waiting.status, TaskStatus.WAITING_USER)
+
+        agent.save_final_prompts("prompt-workflow", 1, "image one", "animation one")
+        self.assertEqual(waiting.current_step, 2)
+        self.assertEqual(waiting.status, TaskStatus.WAITING_USER)
+
+        agent.save_final_prompts("prompt-workflow", 2, "image two", "animation two")
+        self.assertEqual(waiting.current_step, 3)
+        self.assertEqual(waiting.status, TaskStatus.QUEUED)
+        next_wait = agent.run_next_step("prompt-workflow")
+        self.assertEqual(next_wait.current_step, 3)
+        self.assertEqual(next_wait.status, TaskStatus.WAITING_USER)
+
     def test_voiceover_tampering_blocks_workflow_and_fails_validate_step(self):
         agent = JarvisAgent(str(self.data_dir))
         agent.create_project("tamper-01", "पहला सीन।", str(self.audio))
-
-        # Tamper with voiceover file after project creation
         self.audio.write_bytes(b"modified voiceover audio")
 
         with self.assertRaises(ValueError):
             agent.start_youtube_workflow("tamper-01")
 
-        # Re-hash valid file, enqueue, then tamper before running validate_project step
         self.audio.write_bytes(b"original hindi voiceover audio bytes")
         task = agent.start_youtube_workflow("tamper-01")
         self.audio.write_bytes(b"tampered after enqueue")
@@ -149,6 +164,29 @@ class TestHindiScriptIntegration(unittest.TestCase):
         failed = next(t for t in reloaded_engine.tasks if t.task_id == task.task_id)
         self.assertEqual(failed.status, TaskStatus.FAILED)
 
+    def test_cancel_is_scoped_to_one_task_and_user_step_can_continue(self):
+        agent = JarvisAgent(str(self.data_dir))
+        agent.create_project("cancel-p1", "पहला project scene।", str(self.audio))
+        agent.create_project("cancel-p2", "दूसरा project scene।", str(self.audio))
+        first = agent.start_youtube_workflow("cancel-p1")
+        second = agent.start_youtube_workflow("cancel-p2")
+
+        self.assertTrue(agent.cancel(first.task_id))
+        self.assertEqual(first.status, TaskStatus.CANCELLED)
+
+        second_waiting = agent.run_next_step("cancel-p2")
+        self.assertEqual(second_waiting.task_id, second.task_id)
+        self.assertEqual(second_waiting.status, TaskStatus.WAITING_USER)
+        self.assertEqual(second_waiting.current_step, 2)
+
+        self.assertTrue(agent.tasks.complete_user_step(
+            second.task_id, artifact={"verified": True}
+        ))
+        self.assertEqual(second.status, TaskStatus.QUEUED)
+        next_waiting = agent.run_next_step("cancel-p2")
+        self.assertEqual(next_waiting.status, TaskStatus.WAITING_USER)
+        self.assertEqual(next_waiting.current_step, 3)
+
     def test_fifo_queue_pause_resume_cancel_and_restart_recovery_remain_intact(self):
         agent = JarvisAgent(str(self.data_dir))
         agent.create_project("p1", "सीन १। सीन २।", str(self.audio))
@@ -156,12 +194,9 @@ class TestHindiScriptIntegration(unittest.TestCase):
 
         t1 = agent.start_youtube_workflow("p1")
         t2 = agent.start_youtube_workflow("p2")
-
-        # FIFO ordering: next queued task must be t1 (p1), so running p2 returns None
         self.assertEqual(agent.tasks.next_task().task_id, t1.task_id)
         self.assertIsNone(agent.run_next_step("p2"))
 
-        # Pause then resume in background while running t1
         agent.pause()
         resumed_result = {}
 
@@ -177,11 +212,9 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(resumed_result["task"].status, TaskStatus.WAITING_USER)
         self.assertEqual(resumed_result["task"].current_step, 2)
 
-        # Cancel t2 and verify persistence
         self.assertTrue(agent.cancel(t2.task_id))
         self.assertEqual(agent.tasks.tasks[1].status, TaskStatus.CANCELLED)
 
-        # Simulate restart recovery where a RUNNING task was persisted mid-run at step 1
         state_path = self.data_dir / "task_state.json"
         saved_tasks = json.loads(state_path.read_text(encoding="utf-8"))
         saved_tasks.append(

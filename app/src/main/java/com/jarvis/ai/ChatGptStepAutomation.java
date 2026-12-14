@@ -330,8 +330,10 @@ public class ChatGptStepAutomation {
                 stepLabel + ": ChatGPT का जवाब Scene " + sceneNumber
                     + " के लिए ठीक एक valid prompt JSON item नहीं था।",
                 "SCENE_PROMPT_JSON_INVALID",
-                "Scene " + sceneNumber + " के लिए केवल एक prompt वाला JSON दें और scene_number "
-                    + sceneNumber + " रखें। अगला Scene अभी नहीं बनाया जाएगा।"
+                "Scene " + sceneNumber + " के लिए केवल इस schema में valid JSON दें: "
+                    + "{\"prompts\":[{\"scene_number\":" + sceneNumber
+                    + ",\"duration_seconds\":4,\"prompt\":\"...\"}]}. "
+                    + "Animation duration केवल 4, 6 या 8 हो। अगला Scene अभी नहीं बनाया जाएगा।"
             );
         }
 

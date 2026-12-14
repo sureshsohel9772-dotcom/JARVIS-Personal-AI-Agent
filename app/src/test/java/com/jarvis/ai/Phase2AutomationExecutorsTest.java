@@ -115,6 +115,19 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void promptFieldSelectorDoesNotConfuseSearchOrAskComposerWithSearchBar() {
+        List<UiElementInfo> elements = Arrays.asList(
+            new UiElementInfo("search", "EditText", "Search", "Search", true, true, false, true),
+            new UiElementInfo("composer", "EditText", "Search or ask anything", "", true, true, false, true)
+        );
+
+        UiElementInfo selected = UiCheckHelper.findPromptInputField(elements);
+
+        assertTrue(selected != null);
+        assertEquals("composer", selected.viewId);
+    }
+
+    @Test
     public void chatGptAutomationResolvesComposeHintOnlyEditableFieldSelectorSafely() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_hint");
         seedScenes(repo, "proj_compose_hint");

@@ -1313,72 +1313,19 @@ public class JarvisBridge {
                 return;
             }
 
-            if (parsedPrompts.isEmpty()) {
-                JSONObject err = buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "Captured text too short or lacked meaningful prompt lines to save to workflow."
-                );
-                try {
-                    err.put("assistantResponse", assistantResponse);
-                    err.put("capturedText", assistantResponse);
-                } catch (JSONException ignored) {
-                }
-                deliverResponse(replyProxy, err);
+            JSONObject saveRequest = new JSONObject();
+            try {
+                saveRequest.put("projectId", projectId);
+                saveRequest.put("promptKind", promptKind);
+                saveRequest.put("rawText", assistantResponse);
+            } catch (JSONException e) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "INVALID_ARGUMENT", "Could not prepare captured prompt for saving."
+                ));
                 return;
             }
-
-            final boolean isImage = !"animation".equals(promptKind);
-            ioExecutor.execute(() -> {
-                ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
-                String sha = ProjectRepository.computeSha256Hex(
-                    assistantResponse.getBytes(StandardCharsets.UTF_8)
-                );
-                boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
-                    JSONArray arr = new JSONArray();
-                    for (String line : parsedPrompts) {
-                        arr.put(line);
-                    }
-                    art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
-                    art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", assistantResponse);
-                    art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
-                    art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
-                });
-                JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
-                TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-                if (saved) {
-                    TaskModels.TaskSnapshot snap = engine.getSnapshot();
-                    TaskModels.TaskStepRecord cur = snap.currentTask != null
-                        ? snap.currentTask.getCurrentStep()
-                        : null;
-                    if (snap.currentTask != null
-                        && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-                        && cur != null
-                        && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
-                            || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
-                        engine.recheckWaitingStep("Captured ChatGPT response saved to workflow artifacts.");
-                    }
-                }
-                String detail = saved
-                    ? ("Captured & saved " + parsedPrompts.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
-                    : "Response captured, but saving to workflow artifacts failed.";
-                deliverCapturedResponsePayload(
-                    replyProxy,
-                    requestId,
-                    action,
-                    result.targetPackage,
-                    assistantResponse,
-                    parsedPrompts,
-                    saved,
-                    updatedArtifacts,
-                    engine.getSnapshot(),
-                    detail
-                );
-                if (saved) {
-                    emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
-                }
-            });
+            // Reuse the strict one-scene append/validation path used by the manual prompt drawer.
+            handleSaveStepArtifacts(saveRequest, requestId, action, replyProxy);
         });
     }
 

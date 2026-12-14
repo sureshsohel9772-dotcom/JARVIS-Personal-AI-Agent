@@ -201,6 +201,7 @@ class JarvisAgent:
         script=None,
         voiceover_path=None,
         task_id=None,
+        json_file=None,
     ):
         plan = self.planner.plan(command)
         if plan.requires_clarification:
@@ -281,10 +282,12 @@ class JarvisAgent:
                 return {"ok": True, "export_path": str(path)}
 
             if plan.intent == "import_final_prompts":
-                return {
-                    "ok": False,
-                    "message": "Import के लिए एक Scene की JSON file आवश्यक है।",
-                }
+                if not json_file:
+                    return {
+                        "ok": False,
+                        "message": "एक Scene की JSON file का path दें।",
+                    }
+                return self.import_final_prompts(project_id, json_file)
 
             if plan.intent == "start_youtube_workflow":
                 if not project_id:

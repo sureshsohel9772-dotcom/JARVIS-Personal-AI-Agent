@@ -188,10 +188,10 @@ public class Phase2AutomationExecutorsTest {
 
     @Test
     public void animationPromptParserHandlesCapturedJsonWithTrailingUiAndTextDuration() {
-        String response = "Here is the requested prompt:\\n"
-            + "{\\\"prompts\\\":[{\\\"scene_number\\\":\\\"1\\\","
-            + "\\\"duration_seconds\\\":\\\"4 seconds\\\","
-            + "\\\"prompt\\\":\\\"Begin blank, reveal दोस्तों progressively, then clear.\\\"}]} "
+        String response = "Here is the requested prompt:\n"
+            + "{\"prompts\":[{\"scene_number\":\"1\","
+            + "\"duration_seconds\":\"4 seconds\","
+            + "\"prompt\":\"Begin blank, reveal दोस्तों progressively, then clear.\"}]} "
             + "Copy";
         String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true);
         assertTrue(parsed.startsWith("Duration: 4 seconds."));

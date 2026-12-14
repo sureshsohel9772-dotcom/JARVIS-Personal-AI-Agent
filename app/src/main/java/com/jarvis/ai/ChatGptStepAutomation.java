@@ -525,6 +525,12 @@ public class ChatGptStepAutomation {
             UiElementInfo scrollBottomButton =
                 UiCheckHelper.findScrollToBottomButton(inspect.elements);
 
+            if (jsonState == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
+                // The required one-scene JSON is complete; additional page scrolling cannot
+                // add another valid prompt and risks scrolling into unrelated chat history.
+                return ResponseWaitResult.success(merged);
+            }
+
             if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
                 && (!hasScrollableContainer || bottomActionBar)) {
                 return scrollBottomNotReached(merged, expectedSceneCount);

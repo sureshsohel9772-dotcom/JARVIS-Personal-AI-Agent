@@ -15,8 +15,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -838,6 +842,81 @@ public class ProjectRepository {
             sb.append(Character.forDigit(b & 0xF, 16));
         }
         return sb.toString();
+    }
+
+    public static ClipMergeResult mergeClipArtifacts(JSONArray existing, JSONArray additions) {
+        JSONArray merged = new JSONArray();
+        List<String> duplicatePaths = new ArrayList<>();
+        Set<String> identities = new HashSet<>();
+        int appendedCount = 0;
+        int duplicateCount = 0;
+
+        if (existing != null) {
+            for (int i = 0; i < existing.length(); i++) {
+                JSONObject item = existing.optJSONObject(i);
+                if (item == null) continue;
+                try {
+                    JSONObject copy = new JSONObject(item.toString());
+                    String identity = clipIdentity(copy);
+                    if (!identities.add(identity)) continue;
+                    copy.put("sceneNumber", merged.length() + 1);
+                    merged.put(copy);
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+
+        if (additions != null) {
+            for (int i = 0; i < additions.length(); i++) {
+                JSONObject item = additions.optJSONObject(i);
+                if (item == null) continue;
+                try {
+                    JSONObject copy = new JSONObject(item.toString());
+                    String identity = clipIdentity(copy);
+                    if (!identities.add(identity)) {
+                        duplicateCount++;
+                        String path = copy.optString(
+                            "relativePath", copy.optString("filePath", "")
+                        );
+                        if (!path.isEmpty()) duplicatePaths.add(path);
+                        continue;
+                    }
+                    copy.put("sceneNumber", merged.length() + 1);
+                    merged.put(copy);
+                    appendedCount++;
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+
+        return new ClipMergeResult(merged, appendedCount, duplicateCount, duplicatePaths);
+    }
+
+    private static String clipIdentity(JSONObject item) {
+        String sha = item.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        if (!sha.isEmpty()) return "sha:" + sha;
+        String path = item.optString("relativePath", item.optString("filePath", "")).trim();
+        if (!path.isEmpty()) return "path:" + path;
+        return "json:" + item.toString();
+    }
+
+    public static final class ClipMergeResult {
+        public final JSONArray mergedClips;
+        public final int appendedCount;
+        public final int duplicateCount;
+        public final List<String> duplicatePaths;
+
+        private ClipMergeResult(
+            JSONArray mergedClips,
+            int appendedCount,
+            int duplicateCount,
+            List<String> duplicatePaths
+        ) {
+            this.mergedClips = mergedClips;
+            this.appendedCount = appendedCount;
+            this.duplicateCount = duplicateCount;
+            this.duplicatePaths = duplicatePaths;
+        }
     }
 
     private static final class StreamWriteSummary {

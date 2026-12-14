@@ -233,6 +233,10 @@ public interface AutomationDriver {
         }
     }
 
+    /** Cancels queued Accessibility operations belonging to the active workflow step. */
+    default void cancelPendingOperations() {
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

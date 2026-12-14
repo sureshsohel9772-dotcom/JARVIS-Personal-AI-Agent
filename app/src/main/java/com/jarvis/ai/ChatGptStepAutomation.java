@@ -376,7 +376,7 @@ public class ChatGptStepAutomation {
         boolean sawStreamingOrPending = false;
         boolean sawUserPromptOnly = false;
         boolean sawCaptureAttempt = false;
-        final int maxScrollForwardAttempts = 2;
+        final int maxScrollForwardAttempts = 12;
 
         while (System.currentTimeMillis() <= deadline) {
             if (Thread.currentThread().isInterrupted()) {
@@ -538,7 +538,10 @@ public class ChatGptStepAutomation {
             }
 
             if (!bottomActionBar && (scrollBottomButton != null || hasScrollableContainer)) {
-                if (scrollForwardAttempts >= maxScrollForwardAttempts
+                if (scrollForwardAttempts >= maxScrollForwardAttempts) {
+                    return scrollBottomNotReached(merged, expectedSceneCount);
+                }
+                if (scrollForwardAttempts >= 2
                     && gestureFallbackUsed
                     && unchangedAfterSwipe >= 1) {
                     return scrollBottomNotReached(merged, expectedSceneCount);
@@ -591,8 +594,11 @@ public class ChatGptStepAutomation {
             if (finalInspect.ok && !UiCheckHelper.isGenerationStillInProgress(finalInspect.elements)) {
                 ChatGptResponseVerification.JsonState state =
                     ChatGptResponseVerification.inspectJsonCompleteness(previousDiff);
+                boolean finalScrollable = hasScrollableContainer(finalInspect.elements);
+                boolean finalBottomBar = UiCheckHelper.hasAssistantBottomActionBar(finalInspect.elements);
                 if (state == ChatGptResponseVerification.JsonState.COMPLETE_JSON
-                    || state == ChatGptResponseVerification.JsonState.NOT_JSON) {
+                    || (state == ChatGptResponseVerification.JsonState.NOT_JSON
+                        && (!finalScrollable || finalBottomBar))) {
                     return ResponseWaitResult.success(previousDiff);
                 }
                 return scrollBottomNotReached(previousDiff, expectedSceneCount);

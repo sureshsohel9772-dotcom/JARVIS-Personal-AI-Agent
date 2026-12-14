@@ -184,7 +184,7 @@ public class GoogleFlowStepAutomation {
             msg,
             "CLIP_IMPORT_REQUIRED",
             "Scene " + (nextPromptIndex + 1) + " का clip डाउनलोड करके JARVIS में Import करें। "
-                + "Import के बाद Confirm Step दबाएँ ताकि अगला Scene generate हो; "
+                + "Import के बाद JARVIS अगला Scene अपने आप शुरू करेगा; यदि रुका दिखे तो Confirm Step दबाएँ। "
                 + "सभी clips के बाद Step पूरा होगा।"
         );
     }

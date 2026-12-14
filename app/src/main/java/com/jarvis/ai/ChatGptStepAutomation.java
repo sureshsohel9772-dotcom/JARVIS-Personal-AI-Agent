@@ -151,6 +151,10 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled before opening ChatGPT.");
+        }
+
         boolean launched = driver.launchApp("chatgpt");
         if (!launched) {
             return StepOutcome.waitingUser(
@@ -158,6 +162,10 @@ public class ChatGptStepAutomation {
                 "CHATGPT_LAUNCH_FAILED",
                 "ChatGPT ऐप इंस्टॉल/लॉगिन जांचें, स्वयं खोलकर prompts पेस्ट करें और Confirm Step दबाएँ।"
             );
+        }
+
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled while opening ChatGPT.");
         }
 
         ActionOutcome fg = driver.waitForForeground("chatgpt", foregroundTimeoutMs);
@@ -195,8 +203,16 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled before entering the prompt.");
+        }
+
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
         String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
+
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled before entering the prompt.");
+        }
 
         ActionOutcome typed = driver.setText(
             inputField.viewId,
@@ -213,6 +229,10 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled after prompt entry; Send was not pressed.");
+        }
+
         if (pollIntervalMs > 0L) {
             try {
                 Thread.sleep(Math.min(300L, pollIntervalMs));
@@ -220,6 +240,10 @@ public class ChatGptStepAutomation {
                 Thread.currentThread().interrupt();
                 return StepOutcome.retryableError("Interrupted before ChatGPT Send check.");
             }
+        }
+
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled before checking the Send button.");
         }
 
         ActionOutcome postTypeInspect = driver.inspectScreen("chatgpt");
@@ -255,6 +279,12 @@ public class ChatGptStepAutomation {
                 "Task की स्थिति जाँचें; Resume करने पर यही Scene फिर से verify होगा।"
             );
         }
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(
+                stepLabel + ": Cancelled before ChatGPT Send; no new prompt was submitted."
+            );
+        }
+
         ActionOutcome clickRes = driver.click(
             sendButton.viewId,
             sendButton.contentDesc,
@@ -267,6 +297,10 @@ public class ChatGptStepAutomation {
                 "SEND_CLICK_FAILED",
                 "ChatGPT में Send स्वयं दबाएँ और पूरा जवाब सेव करें।"
             );
+        }
+
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled after Send; response capture stopped.");
         }
 
         ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount);

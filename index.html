@@ -1188,6 +1188,9 @@ function getYoutubeMemory() {
       <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4</button>
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
+    <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
+      Images और Google Flow clips को Scene 1 → Scene N क्रम में Import करें। हर clip Import होने पर JARVIS अगला Scene शुरू करेगा।
+    </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
       <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
         <option value="image">Image Prompts (Step 4)</option>
@@ -1534,7 +1537,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag) {
       " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
       " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
     "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
-      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + " verified") : "⏳ 0"),
+      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
     "• Final MP4: " + finalLine
   ];
   if (statusNote) {

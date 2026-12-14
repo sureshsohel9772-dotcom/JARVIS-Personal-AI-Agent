@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from jarvis_core.models import Project
 from jarvis_core.google_flow import (
+    GOOGLE_FLOW_PACKAGE,
     export_google_flow_handoff,
     launch_google_flow,
 )
@@ -45,12 +46,17 @@ class GoogleFlowTests(unittest.TestCase):
             self.assertIn("labs.google/fx/tools/flow", content)
 
     @patch("jarvis_core.google_flow.subprocess.run")
-    def test_android_launch_result(self, mocked_run):
+    def test_android_launch_uses_google_flow_package_launcher(self, mocked_run):
         mocked_run.return_value.returncode = 0
-        mocked_run.return_value.stdout = "Activity started"
+        mocked_run.return_value.stdout = "Starting: Intent"
         mocked_run.return_value.stderr = ""
         result = launch_google_flow()
         self.assertTrue(result["launched"])
+        self.assertEqual(result["package"], GOOGLE_FLOW_PACKAGE)
+        args = mocked_run.call_args.args[0]
+        self.assertIn("android.intent.action.MAIN", args)
+        self.assertIn(GOOGLE_FLOW_PACKAGE, args)
+        self.assertNotIn("-n", args)
 
 
 if __name__ == "__main__":

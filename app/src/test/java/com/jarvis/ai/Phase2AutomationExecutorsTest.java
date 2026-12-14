@@ -115,6 +115,78 @@ public class Phase2AutomationExecutorsTest {
     }
 
     @Test
+    public void animationPromptAutomationContinuesThroughEverySceneAndVerifiesAllPrompts() throws Exception {
+        ProjectRepository repo = createProjectWithScriptAndAudio("proj_animation_auto");
+        seedScenes(repo, "proj_animation_auto");
+
+        MockDriver driver = new MockDriver();
+        driver.registered = true;
+        driver.connected = true;
+        List<UiElementInfo> ready = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("send", "ImageButton", "Send prompt", "Send", true, false, false, true)
+        );
+        List<UiElementInfo> streaming = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("stop", "Button", "Stop generating", "Stop", true, false, false, true)
+        );
+        List<UiElementInfo> done = Collections.singletonList(
+            new UiElementInfo("input", "EditText", "Prompt input", "Message ChatGPT", true, true, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", ready);
+
+        String scene1 = "{\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,\"prompt\":\"Start blank. Reveal the sunrise infographic in sequence with a gentle camera push and a final downward scroll.\"}]}";
+        String scene2 = "{\"prompts\":[{\"scene_number\":2,\"duration_seconds\":6,\"prompt\":\"Start blank. Reveal the Earth magnetosphere layers one by one, then pan left and down to clear the page.\"}]}";
+
+        for (int scene = 0; scene < 2; scene++) {
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", streaming));
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        }
+
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1 + "\n" + scene2));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1 + "\n" + scene2));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1 + "\n" + scene2));
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_animation_auto", false);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(0).contains("Scene 1 ONLY"));
+        assertTrue(driver.setTextValues.get(1).contains("Scene 2 ONLY"));
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_animation_auto");
+        JSONArray prompts = artifacts.optJSONArray("chatgptAnimationPrompts");
+        assertEquals(2, prompts.length());
+        assertTrue(prompts.getString(0).startsWith("Duration: 4 seconds."));
+        assertTrue(prompts.getString(1).startsWith("Duration: 6 seconds."));
+        assertTrue(artifacts.optBoolean("chatgptAnimationPromptsVerified", false));
+    }
+
+    @Test
+    public void animationPromptParserAcceptsSinglePlainTextPromptWithOneValidDuration() {
+        String response = "Scene 1 Animation Prompt\n"
+            + "Duration: 4 seconds.\n"
+            + "Begin with a blank screen. Reveal the main infographic elements progressively, "
+            + "then use a smooth downward page scroll. No voice or music; sound effects only.";
+        String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true);
+        assertTrue(parsed.startsWith("Duration: 4 seconds."));
+        assertTrue(parsed.contains("Begin with a blank screen."));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
+            response.replace("4 seconds", "5 seconds"), 1, true
+        ));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(
+            response.replace("Scene 1", "Scene 2"), 1, true
+        ));
+    }
+
+    @Test
     public void chatGptAutomationResolvesComposeHintOnlyEditableFieldSelectorSafely() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_compose_hint");
         seedScenes(repo, "proj_compose_hint");

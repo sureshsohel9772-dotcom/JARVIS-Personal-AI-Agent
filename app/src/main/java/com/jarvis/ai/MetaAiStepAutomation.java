@@ -693,7 +693,7 @@ public class MetaAiStepAutomation {
         return "";
     }
 
-    private static boolean isStatusPlaceholder(String value) {
+    static boolean isStatusPlaceholder(String value) {
         if (value == null || value.trim().isEmpty()) return true;
         String normalized = value.toLowerCase(Locale.ROOT)
             .replaceAll("[^a-z0-9]+", " ").trim();

@@ -32,10 +32,14 @@ class PromptEngineTests(unittest.TestCase):
                 "ONLY the single scene below",
                 package["scenes"][0]["image_prompt_request"],
             )
-            self.assertIn(
-                "4, 6 or 8 seconds",
-                package["scenes"][0]["animation_prompt_request"],
-            )
+            image_request = package["scenes"][0]["image_prompt_request"]
+            animation_request = package["scenes"][0]["animation_prompt_request"]
+            self.assertIn("4, 6 or 8 seconds", animation_request)
+            self.assertIn("16:9 aspect ratio, 4K", image_request)
+            self.assertIn('"scene_number":1', image_request)
+            self.assertIn('"duration_seconds":4', animation_request)
+            self.assertIn("Never use 5, 7 or 9 seconds", animation_request)
+            self.assertIn("second-by-second", animation_request)
 
     def test_export_returns_only_one_scene_and_advances_after_save(self):
         script = "पहला दृश्य।\n\nदूसरा दृश्य।"

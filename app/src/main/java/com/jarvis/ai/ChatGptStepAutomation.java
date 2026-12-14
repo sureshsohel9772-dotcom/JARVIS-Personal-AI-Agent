@@ -854,10 +854,12 @@ public class ChatGptStepAutomation {
             UiElementInfo scrollBottomButton =
                 UiCheckHelper.findScrollToBottomButton(inspect.elements);
 
-            if (jsonState == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
-                // The required one-scene JSON is complete; additional page scrolling cannot
-                // add another valid prompt and risks scrolling into unrelated chat history.
-                // Persist only after the response has also remained stable across two polls.
+            if (jsonState == ChatGptResponseVerification.JsonState.COMPLETE_JSON
+                && (bottomActionBar || !hasScrollableContainer)) {
+                // A complete JSON is not enough while ChatGPT still exposes a scrollable
+                // response viewport. Confirm the real bottom (assistant action bar) first.
+                // When no scrollable container exists, the complete stable JSON is the
+                // strongest available completion signal.
                 return ResponseWaitResult.success(merged);
             }
 

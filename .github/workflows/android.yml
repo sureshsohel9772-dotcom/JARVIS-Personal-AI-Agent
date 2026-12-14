@@ -1,4 +1,5 @@
 name: Build JARVIS Android APK
+# Import-only fix: workflow image imports must not auto-advance scene generation.
 
 on:
   workflow_dispatch:

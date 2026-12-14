@@ -805,9 +805,9 @@ public class ChatGptStepAutomation {
         if (animation) {
             // Accept a plain-text single-scene animation prompt as well as JSON.
             // The duration must appear exactly once and must be 4, 6, or 8 seconds.
-            String normalized = responseText.replace("\\r\\n", "\\n").trim();
+            String normalized = responseText.replace("\r\n", "\n").trim();
             Matcher durationMatcher = Pattern.compile(
-                "(?im)^\\\\s*(?:duration\\\\s*:\\\\s*)?(4|6|8)\\\\s*(?:seconds?|s)\\\\.?\\\\s*$"
+                "(?im)^\s*(?:duration\s*:\s*)?(4|6|8)\s*(?:seconds?|s)\.?\s*$"
             ).matcher(normalized);
             int duration = 0;
             int durationMatches = 0;
@@ -818,7 +818,7 @@ public class ChatGptStepAutomation {
             if (durationMatches != 1) return "";
 
             Matcher sceneMatcher = Pattern.compile(
-                "(?im)^\\\\s*(?:#{1,6}\\\\s*)?scene\\\\s*(\\\\d+)\\\\b"
+                "(?im)^\s*(?:#{1,6}\s*)?scene\s*(\d+)\b"
             ).matcher(normalized);
             int sceneMatches = 0;
             while (sceneMatcher.find()) {
@@ -828,21 +828,21 @@ public class ChatGptStepAutomation {
             if (sceneMatches > 1) return "";
 
             StringBuilder body = new StringBuilder();
-            String[] lines = normalized.split("\\n", -1);
+            String[] lines = normalized.split("\n", -1);
             for (String line : lines) {
                 String trimmed = line.trim();
-                if (trimmed.matches("(?i)^(?:duration\\\\s*:\\\\s*)?(?:4|6|8)\\\\s*(?:seconds?|s)\\\\.?$")
-                    || trimmed.matches("(?i)^#{1,6}\\\\s*scene\\\\s*\\\\d+.*$")
-                    || trimmed.matches("(?i)^scene\\\\s*\\\\d+.*$")) {
+                if (trimmed.matches("(?i)^(?:duration\s*:\s*)?(?:4|6|8)\s*(?:seconds?|s)\.?$")
+                    || trimmed.matches("(?i)^#{1,6}\s*scene\s*\d+.*$")
+                    || trimmed.matches("(?i)^scene\s*\d+.*$")) {
                     continue;
                 }
-                if (body.length() > 0) body.append('\\n');
+                if (body.length() > 0) body.append('\n');
                 body.append(line);
             }
             List<String> cleaned = new ArrayList<>();
             addCleanPrompt(cleaned, body.toString());
             if (cleaned.size() != 1) return "";
-            return "Duration: " + duration + " seconds.\\n" + cleaned.get(0);
+            return "Duration: " + duration + " seconds.\n" + cleaned.get(0);
         }
         List<String> fallback = parsePromptList(responseText);
         return fallback.size() == 1 ? fallback.get(0) : "";

@@ -11,6 +11,7 @@ production workflow without pretending that external apps were controlled.
 - Creates the nine-stage YouTube production workflow.
 - Persists FIFO tasks, step status, pause/resume/cancel state and restart recovery.
 - Exports ChatGPT requests one scene at a time, in strict scene order.
+- Prefers the installed Google Flow Android app and falls back to the official Flow web app in Chrome when the native app is unavailable.
 - Advances to the next scene only after the current scene's image and animation
   prompts have been saved.
 - Imports one scene's final prompts per JSON file.

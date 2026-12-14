@@ -90,6 +90,36 @@ public class ChatGptStepAutomation {
             ? existingArtifacts.optJSONArray(promptsArrayKey)
             : null;
         int savedSceneCount = savedPrompts != null ? savedPrompts.length() : 0;
+        // Recover at the first transient UI/status string without disturbing earlier valid scenes.
+        int firstInvalidScene = -1;
+        for (int i = 0; i < savedSceneCount; i++) {
+            if (isStatusPlaceholder(savedPrompts.optString(i, ""))) {
+                firstInvalidScene = i;
+                break;
+            }
+        }
+        if (firstInvalidScene >= 0) {
+            final int keepCount = firstInvalidScene;
+            final String repairArrayKey = promptsArrayKey;
+            final String repairShaKey = shaKey;
+            final String repairVerifiedKey = verifiedFlagKey;
+            projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+                JSONArray current = artifacts.optJSONArray(repairArrayKey);
+                if (current == null || current.length() <= keepCount) return;
+                JSONArray repaired = new JSONArray();
+                for (int i = 0; i < keepCount; i++) repaired.put(current.optString(i, ""));
+                artifacts.put(repairArrayKey, repaired);
+                artifacts.put(repairShaKey, ProjectRepository.computeSha256Hex(
+                    repaired.toString().getBytes(StandardCharsets.UTF_8)
+                ));
+                artifacts.put(repairVerifiedKey, false);
+                artifacts.remove(repairArrayKey + "Raw");
+                artifacts.remove(repairArrayKey + "RawByScene");
+            });
+            existingArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+            savedPrompts = existingArtifacts != null ? existingArtifacts.optJSONArray(promptsArrayKey) : null;
+            savedSceneCount = savedPrompts != null ? savedPrompts.length() : 0;
+        }
         if (savedSceneCount > expectedSceneCount) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Saved prompt list में अपेक्षित scenes से अधिक entries हैं।",
@@ -770,7 +800,24 @@ public class ChatGptStepAutomation {
             return "";
         }
         List<String> fallback = parsePromptList(responseText);
-        return fallback.size() == 1 ? fallback.get(0) : "";
+        if (fallback.size() != 1 || isStatusPlaceholder(fallback.get(0))) return "";
+        return fallback.get(0);
+    }
+
+    static boolean isStatusPlaceholder(String value) {
+        if (value == null || value.trim().isEmpty()) return true;
+        String normalized = value.toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[^a-z0-9]+", " ").trim();
+        return normalized.equals("greeting a response")
+            || normalized.equals("generating a response")
+            || normalized.equals("creating a response")
+            || normalized.equals("thinking")
+            || normalized.equals("searching")
+            || normalized.equals("loading")
+            || normalized.equals("working")
+            || normalized.equals("please wait")
+            || normalized.equals("response is being generated")
+            || normalized.equals("generating response");
     }
 
     static List<String> parsePromptList(String responseText) {

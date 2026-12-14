@@ -17,7 +17,6 @@ class TaskEngine:
         self._lock = threading.RLock()
         self.tasks = []
         self._paused = False
-        self._cancelled = False
         self.project_store = None
         self.script_analyzer = HindiScriptAnalyzer()
         self._load()
@@ -30,6 +29,7 @@ class TaskEngine:
                 "status": t.status.value,
                 "current_step": t.current_step,
                 "artifacts": t.artifacts,
+                "cancel_requested": t.cancel_requested,
             }
             for t in self.tasks
         ]
@@ -45,7 +45,7 @@ class TaskEngine:
             data = json.loads(self.state_file.read_text(encoding="utf-8"))
             for item in data:
                 status = TaskStatus(item["status"])
-                if status == TaskStatus.RUNNING:
+                if status in (TaskStatus.RUNNING, TaskStatus.PAUSED):
                     status = TaskStatus.QUEUED
                 self.tasks.append(
                     WorkflowTask(
@@ -54,6 +54,7 @@ class TaskEngine:
                         status=status,
                         current_step=item["current_step"],
                         artifacts=item.get("artifacts", []),
+                        cancel_requested=item.get("cancel_requested", False),
                     )
                 )
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -77,18 +78,41 @@ class TaskEngine:
             )
 
     def pause(self):
-        self._paused = True
+        with self._lock:
+            self._paused = True
 
     def resume(self):
-        self._paused = False
+        with self._lock:
+            self._paused = False
 
     def cancel(self, task_id):
         with self._lock:
             task = next((t for t in self.tasks if t.task_id == task_id), None)
-            if task is None:
+            if task is None or task.status in (
+                TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED
+            ):
                 return False
+            task.cancel_requested = True
             task.status = TaskStatus.CANCELLED
-            self._cancelled = True
+            self._save()
+            return True
+
+    def complete_user_step(self, task_id, artifact=None):
+        """Advance a user-gated step only after its real work is verified."""
+        with self._lock:
+            task = next((t for t in self.tasks if t.task_id == task_id), None)
+            if task is None or task.status != TaskStatus.WAITING_USER:
+                return False
+            steps = get_workflow()
+            if task.current_step >= len(steps) or not steps[task.current_step].requires_user:
+                return False
+            if artifact is not None:
+                task.artifacts.append({
+                    "step": steps[task.current_step].name,
+                    "verified_result": artifact,
+                })
+            task.current_step += 1
+            task.status = TaskStatus.QUEUED
             self._save()
             return True
 
@@ -133,41 +157,64 @@ class TaskEngine:
 
     def run_next(self, project_id):
         with self._lock:
-            task = self.next_task()
-            if task is None or task.project_id != project_id:
+            task = next(
+                (
+                    t for t in self.tasks
+                    if t.status == TaskStatus.QUEUED
+                    and t.project_id == project_id
+                ),
+                None,
+            )
+            if task is None:
                 return None
-            self._cancelled = False
+            if task.cancel_requested:
+                task.status = TaskStatus.CANCELLED
+                self._save()
+                return task
             task.status = TaskStatus.RUNNING
             self._save()
 
         steps = get_workflow()
         while task.current_step < len(steps):
-            if self._cancelled:
-                return task
-
-            while self._paused and not self._cancelled:
-                task.status = TaskStatus.PAUSED
+            with self._lock:
+                if task.cancel_requested or task.status == TaskStatus.CANCELLED:
+                    task.status = TaskStatus.CANCELLED
+                    self._save()
+                    return task
+                while self._paused and not task.cancel_requested:
+                    task.status = TaskStatus.PAUSED
+                    self._save()
+                    self._lock.release()
+                    try:
+                        time.sleep(0.2)
+                    finally:
+                        self._lock.acquire()
+                if task.cancel_requested or task.status == TaskStatus.CANCELLED:
+                    task.status = TaskStatus.CANCELLED
+                    self._save()
+                    return task
+                task.status = TaskStatus.RUNNING
                 self._save()
-                time.sleep(0.2)
-
-            if self._cancelled:
-                return task
 
             step = steps[task.current_step]
             if step.requires_user:
-                task.status = TaskStatus.WAITING_USER
-                self._save()
+                with self._lock:
+                    task.status = TaskStatus.WAITING_USER
+                    self._save()
                 return task
 
             try:
                 self._execute_step(task, step)
-                task.current_step += 1
-                self._save()
+                with self._lock:
+                    task.current_step += 1
+                    self._save()
             except Exception:
-                task.status = TaskStatus.FAILED
-                self._save()
+                with self._lock:
+                    task.status = TaskStatus.FAILED
+                    self._save()
                 raise
 
-        task.status = TaskStatus.COMPLETED
-        self._save()
+        with self._lock:
+            task.status = TaskStatus.COMPLETED
+            self._save()
         return task

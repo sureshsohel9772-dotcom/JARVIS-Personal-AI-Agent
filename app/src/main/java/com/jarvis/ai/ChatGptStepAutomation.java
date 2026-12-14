@@ -58,6 +58,45 @@ public class ChatGptStepAutomation {
     }
 
     public StepOutcome execute(String projectId, boolean imagePrompts) {
+        if (imagePrompts) {
+            return executeOneScene(projectId, true);
+        }
+
+        // Animation prompts are generated scene-by-scene, but the task remains in this
+        // step until every scene is saved. Do not pause for a manual Confirm Step after
+        // each successful scene.
+        JSONObject initial = projectRepository.loadWorkflowArtifacts(projectId);
+        int sceneCount = initial != null ? initial.optInt("sceneCount", 0) : 0;
+        if (sceneCount <= 0) {
+            return executeOneScene(projectId, false);
+        }
+        for (int i = 0; i < sceneCount; i++) {
+            JSONObject before = projectRepository.loadWorkflowArtifacts(projectId);
+            JSONArray beforePrompts = before != null
+                ? before.optJSONArray("chatgptAnimationPrompts") : null;
+            int beforeCount = beforePrompts != null ? beforePrompts.length() : 0;
+
+            StepOutcome outcome = executeOneScene(projectId, false);
+            if (outcome.type != StepOutcome.Type.WAITING_USER
+                || !"NEXT_SCENE_READY".equals(outcome.waitingReason)) {
+                return outcome;
+            }
+
+            JSONObject after = projectRepository.loadWorkflowArtifacts(projectId);
+            JSONArray afterPrompts = after != null
+                ? after.optJSONArray("chatgptAnimationPrompts") : null;
+            int afterCount = afterPrompts != null ? afterPrompts.length() : 0;
+            if (afterCount != beforeCount + 1) {
+                return StepOutcome.retryableError(
+                    "Animation prompt progress could not be verified; automatic continuation stopped safely."
+                );
+            }
+        }
+        // Re-read the repository and verify the complete ordered list before advancing.
+        return executeOneScene(projectId, false);
+    }
+
+    private StepOutcome executeOneScene(String projectId, boolean imagePrompts) {
         String stepLabel = imagePrompts
             ? "ChatGPT Image Prompt Generation"
             : "ChatGPT Animation Prompt Generation";
@@ -743,7 +782,7 @@ public class ChatGptStepAutomation {
                 if (items == null || items.length() != 1) return "";
                 JSONObject item = items.optJSONObject(0);
                 int responseSceneNumber = item != null
-                    ? item.optInt("scene_number", item.optInt("scene", -1))
+                    ? readIntegerField(item, "scene_number", readIntegerField(item, "scene", -1))
                     : -1;
                 if (item == null || responseSceneNumber != expectedSceneNumber) {
                     return "";
@@ -754,7 +793,7 @@ public class ChatGptStepAutomation {
                 ).trim();
                 if (prompt.isEmpty()) return "";
                 if (animation) {
-                    int duration = item.optInt("duration_seconds", 0);
+                    int duration = readIntegerField(item, "duration_seconds", 0);
                     if (duration != 4 && duration != 6 && duration != 8) return "";
                     return "Duration: " + duration + " seconds.\n" + prompt;
                 }
@@ -764,8 +803,46 @@ public class ChatGptStepAutomation {
             }
         }
         if (animation) {
-            // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
-            return "";
+            // Accept a plain-text single-scene animation prompt as well as JSON.
+            // The duration must appear exactly once and must be 4, 6, or 8 seconds.
+            String normalized = responseText.replace("\r\n", "\n").trim();
+            Matcher durationMatcher = Pattern.compile(
+                "(?im)^\\s*(?:duration\\s*:\\s*)?(4|6|8)\\s*(?:seconds?|s)\\.?\\s*$"
+            ).matcher(normalized);
+            int duration = 0;
+            int durationMatches = 0;
+            while (durationMatcher.find()) {
+                duration = Integer.parseInt(durationMatcher.group(1));
+                durationMatches++;
+            }
+            if (durationMatches != 1) return "";
+
+            Matcher sceneMatcher = Pattern.compile(
+                "(?im)^\\s*(?:#{1,6}\\s*)?scene\\s*(\\d+)\\b"
+            ).matcher(normalized);
+            int sceneMatches = 0;
+            while (sceneMatcher.find()) {
+                sceneMatches++;
+                if (Integer.parseInt(sceneMatcher.group(1)) != expectedSceneNumber) return "";
+            }
+            if (sceneMatches > 1) return "";
+
+            StringBuilder body = new StringBuilder();
+            String[] lines = normalized.split("\n", -1);
+            for (String line : lines) {
+                String trimmed = line.trim();
+                if (trimmed.matches("(?i)^(?:duration\\s*:\\s*)?(?:4|6|8)\\s*(?:seconds?|s)\\.?$")
+                    || trimmed.matches("(?i)^#{1,6}\\s*scene\\s*\\d+.*$")
+                    || trimmed.matches("(?i)^scene\\s*\\d+.*$")) {
+                    continue;
+                }
+                if (body.length() > 0) body.append('\n');
+                body.append(line);
+            }
+            List<String> cleaned = new ArrayList<>();
+            addCleanPrompt(cleaned, body.toString());
+            if (cleaned.size() != 1) return "";
+            return "Duration: " + duration + " seconds.\n" + cleaned.get(0);
         }
         List<String> fallback = parsePromptList(responseText);
         return fallback.size() == 1 ? fallback.get(0) : "";
@@ -812,15 +889,48 @@ public class ChatGptStepAutomation {
         return prompts;
     }
 
+    private static int readIntegerField(JSONObject object, String key, int fallback) {
+        if (object == null) return fallback;
+        Object value = object.opt(key);
+        if (value instanceof Number) return ((Number) value).intValue();
+        if (value instanceof String) {
+            Matcher matcher = Pattern.compile("(?<!\\d)(\\d+)").matcher(((String) value).trim());
+            if (matcher.find()) {
+                try {
+                    return Integer.parseInt(matcher.group(1));
+                } catch (NumberFormatException ignored) {
+                    return fallback;
+                }
+            }
+        }
+        return fallback;
+    }
+
     private static String extractJsonCandidate(String text) {
         if (text == null || text.isEmpty()) return "";
-        int objectStart = text.indexOf('{');
-        int arrayStart = text.indexOf('[');
-        int start = objectStart < 0 ? arrayStart
-            : arrayStart < 0 ? objectStart : Math.min(objectStart, arrayStart);
-        if (start < 0) return "";
-        int end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-        return end >= start ? text.substring(start, end + 1).trim() : "";
+        // Accessibility capture can append UI fragments after the assistant's JSON.
+        // Return the first complete balanced object instead of spanning to the final brace.
+        for (int start = 0; start < text.length(); start++) {
+            if (text.charAt(start) != '{') continue;
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            for (int i = start; i < text.length(); i++) {
+                char ch = text.charAt(i);
+                if (inString) {
+                    if (escaped) escaped = false;
+                    else if (ch == '\\') escaped = true;
+                    else if (ch == '"') inString = false;
+                    continue;
+                }
+                if (ch == '"') inString = true;
+                else if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0) {
+                    return text.substring(start, i + 1).trim();
+                }
+            }
+        }
+        return "";
     }
 
     private static void appendJsonPrompts(List<String> output, JSONArray items) {

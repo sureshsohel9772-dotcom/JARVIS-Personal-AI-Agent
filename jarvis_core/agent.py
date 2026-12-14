@@ -58,11 +58,29 @@ class JarvisAgent:
     def cancel(self, task_id):
         return self.tasks.cancel(task_id)
 
+    @staticmethod
+    def _prompt_package_matches_scenes(package, scenes):
+        if not isinstance(package, dict):
+            return False
+        packaged_scenes = package.get("scenes")
+        if not isinstance(packaged_scenes, list) or len(packaged_scenes) != len(scenes):
+            return False
+        return all(
+            isinstance(item, dict)
+            and item.get("scene_number") == scene.number
+            and item.get("original_text") == scene.text
+            for item, scene in zip(packaged_scenes, scenes)
+        )
+
     def analyze_project_script(self, project_id):
         project = self.projects.load(project_id)
         if project is None:
             raise ValueError("Project नहीं मिला।")
-        project.scenes = HindiScriptAnalyzer().analyze(project.script)
+        fresh_scenes = HindiScriptAnalyzer().analyze(project.script)
+        if not self._prompt_package_matches_scenes(project.prompt_package, fresh_scenes):
+            # Keep prompts only when they still belong to the exact same scene text.
+            project.prompt_package = None
+        project.scenes = fresh_scenes
         self.projects.save(project)
         return project.scenes
 
@@ -70,9 +88,13 @@ class JarvisAgent:
         project = self.projects.load(project_id)
         if project is None:
             raise ValueError("Project नहीं मिला।")
-        if not project.scenes:
-            project.scenes = HindiScriptAnalyzer().analyze(project.script)
-        package = build_prompt_package(project.scenes)
+        fresh_scenes = HindiScriptAnalyzer().analyze(project.script)
+        if self._prompt_package_matches_scenes(project.prompt_package, fresh_scenes):
+            project.scenes = fresh_scenes
+            self.projects.save(project)
+            return project.prompt_package
+        project.scenes = fresh_scenes
+        package = build_prompt_package(fresh_scenes)
         project.prompt_package = package
         self.projects.save(project)
         return package

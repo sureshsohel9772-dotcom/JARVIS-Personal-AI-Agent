@@ -969,43 +969,9 @@ public class ChatGptStepAutomation {
     }
 
     static String mergeResponseParts(String earlierText, String latestText) {
-        String earlier = earlierText != null ? earlierText.trim() : "";
-        String latest = latestText != null ? latestText.trim() : "";
-        if (earlier.isEmpty()) {
-            return latest;
-        }
-        if (latest.isEmpty()) {
-            return earlier;
-        }
-        if (latest.contains(earlier)) {
-            return latest;
-        }
-        if (earlier.contains(latest)) {
-            return earlier;
-        }
-        String[] earlierLines = earlier.replace("\r\n", "\n").split("\\n+");
-        String[] latestLines = latest.replace("\r\n", "\n").split("\\n+");
-        java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
-        for (String l : earlierLines) {
-            String t = l.trim();
-            if (!t.isEmpty()) {
-                merged.add(t);
-            }
-        }
-        for (String l : latestLines) {
-            String t = l.trim();
-            if (!t.isEmpty()) {
-                merged.add(t);
-            }
-        }
-        StringBuilder sb = new StringBuilder();
-        for (String line : merged) {
-            if (sb.length() > 0) {
-                sb.append('\n');
-            }
-            sb.append(line);
-        }
-        return sb.toString();
+        // Use viewport overlap alignment; global line de-duplication corrupts valid
+        // repeated JSON braces, brackets, and repeated content in scrolled responses.
+        return ChatGptResponseVerification.mergeResponseParts(earlierText, latestText);
     }
 
     static String extractNewResponseDelta(

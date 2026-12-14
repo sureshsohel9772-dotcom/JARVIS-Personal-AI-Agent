@@ -439,10 +439,12 @@ public class JarvisBridge {
             return;
         }
 
+        String action = "";
+        String requestId = "";
         try {
             JSONObject json = new JSONObject(trimmed);
-            String action = json.optString("action", "").trim();
-            String requestId = sanitizeRequestId(json.optString("requestId", ""));
+            action = json.optString("action", "").trim();
+            requestId = sanitizeRequestId(json.optString("requestId", ""));
 
             if (!isSupportedAction(action)) {
                 deliverResponse(
@@ -766,7 +768,18 @@ public class JarvisBridge {
         } catch (JSONException e) {
             deliverResponse(
                 replyProxy,
-                buildErrorPayload("", "", "INVALID_ARGUMENT", "Malformed JSON payload")
+                buildErrorPayload(requestId, action, "INVALID_ARGUMENT", "Malformed JSON payload")
+            );
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Bridge action failed: " + action, e);
+            deliverResponse(
+                replyProxy,
+                buildErrorPayload(
+                    requestId,
+                    action,
+                    "BRIDGE_INTERNAL_ERROR",
+                    "Android Bridge action failed: " + e.getClass().getSimpleName()
+                )
             );
         }
     }

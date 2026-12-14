@@ -272,6 +272,11 @@ public class TaskEngine {
                     if (currentStep == null) {
                         return false;
                     }
+                    if ("META_AI_IMAGE_PROMPT_INVALID".equals(activeTask.waitingReason)) {
+                        rewindToImagePromptGenerationLocked(activeTask);
+                        currentStep = activeTask.getCurrentStep();
+                        if (currentStep == null) return false;
+                    }
                     currentStep.status = StepStatus.PENDING;
                     activeTask.waitingReason = "";
                     activeTask.waitingActionHint = "";
@@ -483,6 +488,10 @@ public class TaskEngine {
                 return false;
             }
             TaskStepRecord step = activeTask.getCurrentStep();
+            if ("META_AI_IMAGE_PROMPT_INVALID".equals(activeTask.waitingReason)) {
+                rewindToImagePromptGenerationLocked(activeTask);
+                step = activeTask.getCurrentStep();
+            }
             long now = System.currentTimeMillis();
             if (step != null) {
                 step.status = StepStatus.PENDING;
@@ -514,6 +523,37 @@ public class TaskEngine {
             scheduleWorkerAfterSnapshot();
         }
         return changed;
+    }
+
+    /**
+     * A bad saved image prompt discovered at Meta AI invalidates Step 4.
+     * Rewind the workflow to ChatGPT image-prompt generation so its artifact
+     * repair logic can discard the first bad scene and regenerate it.
+     */
+    private static void rewindToImagePromptGenerationLocked(TaskRecord task) {
+        if (task == null || task.steps == null) return;
+        int target = -1;
+        for (int i = 0; i < task.steps.size(); i++) {
+            TaskStepRecord candidate = task.steps.get(i);
+            if (candidate != null
+                && "CHATGPT_IMAGE_PROMPT_GENERATION".equals(candidate.stepKey)) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0 || target > task.currentStepIndex) return;
+        for (int i = target; i < task.steps.size(); i++) {
+            TaskStepRecord candidate = task.steps.get(i);
+            if (candidate != null) {
+                candidate.status = StepStatus.PENDING;
+                candidate.detail = "";
+                candidate.finishedAtMs = 0L;
+            }
+        }
+        task.currentStepIndex = target;
+        task.progressPercent = computeProgressPercentLocked(task);
+        task.addHistory(formatTimestamp(System.currentTimeMillis())
+            + " Invalid Meta AI image prompt detected; rewound to ChatGPT Image Prompt Generation.");
     }
 
     public TaskSnapshot getSnapshot() {

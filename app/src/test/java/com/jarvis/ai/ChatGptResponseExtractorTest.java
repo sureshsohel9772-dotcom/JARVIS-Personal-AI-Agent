@@ -134,10 +134,10 @@ public class ChatGptResponseExtractorTest {
     @Test
     public void preservesNewAssistantLineThatAlsoAppearsInOlderBaselineAfterPromptBoundary() {
         String repeatedLine = "यह जानकारी इस उत्तर में भी महत्वपूर्ण है।";
-        String baseline = "पुराने उत्तर की शुरुआत।\\n" + repeatedLine;
+        String baseline = "पुराने उत्तर की शुरुआत।\n" + repeatedLine;
         String prompt = "अब इसी विषय पर नया दृश्य बताइए।";
-        String raw = baseline + "\\n" + prompt + "\\n" + repeatedLine
-            + "\\nनए दृश्य का विस्तृत विवरण।";
+        String raw = baseline + "\n" + prompt + "\n" + repeatedLine
+            + "\nनए दृश्य का विस्तृत विवरण।";
 
         String extracted = ChatGptResponseExtractor.extractAssistantResponseFromFlatText(
             raw,
@@ -145,7 +145,7 @@ public class ChatGptResponseExtractorTest {
             prompt
         );
 
-        assertEquals(repeatedLine + "\\nनए दृश्य का विस्तृत विवरण।", extracted);
+        assertEquals(repeatedLine + "\nनए दृश्य का विस्तृत विवरण।", extracted);
     }
 
     @Test

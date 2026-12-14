@@ -530,7 +530,7 @@ public class TaskEngine {
      * Rewind the workflow to ChatGPT image-prompt generation so its artifact
      * repair logic can discard the first bad scene and regenerate it.
      */
-    private static void rewindToImagePromptGenerationLocked(TaskRecord task) {
+    private void rewindToImagePromptGenerationLocked(TaskRecord task) {
         if (task == null || task.steps == null) return;
         int target = -1;
         for (int i = 0; i < task.steps.size(); i++) {

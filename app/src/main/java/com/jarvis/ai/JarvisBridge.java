@@ -1012,18 +1012,39 @@ public class JarvisBridge {
         }
 
         boolean createdNow = existing == null;
-        TaskModels.TaskRecord task = createdNow
-            ? engine.enqueueYouTubeProductionTask(projectId)
-            : existing;
+        boolean resumedExisting = false;
+        TaskModels.TaskRecord task;
+        if (createdNow) {
+            task = engine.enqueueYouTubeProductionTask(projectId);
+            // Stop keeps the FIFO queue paused. A fresh Run Workflow tap should
+            // explicitly release that queue when there is no active task.
+            if (before.currentTask == null) {
+                engine.resume();
+            }
+        } else {
+            task = existing;
+            // Both Run Workflow buttons are also a safe "continue" action for
+            // this project's paused/waiting task. Resume re-checks WAITING_USER
+            // steps; it never blindly confirms or skips a gated step.
+            if (existing.state == TaskModels.TaskState.PAUSED
+                || existing.state == TaskModels.TaskState.WAITING_USER
+                || (existing.state == TaskModels.TaskState.QUEUED && before.currentTask == null)) {
+                resumedExisting = engine.resume();
+            }
+        }
+        TaskModels.TaskSnapshot after = engine.getSnapshot();
+        String responseDetail = createdNow
+            ? "YouTube 9-step workflow queued/started."
+            : (resumedExisting
+                ? "इस Project का मौजूदा Workflow वहीं से फिर शुरू/verify किया जा रहा है।"
+                : "इस Project का Workflow पहले से active/queued है; duplicate Task नहीं बनाया गया।");
         JSONObject payload = buildTaskControlPayload(
             requestId,
             action,
             true,
-            task.state.name(),
-            createdNow
-                ? "YouTube 9-step workflow queued/started."
-                : "इस Project का Workflow पहले से active/queued है; duplicate Task नहीं बनाया गया।",
-            engine.getSnapshot()
+            after.currentTask != null ? after.currentTask.state.name() : "QUEUED",
+            responseDetail,
+            after
         );
         try {
             payload.put("task", task.toJson());

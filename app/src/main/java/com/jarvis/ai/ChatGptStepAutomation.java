@@ -689,6 +689,16 @@ public class ChatGptStepAutomation {
 
             ActionOutcome inspect = driver.inspectScreen("chatgpt");
             if (!inspect.ok) {
+                String activePackage = inspect.targetPackage != null
+                    ? inspect.targetPackage.trim().toLowerCase(java.util.Locale.ROOT)
+                    : "";
+                if ("com.jarvis.ai".equals(activePackage)
+                    || activePackage.startsWith("com.jarvis.ai.")) {
+                    return ResponseWaitResult.fail(
+                        "JARVIS_FOREGROUND",
+                        "JARVIS Dashboard foreground में आ गया है। ChatGPT को फिर से सामने लाएँ; जवाब का इंतज़ार वहीं जारी रहेगा।"
+                    );
+                }
                 if ("SERVICE_DISABLED".equals(inspect.code)
                     || "SERVICE_DISCONNECTED".equals(inspect.code)) {
                     return ResponseWaitResult.fail(

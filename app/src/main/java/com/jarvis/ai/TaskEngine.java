@@ -611,17 +611,14 @@ public class TaskEngine {
                     continue;
                 }
 
-                // Respect Pause/Stop/Cancel issued while execute() was running
-                if (activeTask.state == TaskState.PAUSED) {
-                    TaskStepRecord liveStep = activeTask.getCurrentStep();
-                    if (liveStep != null && liveStep.status == StepStatus.RUNNING) {
-                        liveStep.status = StepStatus.PENDING;
-                    }
-                    persistLocked();
-                    snapshotAfterStep = createSnapshotLocked();
-                } else if (activeTask.state != TaskState.RUNNING) {
+                // A pause request must not discard a step outcome. The external action may
+                // already have completed (for example, ChatGPT may have submitted and saved
+                // this scene). Commit that outcome once, then remain PAUSED before the next step.
+                if (activeTask.state != TaskState.RUNNING
+                    && activeTask.state != TaskState.PAUSED) {
                     continue;
                 } else {
+                    final boolean pauseAfterStep = activeTask.state == TaskState.PAUSED;
                     TaskStepRecord liveStep = activeTask.getCurrentStep();
                     long now = System.currentTimeMillis();
                     activeTask.updatedAtMs = now;
@@ -654,6 +651,12 @@ public class TaskEngine {
                                 activeTask.statusMessage = "Ready for step "
                                     + (activeTask.currentStepIndex + 1) + "/"
                                     + activeTask.steps.size();
+                                if (pauseAfterStep && activeTask.state == TaskState.RUNNING) {
+                                    activeTask.state = TaskState.PAUSED;
+                                    activeTask.statusMessage = "Paused safely after completing the current step. Tap Resume to continue with the next step.";
+                                    activeTask.addHistory(formatTimestamp(now)
+                                        + " Pause applied at completed step boundary.");
+                                }
                             }
                             persistLocked();
                             snapshotAfterStep = createSnapshotLocked();
@@ -693,7 +696,13 @@ public class TaskEngine {
                                     + maxRetries + "): " + outcome.detail;
                                 activeTask.addHistory(formatTimestamp(now) + " Retry " + attempts
                                     + "/" + maxRetries + ": " + outcome.detail);
-                                shouldWaitRetry = true;
+                                if (pauseAfterStep && activeTask.state == TaskState.RUNNING) {
+                                    activeTask.state = TaskState.PAUSED;
+                                    activeTask.statusMessage = "Paused safely before retrying the current step. Tap Resume to retry.";
+                                    shouldWaitRetry = false;
+                                } else {
+                                    shouldWaitRetry = true;
+                                }
                             } else {
                                 if (liveStep != null) {
                                     liveStep.status = StepStatus.FAILED;

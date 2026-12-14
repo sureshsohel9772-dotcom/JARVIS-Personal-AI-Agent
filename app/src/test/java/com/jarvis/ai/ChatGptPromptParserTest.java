@@ -80,4 +80,25 @@ public class ChatGptPromptParserTest {
         assertTrue(prompts.get(0).contains("Navy Hindi title and cyan arrows."));
         assertTrue(prompts.get(1).contains("Pale dotted background and technical panels."));
     }
+
+    @Test
+    public void acceptsSceneOneAnimationJsonSurroundedByCaptureTextAndCodeFence() {
+        String response = "Captured ChatGPT response:\\n```json\\n"
+            + "{\\"prompts\\":[{\\"scene_number\\":1,\\"duration_seconds\\":4,"
+            + "\\"prompt\\":\\"Blank screen, then reveal दोस्तों, and clear the page.\\"}]}\\n"
+            + "```\\nResponse complete.";
+        String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true);
+        assertTrue(parsed.startsWith("Duration: 4 seconds."));
+        assertTrue(parsed.contains("दोस्तों,"));
+    }
+
+    @Test
+    public void ignoresUnrelatedBracesBeforeValidAnimationJson() {
+        String response = "UI metadata {not-json}\\n"
+            + "{\\"prompts\\":[{\\"scene_number\\":1,\\"duration_seconds\\":8,"
+            + "\\"prompt\\":\\"Animate the exact scene.\\"}]}";
+        assertTrue(ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true)
+            .startsWith("Duration: 8 seconds."));
+    }
+
 }

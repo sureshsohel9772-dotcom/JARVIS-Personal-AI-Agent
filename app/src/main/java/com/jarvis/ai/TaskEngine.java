@@ -325,7 +325,7 @@ public class TaskEngine {
 
     /**
      * Cancels a specific task (either currently active or waiting in FIFO queue).
-     * If the active task is cancelled, advances to the next queued FIFO task.
+     * If the active task is cancelled, the remaining FIFO queue stays paused.
      */
     public boolean cancelTask(String taskId) {
         if (taskId == null || taskId.trim().isEmpty()) {

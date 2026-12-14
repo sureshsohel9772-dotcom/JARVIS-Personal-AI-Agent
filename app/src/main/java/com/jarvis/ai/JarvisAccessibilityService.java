@@ -2017,6 +2017,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String inputText,
         String targetApp
     ) {
+        if (inputText == null || inputText.trim().isEmpty()
+            || ChatGptStepAutomation.isStatusPlaceholder(inputText)
+            || ChatGptStepAutomation.isGenericConversationalReply(inputText)) {
+            return ActionResult.error(
+                ResultCode.ACTION_FAILED,
+                "Refused to type empty, status-placeholder, or generic conversational text.",
+                ""
+            );
+        }
+
         WindowValidation window = validateActiveTargetWindow(targetApp);
         if (!window.ok) {
             safeRecycle(window.root);

@@ -93,7 +93,8 @@ public class ChatGptStepAutomation {
         // Recover at the first transient UI/status string without disturbing earlier valid scenes.
         int firstInvalidScene = -1;
         for (int i = 0; i < savedSceneCount; i++) {
-            if (isStatusPlaceholder(savedPrompts.optString(i, ""))) {
+            String existingPrompt = savedPrompts.optString(i, "");
+            if (isStatusPlaceholder(existingPrompt) || isGenericConversationalReply(existingPrompt)) {
                 firstInvalidScene = i;
                 break;
             }
@@ -183,7 +184,7 @@ public class ChatGptStepAutomation {
             imagePrompts,
             sceneIndex
         );
-        if (promptText.isEmpty()) {
+        if (promptText.isEmpty() || isStatusPlaceholder(promptText) || isGenericConversationalReply(promptText)) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Scene " + sceneNumber + " का prompt template तैयार नहीं है।",
                 "PROMPT_TEMPLATE_MISSING",
@@ -250,6 +251,40 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.retryableError(stepLabel + ": Cancelled before inspecting existing ChatGPT response.");
+        }
+
+        // Collect previously captured raw responses for earlier scenes so Resume never
+        // re-accepts old chat history and can detect if THIS scene's response is already ready.
+        String previousRawBaseline = buildPreviousSavedRawBaseline(existingArtifacts, rawResponseKey);
+        ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
+        String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
+
+        // On Pause->Resume or WAITING_USER->Resume, inspect if ChatGPT ALREADY displays a
+        // completed, valid response for the current unfinished scene. Read and validate it
+        // instead of typing/submitting a new prompt or status string.
+        StepOutcome alreadyReadyOutcome = tryConsumeAlreadyReadyResponse(
+            projectId,
+            stepLabel,
+            imagePrompts,
+            expectedSceneCount,
+            sceneIndex,
+            sceneNumber,
+            promptsArrayKey,
+            rawResponseKey,
+            shaKey,
+            verifiedFlagKey,
+            existingArtifacts,
+            previousRawBaseline,
+            promptText,
+            fg,
+            baselineCapture
+        );
+        if (alreadyReadyOutcome != null) {
+            return alreadyReadyOutcome;
+        }
+
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
         if (inputField == null) {
             return StepOutcome.waitingUser(
@@ -258,13 +293,6 @@ public class ChatGptStepAutomation {
                 "ChatGPT की मुख्य चैट स्क्रीन खोलें और Resume या Confirm Step दबाएँ।"
             );
         }
-
-        if (Thread.currentThread().isInterrupted()) {
-            return StepOutcome.retryableError(stepLabel + ": Cancelled before entering the prompt.");
-        }
-
-        ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
-        String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
 
         if (Thread.currentThread().isInterrupted()) {
             return StepOutcome.retryableError(stepLabel + ": Cancelled before entering the prompt.");
@@ -335,11 +363,6 @@ public class ChatGptStepAutomation {
                 "Task की स्थिति जाँचें; Resume करने पर यही Scene फिर से verify होगा।"
             );
         }
-        if (Thread.currentThread().isInterrupted()) {
-            return StepOutcome.retryableError(
-                stepLabel + ": Cancelled before ChatGPT Send; no new prompt was submitted."
-            );
-        }
 
         ActionOutcome clickRes = driver.click(
             sendButton.viewId,
@@ -368,11 +391,13 @@ public class ChatGptStepAutomation {
             );
         }
 
-        if (ChatGptResponseExtractor.isOnlyUiChrome(waited.responseText)) {
+        if (ChatGptResponseExtractor.isOnlyUiChrome(waited.responseText)
+            || isStatusPlaceholder(waited.responseText)
+            || isGenericConversationalReply(waited.responseText)) {
             return StepOutcome.waitingUser(
-                stepLabel + ": ChatGPT स्क्रीन से केवल UI chrome / action buttons मिले, वास्तविक जवाब नहीं मिला।",
+                stepLabel + ": ChatGPT स्क्रीन से केवल UI/status या सामान्य greeting मिला, वास्तविक scene prompt नहीं मिला।",
                 "EMPTY_RESPONSE",
-                "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।"
+                "ChatGPT में Scene " + sceneNumber + " का पूरा JSON जवाब आने पर Resume या Save दबाएँ।"
             );
         }
 
@@ -393,8 +418,145 @@ public class ChatGptStepAutomation {
             );
         }
 
-        final String promptToSave = extractedPrompt;
-        final String rawResponse = waited.responseText;
+        return persistExtractedSceneAndFinish(
+            projectId,
+            stepLabel,
+            expectedSceneCount,
+            sceneIndex,
+            sceneNumber,
+            promptsArrayKey,
+            rawResponseKey,
+            shaKey,
+            verifiedFlagKey,
+            extractedPrompt,
+            waited.responseText
+        );
+    }
+
+    private StepOutcome tryConsumeAlreadyReadyResponse(
+        String projectId,
+        String stepLabel,
+        boolean imagePrompts,
+        int expectedSceneCount,
+        int sceneIndex,
+        int sceneNumber,
+        String promptsArrayKey,
+        String rawResponseKey,
+        String shaKey,
+        String verifiedFlagKey,
+        JSONObject existingArtifacts,
+        String previousRawBaseline,
+        String promptText,
+        ActionOutcome fg,
+        ActionOutcome baselineCapture
+    ) {
+        if (baselineCapture == null || fg == null) return null;
+        if (UiCheckHelper.isGenerationStillInProgress(fg.elements)) return null;
+        if (baselineCapture.pendingOnly || baselineCapture.userPromptOnly) return null;
+
+        String existingCandidate = "";
+        if (!baselineCapture.segments.isEmpty()) {
+            ChatGptResponseExtractor.ExtractionResult extracted =
+                ChatGptResponseExtractor.extractAssistantResponse(
+                    baselineCapture.segments,
+                    previousRawBaseline,
+                    promptText,
+                    baselineCapture.screenWidth,
+                    baselineCapture.screenHeight,
+                    baselineCapture.composerTopY
+                );
+            if (!extracted.pendingOnly && !extracted.userPromptOnly) {
+                existingCandidate = extracted.assistantText;
+            }
+        } else if (baselineCapture.ok) {
+            existingCandidate = extractNewResponseDelta(
+                baselineCapture.capturedText,
+                previousRawBaseline,
+                promptText
+            );
+        }
+
+        existingCandidate = existingCandidate != null ? existingCandidate.trim() : "";
+        if (existingCandidate.isEmpty()
+            || ChatGptResponseExtractor.isOnlyUiChrome(existingCandidate)
+            || isStatusPlaceholder(existingCandidate)
+            || isGenericConversationalReply(existingCandidate)
+            || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, existingCandidate)) {
+            return null;
+        }
+
+        String preExtracted = parseSingleScenePrompt(
+            existingCandidate,
+            sceneNumber,
+            !imagePrompts
+        );
+        String rawToSave = existingCandidate;
+
+        if (preExtracted.isEmpty()) {
+            ChatGptResponseVerification.JsonState jsonState =
+                ChatGptResponseVerification.inspectJsonCompleteness(existingCandidate);
+            boolean scrollable = hasScrollableContainer(fg.elements)
+                || UiCheckHelper.findScrollToBottomButton(fg.elements) != null;
+            if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON && scrollable) {
+                ResponseWaitResult scrolledReady = waitForCompletedResponse(
+                    previousRawBaseline,
+                    promptText,
+                    expectedSceneCount
+                );
+                if (!scrolledReady.ok) {
+                    return StepOutcome.waitingUser(
+                        stepLabel + ": " + scrolledReady.detail,
+                        scrolledReady.waitingReason,
+                        "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।"
+                    );
+                }
+                if (ChatGptResponseExtractor.isOnlyUiChrome(scrolledReady.responseText)
+                    || isStatusPlaceholder(scrolledReady.responseText)
+                    || isGenericConversationalReply(scrolledReady.responseText)
+                    || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, scrolledReady.responseText)) {
+                    return null;
+                }
+                preExtracted = parseSingleScenePrompt(
+                    scrolledReady.responseText,
+                    sceneNumber,
+                    !imagePrompts
+                );
+                rawToSave = scrolledReady.responseText;
+            }
+        }
+
+        if (preExtracted.isEmpty()) {
+            return null;
+        }
+
+        return persistExtractedSceneAndFinish(
+            projectId,
+            stepLabel,
+            expectedSceneCount,
+            sceneIndex,
+            sceneNumber,
+            promptsArrayKey,
+            rawResponseKey,
+            shaKey,
+            verifiedFlagKey,
+            preExtracted,
+            rawToSave
+        );
+    }
+
+    private StepOutcome persistExtractedSceneAndFinish(
+        String projectId,
+        String stepLabel,
+        int expectedSceneCount,
+        int sceneIndex,
+        int sceneNumber,
+        String promptsArrayKey,
+        String rawResponseKey,
+        String shaKey,
+        String verifiedFlagKey,
+        String promptToSave,
+        String rawResponse
+    ) {
         final boolean[] appended = {false};
         boolean saved = projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
             JSONArray arr = artifacts.optJSONArray(promptsArrayKey);
@@ -404,7 +566,6 @@ public class ChatGptStepAutomation {
                 appended[0] = true;
             } else if (arr.length() == sceneIndex + 1
                 && promptToSave.equals(arr.optString(sceneIndex, ""))) {
-                // Idempotent recovery if the same scene was saved immediately before a retry.
                 appended[0] = true;
             }
             if (!appended[0]) return;
@@ -448,6 +609,43 @@ public class ChatGptStepAutomation {
                 + " scene prompts क्रम से सेव और verify हो गए (sha256="
                 + shortSha(savedSha) + ")."
         );
+    }
+
+    private static String buildPreviousSavedRawBaseline(JSONObject artifacts, String rawResponseKey) {
+        if (artifacts == null) return "";
+        JSONArray byScene = artifacts.optJSONArray(rawResponseKey + "ByScene");
+        if (byScene != null && byScene.length() > 0) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < byScene.length(); i++) {
+                String entry = byScene.optString(i, "").trim();
+                if (!entry.isEmpty()) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(entry);
+                }
+            }
+            if (sb.length() > 0) return sb.toString();
+        }
+        return artifacts.optString(rawResponseKey, "").trim();
+    }
+
+    private static boolean isPreviouslySavedRaw(
+        JSONObject artifacts,
+        String rawResponseKey,
+        String candidate
+    ) {
+        if (artifacts == null || candidate == null || candidate.trim().isEmpty()) return false;
+        String normalizedCandidate = candidate.replace("\r\n", "\n").trim();
+        String lastRaw = artifacts.optString(rawResponseKey, "").replace("\r\n", "\n").trim();
+        if (!lastRaw.isEmpty() && lastRaw.equals(normalizedCandidate)) return true;
+        JSONArray byScene = artifacts.optJSONArray(rawResponseKey + "ByScene");
+        if (byScene != null) {
+            for (int i = 0; i < byScene.length(); i++) {
+                if (byScene.optString(i, "").replace("\r\n", "\n").trim().equals(normalizedCandidate)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private ResponseWaitResult waitForCompletedResponse(
@@ -789,7 +987,11 @@ public class ChatGptStepAutomation {
         boolean animation
     ) {
         if (responseText == null || responseText.trim().isEmpty()) return "";
-        String candidate = extractJsonCandidate(responseText.replace("\r\n", "\n").trim());
+        if (isStatusPlaceholder(responseText) || isGenericConversationalReply(responseText)) {
+            return "";
+        }
+        String normalizedInput = responseText.replace("\r\n", "\n").trim();
+        String candidate = extractJsonCandidate(normalizedInput);
         if (!candidate.isEmpty()) {
             try {
                 JSONObject root = new JSONObject(candidate);
@@ -810,7 +1012,11 @@ public class ChatGptStepAutomation {
                 if (prompt.isEmpty()) prompt = item.optString(
                     animation ? "animation_prompt" : "image_prompt", ""
                 ).trim();
-                if (prompt.isEmpty()) return "";
+                if (prompt.isEmpty()
+                    || isStatusPlaceholder(prompt)
+                    || isGenericConversationalReply(prompt)) {
+                    return "";
+                }
                 if (animation) {
                     int duration = item.optInt("duration_seconds", 0);
                     if (duration != 4 && duration != 6 && duration != 8) return "";
@@ -818,15 +1024,25 @@ public class ChatGptStepAutomation {
                 }
                 return prompt;
             } catch (JSONException ignored) {
-                // Permit a plain-text response only when it unambiguously contains one prompt.
+                // Permit a plain-text response only when it unambiguously matches the requested scene.
             }
         }
         if (animation) {
             // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
             return "";
         }
-        List<String> fallback = parsePromptList(responseText);
-        if (fallback.size() != 1 || isStatusPlaceholder(fallback.get(0))) return "";
+        Pattern expectedHeading = Pattern.compile(
+            "(?im)^\\s*(?:#{1,6}\\s*)?(?:scene|image\\s+prompt)\\s*" + expectedSceneNumber + "\\b"
+        );
+        if (!expectedHeading.matcher(normalizedInput).find()) {
+            return "";
+        }
+        List<String> fallback = parsePromptList(normalizedInput);
+        if (fallback.size() != 1
+            || isStatusPlaceholder(fallback.get(0))
+            || isGenericConversationalReply(fallback.get(0))) {
+            return "";
+        }
         return fallback.get(0);
     }
 
@@ -837,6 +1053,14 @@ public class ChatGptStepAutomation {
         return normalized.equals("greeting a response")
             || normalized.equals("generating a response")
             || normalized.equals("creating a response")
+            || normalized.equals("response ready")
+            || normalized.equals("response is ready")
+            || normalized.equals("response complete")
+            || normalized.equals("response completed")
+            || normalized.equals("ready")
+            || normalized.equals("ready for your response")
+            || normalized.equals("output ready")
+            || normalized.equals("finished generating")
             || normalized.equals("thinking")
             || normalized.equals("searching")
             || normalized.equals("loading")
@@ -844,6 +1068,51 @@ public class ChatGptStepAutomation {
             || normalized.equals("please wait")
             || normalized.equals("response is being generated")
             || normalized.equals("generating response");
+    }
+
+    static boolean isGenericConversationalReply(String value) {
+        if (value == null || value.trim().isEmpty()) return true;
+        String trimmed = value.trim();
+        if (!extractJsonCandidate(trimmed).isEmpty()) {
+            return false;
+        }
+        String normalized = trimmed.toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[^a-z0-9]+", " ").trim();
+        if (normalized.isEmpty()) return true;
+        if (isStatusPlaceholder(normalized)) return true;
+        return normalized.equals("hello")
+            || normalized.equals("hi")
+            || normalized.equals("hey")
+            || normalized.equals("hello there")
+            || normalized.equals("hi there")
+            || normalized.equals("how can i help")
+            || normalized.equals("how can i help you")
+            || normalized.equals("how can i help you today")
+            || normalized.equals("how can i assist you")
+            || normalized.equals("how can i assist you today")
+            || normalized.equals("what can i help with")
+            || normalized.equals("what can i help you with")
+            || normalized.equals("where should we begin")
+            || normalized.equals("ready when you are")
+            || normalized.startsWith("hello how can i help")
+            || normalized.startsWith("hi how can i help")
+            || normalized.startsWith("hey how can i help")
+            || normalized.startsWith("how can i help")
+            || normalized.startsWith("how can i assist")
+            || normalized.startsWith("what can i help")
+            || normalized.startsWith("what would you like")
+            || normalized.startsWith("sure please ")
+            || normalized.startsWith("sure i can help")
+            || normalized.startsWith("sure here")
+            || normalized.startsWith("of course please ")
+            || normalized.startsWith("certainly please ")
+            || normalized.startsWith("got it please ")
+            || normalized.startsWith("i d be happy to help")
+            || normalized.startsWith("i would be happy to help")
+            || normalized.startsWith("please share ")
+            || normalized.startsWith("please provide ")
+            || normalized.startsWith("send me the ")
+            || normalized.startsWith("you haven t shared");
     }
 
     static List<String> parsePromptList(String responseText) {
@@ -996,7 +1265,12 @@ public class ChatGptStepAutomation {
             cleaned.append(rawLine);
         }
         String prompt = cleaned.toString().trim();
-        if (prompt.length() >= 8 && !output.contains(prompt)) output.add(prompt);
+        if (prompt.length() >= 8
+            && !isStatusPlaceholder(prompt)
+            && !isGenericConversationalReply(prompt)
+            && !output.contains(prompt)) {
+            output.add(prompt);
+        }
     }
     private String resolvePromptTemplate(
         String projectId,

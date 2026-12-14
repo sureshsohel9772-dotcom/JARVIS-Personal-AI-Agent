@@ -164,12 +164,12 @@ public class MetaAiStepAutomation {
                 "Meta AI images दोबारा डाउनलोड करके JARVIS में Import Images से चुनें।"
             );
         }
-        // Keep a durable prompt cursor. Older projects fall back to the number of
-        // verified images already imported, so one saved image no longer completes
-        // a multi-prompt job prematurely.
-        int nextPromptIndex = artifacts != null
+        // Keep a durable prompt cursor that reflects both stored cursor progress
+        // and already-verified image files so Resume never drops completed scenes.
+        int storedCursor = artifacts != null
             ? artifacts.optInt("metaAiNextPromptIndex", existingSummary.verifiedCount)
             : existingSummary.verifiedCount;
+        int nextPromptIndex = Math.max(storedCursor, existingSummary.verifiedCount);
         nextPromptIndex = Math.max(0, Math.min(nextPromptIndex, prompts.size()));
         if (nextPromptIndex >= prompts.size()) {
             if (existingSummary.verifiedCount >= prompts.size() && existingSummary.allValid) {
@@ -232,6 +232,22 @@ public class MetaAiStepAutomation {
             );
         }
 
+        if (UiCheckHelper.isWrongForegroundForMetaAi(fg.targetPackage)) {
+            return StepOutcome.waitingUser(
+                "गलत ऐप (" + fg.targetPackage + ") foreground में खुला है; Step 6 के लिए वास्तविक Meta AI खोलना आवश्यक है।",
+                "WRONG_FOREGROUND_APP_ACTIVE",
+                "ChatGPT/अन्य ऐप की जगह Meta AI (" + META_AI_URL + ") खोलें, फिर Resume दबाएँ।"
+            );
+        }
+        if (UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(fg.targetPackage, fg.elements)
+            || !UiCheckHelper.isVerifiedMetaAiScreen(fg.targetPackage, fg.elements)) {
+            return StepOutcome.waitingUser(
+                "Chrome में वास्तविक Meta AI पेज सत्यापित नहीं हुआ (" + fg.targetPackage + ")।",
+                "META_AI_PAGE_NOT_VERIFIED",
+                "Chrome में " + META_AI_URL + " खोलें (chatgpt.com या खाली टैब नहीं), फिर Resume दबाएँ।"
+            );
+        }
+
         if (UiCheckHelper.containsLoginOrCaptcha(fg.elements)) {
             return StepOutcome.waitingUser(
                 "Meta AI पर Login / CAPTCHA सत्यापन दिखाई दिया।",
@@ -272,6 +288,14 @@ public class MetaAiStepAutomation {
             while (System.currentTimeMillis() < composerDeadline) {
                 ActionOutcome afterBack = driver.inspectScreen("meta_ai");
                 if (afterBack.ok) {
+                    if (UiCheckHelper.isWrongForegroundForMetaAi(afterBack.targetPackage)
+                        || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(afterBack.targetPackage, afterBack.elements)) {
+                        return StepOutcome.waitingUser(
+                            "Meta AI की जगह अन्य स्क्रीन (" + afterBack.targetPackage + ") सामने आ गई।",
+                            "WRONG_FOREGROUND_APP_ACTIVE",
+                            "Meta AI स्क्रीन वापस खोलें और Resume दबाएँ।"
+                        );
+                    }
                     if (UiCheckHelper.containsLoginOrCaptcha(afterBack.elements)) {
                         return StepOutcome.waitingUser(
                             "Back के बाद Meta AI ने Login/CAPTCHA दिखाया।",
@@ -321,7 +345,14 @@ public class MetaAiStepAutomation {
             );
         }
         if (inputField != null) {
-            String firstPrompt = prompts.get(nextPromptIndex);
+            String firstPrompt = prompts.get(nextPromptIndex).trim();
+            if (isStatusPlaceholder(firstPrompt) || firstPrompt.equals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT)) {
+                return StepOutcome.waitingUser(
+                    "Meta AI: Scene " + (nextPromptIndex + 1) + " का prompt अमान्य/generic है; इसे Meta AI में सबमिट नहीं किया जाएगा।",
+                    "META_AI_IMAGE_PROMPT_INVALID",
+                    "ChatGPT से प्राप्त वास्तविक Scene Image Prompt सेव करें, फिर Resume दबाएँ।"
+                );
+            }
             ActionOutcome typed = driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
@@ -346,6 +377,14 @@ public class MetaAiStepAutomation {
                 && !Thread.currentThread().isInterrupted()) {
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
                 if (postType.ok) {
+                    if (UiCheckHelper.isWrongForegroundForMetaAi(postType.targetPackage)
+                        || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(postType.targetPackage, postType.elements)) {
+                        return StepOutcome.waitingUser(
+                            "Send से पहले Meta AI foreground से हट गया (" + postType.targetPackage + ")।",
+                            "WRONG_FOREGROUND_APP_ACTIVE",
+                            "Meta AI खोलकर Resume दबाएँ; गलत ऐप पर Send क्लिक नहीं किया गया।"
+                        );
+                    }
                     submitBtn = UiCheckHelper.findEnabledSendButtonForComposer(
                         postType.elements,
                         inputField
@@ -590,6 +629,13 @@ public class MetaAiStepAutomation {
                 if (System.currentTimeMillis() >= deadline) return DownloadDiscoveryResult.empty();
                 continue;
             }
+            if (UiCheckHelper.isWrongForegroundForMetaAi(inspect.targetPackage)
+                || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(inspect.targetPackage, inspect.elements)) {
+                return DownloadDiscoveryResult.blocked(
+                    "WRONG_FOREGROUND_APP_ACTIVE",
+                    "प्रतीक्षा के दौरान Meta AI foreground से हट गया (" + inspect.targetPackage + ")।"
+                );
+            }
             if (UiCheckHelper.containsLoginOrCaptcha(inspect.elements)) {
                 return DownloadDiscoveryResult.blocked(
                     "LOGIN_OR_CAPTCHA_REQUIRED",
@@ -695,18 +741,16 @@ public class MetaAiStepAutomation {
 
     static boolean isStatusPlaceholder(String value) {
         if (value == null || value.trim().isEmpty()) return true;
-        String normalized = value.toLowerCase(Locale.ROOT)
-            .replaceAll("[^a-z0-9]+", " ").trim();
-        return normalized.equals("greeting a response")
-            || normalized.equals("generating a response")
-            || normalized.equals("creating a response")
-            || normalized.equals("thinking")
-            || normalized.equals("searching")
-            || normalized.equals("loading")
-            || normalized.equals("working")
-            || normalized.equals("please wait")
-            || normalized.equals("response is being generated")
-            || normalized.equals("generating response");
+        if (ChatGptStepAutomation.isStatusPlaceholder(value)
+            || ChatGptStepAutomation.isGenericConversationalReply(value)) {
+            return true;
+        }
+        String trimmed = value.trim();
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}"))
+            || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            return true;
+        }
+        return trimmed.equals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT);
     }
 
     static List<String> readSavedImagePrompts(JSONObject artifacts) {

@@ -288,7 +288,19 @@ public class TaskEngine {
                     activeTask.addHistory(formatTimestamp(now)
                         + " Resume requested; re-checking the current waiting step.");
                 } else {
-                    activeTask.statusMessage = "Resume requested; restoring the next pending step.";
+                    TaskStepRecord currentStep = activeTask.getCurrentStep();
+                    if (currentStep != null && (currentStep.status == StepStatus.RUNNING
+                        || currentStep.status == StepStatus.WAITING_USER)) {
+                        currentStep.status = StepStatus.PENDING;
+                    }
+                    activeTask.waitingReason = "";
+                    activeTask.waitingActionHint = "";
+                    activeTask.lastError = "";
+                    String stepDesc = currentStep != null
+                        ? ((activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size() + ": " + currentStep.label)
+                        : "next pending step";
+                    activeTask.statusMessage = "Resume: continuing paused step "
+                        + stepDesc + " without resetting saved progress.";
                     activeTask.addHistory(formatTimestamp(now) + " Task resumed by user.");
                 }
                 activeTask.state = TaskState.RUNNING;

@@ -254,11 +254,16 @@ public class ImageArtifactImporter {
                         mergedMediaIds.add(mId);
                     }
                     latestSource = entry.optString("source", "");
-                    // Preserve explicit scene association in import order (Scene 1, Scene 2, ...).
-                    entry.put("sceneNumber", merged.length() + 1);
                     merged.put(entry);
                 }
 
+                // Keep scene assignment deterministic for both new and previously imported images.
+                for (int sceneIndex = 0; sceneIndex < merged.length(); sceneIndex++) {
+                    JSONObject sceneImage = merged.optJSONObject(sceneIndex);
+                    if (sceneImage != null) {
+                        sceneImage.put("sceneNumber", sceneIndex + 1);
+                    }
+                }
                 art.put("generatedImages", merged);
                 art.put("generatedImagesVerifiedCount", merged.length());
                 if (!latestSource.isEmpty()) {

@@ -1,9 +1,10 @@
-"""Python-only Google Flow handoff and Android URL launcher."""
+"""Python-only Google Flow handoff and Android app launcher."""
 
 import subprocess
 from pathlib import Path
 
 GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow"
+GOOGLE_FLOW_PACKAGE = "com.google.android.apps.labs.whisk"
 
 
 def export_google_flow_handoff(project, output_dir="data/exports"):
@@ -24,10 +25,15 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
     ]
 
     for scene in scenes:
-        image = scene.get("image_prompt", "").strip()
-        animation = scene.get("animation_prompt", "").strip()
-
-        if not image or not animation or not scene.get("final_prompts_saved"):
+        image = scene.get("image_prompt")
+        animation = scene.get("animation_prompt")
+        if (
+            not isinstance(image, str)
+            or not image.strip()
+            or not isinstance(animation, str)
+            or not animation.strip()
+            or not scene.get("final_prompts_saved")
+        ):
             raise ValueError(
                 f"Scene {scene.get('scene_number')} के final prompts अधूरे हैं।"
             )
@@ -37,11 +43,11 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
             "",
             "### Image Prompt",
             "",
-            image,
+            image.strip(),
             "",
             "### Animation Prompt",
             "",
-            animation,
+            animation.strip(),
             "",
             "---",
             "",
@@ -50,20 +56,38 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
     folder = Path(output_dir)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{project.project_id}_google_flow.md"
-    path.write_text("\n".join(lines), encoding="utf-8")
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text("\n".join(lines), encoding="utf-8")
+    temporary.replace(path)
     return path
 
 
 def launch_google_flow():
+    """Launch the installed Flow app through its launcher intent."""
     try:
         result = subprocess.run(
-            ["am", "start", "--user", "0", "-n",
-             "com.google.android.apps.labs.whisk/.MainActivity"],
-            capture_output=True, text=True, timeout=15, check=False
+            [
+                "am", "start",
+                "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.LAUNCHER",
+                "-p", GOOGLE_FLOW_PACKAGE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
         )
         detail = (result.stdout or result.stderr).strip()
-        return {"launched": result.returncode == 0,
-                "detail": detail, "browser_fallback": False}
+        return {
+            "launched": result.returncode == 0,
+            "detail": detail,
+            "package": GOOGLE_FLOW_PACKAGE,
+            "browser_fallback": False,
+        }
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"launched": False, "detail": str(exc),
-                "browser_fallback": False}
+        return {
+            "launched": False,
+            "detail": str(exc),
+            "package": GOOGLE_FLOW_PACKAGE,
+            "browser_fallback": False,
+        }

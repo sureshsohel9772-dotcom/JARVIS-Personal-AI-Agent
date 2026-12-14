@@ -285,7 +285,7 @@ public class JarvisAccessibilityServiceTest {
                 "com.openai.chatgpt:id/chip_bar",
                 "androidx.recyclerview.widget.RecyclerView",
                 true,
-                false,
+                true,
                 0,
                 160,
                 1080,

@@ -93,7 +93,7 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow Video Generation: Accessibility उपलब्ध नहीं है।",
                 "ACCESSIBILITY_UNAVAILABLE",
-                "Chrome में Google Flow (" + GOOGLE_FLOW_URL + ") खोलें, 4s/6s/8s clips बनाएं और JARVIS में '🎞 Import Video Clips' दबाएँ।"
+                "Google Flow native app खोलें (न मिले तो Chrome में " + GOOGLE_FLOW_URL + "), 4s/6s/8s clips बनाएं और JARVIS में '🎞 Import Video Clips' दबाएँ।"
             );
         }
 
@@ -102,16 +102,16 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow URL खोला नहीं जा सका।",
                 "GOOGLE_FLOW_LAUNCH_FAILED",
-                "Chrome में " + GOOGLE_FLOW_URL + " खोलें और generated clips JARVIS में Import करें।"
+                "Google Flow app खोलें; app उपलब्ध न हो तो Chrome में " + GOOGLE_FLOW_URL + " खोलकर clips JARVIS में Import करें।"
             );
         }
 
         ActionOutcome fg = driver.waitForForeground("google_flow", foregroundTimeoutMs);
         if (!fg.ok) {
             return StepOutcome.waitingUser(
-                "Google Flow समय पर Chrome foreground में नहीं आया (" + fg.detail + ")।",
+                "Google Flow app/Chrome समय पर foreground में नहीं आया (" + fg.detail + ")।",
                 "GOOGLE_FLOW_FOREGROUND_TIMEOUT",
-                "Chrome में Google Flow खोलें, Login/CAPTCHA पूरा करें और clips Import करें।"
+                "Google Flow app में Login/CAPTCHA पूरा करें और clips Import करें।"
             );
         }
 
@@ -119,7 +119,7 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow में Google Login / CAPTCHA सत्यापन दिखाई दिया।",
                 "LOGIN_OR_CAPTCHA_REQUIRED",
-                "Chrome में Login/CAPTCHA पूरा करें, clips डाउनलोड कर JARVIS में '🎞 Import Video Clips' दबाएँ।"
+                "Google Flow app में Login/CAPTCHA पूरा करें, clips डाउनलोड कर JARVIS में '🎞 Import Video Clips' दबाएँ।"
             );
         }
 

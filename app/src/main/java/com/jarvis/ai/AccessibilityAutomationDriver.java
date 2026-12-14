@@ -66,6 +66,20 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return false;
         }
 
+        if (isGoogleFlowAlias(key)) {
+            Intent flowLaunch = pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            if (flowLaunch != null) {
+                try {
+                    flowLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    appContext.startActivity(flowLaunch);
+                    return true;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            String flowUrl = JarvisBridge.getFallbackUrlForTarget(key);
+            return flowUrl != null && launchUrl(flowUrl, key);
+        }
+
         String pkg = resolveLaunchPackage(key);
         if (pkg != null && !pkg.isEmpty()) {
             try {
@@ -92,10 +106,22 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         if (url == null || !url.startsWith("https://")) {
             return false;
         }
+        PackageManager pm = appContext.getPackageManager();
+        if (isGoogleFlowAlias(targetAlias) && pm != null) {
+            Intent flowLaunch = pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            if (flowLaunch != null) {
+                try {
+                    flowLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    appContext.startActivity(flowLaunch);
+                    return true;
+                } catch (RuntimeException ignored) {
+                    // Fall through to the official Flow web URL in Chrome.
+                }
+            }
+        }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            PackageManager pm = appContext.getPackageManager();
             if (pm != null && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_CHROME) != null) {
                 intent.setPackage(JarvisAccessibilityService.PKG_CHROME);
             }
@@ -329,8 +355,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         if ("chatgpt".equals(key)) {
             return JarvisAccessibilityService.PKG_CHATGPT;
         }
-        if ("chrome".equals(key) || "google_flow".equals(key) || "flow".equals(key)) {
+        if ("chrome".equals(key)) {
             return JarvisAccessibilityService.PKG_CHROME;
+        }
+        if (isGoogleFlowAlias(key)) {
+            PackageManager pm = appContext.getPackageManager();
+            return pm != null
+                && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW) != null
+                ? JarvisAccessibilityService.PKG_GOOGLE_FLOW
+                : JarvisAccessibilityService.PKG_CHROME;
         }
         if ("meta_ai".equals(key) || "metaai".equals(key)) {
             String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
@@ -347,6 +380,12 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "vn_editor");
         }
         return null;
+    }
+
+    private static boolean isGoogleFlowAlias(String alias) {
+        if (alias == null) return false;
+        String key = alias.trim().toLowerCase(Locale.ROOT);
+        return "google_flow".equals(key) || "flow".equals(key);
     }
 
     private static ActionOutcome cancelledOutcome(String targetAlias) {

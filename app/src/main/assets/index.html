@@ -1213,13 +1213,14 @@ function getYoutubeMemory() {
       Images और Google Flow clips को Scene 1 → Scene N क्रम में Import करें। हर clip Import होने पर JARVIS अगला Scene शुरू करेगा।
     </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
-      <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
-        <option value="image">Image Prompts (Step 4)</option>
-        <option value="animation">Animation Prompts (Step 5)</option>
+      <select id="manualPromptKind" onchange="updateManualPromptEditor()" style="width:100%;padding:9px;border-radius:8px;border:0;margin-bottom:6px;">
+        <option value="image">🖼 Image Prompts — Step 4</option>
+        <option value="animation">🎬 Animation Prompts — Step 5</option>
       </select>
-      <textarea id="manualPromptText" rows="4" placeholder="केवल अभी वाले Scene का एक prompt JSON यहाँ पेस्ट करें..." style="width:95%;padding:8px;border-radius:8px;border:0;"></textarea>
+      <div id="manualPromptHelp" style="font-size:12px;color:#93c5fd;text-align:left;margin:4px 2px 7px;">Scene 1 का पूरा Image Prompt यहाँ पेस्ट करें।</div>
+      <textarea id="manualPromptText" rows="5" placeholder="Scene 1 का पूरा Image Prompt यहाँ पेस्ट करें..." style="width:95%;padding:9px;border-radius:8px;border:0;"></textarea>
       <div style="margin-top:6px;">
-        <button onclick="saveManualPromptsFromDashboard()">💾 Save Current Scene Prompt</button>
+        <button id="saveManualPromptBtn" onclick="saveManualPromptsFromDashboard()">💾 Save Scene Image Prompt</button>
       </div>
     </div>
   </div>
@@ -1337,6 +1338,14 @@ function renderTaskEngineSnapshot(snapshot) {
     if (stepsListEl) stepsListEl.innerHTML = "";
     return;
   }
+
+  // Keep the manual prompt editor aligned with the active workflow stage:
+  // step index 3 = ChatGPT image prompts (Step 4), index 4 = animation prompts (Step 5).
+  const activeStepIndex = Number(shownTask.currentStepIndex);
+  const promptKindEl = document.getElementById("manualPromptKind");
+  if (promptKindEl && activeStepIndex === 3) promptKindEl.value = "image";
+  if (promptKindEl && activeStepIndex === 4) promptKindEl.value = "animation";
+  updateManualPromptEditor();
 
   const pct = Math.max(0, Math.min(100, shownTask.progressPercent || 0));
   if (taskStatusEl) {
@@ -1607,6 +1616,30 @@ function toggleManualPromptDrawer() {
   const drawer = document.getElementById("manualPromptDrawer");
   if (!drawer) return;
   drawer.style.display = (drawer.style.display === "none" || !drawer.style.display) ? "block" : "none";
+}
+
+function updateManualPromptEditor() {
+  const kindEl = document.getElementById("manualPromptKind");
+  const textEl = document.getElementById("manualPromptText");
+  const helpEl = document.getElementById("manualPromptHelp");
+  const saveBtn = document.getElementById("saveManualPromptBtn");
+  const kind = kindEl ? kindEl.value : "image";
+  const animation = kind === "animation";
+  if (textEl) {
+    textEl.placeholder = animation
+      ? 'केवल इस Scene का valid JSON पेस्ट करें: {"prompts":[{"scene_number":1,"duration_seconds":4,"prompt":"..."}]}'
+      : "Scene का पूरा Image Generation Prompt यहाँ पेस्ट करें...";
+  }
+  if (helpEl) {
+    helpEl.innerText = animation
+      ? "Step 5: केवल अभी वाले Scene का Animation Prompt JSON पेस्ट करें। Duration सिर्फ 4, 6 या 8 सेकंड रखें।"
+      : "Step 4: केवल अभी वाले Scene का पूरा Image Generation Prompt पेस्ट करें।";
+  }
+  if (saveBtn) {
+    saveBtn.innerText = animation
+      ? "💾 Save Scene Animation JSON"
+      : "💾 Save Scene Image Prompt";
+  }
 }
 
 async function saveManualPromptsFromDashboard() {

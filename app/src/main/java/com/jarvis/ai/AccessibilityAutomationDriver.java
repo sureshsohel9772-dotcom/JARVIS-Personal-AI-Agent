@@ -155,7 +155,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -181,7 +181,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -205,7 +205,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -219,7 +219,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -233,7 +233,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 latch.countDown();
             }
         );
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -245,7 +245,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), false);
     }
 
@@ -257,7 +257,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         ActionOutcome accessibilityResult = convertResult(ref.get(), false);
         if (accessibilityResult.ok) {
             return accessibilityResult;
@@ -282,7 +282,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 gestureLatch.countDown();
             }
         );
-        awaitLatch(gestureLatch);
+        if (!awaitLatch(gestureLatch)) return awaitFailure();
         ActionOutcome gestureResult = convertResult(gestureRef.get(), false);
         if (gestureResult.ok) {
             return gestureResult;
@@ -305,7 +305,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             ref.set(res);
             latch.countDown();
         });
-        awaitLatch(latch);
+        if (!awaitLatch(latch)) return awaitFailure();
         return convertResult(ref.get(), true);
     }
 
@@ -338,12 +338,24 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         return null;
     }
 
-    private static void awaitLatch(CountDownLatch latch) {
+    private static boolean awaitLatch(CountDownLatch latch) {
         try {
-            latch.await(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return latch.await(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
+    }
+
+    private static ActionOutcome awaitFailure() {
+        boolean cancelled = Thread.currentThread().isInterrupted();
+        return ActionOutcome.error(
+            cancelled ? "CANCELLED" : "TIMEOUT",
+            cancelled
+                ? "Accessibility operation cancelled by JARVIS."
+                : "Accessibility operation timed out.",
+            ""
+        );
     }
 
     private static ActionOutcome convertResult(

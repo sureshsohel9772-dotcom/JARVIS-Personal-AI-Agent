@@ -1066,81 +1066,141 @@ public class JarvisBridge {
         String action,
         JavaScriptReplyProxy replyProxy
     ) {
-        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
-        final String promptKind = boundText(json.optString("promptKind", "image"), 24).trim().toLowerCase(Locale.ROOT);
+        final String projectId = boundText(
+            json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64
+        );
+        final String promptKind = boundText(
+            json.optString("promptKind", "image"), 24
+        ).trim().toLowerCase(Locale.ROOT);
         final String rawText = boundText(json.optString("rawText", ""), 65536).trim();
+        if (!"image".equals(promptKind) && !"animation".equals(promptKind)) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "INVALID_ARGUMENT",
+                "promptKind must be image or animation."
+            ));
+            return;
+        }
         if (rawText.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(rawText)) {
-            deliverResponse(
-                replyProxy,
-                buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "Prompt text is empty or contains only ChatGPT UI chrome."
-                )
-            );
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "EMPTY_RESPONSE",
+                "Prompt text is empty or contains only ChatGPT UI chrome."
+            ));
             return;
         }
-        final boolean isImage = !"animation".equals(promptKind);
-        final List<String> parsed = ChatGptStepAutomation.parsePromptList(rawText);
-        if (parsed.isEmpty()) {
-            deliverResponse(
-                replyProxy,
-                buildErrorPayload(
-                    requestId,
-                    action,
-                    "EMPTY_RESPONSE",
-                    "At least one meaningful assistant prompt line is required."
-                )
-            );
-            return;
-        }
+
+        final boolean isImage = "image".equals(promptKind);
+        final String promptsKey = isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts";
+        final String rawKey = isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw";
+        final String shaKey = isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256";
+        final String verifiedKey = isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified";
+
         ioExecutor.execute(() -> {
             ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
-            String sha = ProjectRepository.computeSha256Hex(rawText.getBytes(StandardCharsets.UTF_8));
-            boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
-                JSONArray arr = new JSONArray();
-                for (String line : parsed) {
-                    arr.put(line);
-                }
-                art.put(isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts", arr);
-                art.put(isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw", rawText);
-                art.put(isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256", sha);
-                art.put(isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified", true);
-            });
-            JSONObject updatedArtifacts = saved ? repo.loadWorkflowArtifacts(projectId) : null;
-            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
-            if (saved) {
-                TaskModels.TaskSnapshot snap = engine.getSnapshot();
-                TaskModels.TaskStepRecord cur = snap.currentTask != null
-                    ? snap.currentTask.getCurrentStep()
-                    : null;
-                if (snap.currentTask != null
-                    && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-                    && cur != null
-                    && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
-                        || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
-                    engine.recheckWaitingStep("Prompts saved by user.");
-                }
+            JSONObject current = repo.loadWorkflowArtifacts(projectId);
+            int sceneCount = current != null ? current.optInt("sceneCount", 0) : 0;
+            JSONArray existing = current != null ? current.optJSONArray(promptsKey) : null;
+            int nextIndex = existing != null ? existing.length() : 0;
+            if (sceneCount <= 0 || nextIndex >= sceneCount) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "NO_PENDING_SCENE",
+                    sceneCount <= 0
+                        ? "पहले Script Scene Segmentation पूरा करें।"
+                        : "इस prompt type के सभी scene prompts पहले ही सेव हैं।"
+                ));
+                return;
             }
+
+            int expectedSceneNumber = nextIndex + 1;
+            String prompt = ChatGptStepAutomation.parseSingleScenePrompt(
+                rawText, expectedSceneNumber, !isImage
+            );
+            if (prompt.isEmpty()) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "SCENE_PROMPT_JSON_INVALID",
+                    "एक बार में केवल Scene " + expectedSceneNumber
+                        + " का एक prompt दें। JSON में ठीक एक item और scene_number "
+                        + expectedSceneNumber + " होना चाहिए।"
+                ));
+                return;
+            }
+
+            final boolean[] appended = {false};
+            final String promptToSave = prompt;
+            final String rawToSave = rawText;
+            boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
+                JSONArray arr = art.optJSONArray(promptsKey);
+                if (arr == null) arr = new JSONArray();
+                if (arr.length() == nextIndex) {
+                    arr.put(promptToSave);
+                    appended[0] = true;
+                } else if (arr.length() == nextIndex + 1
+                    && promptToSave.equals(arr.optString(nextIndex, ""))) {
+                    appended[0] = true;
+                }
+                if (!appended[0]) return;
+
+                art.put(promptsKey, arr);
+                art.put(rawKey, rawToSave);
+                JSONArray rawByScene = art.optJSONArray(rawKey + "ByScene");
+                if (rawByScene == null) rawByScene = new JSONArray();
+                if (rawByScene.length() == nextIndex) rawByScene.put(rawToSave);
+                art.put(rawKey + "ByScene", rawByScene);
+                art.put(shaKey, ProjectRepository.computeSha256Hex(
+                    arr.toString().getBytes(StandardCharsets.UTF_8)
+                ));
+                art.put(verifiedKey, arr.length() == sceneCount);
+            });
+
+            JSONObject updatedArtifacts = saved && appended[0]
+                ? repo.loadWorkflowArtifacts(projectId)
+                : null;
+            TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
+            if (updatedArtifacts == null) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "SAVE_FAILED",
+                    "Scene " + expectedSceneNumber + " prompt क्रम से सेव नहीं हो सका।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+
+            TaskModels.TaskSnapshot snap = engine.getSnapshot();
+            TaskModels.TaskStepRecord cur = snap.currentTask != null
+                ? snap.currentTask.getCurrentStep()
+                : null;
+            if (snap.currentTask != null
+                && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
+                && cur != null
+                && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
+                    || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
+                engine.recheckWaitingStep("Scene " + expectedSceneNumber + " prompt saved by user.");
+            }
+
+            JSONArray savedArray = updatedArtifacts.optJSONArray(promptsKey);
+            int savedCount = savedArray != null ? savedArray.length() : 0;
+            String detail = "Scene " + expectedSceneNumber + "/" + sceneCount
+                + " का एक " + (isImage ? "image" : "animation")
+                + " prompt सेव और SHA-256 verified है।"
+                + (savedCount < sceneCount
+                    ? " अगला Scene अलग से generate होगा।"
+                    : " सभी scenes पूरे हो गए।");
             JSONObject payload = buildTaskControlPayload(
                 requestId,
                 action,
-                saved,
-                saved ? "PROMPTS_SAVED" : "SAVE_FAILED",
-                saved
-                    ? ("Saved " + parsed.size() + " " + (isImage ? "image" : "animation") + " prompts (SHA-256 verified).")
-                    : "Failed to save prompts.",
+                true,
+                "PROMPT_SCENE_SAVED",
+                detail,
                 engine.getSnapshot()
             );
             try {
-                if (updatedArtifacts != null) {
-                    payload.put("workflowArtifacts", updatedArtifacts);
-                }
+                payload.put("workflowArtifacts", updatedArtifacts);
+                payload.put("sceneNumber", expectedSceneNumber);
+                payload.put("savedSceneCount", savedCount);
+                payload.put("sceneCount", sceneCount);
             } catch (JSONException ignored) {
             }
             deliverResponse(replyProxy, payload);
-            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, payload.optString("detail", ""), saved);
+            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
         });
     }
 

@@ -179,6 +179,7 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(second_waiting.status, TaskStatus.WAITING_USER)
         self.assertEqual(second_waiting.current_step, 2)
 
+        self.assertFalse(agent.tasks.complete_user_step(second.task_id))
         self.assertTrue(agent.tasks.complete_user_step(
             second.task_id, artifact={"verified": True}
         ))

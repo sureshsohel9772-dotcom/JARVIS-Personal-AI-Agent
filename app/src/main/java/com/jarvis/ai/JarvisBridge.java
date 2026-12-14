@@ -1636,6 +1636,9 @@ public class JarvisBridge {
             } else {
                 detail = "No valid artifacts imported.";
             }
+            if ("clips".equals(safeType) && failureNotes.length() > 0) {
+                detail += " Skipped invalid clips: " + failureNotes + ".";
+            }
 
             JSONObject payload = buildTaskControlPayload(
                 requestId,

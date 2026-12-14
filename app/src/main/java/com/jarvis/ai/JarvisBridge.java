@@ -669,7 +669,7 @@ public class JarvisBridge {
                         action,
                         paused,
                         paused ? "PAUSED" : "NO_ACTIVE_RUNNING_TASK",
-                        paused ? "Task paused." : "No running task to pause.",
+                        paused ? "Pause requested; the current safe step will finish before the workflow waits." : "No running task to pause.",
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
@@ -697,7 +697,7 @@ public class JarvisBridge {
                         action,
                         stopped,
                         stopped ? "CANCELLED" : "NO_ACTIVE_TASK",
-                        stopped ? "Active task stopped." : "No active task to stop.",
+                        stopped ? "Active task cancelled; queued tasks are paused until Resume." : "No active task or queued task to stop.",
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);

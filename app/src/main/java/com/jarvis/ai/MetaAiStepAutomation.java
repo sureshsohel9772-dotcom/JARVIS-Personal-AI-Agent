@@ -321,23 +321,83 @@ public class MetaAiStepAutomation {
                 firstPrompt,
                 "meta_ai"
             );
-            if (typed.ok) {
+            if (!typed.ok) {
+                return StepOutcome.waitingUser(
+                    "Meta AI में पूरा image prompt दर्ज होने की पुष्टि नहीं हुई (" + typed.detail + ")।",
+                    "META_AI_PROMPT_INPUT_FAILED",
+                    "Meta AI composer खुला रखें; JARVIS prompt entry दोबारा verify करेगा।"
+                );
+            }
+
+            // Meta AI may show its own 'Generating/Creating a response' placeholder
+            // in the composer. That text is NOT proof that our prompt was submitted.
+            // Wait for the actual Send/Generate control to become accessible.
+            UiElementInfo submitBtn = null;
+            long sendDeadline = System.currentTimeMillis() + 6000L;
+            while (System.currentTimeMillis() < sendDeadline
+                && !Thread.currentThread().isInterrupted()) {
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
-                UiElementInfo submitBtn = postType.ok
-                    ? UiCheckHelper.findEnabledSendButton(postType.elements)
-                    : null;
-                if (submitBtn != null && !Thread.currentThread().isInterrupted()) {
-                    ActionOutcome clicked = driver.click(
-                        submitBtn.viewId,
-                        submitBtn.contentDesc,
-                        submitBtn.text,
-                        "meta_ai"
+                if (postType.ok) {
+                    submitBtn = UiCheckHelper.findEnabledSendButtonForComposer(
+                        postType.elements,
+                        inputField
                     );
-                    if (clicked.ok) {
-                        submittedPrompt = true;
+                    if (submitBtn != null) {
+                        break;
                     }
                 }
+                try {
+                    Thread.sleep(350L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.waitingUser(
+                        "Meta AI Send button की प्रतीक्षा रोक दी गई।",
+                        "TASK_INTERRUPTED",
+                        "Resume करने पर JARVIS पहले Send button को दोबारा verify करेगा।"
+                    );
+                }
             }
+
+            if (submitBtn == null) {
+                return StepOutcome.waitingUser(
+                    "Meta AI में prompt भर गया, लेकिन composer का Send/Generate बटन नहीं मिला।",
+                    "META_AI_SEND_BUTTON_NOT_FOUND",
+                    "Meta AI स्क्रीन खुली रखें; JARVIS गलत जगह क्लिक नहीं करेगा और image download चरण पर आगे नहीं बढ़ेगा।"
+                );
+            }
+
+            if (Thread.currentThread().isInterrupted()) {
+                return StepOutcome.waitingUser(
+                    "Meta AI prompt Send करने से पहले automation रोक दी गई।",
+                    "TASK_INTERRUPTED",
+                    "Resume करने पर JARVIS Send button को फिर से खोजेगा।"
+                );
+            }
+
+            ActionOutcome clicked;
+            if (!submitBtn.viewId.isEmpty() || !submitBtn.contentDesc.isEmpty()
+                || !submitBtn.text.isEmpty()) {
+                clicked = driver.click(
+                    submitBtn.viewId,
+                    submitBtn.contentDesc,
+                    submitBtn.text,
+                    "meta_ai"
+                );
+            } else {
+                clicked = driver.tapAt(
+                    (submitBtn.left + submitBtn.right) / 2.0f,
+                    (submitBtn.top + submitBtn.bottom) / 2.0f,
+                    "meta_ai"
+                );
+            }
+            if (!clicked.ok) {
+                return StepOutcome.waitingUser(
+                    "Meta AI का Send/Generate control मिला, लेकिन click सफल नहीं हुआ (" + clicked.detail + ")।",
+                    "META_AI_SEND_CLICK_FAILED",
+                    "Meta AI स्क्रीन खुली रखें; JARVIS केवल पहचाने गए Send control पर दोबारा प्रयास करेगा।"
+                );
+            }
+            submittedPrompt = true;
         } else if (immediateDownloadBtn == null) {
             return StepOutcome.waitingUser(
                 "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
@@ -346,6 +406,8 @@ public class MetaAiStepAutomation {
             );
         }
 
+        // Never treat a stale Download button as success when the current prompt
+        // could not be submitted. A new prompt must be positively clicked first.
         DownloadDiscoveryResult dlDiscovery = submittedPrompt
             ? waitForGenerationAndFindDownloadButton()
             : DownloadDiscoveryResult.found(immediateDownloadBtn);

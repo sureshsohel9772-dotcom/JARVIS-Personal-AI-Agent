@@ -68,6 +68,40 @@ class PromptEngineTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 agent.export_chatgpt_requests(project.project_id)
 
+    def test_recreating_package_for_same_script_preserves_saved_prompts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            agent = JarvisAgent(temp)
+            project = agent.create_project("preserve-prompts", "पहला दृश्य।")
+            agent.create_prompt_package(project.project_id)
+            agent.save_final_prompts(
+                project.project_id, 1, "Final image", "Final animation"
+            )
+
+            package = agent.create_prompt_package(project.project_id)
+
+            self.assertTrue(package["scenes"][0]["final_prompts_saved"])
+            self.assertEqual(package["scenes"][0]["image_prompt"], "Final image")
+
+    def test_script_change_invalidates_old_prompt_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            agent = JarvisAgent(temp)
+            project = agent.create_project("changed-script", "पुराना दृश्य।")
+            agent.create_prompt_package(project.project_id)
+            agent.save_final_prompts(
+                project.project_id, 1, "Old image", "Old animation"
+            )
+
+            changed = agent.projects.load(project.project_id)
+            changed.script = "नया दृश्य।"
+            agent.projects.save(changed)
+            agent.analyze_project_script(project.project_id)
+
+            refreshed = agent.projects.load(project.project_id)
+            self.assertIsNone(refreshed.prompt_package)
+            package = agent.create_prompt_package(project.project_id)
+            self.assertEqual(package["scenes"][0]["original_text"], "नया दृश्य।")
+            self.assertFalse(package["scenes"][0]["final_prompts_saved"])
+
     def test_prompt_package_is_saved_and_reloaded(self):
         with tempfile.TemporaryDirectory() as temp:
             agent = JarvisAgent(temp)

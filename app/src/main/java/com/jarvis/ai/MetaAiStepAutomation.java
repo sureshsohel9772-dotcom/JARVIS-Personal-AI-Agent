@@ -502,11 +502,14 @@ public class MetaAiStepAutomation {
     }
 
     private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton() {
-        long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
+        // Meta AI reveals the Download/Share toolbar only after opening the
+        // generated artwork. Open the large generated image once, then rescan.
+        long deadline = System.currentTimeMillis() + Math.max(90000L, generationWaitMs);
+        boolean generatedImageOpened = false;
         while (true) {
             if (pollIntervalMs > 0L) {
                 try {
-                    Thread.sleep(pollIntervalMs);
+                    Thread.sleep(Math.max(400L, pollIntervalMs));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return DownloadDiscoveryResult.empty();
@@ -514,9 +517,7 @@ public class MetaAiStepAutomation {
             }
             ActionOutcome inspect = driver.inspectScreen("meta_ai");
             if (!inspect.ok) {
-                if (System.currentTimeMillis() >= deadline) {
-                    return DownloadDiscoveryResult.empty();
-                }
+                if (System.currentTimeMillis() >= deadline) return DownloadDiscoveryResult.empty();
                 continue;
             }
             if (UiCheckHelper.containsLoginOrCaptcha(inspect.elements)) {
@@ -534,14 +535,43 @@ public class MetaAiStepAutomation {
             }
             if (!UiCheckHelper.isGenerationStillInProgress(inspect.elements)) {
                 UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
-                if (downloadBtn != null) {
-                    return DownloadDiscoveryResult.found(downloadBtn);
+                if (downloadBtn != null) return DownloadDiscoveryResult.found(downloadBtn);
+                if (!generatedImageOpened) {
+                    UiElementInfo image = findGeneratedImage(inspect.elements);
+                    if (image != null) {
+                        float x = (image.left + image.right) / 2.0f;
+                        float y = (image.top + image.bottom) / 2.0f;
+                        ActionOutcome opened = driver.tapAt(x, y, "meta_ai");
+                        if (opened.ok) generatedImageOpened = true;
+                    }
                 }
             }
-            if (System.currentTimeMillis() >= deadline) {
-                return DownloadDiscoveryResult.empty();
+            if (System.currentTimeMillis() >= deadline) return DownloadDiscoveryResult.empty();
+        }
+    }
+
+    private static UiElementInfo findGeneratedImage(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        UiElementInfo best = null;
+        long bestArea = 0L;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || el.left < 0 || el.top < 0) continue;
+            String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
+            String identity = ((el.viewId == null ? "" : el.viewId) + " "
+                + (el.contentDesc == null ? "" : el.contentDesc) + " "
+                + (el.text == null ? "" : el.text)).toLowerCase(Locale.ROOT);
+            if (!cls.contains("imageview") || identity.contains("avatar")
+                || identity.contains("profile") || identity.contains("logo")) continue;
+            int width = el.right - el.left;
+            int height = el.bottom - el.top;
+            long area = (long) width * (long) height;
+            if (width < 180 || height < 180 || area < 60000L) continue;
+            if (area > bestArea) {
+                best = el;
+                bestArea = area;
             }
         }
+        return best;
     }
 
     private ImageVerificationSummary verifyPersistedImages(String projectId, JSONObject artifacts) {

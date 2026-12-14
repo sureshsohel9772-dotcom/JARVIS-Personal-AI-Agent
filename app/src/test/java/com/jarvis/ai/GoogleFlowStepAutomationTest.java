@@ -5,6 +5,7 @@ import com.jarvis.ai.ArtifactVerifier.VideoProbeResult;
 import com.jarvis.ai.AutomationDriver.ActionOutcome;
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
 import com.jarvis.ai.TaskModels.StepOutcome;
+import com.jarvis.ai.ProjectRepository.ProjectResult;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

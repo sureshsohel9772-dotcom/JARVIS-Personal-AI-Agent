@@ -132,6 +132,23 @@ public class ChatGptResponseExtractorTest {
     }
 
     @Test
+    public void preservesNewAssistantLineThatAlsoAppearsInOlderBaselineAfterPromptBoundary() {
+        String repeatedLine = "यह जानकारी इस उत्तर में भी महत्वपूर्ण है।";
+        String baseline = "पुराने उत्तर की शुरुआत।\\n" + repeatedLine;
+        String prompt = "अब इसी विषय पर नया दृश्य बताइए।";
+        String raw = baseline + "\\n" + prompt + "\\n" + repeatedLine
+            + "\\nनए दृश्य का विस्तृत विवरण।";
+
+        String extracted = ChatGptResponseExtractor.extractAssistantResponseFromFlatText(
+            raw,
+            baseline,
+            prompt
+        );
+
+        assertEquals(repeatedLine + "\\nनए दृश्य का विस्तृत विवरण।", extracted);
+    }
+
+    @Test
     public void excludesMoreActionsCopyShareAndSubscriptionBannersWhilePreservingHindiMultilineResponse() {
         List<ResponseSegment> segments = Arrays.asList(
             new ResponseSegment("ChatGPT", "com.openai.chatgpt:id/toolbar_title", "TextView", 120, 40, 420, 110, false, false, -1, 0, 0, 0, 0, false),

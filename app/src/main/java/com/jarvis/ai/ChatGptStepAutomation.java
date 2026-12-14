@@ -370,6 +370,9 @@ public class ChatGptStepAutomation {
         boolean sawCaptureAttempt = false;
 
         while (System.currentTimeMillis() <= deadline) {
+            if (Thread.currentThread().isInterrupted()) {
+                return ResponseWaitResult.fail("TASK_INTERRUPTED", "ChatGPT automation was interrupted by Pause, Stop, or Cancel.");
+            }
             if (pollIntervalMs > 0L) {
                 try {
                     Thread.sleep(pollIntervalMs);

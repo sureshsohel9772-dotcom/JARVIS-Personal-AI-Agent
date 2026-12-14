@@ -816,7 +816,7 @@ public class ChatGptStepAutomation {
 
     /**
      * Finds the first complete prompt JSON container inside captured ChatGPT text.
-     * Accessibility capture can include surrounding UI text, code fences, or braces
+     * Accessibility capture can include surrounding UI text, Markdown fences, or braces
      * from unrelated snippets. Do not join the first opening brace to the last
      * closing brace: that can turn an otherwise valid response into invalid JSON.
      */

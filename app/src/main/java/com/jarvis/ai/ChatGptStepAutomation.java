@@ -603,6 +603,10 @@ public class ChatGptStepAutomation {
                 // Permit a plain-text response only when it unambiguously contains one prompt.
             }
         }
+        if (animation) {
+            // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
+            return "";
+        }
         List<String> fallback = parsePromptList(responseText);
         return fallback.size() == 1 ? fallback.get(0) : "";
     }

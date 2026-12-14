@@ -256,10 +256,14 @@ public class Phase2AutomationExecutorsTest {
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 5L, 1500L, 0L)
             .execute("proj_foreground_recovery", true);
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        // The shared fixture contains two script scenes, so the first valid
+        // response must save Scene 1 and pause for Scene 2 rather than complete the step.
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("NEXT_SCENE_READY", outcome.waitingReason);
         assertEquals(2, driver.waitForegroundCalls); // initial launch wait + one recovery wait
-        assertTrue(repo.loadWorkflowArtifacts("proj_foreground_recovery")
-            .optBoolean("chatgptImagePromptsVerified", false));
+        JSONObject saved = repo.loadWorkflowArtifacts("proj_foreground_recovery");
+        assertEquals(1, saved.optJSONArray("chatgptImagePrompts").length());
+        assertFalse(saved.optBoolean("chatgptImagePromptsVerified", false));
     }
 
     @Test

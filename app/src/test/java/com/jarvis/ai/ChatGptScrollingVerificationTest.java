@@ -186,7 +186,7 @@ public class ChatGptScrollingVerificationTest {
         JSONObject root = new JSONObject(merged);
         JSONArray items = root.getJSONArray("items");
         assertEquals(2, items.length());
-        assertEquals(1, items.getInt(0) == 0 ? 0 : items.getJSONObject(0).getInt("value"));
+        assertEquals(1, items.getJSONObject(0).getInt("value"));
         assertEquals(2, items.getJSONObject(1).getInt("value"));
     }
 

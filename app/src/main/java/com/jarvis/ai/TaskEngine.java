@@ -292,6 +292,17 @@ public class TaskEngine {
                 scheduleWorkerIfNeededLocked();
                 stateLock.notifyAll();
                 changed = true;
+            } else if (activeTask != null && activeTask.state == TaskState.RUNNING) {
+                // Idempotent Resume: a task can remain RUNNING after its worker exits
+                // (for example, an interrupted retry wait). Re-attach the worker when
+                // needed instead of rejecting the Resume tap as "not paused".
+                queuePaused = false;
+                if (!workerLoopScheduled) {
+                    scheduleWorkerIfNeededLocked();
+                }
+                stateLock.notifyAll();
+                snapshotToEmit = createSnapshotLocked();
+                changed = true;
             } else if (activeTask == null && !fifoQueue.isEmpty()) {
                 queuePaused = false;
                 promoteNextQueuedTaskLocked();
@@ -530,8 +541,20 @@ public class TaskEngine {
         try {
             runWorkerLoopInternal();
         } finally {
-            if (workerThread == Thread.currentThread()) {
-                workerThread = null;
+            synchronized (stateLock) {
+                if (workerThread == Thread.currentThread()) {
+                    workerThread = null;
+                }
+                // Keep the worker lifecycle flag truthful. If the loop exits while
+                // a task is still RUNNING, schedule a replacement worker so the task
+                // cannot become permanently stranded in RUNNING state.
+                workerLoopScheduled = false;
+                if (!shutdownRequested
+                    && ((activeTask != null && activeTask.state == TaskState.RUNNING)
+                        || (activeTask == null && !queuePaused && !fifoQueue.isEmpty()))) {
+                    scheduleWorkerIfNeededLocked();
+                }
+                stateLock.notifyAll();
             }
         }
     }

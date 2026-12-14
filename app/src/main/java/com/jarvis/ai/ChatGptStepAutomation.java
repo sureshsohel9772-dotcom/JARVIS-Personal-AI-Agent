@@ -692,9 +692,13 @@ public class ChatGptStepAutomation {
                 if (items == null) items = root.optJSONArray("image_prompts");
                 if (items == null) items = root.optJSONArray("animation_prompts");
                 if (items == null) items = root.optJSONArray("items");
+                if (items == null) items = root.optJSONArray("scenes");
                 if (items == null || items.length() != 1) return "";
                 JSONObject item = items.optJSONObject(0);
-                if (item == null || item.optInt("scene_number", -1) != expectedSceneNumber) {
+                int responseSceneNumber = item != null
+                    ? item.optInt("scene_number", item.optInt("scene", -1))
+                    : -1;
+                if (item == null || responseSceneNumber != expectedSceneNumber) {
                     return "";
                 }
                 String prompt = item.optString("prompt", "").trim();

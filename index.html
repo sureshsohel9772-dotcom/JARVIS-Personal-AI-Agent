@@ -1400,7 +1400,22 @@ async function startYoutubeWorkflowFromDashboard() {
       showStatus("⚠️ Workflow अनुरोध का जवाब मिला, लेकिन Task Status नहीं मिला। कृपया फिर प्रयास करें।");
       return res;
     }
-    showStatus("✅ YouTube Workflow शुरू हो गया है। " + (res.detail || "Task Engine ने अनुरोध स्वीकार किया।"));
+    // The native TaskEngine snapshot is the source of truth. Do not overwrite
+    // its live step status with a generic "started" message.
+    const task = res.snapshot.currentTask;
+    if (task) {
+      const state = String(task.state || "").toUpperCase();
+      const stepCount = Array.isArray(task.steps) ? task.steps.length : 9;
+      const stepIndex = Number.isFinite(Number(task.currentStepIndex)) ? Number(task.currentStepIndex) + 1 : 1;
+      const detail = task.statusMessage || res.detail || "Task Engine ने workflow स्वीकार किया।";
+      if (state === "RUNNING" || state === "QUEUED") {
+        if (statusEl) statusEl.innerText = "⚡ " + detail + " (Step " + Math.min(stepIndex, stepCount) + "/" + stepCount + ")";
+      } else if (state === "WAITING_USER") {
+        if (statusEl) statusEl.innerText = "⏸ " + (task.waitingActionHint || detail);
+      } else if (state === "FAILED") {
+        if (statusEl) statusEl.innerText = "❌ " + (task.lastError || detail);
+      }
+    }
     return res;
   } catch (error) {
     const message = error && error.message ? error.message : String(error);

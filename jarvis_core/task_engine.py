@@ -33,10 +33,12 @@ class TaskEngine:
             }
             for t in self.tasks
         ]
-        self.state_file.write_text(
+        temporary = self.state_file.with_suffix(self.state_file.suffix + ".tmp")
+        temporary.write_text(
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        temporary.replace(self.state_file)
 
     def _load(self):
         if not self.state_file.exists():
@@ -98,7 +100,9 @@ class TaskEngine:
             return True
 
     def complete_user_step(self, task_id, artifact=None):
-        """Advance a user-gated step only after its real work is verified."""
+        """Advance a user-gated step only with a verified result artifact."""
+        if not isinstance(artifact, dict) or not artifact:
+            return False
         with self._lock:
             task = next((t for t in self.tasks if t.task_id == task_id), None)
             if task is None or task.status != TaskStatus.WAITING_USER:
@@ -106,11 +110,10 @@ class TaskEngine:
             steps = get_workflow()
             if task.current_step >= len(steps) or not steps[task.current_step].requires_user:
                 return False
-            if artifact is not None:
-                task.artifacts.append({
-                    "step": steps[task.current_step].name,
-                    "verified_result": artifact,
-                })
+            task.artifacts.append({
+                "step": steps[task.current_step].name,
+                "verified_result": artifact,
+            })
             task.current_step += 1
             task.status = TaskStatus.QUEUED
             self._save()

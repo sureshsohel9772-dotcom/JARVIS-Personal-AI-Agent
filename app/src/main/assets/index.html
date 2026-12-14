@@ -1,0 +1,2095 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JARVIS AI Assistant</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#07111f;color:white;
+ font-family:Arial,sans-serif;text-align:center;
+ padding:25px 15px;
+}
+h1{color:#00d9ff;font-size:32px}
+.panel{
+ max-width:500px;margin:30px auto;
+ padding:25px;background:#12243a;
+ border-radius:20px;
+ border:1px solid #00bfff;
+}
+.circle{
+ width:130px;height:130px;border-radius:50%;
+ border:3px solid #00d9ff;
+ margin:25px auto;display:grid;
+ place-items:center;font-size:45px;
+ box-shadow:0 0 25px #00bfff;
+}
+input{
+ width:100%;padding:15px;border-radius:10px;
+ border:none;font-size:16px;margin:15px 0;
+}
+button{
+ padding:13px 22px;border:0;border-radius:10px;
+ background:#00c8ff;color:#00111c;
+ font-size:16px;font-weight:bold;margin:6px;
+}
+#reply{margin-top:20px;color:#00eaff;line-height:1.6}
+
+/* JARVIS two-page mobile control UI + tactile button feedback */
+body{padding:14px 12px 88px!important}
+h1{font-size:27px!important;margin:10px 0 2px}
+.panel{max-width:620px!important;margin:14px auto!important;padding:16px!important;border-radius:16px!important}
+#jarvisPageNav{position:sticky;top:0;z-index:9999;display:flex;gap:8px;max-width:620px;margin:12px auto;padding:7px;background:#0b192a;border:1px solid #244766;border-radius:14px;backdrop-filter:blur(12px)}
+#jarvisPageNav button{flex:1;margin:0!important;border:1px solid #24506b!important;background:#132b42!important;color:#c9eaff!important;padding:10px 8px!important;font-size:13px!important}
+#jarvisPageNav button.active{background:linear-gradient(135deg,#00c8ff,#087dba)!important;color:#001522!important;box-shadow:0 0 16px #00c8ff55}
+.jarvis-page{max-width:680px;margin:0 auto}
+.jarvis-page[hidden]{display:none!important}
+button{padding:9px 13px!important;font-size:13px!important;min-height:36px;transition:transform .12s ease,filter .12s ease,box-shadow .12s ease!important;transform-origin:center;touch-action:manipulation}
+button:active,button.jarvis-pressed{transform:scale(.92)!important;filter:brightness(1.25)!important;box-shadow:0 0 0 4px #00c8ff33,0 0 18px #00c8ff88!important}
+button.jarvis-pressed{animation:jarvisPop .22s ease-out}
+@keyframes jarvisPop{0%{transform:scale(.88)}65%{transform:scale(1.045)}100%{transform:scale(1)}}
+button:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
+input,textarea,select{max-width:100%}
+#taskDashboard{max-width:620px;margin:14px auto!important;padding:14px!important}
+@media(max-width:420px){.panel{padding:13px!important}#jarvisPageNav button{font-size:12px!important;padding:9px 5px!important}}
+
+</style>
+</head>
+<body>
+<h1>J.A.R.V.I.S</h1>
+<p>Personal AI Assistant</p>
+
+<div class="panel">
+ <div class="circle">🤖</div>
+ <h2 id="status">JARVIS Ready</h2>
+ <p>आपका Personal Voice Assistant</p>
+
+ <input id="command" placeholder="अपना कमांड लिखें...">
+
+ <button onclick="sendCommand()">Send</button>
+ <button onclick="startVoice()">🎤 बोलें</button>
+ <button id="openMetaAiBtn" type="button" onclick="openMetaAiFromHome()" style="width:100%;margin-top:10px;padding:13px;background:#0866ff;color:#fff;border:0;border-radius:10px;font-size:16px;font-weight:bold;">🟦 Meta AI खोलें</button>
+
+ <div id="reply">नमस्ते! मैं आपकी सहायता के लिए तैयार हूँ।</div>
+</div>
+<!-- JARVIS YOUTUBE PROJECT INPUT -->
+<div class="panel" style="margin-top:20px;">
+
+  <h2>🎬 YouTube Video Project</h2>
+
+  <h3>1. अपनी Hindi Script डालें</h3>
+
+  <textarea
+    id="youtubeScript"
+    placeholder="यहाँ अपनी पूरी Hindi Script डालें..."
+    style="width:100%;height:180px;padding:12px;border-radius:10px;box-sizing:border-box;"
+  ></textarea>
+
+  <h3>2. अपना Voice-over Upload करें</h3>
+
+  <input
+    type="file"
+    id="youtubeVoice"
+    accept="audio/*"
+    style="width:100%;padding:10px;"
+  >
+
+  <p id="restoredAudioInfo" style="font-size:13px;color:#93c5fd;margin:4px 0;"></p>
+
+  <p id="projectStatus">
+    Script और Voice-over का इंतजार है।
+  </p>
+<button onclick="saveYoutubeProject()"
+style="width:100%;padding:14px;background:#00c8f5;color:#001525;border:0;border-radius:10px;font-size:16px;margin-top:12px;">
+💾 Save Project
+</button>
+<button onclick="startYoutubeWorkflowFromDashboard()"
+style="width:100%;padding:14px;background:#22c55e;color:#042411;border:0;border-radius:10px;font-size:16px;margin-top:8px;">
+🎬 Run 9-Step YouTube Workflow
+</button>
+</div>
+<script>
+async function openMetaAiViaAccessibilityBridge() {
+ const replyEl = document.getElementById("reply");
+ if (replyEl) replyEl.innerText = "Android Accessibility Bridge से वास्तविक Meta AI ऐप खोला जा रहा है...";
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.openTarget !== "function") {
+  const missing = { ok: false, status: "ERROR", code: "BRIDGE_UNAVAILABLE", detail: "Meta AI Android Accessibility bridge उपलब्ध नहीं है।" };
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.detail;
+  return missing;
+ }
+ const res = await executeDashboardAccessibilityTask(
+  "Meta AI खोलना",
+  async () => {
+   const res = await window.jarvisAccessibility.openTarget("meta_ai", "");
+   const isNativeLaunch = Boolean(res && res.ok && res.launchMethod === "native_app" && res.targetPackage);
+   if (!isNativeLaunch) {
+    return {
+     ok: false,
+     status: (res && res.status) || "ERROR",
+     code: (res && res.code) || "UNVERIFIED_LAUNCH",
+     detail: (res && res.detail) || "Meta AI ऐप का वास्तविक launch सत्यापित नहीं हो सका।"
+    };
+   }
+   return res;
+  }
+ );
+ if (replyEl && (!res || !res.ok)) {
+  replyEl.innerText = "⚠️ Meta AI नहीं खुला (" + ((res && res.code) || "UNVERIFIED_LAUNCH") + "): "
+   + ((res && res.detail) || "Bridge से पुष्टि नहीं मिली।");
+ }
+ return res;
+}
+
+async function openMetaAiFromHome() {
+ try {
+  const res = await openMetaAiViaAccessibilityBridge();
+  return res;
+ } catch (err) {
+  const replyEl = document.getElementById("reply");
+  if (replyEl) replyEl.innerText = "Meta AI खोलने में त्रुटि: " + String(err);
+  return { ok: false, status: "ERROR", code: "JS_ERROR", detail: String(err) };
+ }
+}
+
+function isMetaAiCurrentImageSaveCommand(rawCmd) {
+ const value = String(rawCmd || "").trim().toLowerCase();
+ const mentionsMetaAi = /meta\s*ai|मेटा\s*एआई/.test(value);
+ const mentionsImage = /image|photo|picture|इमेज|तस्वीर|फोटो/.test(value);
+ const mentionsSave = /save|download|autosave|auto\\s*save|सेव|डाउनलोड|सहेज/.test(value);
+ return mentionsMetaAi && mentionsImage && mentionsSave;
+}
+
+async function saveCurrentMetaAiImageViaBridge() {
+ const replyEl = document.getElementById("reply");
+ if (replyEl) replyEl.innerText = "Meta AI की मौजूदा image conversation खोलकर Download और verified auto-save किया जा रहा है...";
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.saveCurrentMetaAiImage !== "function") {
+  const missing = { ok: false, code: "BRIDGE_UNAVAILABLE", detail: "Current Meta AI image save bridge उपलब्ध नहीं है।" };
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.code + ": " + missing.detail;
+  return missing;
+ }
+ const result = await executeDashboardAccessibilityTask(
+  "Save Current Meta AI Image",
+  async () => await window.jarvisAccessibility.saveCurrentMetaAiImage()
+ );
+ if (result && result.ok === true && result.code === "META_AI_IMAGE_AUTOSAVED") {
+  const msg = "✅ " + result.detail;
+  if (replyEl) replyEl.innerText = msg;
+  speak("Meta AI image JARVIS project में सेव और verify हो गई है।");
+ } else {
+  const msg = "⏳ " + ((result && result.code) || "WAITING_USER") + ": "
+   + ((result && result.detail) || "Image अभी सेव नहीं हुई।");
+  if (replyEl) replyEl.innerText = msg;
+ }
+ return result;
+}
+
+function parseMetaAiImageTestCommand(rawCmd) {
+ const cleaned = String(rawCmd || "").trim();
+ if (!cleaned) return null;
+ const colonIdx = cleaned.indexOf(":");
+ const head = (colonIdx !== -1 ? cleaned.slice(0, colonIdx) : cleaned)
+  .replace(/[.!?।]+$/g, "")
+  .replace(/\s+/g, " ")
+  .trim()
+  .toLowerCase();
+ const tailPrompt = colonIdx !== -1 ? cleaned.slice(colonIdx + 1).trim() : "";
+
+ const mentionsMetaAi = /(?:^|\s)meta\s*ai(?:\s|$)|मेटा\s*एआई/i.test(head);
+ if (!mentionsMetaAi) return null;
+
+ const hasImageGenIntent =
+  /image\s*gen(?:eration)?\s*test|इमेज\s*जनरेशन\s*टेस्ट|image\s*generation|इमेज\s*जनरेशन|generate\s*(?:an?\s*)?image|create\s*(?:an?\s*)?image|image\s*test|test\s*image|image\s*bana[o]?|इमेज\s*बनाओ|तस्वीर\s*बनाओ/i.test(head)
+  || (/(?:image|इमेज|तस्वीर|photo)/i.test(head) && /(?:shuru|start|run|karo|chalao|generate|create|banao|शुरू|करो|बनाओ|टेस्ट)/i.test(head));
+
+ if (!hasImageGenIntent) return null;
+ return { prompt: tailPrompt };
+}
+
+async function runMetaAiImageTestViaAccessibilityBridge(promptText) {
+ const replyEl = document.getElementById("reply");
+ const taskStatusEl = document.getElementById("taskStatus");
+ if (replyEl) {
+  replyEl.innerText = "Android Accessibility Bridge से Meta AI खोलकर prompt व Send की वास्तविक जांच हो रही है...";
+ }
+ if (!window.jarvisAccessibility || typeof window.jarvisAccessibility.runMetaAiImageTest !== "function") {
+  const missing = {
+   ok: false,
+   status: "ERROR",
+   code: "BRIDGE_UNAVAILABLE",
+   detail: "Meta AI image generation Accessibility bridge इस वातावरण में उपलब्ध नहीं है।",
+   appOpened: false,
+   promptEntered: false,
+   sendClicked: false,
+   uiConfirmed: false
+  };
+  if (taskStatusEl) taskStatusEl.innerText = "Status: Error";
+  if (replyEl) replyEl.innerText = "⚠️ " + missing.code + ": " + missing.detail;
+  setA11yPanelResult("Meta AI Image Generation Test", false, missing.detail, "#ef4444", "#fecaca");
+  speak("Meta AI Accessibility bridge उपलब्ध नहीं है।");
+  return missing;
+ }
+
+ const res = await executeDashboardAccessibilityTask(
+  "Meta AI Image Generation Test",
+  async () => {
+   const raw = await window.jarvisAccessibility.runMetaAiImageTest(promptText || "");
+   if (!raw) {
+    return {
+     ok: false,
+     status: "ERROR",
+     code: "NO_BRIDGE_RESPONSE",
+     detail: "Meta AI bridge से कोई प्रतिक्रिया नहीं मिली।",
+     appOpened: false,
+     promptEntered: false,
+     sendClicked: false,
+     uiConfirmed: false
+    };
+   }
+   const uiConfirmed = raw.ok === true
+    && raw.status === "COMPLETED"
+    && raw.promptEntered === true
+    && raw.sendClicked === true
+    && raw.uiConfirmed === true;
+   if (!uiConfirmed && raw.ok === true) {
+    return Object.assign({}, raw, {
+     ok: false,
+     status: "WAITING_USER",
+     code: raw.code || "UI_CONFIRMATION_MISSING",
+     detail: raw.detail || "केवल ऐप खुलने पर image generation success नहीं मानी जा सकती; prompt/Send UI confirmation नहीं मिली।"
+    });
+   }
+   return raw;
+  }
+ );
+
+ const verifiedSuccess = Boolean(
+  res
+   && res.ok === true
+   && res.status === "COMPLETED"
+   && res.promptEntered === true
+   && res.sendClicked === true
+   && res.uiConfirmed === true
+ );
+
+ if (verifiedSuccess) {
+  const pkgInfo = res.targetPackage ? (" (" + res.targetPackage + ")") : "";
+  const signalInfo = res.confirmationSignal ? (" [" + res.confirmationSignal + "]") : "";
+  const msg = "✅ Meta AI image generation की पुष्टि हो गई" + pkgInfo + signalInfo + ": " + (res.detail || "");
+  if (replyEl) replyEl.innerText = msg;
+  speak("Meta AI में इमेज जनरेशन शुरू हो गया है और UI से पुष्टि मिल गई है।");
+  return res;
+ }
+
+ const finalStatus = (res && res.status === "WAITING_USER") ? "WAITING_USER" : "ERROR";
+ const instr = (res && res.instruction) ? ("\nसुझाव: " + res.instruction) : "";
+ const honestMsg = (finalStatus === "WAITING_USER" ? "⏳ WAITING_USER" : "⚠️ ERROR")
+  + " (" + ((res && res.code) || finalStatus) + "): "
+  + ((res && res.detail) || "Meta AI UI पर prompt या Send action की पुष्टि नहीं हुई।")
+  + instr;
+ if (replyEl) replyEl.innerText = honestMsg;
+ speak(
+  finalStatus === "WAITING_USER"
+   ? "Meta AI पर आपकी कार्रवाई या UI selector की पुष्टि की प्रतीक्षा है।"
+   : "Meta AI इमेज जनरेशन टेस्ट विफल रहा।"
+ );
+ return res;
+}
+
+function runMetaAiImageTestFromDashboard() {
+ return runMetaAiImageTestViaAccessibilityBridge("");
+}
+
+function openJarvisTarget(target, query, fallbackUrl) {
+ if (window.JarvisAndroid && typeof window.JarvisAndroid.postMessage === "function") {
+  window.JarvisAndroid.postMessage(JSON.stringify({
+   action: "openTarget",
+   target: target,
+   query: query || ""
+  }));
+ } else if (window.JarvisAndroid && typeof window.JarvisAndroid.openTarget === "function") {
+  window.JarvisAndroid.openTarget(target, query || "");
+ } else if (fallbackUrl) {
+  window.open(fallbackUrl, "_blank");
+ }
+}
+
+(function initJarvisAccessibilityBridge() {
+ const pendingRequests = {};
+ const handledReplyIds = new Set();
+ let requestSeq = 0;
+
+ function updateDashboardStatusBanner(data) {
+  const statusEl = document.getElementById("a11yBridgeStatus");
+  if (!statusEl || !data) return;
+  const actionBtns = document.querySelectorAll("#a11yDashboardPanel button");
+  if (data.registered === false || data.status === "NOT_REGISTERED_DIAGNOSTIC" || data.code === "SERVICE_NOT_REGISTERED") {
+   statusEl.innerText = "🚫 Diagnostic Build: इस APK में Accessibility Service उपलब्ध नहीं है।";
+   statusEl.style.color = "#f87171";
+   actionBtns.forEach(function(btn) {
+    if (btn.textContent && btn.textContent.indexOf("Status") === -1) {
+     btn.disabled = true;
+     btn.style.opacity = "0.5";
+    }
+   });
+   return;
+  }
+  actionBtns.forEach(function(btn) {
+   btn.disabled = false;
+   btn.style.opacity = "1";
+  });
+  const active = data.activePackage ? (" | Active: " + data.activePackage) : "";
+  if (data.connected && !data.interrupted) {
+   statusEl.innerText = "✅ Accessibility: Connected" + active;
+   statusEl.style.color = "#4ade80";
+  } else if (data.enabled) {
+   statusEl.innerText = "⏳ Accessibility: " + (data.interrupted ? "Disconnected/Interrupted" : "Connecting...");
+   statusEl.style.color = "#fbbf24";
+  } else {
+   statusEl.innerText = "⚠️ Accessibility: Disabled (Settings से चालू करें)";
+   statusEl.style.color = "#f87171";
+  }
+ }
+
+ function handleBridgeMessage(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+   try { data = JSON.parse(raw); } catch (e) { return; }
+  }
+  if (!data || typeof data !== "object") return;
+
+  if (data.requestId) {
+   if (handledReplyIds.has(data.requestId)) {
+    return;
+   }
+   if (handledReplyIds.size > 200) {
+    handledReplyIds.clear();
+   }
+   handledReplyIds.add(data.requestId);
+   if (pendingRequests[data.requestId]) {
+    const cb = pendingRequests[data.requestId];
+    delete pendingRequests[data.requestId];
+    clearTimeout(cb.timer);
+    cb.resolve(data);
+   }
+  }
+
+  if (data.type === "jarvis_accessibility_status" || data.action === "getAccessibilityStatus") {
+   window.__jarvisAccessibilityStatus = data;
+   updateDashboardStatusBanner(data);
+   window.dispatchEvent(new CustomEvent("jarvis:accessibility-status", { detail: data }));
+  } else if (data.type === "jarvis_task_status") {
+   window.__jarvisLastTaskSnapshot = data;
+   if (typeof window.renderTaskEngineSnapshot === "function") {
+    window.renderTaskEngineSnapshot(data);
+   }
+   window.dispatchEvent(new CustomEvent("jarvis:task-status", { detail: data }));
+   if (typeof window.refreshWorkflowArtifactsFromProject === "function") {
+    window.refreshWorkflowArtifactsFromProject();
+   }
+  } else if (data.type === "jarvis_workflow_artifacts") {
+   if (typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts || null, data.detail || "", data.ok);
+   }
+  } else if (data.snapshot && typeof window.renderTaskEngineSnapshot === "function") {
+   window.__jarvisLastTaskSnapshot = data.snapshot;
+   window.renderTaskEngineSnapshot(data.snapshot);
+   if (data.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts, data.detail || "", data.ok);
+   }
+  } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget" || data.action === "runMetaAiImageTest")) {
+   window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
+  }
+ }
+
+ window.__jarvisOnBridgeMessage = handleBridgeMessage;
+ if (window.JarvisAndroid) {
+  if (typeof window.JarvisAndroid.addEventListener === "function") {
+   try {
+    window.JarvisAndroid.addEventListener("message", function(ev) {
+     handleBridgeMessage(ev && ev.data);
+    });
+   } catch (e) {
+    console.warn("JarvisAndroid addEventListener failed:", e);
+   }
+  }
+  try {
+   window.JarvisAndroid.onmessage = function(ev) {
+    handleBridgeMessage(ev && ev.data);
+   };
+  } catch (e) {
+   console.warn("JarvisAndroid onmessage bind failed:", e);
+  }
+ }
+
+ window.addEventListener("error", function(ev) {
+  const msg = (ev && ev.message) ? ev.message : "Unknown JS error";
+  console.error("JARVIS JS Error:", msg, ev && ev.lineno);
+  const box = document.getElementById("a11yResultBox");
+  if (box) {
+   box.style.borderColor = "#ef4444";
+   box.style.color = "#fca5a5";
+   box.innerText = "⚠️ JS Error: " + msg;
+  }
+ });
+
+ window.addEventListener("unhandledrejection", function(ev) {
+  const reason = ev && ev.reason ? String(ev.reason) : "Unhandled Promise rejection";
+  console.error("JARVIS Promise Error:", reason);
+  const box = document.getElementById("a11yResultBox");
+  if (box) {
+   box.style.borderColor = "#ef4444";
+   box.style.color = "#fca5a5";
+   box.innerText = "⚠️ Async Error: " + reason;
+  }
+ });
+
+ function callBridge(action, params, timeoutMs) {
+  return new Promise(function(resolve) {
+   const reqId = "a11y_" + (++requestSeq) + "_" + Date.now();
+   const payload = Object.assign({}, params || {}, { action: action, requestId: reqId });
+   if (!window.JarvisAndroid || typeof window.JarvisAndroid.postMessage !== "function") {
+    resolve({ ok: false, code: "BRIDGE_UNAVAILABLE", detail: "Android bridge इस ब्राउज़र में उपलब्ध नहीं है।" });
+    return;
+   }
+   const timer = setTimeout(function() {
+    if (pendingRequests[reqId]) {
+     delete pendingRequests[reqId];
+     resolve({ ok: false, code: "TIMEOUT", detail: "Bridge action timed out (" + action + ")." });
+    }
+   }, timeoutMs || 15000);
+   pendingRequests[reqId] = { resolve: resolve, timer: timer };
+   try {
+    window.JarvisAndroid.postMessage(JSON.stringify(payload));
+   } catch (err) {
+    clearTimeout(timer);
+    delete pendingRequests[reqId];
+    resolve({ ok: false, code: "BRIDGE_ERROR", detail: String(err) });
+   }
+  });
+ }
+
+ async function uploadAudioBase64Chunked(rawBase64) {
+  const commaIdx = rawBase64.indexOf(",");
+  const cleanB64 = (rawBase64.indexOf("data:") === 0 && commaIdx !== -1 && commaIdx < 128)
+   ? rawBase64.slice(commaIdx + 1)
+   : rawBase64;
+  const uploadId = "up_" + Date.now() + "_" + (++requestSeq);
+  const chunkSize = 48 * 1024;
+  for (let offset = 0; offset < cleanB64.length; offset += chunkSize) {
+   const chunk = cleanB64.slice(offset, offset + chunkSize);
+   const res = await callBridge("saveProjectChunk", { uploadId: uploadId, chunkBase64: chunk }, 20000);
+   if (!res || !res.ok) {
+    return { ok: false, error: res };
+   }
+  }
+  return { ok: true, uploadId: uploadId };
+ }
+
+ window.jarvisAccessibility = {
+  getStatus: function() { return callBridge("getAccessibilityStatus"); },
+  openSettings: function() { return callBridge("openAccessibilitySettings"); },
+  verifyTargets: function() { return callBridge("verifyTargetPackages"); },
+  confirmTarget: function(alias, packageName) {
+   return callBridge("confirmTargetPackage", { alias: alias || "", packageName: packageName || "" });
+  },
+  inspect: function(targetApp) { return callBridge("accessibilityInspect", { targetApp: targetApp || "" }); },
+  click: function(opts) { return callBridge("accessibilityClick", opts); },
+  setText: function(opts) { return callBridge("accessibilitySetText", opts); },
+  scroll: function(direction, targetApp) {
+   return callBridge("accessibilityScroll", { direction: direction || "forward", targetApp: targetApp || "" });
+  },
+  back: function(targetApp) { return callBridge("accessibilityBack", { targetApp: targetApp || "" }); },
+  swipe: function(opts) { return callBridge("accessibilitySwipe", opts); },
+  captureResponse: function(opts) { return callBridge("accessibilityCaptureResponse", opts || {}, 20000); },
+  openTarget: function(target, query) { return callBridge("openTarget", { target: target || "", query: query || "" }); },
+  runMetaAiImageTest: function(prompt) { return callBridge("runMetaAiImageTest", { prompt: prompt || "" }, 35000); },
+  saveCurrentMetaAiImage: function() { return callBridge("saveCurrentMetaAiImage", {}, 90000); }
+ };
+
+ window.jarvisTaskEngine = {
+  saveProject: function(opts) { return callBridge("saveProject", opts || {}, 30000); },
+  uploadAudioBase64Chunked: uploadAudioBase64Chunked,
+  loadProject: function(projectId) {
+   return callBridge("loadProject", { projectId: projectId || "default_youtube_project" });
+  },
+  verifyAudio: function(projectId) {
+   return callBridge("verifyProjectAudio", { projectId: projectId || "default_youtube_project" });
+  },
+  startYoutubeWorkflow: function(projectId) {
+   return callBridge("startYoutubeWorkflow", { projectId: projectId || "default_youtube_project" });
+  },
+  getTaskStatus: function() { return callBridge("getTaskStatus"); },
+  pause: function() { return callBridge("pauseTask"); },
+  resume: function() { return callBridge("resumeTask"); },
+  stop: function() { return callBridge("stopTask"); },
+  cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
+  confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); },
+  pickWorkflowArtifacts: function(artifactType, projectId) {
+   return callBridge("pickWorkflowArtifacts", {
+    artifactType: artifactType || "images",
+    projectId: projectId || "default_youtube_project"
+   });
+  },
+  saveStepArtifacts: function(opts) {
+   return callBridge("saveStepArtifacts", opts || {}, 20000);
+  },
+  requestMediaPermission: function() {
+   return callBridge("requestMediaPermission", {});
+  }
+ };
+})();
+
+function setA11yPanelResult(taskLabel, okFlag, text, borderColor, textColor) {
+ const box = document.getElementById("a11yResultBox");
+ if (!box) return;
+ box.style.borderColor = borderColor || (okFlag ? "#22c55e" : "#f59e0b");
+ box.style.color = textColor || (okFlag ? "#bbf7d0" : "#fde68a");
+ box.innerHTML = "<strong>" + escapeHtmlSafe(taskLabel) + ":</strong> " + escapeHtmlSafe(text);
+}
+
+async function executeDashboardAccessibilityTask(taskLabel, actionPromiseOrFactory, options) {
+ const taskNameEl = document.getElementById("taskName");
+ const taskStatusEl = document.getElementById("taskStatus");
+ const taskProgressEl = document.getElementById("taskProgress");
+ const progressTextEl = document.getElementById("progressText");
+ const taskLogEl = document.getElementById("taskLog");
+ const replyEl = document.getElementById("reply");
+ const mainStatusEl = document.getElementById("status");
+ const inspectListEl = document.getElementById("a11yInspectList");
+
+ if (inspectListEl && (!options || !options.keepInspectList)) {
+  inspectListEl.style.display = "none";
+ }
+
+ const delayMs = (options && options.useDelayOption)
+  ? parseInt((document.getElementById("a11yDelaySelect") || {}).value || "0", 10)
+  : 0;
+
+ if (delayMs > 0) {
+  let remainingSec = Math.ceil(delayMs / 1000);
+  while (remainingSec > 0) {
+   const waitMsg = "⏳ " + remainingSec + "s में चलेगा — अभी Target App (ChatGPT / Chrome) खोलें!";
+   if (taskNameEl) taskNameEl.innerText = taskLabel;
+   if (taskStatusEl) taskStatusEl.innerText = "Status: Waiting (" + remainingSec + "s)";
+   if (taskLogEl) taskLogEl.innerText = waitMsg;
+   setA11yPanelResult(taskLabel, false, waitMsg, "#38bdf8", "#bae6fd");
+   await new Promise(function(r) { setTimeout(r, 1000); });
+   remainingSec--;
+  }
+ }
+
+ if (taskNameEl) taskNameEl.innerText = taskLabel;
+ if (taskStatusEl) taskStatusEl.innerText = "Status: Running";
+ if (taskProgressEl) taskProgressEl.style.width = "40%";
+ if (progressTextEl) progressTextEl.innerText = "Progress: 40%";
+ if (taskLogEl) taskLogEl.innerText = "Accessibility Bridge को कमांड भेजी जा रही है...";
+ setA11yPanelResult(taskLabel, false, "⏳ Running...", "#38bdf8", "#bae6fd");
+
+ let res;
+ try {
+  const promise = (typeof actionPromiseOrFactory === "function")
+   ? actionPromiseOrFactory()
+   : actionPromiseOrFactory;
+  res = await promise;
+ } catch (err) {
+  res = { ok: false, code: "JS_ERROR", detail: String(err) };
+ }
+
+ const detailText = res && res.detail ? res.detail : "No response received.";
+ const isWaitingUser = Boolean(
+  res && !res.ok && (
+   res.status === "WAITING_USER"
+   || res.code === "LOGIN_OR_CAPTCHA_REQUIRED"
+   || res.code === "INPUT_SELECTOR_NOT_FOUND"
+   || res.code === "SEND_BUTTON_NOT_CONFIRMED"
+   || res.code === "POST_TYPE_INSPECT_FAILED"
+   || res.code === "POST_SEND_CONFIRMATION_UNAVAILABLE"
+   || res.code === "SEND_NOT_CONFIRMED"
+   || res.code === "META_AI_FOREGROUND_TIMEOUT"
+   || res.code === "ACCESSIBILITY_DISCONNECTED"
+   || res.code === "SERVICE_DISABLED"
+   || res.code === "SERVICE_DISCONNECTED"
+  )
+ );
+ const isSuccess = Boolean(res && res.ok && res.status !== "WAITING_USER" && res.status !== "ERROR");
+ if (isSuccess) {
+  if (taskStatusEl) taskStatusEl.innerText = "Status: Completed";
+  if (taskProgressEl) taskProgressEl.style.width = "100%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: 100%";
+  const matchedInfo = res.matchedBy ? (" [" + res.matchedBy + "]") : "";
+  const pkgInfo = res.targetPackage ? (" (" + res.targetPackage + ")") : "";
+  const extraCount = Array.isArray(res.elements) ? (" (" + res.elements.length + " elements)") : "";
+  const fullMsg = "✅ " + detailText + pkgInfo + matchedInfo + extraCount;
+  if (taskLogEl) taskLogEl.innerText = fullMsg;
+  if (replyEl) replyEl.innerText = fullMsg;
+  setA11yPanelResult(taskLabel, true, fullMsg, "#22c55e", "#bbf7d0");
+ } else if (isWaitingUser) {
+  const codeInfo = res && res.code ? (res.code + ": ") : "";
+  const instrInfo = res && res.instruction ? (" | " + res.instruction) : "";
+  const waitPct = (res && res.promptEntered) ? "70%" : ((res && res.appOpened) ? "45%" : "15%");
+  if (taskStatusEl) taskStatusEl.innerText = "Status: WAITING_USER";
+  if (taskProgressEl) taskProgressEl.style.width = waitPct;
+  if (progressTextEl) progressTextEl.innerText = "Progress: " + waitPct;
+  const waitMsg = "⏳ WAITING_USER — " + codeInfo + detailText + instrInfo;
+  if (taskLogEl) taskLogEl.innerText = waitMsg;
+  if (replyEl) replyEl.innerText = waitMsg;
+  setA11yPanelResult(taskLabel, false, waitMsg, "#f59e0b", "#fde68a");
+ } else {
+  const codeInfo = res && res.code ? (res.code + ": ") : "";
+  const isUnregistered = res && res.code === "SERVICE_NOT_REGISTERED";
+  if (taskStatusEl) {
+   taskStatusEl.innerText = isUnregistered
+    ? "Status: Unavailable (Diagnostic Build)"
+    : "Status: Error";
+  }
+  if (taskProgressEl) taskProgressEl.style.width = "0%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
+  const errMsg = "⚠️ " + codeInfo + detailText;
+  if (taskLogEl) taskLogEl.innerText = errMsg;
+  if (replyEl) replyEl.innerText = errMsg;
+  setA11yPanelResult(taskLabel, false, errMsg, "#ef4444", "#fecaca");
+ }
+ if (mainStatusEl) mainStatusEl.innerText = "JARVIS Ready";
+ return res;
+}
+
+function speak(text){
+ if('speechSynthesis' in window){
+  speechSynthesis.cancel();
+  let msg=new SpeechSynthesisUtterance(text);
+  msg.lang='hi-IN';
+  speechSynthesis.speak(msg);
+ }
+}
+
+
+async function sendCommand(){
+  let cmd = document.getElementById('command').value.trim();
+  if(!cmd) return;
+ // JARVIS ACTION: Recall Last 5 Commands
+if (/पिछली.*कमांड|पुरानी.*कमांड|last commands|previous commands/i.test(cmd)) {
+  const memoryRecords = getJarvisMemory();
+
+  const lastCommands = memoryRecords
+    .filter(item => item.role === "User")
+    .slice(-5)
+    .reverse();
+
+  let answer = "";
+
+  if (lastCommands.length === 0) {
+    answer = "अभी कोई पुरानी कमांड सेव नहीं है।";
+  } else {
+    answer = "तुम्हारी पिछली कमांड हैं:\n" +
+      lastCommands.map((item, index) =>
+        (index + 1) + ". " + item.message
+      ).join("\n");
+  }
+
+  document.getElementById('taskName').innerText = "Memory Recall";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "पिछली कमांड Memory से निकाली गईं।";
+  document.getElementById('reply').innerText = answer;
+  document.getElementById('status').innerText = "JARVIS Ready";
+  speak(answer);
+  return;
+}
+ // JARVIS ACTION: Open YouTube
+if (/^(?:(?:open)\s+)?(?:youtube|यूट्यूब)(?:\s*(?:खोलो|खोल दो|open))?$/i.test(cmd.trim())) {
+
+  document.getElementById('taskName').innerText = "YouTube खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "YouTube खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = "YouTube खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("YouTube खोल रहा हूँ।");
+  openJarvisTarget("youtube", "", "https://www.youtube.com");
+
+  return;
+}
+ // JARVIS ACTION: YouTube Search
+ // JARVIS ACTION: Open Websites
+ // JARVIS ACTION: Meta AI Image Generation Test (intercept BEFORE time/search/Cloudflare handlers)
+if (isMetaAiCurrentImageSaveCommand(cmd)) {
+ await saveCurrentMetaAiImageViaBridge();
+ return;
+}
+const metaAiImageCmd = parseMetaAiImageTestCommand(cmd);
+if (metaAiImageCmd) {
+  await runMetaAiImageTestViaAccessibilityBridge(metaAiImageCmd.prompt);
+  return;
+}
+ // JARVIS ACTION: Time and Date
+
+if (/समय|टाइम|कितने बजे|time|date|तारीख|आज कौन सा दिन|आज कौन-सा दिन/i.test(cmd)) {
+
+  const now = new Date();
+
+  const time = now.toLocaleTimeString("hi-IN", {
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+
+  const date = now.toLocaleDateString("hi-IN", {
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  });
+
+  const day = now.toLocaleDateString("hi-IN", {
+    weekday: "long"
+  });
+
+  let answer = "अभी समय है " + time;
+
+  if (/date|तारीख/i.test(cmd)) {
+    answer = "आज की तारीख " + date + " है।";
+  } else if (/दिन|day/i.test(cmd)) {
+    answer = "आज " + day + " है।";
+  }
+
+  document.getElementById('taskName').innerText = "Time & Date";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "समय और तारीख की जानकारी तैयार है।";
+
+  document.getElementById('reply').innerText = answer;
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak(answer);
+
+  return;
+}
+
+const websites = {
+  "facebook": "https://www.facebook.com",
+  "instagram": "https://www.instagram.com",
+  "chatgpt": "https://chatgpt.com",
+  "gmail": "https://mail.google.com"
+};
+
+const websiteMatch = cmd.match(
+  /(?:open|खोलो|खोल दो)\s+(facebook|instagram|chatgpt|gmail)|^(facebook|instagram|chatgpt|gmail)\s+खोलो$/i
+);
+
+if (websiteMatch) {
+  const site = (websiteMatch[1] || websiteMatch[2]).toLowerCase();
+
+  document.getElementById('taskName').innerText = site + " खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = site + " खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = site + " खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak(site + " खोल रहा हूँ।");
+  openJarvisTarget(site, "", websites[site]);
+
+  return;
+}
+const ytSearchMatch = cmd.match(/youtube|यूट्यूब/i)
+  ? cmd.match(/(?:youtube|यूट्यूब)(?:\s+पर)?\s+(.+?)\s+(?:सर्च करो|खोजो|search करो|search|ढूंढो)/i)
+  : null;
+
+if (ytSearchMatch) {
+  const query = ytSearchMatch[1].trim();
+
+  document.getElementById('taskName').innerText = "YouTube Search: " + query;
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "YouTube पर खोज की जा रही है।";
+
+  document.getElementById('reply').innerText = query + " YouTube पर खोज रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("YouTube पर खोज रहा हूँ।");
+
+  openJarvisTarget(
+    "youtube_search",
+    query,
+    "https://www.youtube.com/results?search_query=" + encodeURIComponent(query)
+  );
+
+  return;
+}
+// JARVIS ACTION: Open Google
+if (/^(?:(?:open)\s+)?(?:google|गूगल)(?:\s*(?:खोलो|खोल दो|open))?$/i.test(cmd.trim())) {
+
+  document.getElementById('taskName').innerText = "Google खोलना";
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "Google खोला जा रहा है।";
+
+  document.getElementById('reply').innerText = "Google खोल रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("Google खोल रहा हूँ।");
+  openJarvisTarget("google", "", "https://www.google.com");
+
+  return;
+}
+ // JARVIS ACTION: Google Search
+const searchMatch = cmd.match(/(?:google|गूगल)(?:\s+पर)?\s+(.+?)\s+(?:सर्च करो|खोजो|search करो|search|ढूंढो)/i);
+
+if (searchMatch) {
+  const query = searchMatch[1].trim();
+
+  document.getElementById('taskName').innerText = "Google Search: " + query;
+  document.getElementById('taskStatus').innerText = "Status: Completed";
+  document.getElementById('taskProgress').style.width = "100%";
+  document.getElementById('progressText').innerText = "Progress: 100%";
+  document.getElementById('taskLog').innerText = "Google पर खोज की जा रही है।";
+
+  document.getElementById('reply').innerText = query + " Google पर खोज रहा हूँ।";
+  document.getElementById('status').innerText = "JARVIS Ready";
+
+  speak("Google पर खोज रहा हूँ।");
+
+  openJarvisTarget(
+    "google_search",
+    query,
+    "https://www.google.com/search?q=" + encodeURIComponent(query)
+  );
+
+  return;
+}
+
+// JARVIS ACTION: Open Meta AI / Google Flow / VN Editor
+// Accept Hindi, English and common Roman-Hindi text/voice variants for opening Meta AI.
+const normalizedCommand = cmd.replace(/[.!?।]+$/g, "").trim().toLowerCase();
+if (/^(?:(?:open|launch)\s+)?meta\s*ai(?:\s+(?:खोलो|खोल\s*दो|खोलना|kholo|khol|khol\s*do|kholna|open|launch))?$|^meta\s*ai\s+(?:खोलो|खोल\s*दो|kholo|khol|khol\s*do|kholna)$/i.test(normalizedCommand)) {
+  const res = await openMetaAiViaAccessibilityBridge();
+  speak(res && res.ok ? "Meta AI खोल रहा हूँ।" : "Meta AI नहीं खुल सका।");
+  return;
+}
+if (/^(?:open\s+)?google\s*flow(?:\s*(?:खोलो|खोल दो|open))?$|^google\s*flow\s+खोलो$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "Google Flow खोलना",
+    window.jarvisAccessibility.openTarget("google_flow", "")
+  );
+  speak(res && res.ok ? "Google Flow खोल रहा हूँ।" : "Google Flow नहीं खुल सका।");
+  return;
+}
+if (/^(?:open\s+)?vn\s*(?:editor)?(?:\s*(?:खोलो|खोल दो|open))?$|^vn\s*(?:editor)?\s+खोलो$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "VN Editor खोलना",
+    window.jarvisAccessibility.openTarget("vn_editor", "")
+  );
+  speak(res && res.ok ? "VN Editor खोल रहा हूँ।" : "VN Editor package पहले device पर verify करें।");
+  return;
+}
+
+// JARVIS ACTION: Accessibility Bridge Commands from Dashboard
+if (/^accessibility\s*status$|^accessibility\s*(?:चेक|जांच)\s*(?:करो)?$/i.test(cmd)) {
+  const res = await executeDashboardAccessibilityTask(
+    "Accessibility Status Check",
+    window.jarvisAccessibility.getStatus()
+  );
+  speak(res && res.detail ? res.detail : "Status जांच पूरी हुई।");
+  return;
+}
+if (/^verify\s*targets?$|^apps?\s*verify(?:\s*करो)?$|^पैकेज\s*वेरिफाई\s*करो$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Verify Target Packages",
+    window.jarvisAccessibility.verifyTargets()
+  );
+  return;
+}
+if (/^inspect\s*screen$|^स्क्रीन\s*देखो$|^elements?\s*(?:दिखाओ|inspect)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Inspect Active Screen",
+    window.jarvisAccessibility.inspect("")
+  );
+  return;
+}
+if (/^(?:scroll\s+(?:down|forward)|(?:नीचे|आगे)\s+स्क्रॉल\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Scroll Forward",
+    window.jarvisAccessibility.scroll("forward", "")
+  );
+  return;
+}
+if (/^(?:scroll\s+(?:up|backward)|(?:ऊपर|पीछे)\s+स्क्रॉल\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Scroll Backward",
+    window.jarvisAccessibility.scroll("backward", "")
+  );
+  return;
+}
+if (/^(?:accessibility\s+back|पीछे\s+जाओ|back\s*करो)$/i.test(cmd)) {
+  await executeDashboardAccessibilityTask(
+    "Accessibility Back",
+    window.jarvisAccessibility.back("")
+  );
+  return;
+}
+const swipeCmdMatch = cmd.match(/^swipe\s+(up|down|left|right)$/i);
+if (swipeCmdMatch) {
+  const dir = swipeCmdMatch[1].toLowerCase();
+  await executeDashboardAccessibilityTask(
+    "Swipe " + dir,
+    window.jarvisAccessibility.swipe({ direction: dir })
+  );
+  return;
+}
+const clickCmdMatch = cmd.match(/^(?:click|क्लिक)\s+(.+)$/i);
+if (clickCmdMatch) {
+  const selector = clickCmdMatch[1].trim();
+  const isViewId = selector.indexOf(":id/") !== -1;
+  await executeDashboardAccessibilityTask(
+    "Click: " + selector,
+    window.jarvisAccessibility.click(
+      isViewId ? { viewId: selector } : { contentDesc: selector, text: selector }
+    )
+  );
+  return;
+}
+const setTextCmdMatch = cmd.match(/^settext\s+([^\s=]+)\s*=\s*(.+)$/i);
+if (setTextCmdMatch) {
+  const fieldSelector = setTextCmdMatch[1].trim();
+  const textVal = setTextCmdMatch[2];
+  const isViewId = fieldSelector.indexOf(":id/") !== -1;
+  await executeDashboardAccessibilityTask(
+    "Set Text: " + fieldSelector,
+    window.jarvisAccessibility.setText(
+      isViewId
+        ? { viewId: fieldSelector, inputText: textVal }
+        : { contentDesc: fieldSelector, text: fieldSelector, inputText: textVal }
+    )
+  );
+  return;
+}
+  const nameMatch = cmd.match(/मेरा नाम\s+(.+?)(?:\s+है|$)/);
+
+  if (nameMatch) {
+    saveJarvisProfile("नाम", nameMatch[1].trim());
+  }
+
+  const previousMemory = getJarvisMemory();
+  saveJarvisMemory("User", cmd);
+
+  const taskName = document.getElementById('taskName');
+  const taskStatus = document.getElementById('taskStatus');
+  const taskProgress = document.getElementById('taskProgress');
+  const progressText = document.getElementById('progressText');
+  const taskLog = document.getElementById('taskLog');
+
+  taskName.innerText = "JARVIS कमांड: " + cmd;
+  taskStatus.innerText = "Status: Running";
+  taskProgress.style.width = "35%";
+  progressText.innerText = "Progress: 35%";
+  taskLog.innerText = "Gemini से संपर्क किया जा रहा है...";
+
+  document.getElementById('status').innerText = 'JARVIS सोच रहा है...';
+
+  try {
+    const response = await fetch(
+      'https://jarvis-ai-backen.sureshsohel9772.workers.dev',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          message: "YouTube Production Instructions:\n" + getYoutubeMemory() +
+          "\nUser Profile:\n" + getJarvisProfile() +
+          "\nPrevious conversation:\n" + previousMemory +
+          "\nUser: " + cmd
+        })
+      }
+    );
+
+    taskProgress.style.width = "85%";
+    progressText.innerText = "Progress: 85%";
+    taskLog.innerText = "Gemini से जवाब मिल गया।";
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || 'AI connection failed');
+    }
+
+    const answer = data.reply || 'मुझे जवाब नहीं मिला।';
+
+    saveJarvisMemory("JARVIS", answer);
+
+    document.getElementById('reply').innerText = answer;
+    document.getElementById('status').innerText = 'JARVIS Ready';
+
+    speak(answer);
+
+    taskProgress.style.width = "100%";
+    progressText.innerText = "Progress: 100%";
+    taskStatus.innerText = "Status: Completed";
+    taskLog.innerText = "JARVIS का जवाब तैयार है।";
+
+  } catch(error) {
+    document.getElementById('reply').innerText = 'Error: ' + error.message;
+    document.getElementById('status').innerText = 'Connection Error';
+
+    taskStatus.innerText = "Status: Error";
+    taskLog.innerText = "Error: " + error.message;
+  }
+}
+ 
+
+function startVoice(){
+ const SR=window.SpeechRecognition||
+ window.webkitSpeechRecognition;
+ if(!SR){
+  alert('Voice recognition इस ब्राउज़र में उपलब्ध नहीं है।');
+  return;
+ }
+ const recognition=new SR();
+ recognition.lang='hi-IN';
+ recognition.onstart=()=>{
+  document.getElementById('status').innerText='Listening...';
+ };
+ recognition.onresult=(event)=>{
+  document.getElementById('command').value=
+  event.results[0][0].transcript;
+  sendCommand();
+ };
+ recognition.onerror=()=>{
+  document.getElementById('status').innerText='Try Again';
+ };
+ recognition.onend=()=>{
+  document.getElementById('status').innerText='JARVIS Ready';
+ };
+ recognition.start();
+}
+// JARVIS MEMORY SYSTEM
+let jarvisMemory = JSON.parse(
+  localStorage.getItem("jarvisMemory") || "[]"
+);
+
+function saveJarvisMemory(role, message) {
+  jarvisMemory.push({
+    role: role,
+    message: message,
+    time: new Date().toISOString()
+  });
+
+  if (jarvisMemory.length > 50) {
+    jarvisMemory = jarvisMemory.slice(-50);
+  }
+
+  localStorage.setItem(
+    "jarvisMemory",
+    JSON.stringify(jarvisMemory)
+  );
+}
+
+function getJarvisMemory() {
+
+  return jarvisMemory
+    .map(item => item.role + ": " + item.message)
+    .join("\n");
+}
+// JARVIS PERSONAL PROFILE MEMORY
+
+let jarvisProfile = JSON.parse(
+  localStorage.getItem("jarvisProfile") || "{}"
+);
+
+function saveJarvisProfile(key, value) {
+  jarvisProfile[key] = value;
+
+  localStorage.setItem(
+    "jarvisProfile",
+    JSON.stringify(jarvisProfile)
+  );
+}
+
+function getJarvisProfile() {
+  return Object.entries(jarvisProfile)
+    .map(([key, value]) => key + ": " + value)
+    .join("\n");
+}
+// JARVIS YOUTUBE PRODUCTION MEMORY
+
+const youtubeMemory = {
+  tools: {
+    chatgpt: [
+      "Analyze complete video script",
+      "Create scene-wise image prompts",
+      "Create animation prompts"
+    ],
+    metaAI: [
+      "Generate images from prompts",
+      "Download and organize images"
+    ],
+    googleFlow: [
+      "Generate videos from images",
+      "Use 4, 6 or 8 second durations",
+      "Download generated video clips"
+    ],
+    vnEditor: [
+      "Import all video clips",
+      "Sync voiceover with video",
+      "Ken Burns zoom and pan",
+      "Add Hindi subtitles and sound effects",
+      "Export 1080p MP4",
+      "Play and verify final video"
+    ]
+  },
+
+  animationRules: [
+    "No human voice",
+    "No background music",
+    "Sound effects only",
+    "Reveal elements progressively",
+    "Use only script-relevant elements",
+    "Clear complete page at the end"
+  ],
+
+  imageRules: [
+    "16:9 widescreen",
+    "4K Ultra HD",
+    "Clean professional infographic style",
+    "Different visual composition for each scene",
+    "No unnecessary characters"
+  ]
+};
+
+localStorage.setItem(
+  "jarvisYoutubeMemory",
+  JSON.stringify(youtubeMemory)
+);
+
+function getYoutubeMemory() {
+  return JSON.stringify(youtubeMemory);
+}
+ 
+ 
+ 
+</script>
+ 
+<!-- JARVIS LIVE TASK DASHBOARD -->
+
+<div id="taskDashboard" style="background:#101827;color:white;padding:18px;border-radius:15px;margin:15px 0;font-family:Arial;">
+  <h2>⚡ JARVIS LIVE DASHBOARD</h2>
+  <p id="taskStatus">Status: Waiting for task</p>
+  <h3 id="taskName">No active task</h3>
+  <p id="taskQueueInfo" style="font-size:13px;color:#cbd5e1;margin:6px 0;"></p>
+  <div style="background:#334155;height:12px;border-radius:10px;overflow:hidden;">
+    <div id="taskProgress" style="background:#06b6d4;width:0%;height:12px;"></div>
+  </div>
+  <p id="progressText">Progress: 0%</p>
+  <div id="taskWaitingBanner" style="display:none;margin:10px 0;padding:12px;border-radius:10px;background:#422006;border:1px solid #f59e0b;color:#fde68a;text-align:left;"></div>
+  <div>
+    <button type="button" onclick="startYoutubeWorkflowFromDashboard()">🎬 Run Workflow</button>
+    <button type="button" onclick="pauseJarvisTask()">⏸ Pause</button>
+    <button type="button" onclick="resumeJarvisTask()">▶ Resume</button>
+    <button type="button" onclick="stopJarvisTask()">⏹ Stop</button>
+    <button type="button" onclick="cancelActiveJarvisTask()">✖ Cancel</button>
+    <button id="grantMediaPermissionBtn" onclick="requestMediaPermissionFromDashboard()" style="display:none;background:#0ea5e9;color:#082f49;">📷 Allow Media Permission</button>
+    <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
+  </div>
+  <div id="workflowArtifactsCard" style="margin:12px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;text-align:left;">
+    <div style="font-weight:bold;color:#38bdf8;margin-bottom:6px;">📦 Workflow Artifacts &amp; Output Verification</div>
+    <div id="workflowArtifactsSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">कोई workflow artifacts अभी सत्यापित नहीं हैं।</div>
+    <div style="margin-top:8px;">
+      <button onclick="pickWorkflowArtifactsFromDashboard('images')">🖼 Import Images</button>
+      <button onclick="pickWorkflowArtifactsFromDashboard('clips')">🎞 Import Video Clips</button>
+      <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4</button>
+      <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
+    </div>
+    <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
+      Images और Google Flow clips को Scene 1 → Scene N क्रम में Import करें। हर clip Import होने पर JARVIS अगला Scene शुरू करेगा।
+    </div>
+    <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
+      <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
+        <option value="image">Image Prompts (Step 4)</option>
+        <option value="animation">Animation Prompts (Step 5)</option>
+      </select>
+      <textarea id="manualPromptText" rows="4" placeholder="केवल अभी वाले Scene का एक prompt JSON यहाँ पेस्ट करें..." style="width:95%;padding:8px;border-radius:8px;border:0;"></textarea>
+      <div style="margin-top:6px;">
+        <button onclick="saveManualPromptsFromDashboard()">💾 Save Current Scene Prompt</button>
+      </div>
+    </div>
+  </div>
+  <h3>LIVE Activity</h3>
+  <div id="taskLog">JARVIS is ready.</div>
+  <div id="taskStepsList" style="margin:12px 0;text-align:left;font-size:13px;"></div>
+  <div id="taskHistoryList" style="margin-top:10px;text-align:left;font-size:12px;color:#94a3b8;max-height:140px;overflow-y:auto;"></div>
+  <div id="a11yDashboardPanel" style="margin-top:14px;padding-top:12px;border-top:1px solid #334155;">
+    <p id="a11yBridgeStatus" style="margin:6px 0;font-weight:bold;color:#fbbf24;">Accessibility: जांच हो रही है...</p>
+    <div style="margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;">
+      <select id="a11yTargetSelect" style="padding:8px 10px;border-radius:8px;border:0;">
+        <option value="">Target: Auto (Approved Foreground)</option>
+        <option value="chatgpt">Target: ChatGPT</option>
+        <option value="chrome">Target: Chrome (Flow / Meta AI)</option>
+      </select>
+      <select id="a11yDelaySelect" style="padding:8px 10px;border-radius:8px;border:0;">
+        <option value="0">Timing: Run Now</option>
+        <option value="4000">Timing: Wait 4s (Switch App)</option>
+      </select>
+    </div>
+    <div style="margin:6px 0;">
+      <button type="button" onclick="checkA11yStatusFromDashboard()">🔄 Status</button>
+      <button type="button" onclick="openA11ySettingsFromDashboard()">⚙ Settings</button>
+      <button type="button" onclick="inspectScreenFromDashboard()">🔍 Inspect</button>
+      <button type="button" onclick="captureResponseFromDashboard()">📖 Capture Response</button>
+      <button type="button" onclick="scrollFromDashboard('forward')">⬇ Scroll</button>
+      <button type="button" onclick="scrollFromDashboard('backward')">⬆ Scroll Up</button>
+      <button type="button" onclick="backFromDashboard()">⬅ Back</button>
+      <button type="button" onclick="verifyTargetsFromDashboard()">✅ Verify Apps</button>
+      <button id="runMetaAiImageTestBtn" type="button" onclick="runMetaAiImageTestFromDashboard()">🎨 Test Meta AI Image</button>
+    </div>
+    <div style="margin-top:8px;">
+      <input id="a11ySelectorInput" placeholder="View ID, Text, Hint, या __PRIMARY_EDITABLE__" style="margin:6px 0;padding:10px;">
+      <input id="a11yTextValueInput" placeholder="Set Text के लिए टेक्स्ट लिखें..." style="margin:6px 0;padding:10px;">
+      <button type="button" onclick="fillPrimaryEditableSelector()" style="background:#334155;color:#e2e8f0;font-size:13px;padding:9px 12px;">📝 Primary Prompt Box</button>
+      <button type="button" onclick="clickFromDashboard()">👆 Click Element</button>
+      <button type="button" onclick="setTextFromDashboard()">⌨ Set Text</button>
+    </div>
+    <div id="a11yResultBox" style="margin-top:10px;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #334155;text-align:left;font-size:13px;line-height:1.45;color:#cbd5e1;word-break:break-word;">Accessibility परिणाम यहाँ दिखेंगे। किसी दूसरे ऐप (ChatGPT/Chrome) की स्क्रीन देखने के लिए ऊपर <strong>Wait 4s</strong> चुनें, फिर Inspect दबाकर तुरंत उस ऐप पर जाएँ।</div>
+    <div id="a11yInspectList" style="display:none;margin-top:8px;max-height:260px;overflow-y:auto;padding:8px;border-radius:8px;background:#020617;border:1px solid #1e293b;text-align:left;font-size:12px;"></div>
+    <div id="a11yCapturedResponseCard" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#020617;border:1px solid #0ea5e9;text-align:left;font-size:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+        <strong style="color:#38bdf8;">📖 Captured Assistant Response <span id="a11yCapturedMeta" style="font-weight:normal;color:#94a3b8;"></span></strong>
+        <span id="a11yCapturedPromptBadge" style="color:#86efac;"></span>
+      </div>
+      <textarea id="a11yCapturedResponseText" rows="6" style="width:100%;padding:8px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:12px;box-sizing:border-box;" placeholder="Captured assistant response यहाँ दिखेगा..."></textarea>
+      <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+        <button type="button" onclick="saveCapturedResponseToWorkflow('image')" style="font-size:13px;padding:9px 12px;background:#22c55e;color:#052e16;">💾 Save to Image Prompts (Step 4)</button>
+        <button type="button" onclick="saveCapturedResponseToWorkflow('animation')" style="font-size:13px;padding:9px 12px;background:#a855f7;color:#ffffff;">🎬 Save to Animation Prompts (Step 5)</button>
+      </div>
+    </div>
+    <div style="margin-top:8px;">
+      <select id="a11yVerifyAlias" style="padding:10px;border-radius:8px;border:0;margin:4px;">
+        <option value="vn_editor">VN Editor</option>
+        <option value="meta_ai">Meta AI App</option>
+      </select>
+      <input id="a11yVerifyPackageInput" placeholder="Device App Info से real package ID लिखें" style="margin:6px 0;padding:10px;">
+      <button type="button" onclick="confirmVerifiedPackageFromDashboard()">📌 Confirm Package</button>
+    </div>
+  </div>
+</div>
+ <script>
+let currentActiveTaskId = "";
+let hasSavedNativeProjectAudio = false;
+
+function formatBytesReadable(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+function escapeHtmlSafe(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function renderTaskEngineSnapshot(snapshot) {
+  if (!snapshot) return;
+  const taskStatusEl = document.getElementById("taskStatus");
+  const taskNameEl = document.getElementById("taskName");
+  const queueInfoEl = document.getElementById("taskQueueInfo");
+  const progressEl = document.getElementById("taskProgress");
+  const progressTextEl = document.getElementById("progressText");
+  const waitingBannerEl = document.getElementById("taskWaitingBanner");
+  const confirmBtnEl = document.getElementById("confirmTaskStepBtn");
+  const taskLogEl = document.getElementById("taskLog");
+  const stepsListEl = document.getElementById("taskStepsList");
+  const historyListEl = document.getElementById("taskHistoryList");
+
+  const current = snapshot.currentTask;
+  const lastFinished = (!current && Array.isArray(snapshot.recentHistory) && snapshot.recentHistory.length > 0)
+    ? snapshot.recentHistory[snapshot.recentHistory.length - 1]
+    : null;
+  const shownTask = current || lastFinished;
+
+  currentActiveTaskId = current ? (current.taskId || "") : "";
+
+  if (queueInfoEl) {
+    const qLen = snapshot.queueLength || 0;
+    queueInfoEl.innerText = qLen > 0
+      ? ("FIFO Queue: " + qLen + " task(s) waiting")
+      : "FIFO Queue: Empty";
+  }
+
+  if (!shownTask) {
+    if (taskStatusEl) taskStatusEl.innerText = "Status: Waiting for task";
+    if (taskNameEl) taskNameEl.innerText = "No active task";
+    if (progressEl) progressEl.style.width = "0%";
+    if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
+    if (waitingBannerEl) waitingBannerEl.style.display = "none";
+    if (confirmBtnEl) confirmBtnEl.style.display = "none";
+    if (stepsListEl) stepsListEl.innerHTML = "";
+    return;
+  }
+
+  const pct = Math.max(0, Math.min(100, shownTask.progressPercent || 0));
+  if (taskStatusEl) {
+    const stepText = Array.isArray(shownTask.steps) && shownTask.steps.length > 0
+      ? (" (Step " + Math.min(shownTask.currentStepIndex + 1, shownTask.steps.length) + "/" + shownTask.steps.length + ")")
+      : "";
+    taskStatusEl.innerText = "Status: " + shownTask.state + stepText;
+  }
+  if (taskNameEl) taskNameEl.innerText = shownTask.taskName || "YouTube Production Workflow";
+  if (progressEl) progressEl.style.width = pct + "%";
+  if (progressTextEl) progressTextEl.innerText = "Progress: " + pct + "%";
+  if (taskLogEl) {
+    const errText = shownTask.lastError ? (" | Error: " + shownTask.lastError) : "";
+    taskLogEl.innerText = (shownTask.statusMessage || "Running...") + errText;
+  }
+
+  const grantMediaBtnEl = document.getElementById("grantMediaPermissionBtn");
+  const isWaiting = shownTask.state === "WAITING_USER";
+  const needsMediaPerm = isWaiting && (shownTask.waitingReason === "MEDIA_PERMISSION_REQUIRED" || shownTask.waitingReason === "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND");
+  if (waitingBannerEl) {
+    if (isWaiting) {
+      waitingBannerEl.style.display = "block";
+      waitingBannerEl.innerHTML =
+        "<strong>⏸ Action Required (" + escapeHtmlSafe(shownTask.waitingReason || "USER_ACTION") + "):</strong><br>" +
+        escapeHtmlSafe(shownTask.waitingActionHint || shownTask.statusMessage || "कृपया जांच करके Confirm Step दबाएँ।");
+    } else {
+      waitingBannerEl.style.display = "none";
+    }
+  }
+  if (grantMediaBtnEl) {
+    grantMediaBtnEl.style.display = needsMediaPerm ? "inline-block" : "none";
+  }
+  if (confirmBtnEl) {
+    confirmBtnEl.style.display = isWaiting ? "inline-block" : "none";
+  }
+
+  if (stepsListEl && Array.isArray(shownTask.steps)) {
+    stepsListEl.innerHTML = shownTask.steps.map(function(s, idx) {
+      let icon = "⬜";
+      if (s.status === "COMPLETED") icon = "✅";
+      else if (s.status === "RUNNING") icon = "⚡";
+      else if (s.status === "WAITING_USER") icon = "⏸";
+      else if (s.status === "FAILED") icon = "❌";
+      else if (s.status === "CANCELLED") icon = "⏹";
+      const detail = s.detail ? (" — <span style='color:#94a3b8;'>" + escapeHtmlSafe(s.detail) + "</span>") : "";
+      return "<div style='padding:3px 0;'>" + icon + " " + (idx + 1) + ". " + escapeHtmlSafe(s.label) + detail + "</div>";
+    }).join("");
+  }
+
+  if (historyListEl && Array.isArray(shownTask.history)) {
+    const recentEntries = shownTask.history.slice(-8).reverse();
+    historyListEl.innerHTML = recentEntries.map(function(line) {
+      return "<div>" + escapeHtmlSafe(line) + "</div>";
+    }).join("");
+  }
+}
+window.renderTaskEngineSnapshot = renderTaskEngineSnapshot;
+
+async function startYoutubeWorkflowFromDashboard() {
+  const statusEl = document.getElementById("taskLog");
+  const projectStatusEl = document.getElementById("projectStatus");
+  const buttons = Array.from(document.querySelectorAll('button[onclick*="startYoutubeWorkflowFromDashboard"]'));
+  const showStatus = function(message) {
+    if (statusEl) statusEl.innerText = message;
+    if (projectStatusEl) projectStatusEl.innerText = message;
+  };
+  buttons.forEach(function(button) { button.disabled = true; });
+  showStatus("⏳ JARVIS Bridge से YouTube Workflow शुरू करने का अनुरोध भेजा जा रहा है...");
+  try {
+    if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.startYoutubeWorkflow !== "function") {
+      throw new Error("TASK_ENGINE_UNAVAILABLE: Dashboard Task Engine लोड नहीं हुआ। JARVIS ऐप बंद करके दोबारा खोलें।");
+    }
+    const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
+    if (!res) {
+      throw new Error("NO_BRIDGE_RESPONSE: Android Bridge से खाली जवाब मिला।");
+    }
+    if (res.snapshot) {
+      renderTaskEngineSnapshot(res.snapshot);
+    }
+    if (res.ok === false) {
+      showStatus("⚠️ Workflow शुरू नहीं हुआ (" + (res.code || "START_FAILED") + "): " + (res.detail || "Android Bridge ने अनुरोध अस्वीकार किया।"));
+      return res;
+    }
+    if (!res.snapshot) {
+      showStatus("⚠️ Workflow अनुरोध का जवाब मिला, लेकिन Task Status नहीं मिला। कृपया फिर प्रयास करें।");
+      return res;
+    }
+    // The native TaskEngine snapshot is the source of truth. Do not overwrite
+    // its live step status with a generic "started" message.
+    const task = res.snapshot.currentTask;
+    if (task) {
+      const state = String(task.state || "").toUpperCase();
+      const stepCount = Array.isArray(task.steps) ? task.steps.length : 9;
+      const stepIndex = Number.isFinite(Number(task.currentStepIndex)) ? Number(task.currentStepIndex) + 1 : 1;
+      const detail = task.statusMessage || res.detail || "Task Engine ने workflow स्वीकार किया।";
+      if (state === "RUNNING" || state === "QUEUED") {
+        if (statusEl) statusEl.innerText = "⚡ " + detail + " (Step " + Math.min(stepIndex, stepCount) + "/" + stepCount + ")";
+      } else if (state === "WAITING_USER") {
+        if (statusEl) statusEl.innerText = "⏸ " + (task.waitingActionHint || detail);
+      } else if (state === "FAILED") {
+        if (statusEl) statusEl.innerText = "❌ " + (task.lastError || detail);
+      }
+    }
+    return res;
+  } catch (error) {
+    const message = error && error.message ? error.message : String(error);
+    showStatus("❌ Workflow Start Error: " + message);
+    console.error("JARVIS workflow start failed:", error);
+    return { ok: false, code: "WORKFLOW_START_EXCEPTION", detail: message };
+  } finally {
+    buttons.forEach(function(button) { button.disabled = false; });
+  }
+}
+
+async function runTaskControlFromDashboard(label, actionFactory) {
+  const logEl = document.getElementById("taskLog");
+  try {
+    const res = await actionFactory();
+    if (res && res.snapshot) {
+      renderTaskEngineSnapshot(res.snapshot);
+    }
+    const detail = res && (res.detail || res.message)
+      ? (res.detail || res.message)
+      : (res && res.ok ? "Action completed." : "Action was not accepted.");
+    if (logEl) {
+      logEl.innerText = (res && res.ok ? "✅ " : "⚠️ ") + label + ": " + detail;
+    }
+    return res;
+  } catch (error) {
+    const detail = error && error.message ? error.message : String(error);
+    if (logEl) logEl.innerText = "❌ " + label + ": " + detail;
+    return { ok: false, code: "TASK_CONTROL_EXCEPTION", detail: detail };
+  }
+}
+
+async function pauseJarvisTask() {
+  return runTaskControlFromDashboard("Pause", function() {
+    return window.jarvisTaskEngine.pause();
+  });
+}
+
+async function resumeJarvisTask() {
+  return runTaskControlFromDashboard("Resume", function() {
+    return window.jarvisTaskEngine.resume();
+  });
+}
+
+async function stopJarvisTask() {
+  return runTaskControlFromDashboard("Stop", function() {
+    return window.jarvisTaskEngine.stop();
+  });
+}
+
+async function cancelActiveJarvisTask() {
+  if (!currentActiveTaskId) {
+    const logEl = document.getElementById("taskLog");
+    if (logEl) logEl.innerText = "⚠️ Cancel: कोई active Task नहीं है; कोई action नहीं भेजा गया।";
+    return { ok: false, code: "NO_ACTIVE_TASK", detail: "No active task to cancel." };
+  }
+  const taskId = currentActiveTaskId;
+  return runTaskControlFromDashboard("Cancel", function() {
+    return window.jarvisTaskEngine.cancel(taskId);
+  });
+}
+
+async function confirmWaitingStepFromDashboard() {
+  return runTaskControlFromDashboard("Confirm Step", function() {
+    return window.jarvisTaskEngine.confirmStep("Confirmed by user from JARVIS dashboard");
+  });
+}
+
+async function requestMediaPermissionFromDashboard() {
+  if (!window.jarvisTaskEngine || !window.jarvisTaskEngine.requestMediaPermission) return;
+  const res = await window.jarvisTaskEngine.requestMediaPermission();
+  if (res && res.snapshot) {
+    renderTaskEngineSnapshot(res.snapshot);
+  }
+}
+
+let artifactRefreshTimer = null;
+function refreshWorkflowArtifactsFromProject() {
+  if (!window.jarvisTaskEngine) return;
+  if (artifactRefreshTimer) clearTimeout(artifactRefreshTimer);
+  artifactRefreshTimer = setTimeout(async function() {
+    try {
+      const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+      if (res && res.workflowArtifacts) {
+        renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
+      }
+    } catch (e) {}
+  }, 250);
+}
+window.refreshWorkflowArtifactsFromProject = refreshWorkflowArtifactsFromProject;
+
+function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag) {
+  const el = document.getElementById("workflowArtifactsSummary");
+  if (!el) return;
+  if (!artifacts) {
+    el.innerHTML = statusNote
+      ? ("<span style='color:" + (okFlag === false ? "#fca5a5" : "#cbd5e1") + ";'>" + escapeHtmlSafe(statusNote) + "</span>")
+      : "कोई workflow artifacts अभी सत्यापित नहीं हैं।";
+    return;
+  }
+  const imgPrompts = Array.isArray(artifacts.chatgptImagePrompts) ? artifacts.chatgptImagePrompts.length : 0;
+  const animPrompts = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
+  const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
+  const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
+  const finalVid = artifacts.finalExportedVideo || null;
+  let finalLine = "⏳ Not imported";
+  if (finalVid && finalVid.verified) {
+    const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
+    const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
+    const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
+    const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
+    finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + ")";
+  }
+  const lines = [
+    "• Scenes: " + (artifacts.sceneCount || 0) +
+      " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
+      " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
+    "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
+      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
+    "• Final MP4: " + finalLine
+  ];
+  if (statusNote) {
+    lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
+  }
+  el.innerHTML = lines.join("<br>");
+}
+window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function pickWorkflowArtifactsFromDashboard(artifactType) {
+  const statusEl = document.getElementById("workflowArtifactsSummary");
+  if (statusEl) {
+    statusEl.innerText = "फ़ाइल चुनने के लिए Android Picker खोला जा रहा है (" + artifactType + ")...";
+  }
+  await window.jarvisTaskEngine.pickWorkflowArtifacts(artifactType, "default_youtube_project");
+}
+
+function toggleManualPromptDrawer() {
+  const drawer = document.getElementById("manualPromptDrawer");
+  if (!drawer) return;
+  drawer.style.display = (drawer.style.display === "none" || !drawer.style.display) ? "block" : "none";
+}
+
+async function saveManualPromptsFromDashboard() {
+  const kind = document.getElementById("manualPromptKind").value;
+  const textEl = document.getElementById("manualPromptText");
+  const raw = textEl ? textEl.value.trim() : "";
+  if (!raw) {
+    renderWorkflowArtifactsSummary(null, "पहले ChatGPT prompts पेस्ट करें।", false);
+    return;
+  }
+  const res = await window.jarvisTaskEngine.saveStepArtifacts({
+    projectId: "default_youtube_project",
+    promptKind: kind,
+    rawText: raw
+  });
+  if (res && res.ok && textEl) {
+    textEl.value = "";
+    const drawer = document.getElementById("manualPromptDrawer");
+    if (drawer) drawer.style.display = "none";
+  }
+  if (res && res.workflowArtifacts) {
+    renderWorkflowArtifactsSummary(res.workflowArtifacts, res.detail || "", res.ok);
+  } else if (res) {
+    renderWorkflowArtifactsSummary(null, res.detail || "Save failed.", false);
+  }
+}
+
+function updateRestoredAudioBanner(project, verification) {
+  const infoEl = document.getElementById("restoredAudioInfo");
+  if (!infoEl) return;
+  if (!project || !project.voiceOverFileName) {
+    hasSavedNativeProjectAudio = false;
+    infoEl.innerText = "";
+    return;
+  }
+  const verifiedBadge = (verification && verification.verified)
+    ? "✅ SHA-256 Verified"
+    : ("⚠️ " + ((verification && verification.status) || "Unverified"));
+  hasSavedNativeProjectAudio = Boolean(verification && verification.verified);
+  const shortHash = project.voiceOverSha256 ? project.voiceOverSha256.slice(0, 12) + "…" : "";
+  infoEl.innerText = "Saved Audio: " + project.voiceOverFileName + " (" +
+    formatBytesReadable(project.voiceOverSizeBytes) + ") | " + verifiedBadge +
+    (shortHash ? (" [" + shortHash + "]") : "");
+}
+
+// JARVIS YOUTUBE PROJECT SAVE SYSTEM (Native App-Private Storage + SHA-256 Verification)
+async function saveYoutubeProject() {
+  const script = document.getElementById("youtubeScript").value.trim();
+  const voiceFile = document.getElementById("youtubeVoice").files[0];
+  const status = document.getElementById("projectStatus");
+
+  if (!script) {
+    status.innerText = "पहले अपनी Hindi Script डालो।";
+    return;
+  }
+
+  if (!voiceFile && !hasSavedNativeProjectAudio) {
+    status.innerText = "पहले Voice-over Audio चुनो।";
+    return;
+  }
+
+  status.innerText = "⏳ App-private storage में सुरक्षित सेव व SHA-256 सत्यापन हो रहा है...";
+
+  try {
+    let res;
+    if (voiceFile) {
+      res = await window.jarvisTaskEngine.saveProject({
+        projectId: "default_youtube_project",
+        title: "My YouTube Project",
+        script: script,
+        voiceName: voiceFile.name || "voiceover.mp3",
+        voiceMimeType: voiceFile.type || "audio/mpeg",
+        useSelectedVoiceUri: true
+      });
+      if ((!res || !res.ok || (res.audioVerification && !res.audioVerification.verified)) && voiceFile.size > 0) {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(voiceFile);
+        });
+        const uploaded = await window.jarvisTaskEngine.uploadAudioBase64Chunked(dataUrl);
+        if (!uploaded.ok) {
+          status.innerText = "❌ Voice-over upload विफल रहा।";
+          return;
+        }
+        res = await window.jarvisTaskEngine.saveProject({
+          projectId: "default_youtube_project",
+          title: "My YouTube Project",
+          script: script,
+          voiceName: voiceFile.name || "voiceover.mp3",
+          voiceMimeType: voiceFile.type || "audio/mpeg",
+          uploadId: uploaded.uploadId
+        });
+      }
+    } else {
+      res = await window.jarvisTaskEngine.saveProject({
+        projectId: "default_youtube_project",
+        title: "My YouTube Project",
+        script: script
+      });
+    }
+
+    if (res && res.ok) {
+      localStorage.removeItem("jarvisYoutubeProject");
+      updateRestoredAudioBanner(res.project, res.audioVerification);
+      const shaOk = res.audioVerification && res.audioVerification.verified;
+      status.innerText = shaOk
+        ? "✅ Script और Voice-over App Storage में सेव व SHA-256 सत्यापित हो गए!"
+        : "✅ Script सेव हुई (" + ((res.audioVerification && res.audioVerification.detail) || res.detail) + ")";
+    } else {
+      status.innerText = "❌ Project सेव नहीं हुआ: " + ((res && res.detail) || "Error");
+    }
+  } catch (error) {
+    status.innerText = "❌ Project सेव नहीं हुआ।";
+  }
+}
+
+// JARVIS YOUTUBE PROJECT RESTORE SYSTEM (With safe legacy localStorage migration)
+async function restoreYoutubeProject() {
+  const statusEl = document.getElementById("projectStatus");
+  const scriptEl = document.getElementById("youtubeScript");
+
+  try {
+    const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+    if (res && res.ok && res.project) {
+      if (scriptEl) {
+        scriptEl.value = res.project.originalScript || "";
+      }
+      updateRestoredAudioBanner(res.project, res.audioVerification);
+      if (res.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+        window.renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
+      }
+      if (statusEl) {
+        statusEl.innerText = (res.audioVerification && res.audioVerification.verified)
+          ? "✅ पुराना Project Restore हो गया (Audio SHA-256 Verified)!"
+          : "⚠️ Script Restore हुई: " + ((res.audioVerification && res.audioVerification.detail) || res.detail);
+      }
+      return;
+    }
+
+    const legacyRaw = localStorage.getItem("jarvisYoutubeProject");
+    if (!legacyRaw) return;
+
+    const legacy = JSON.parse(legacyRaw);
+    if (scriptEl && legacy.script) {
+      scriptEl.value = legacy.script;
+    }
+    if (legacy.script && legacy.voiceData && window.JarvisAndroid) {
+      const uploaded = await window.jarvisTaskEngine.uploadAudioBase64Chunked(legacy.voiceData);
+      if (uploaded.ok) {
+        const migrated = await window.jarvisTaskEngine.saveProject({
+          projectId: "default_youtube_project",
+          title: legacy.name || "My YouTube Project",
+          script: legacy.script,
+          voiceName: legacy.voiceName || "voiceover.mp3",
+          voiceMimeType: legacy.voiceType || "audio/mpeg",
+          uploadId: uploaded.uploadId
+        });
+        if (migrated && migrated.ok && migrated.audioVerification && migrated.audioVerification.verified) {
+          localStorage.removeItem("jarvisYoutubeProject");
+          updateRestoredAudioBanner(migrated.project, migrated.audioVerification);
+          if (statusEl) {
+            statusEl.innerText = "✅ पुराना Project सुरक्षित App Storage में माइग्रेट व सत्यापित हो गया!";
+          }
+          return;
+        }
+      }
+    }
+    if (statusEl) {
+      statusEl.innerText = "पुराना Script मिला; कृपया Save Project दबाएँ।";
+    }
+  } catch (error) {
+    if (statusEl) {
+      statusEl.innerText = "Project Restore नहीं हो पाया।";
+    }
+  }
+}
+
+function getSelectedA11yTarget() {
+  const el = document.getElementById("a11yTargetSelect");
+  return el ? (el.value || "").trim() : "";
+}
+
+function selectInspectedNodeSelector(selectorValue) {
+  const inputEl = document.getElementById("a11ySelectorInput");
+  if (inputEl) {
+    inputEl.value = selectorValue || "";
+  }
+  setA11yPanelResult(
+    "Selector Selected",
+    true,
+    "Copied to selector box: " + (selectorValue || "(empty)"),
+    "#38bdf8",
+    "#bae6fd"
+  );
+}
+
+function renderInspectedElementsList(elements, targetPackage) {
+  const listEl = document.getElementById("a11yInspectList");
+  if (!listEl) return;
+  if (!Array.isArray(elements) || elements.length === 0) {
+    listEl.style.display = "block";
+    listEl.innerHTML = "<div style='color:#94a3b8;'>कोई visible non-sensitive elements नहीं मिले।</div>";
+    return;
+  }
+  window.__jarvisLastInspectedElements = elements;
+  listEl.style.display = "block";
+  listEl.innerHTML = "<div style='color:#38bdf8;font-weight:bold;margin-bottom:6px;'>🔍 Elements (" + elements.length + ") — टैप करके Selector चुनें" + (targetPackage ? (" [" + escapeHtmlSafe(targetPackage) + "]") : "") + ":</div>" +
+    elements.map(function(el, idx) {
+      const shortCls = (el.className || "").split(".").pop() || "Node";
+      const flags = [
+        el.clickable ? "clickable" : "",
+        el.editable ? "editable" : "",
+        el.scrollable ? "scrollable" : "",
+        el.enabled === false ? "disabled" : ""
+      ].filter(Boolean).join(", ");
+      const bestSel = el.viewId || el.contentDesc || el.hintText || el.text || (el.editable ? "__PRIMARY_EDITABLE__" : "");
+      const parts = [];
+      if (el.viewId) parts.push("ID: " + el.viewId);
+      if (el.text) parts.push("Text: " + el.text);
+      if (el.hintText) parts.push("Hint: " + el.hintText);
+      if (el.contentDesc) parts.push("Desc: " + el.contentDesc);
+      return "<div onclick='selectInspectedNodeSelectorFromIndex(" + idx + ")' style='padding:6px 8px;margin:4px 0;border-radius:6px;background:#0f172a;border:1px solid #1e293b;cursor:pointer;'>" +
+        "<div style='color:#e2e8f0;font-weight:bold;'>#" + (idx + 1) + " " + escapeHtmlSafe(shortCls) + (flags ? (" <span style='color:#38bdf8;font-weight:normal;'>[" + escapeHtmlSafe(flags) + "]</span>") : "") + "</div>" +
+        "<div style='color:#cbd5e1;margin-top:2px;'>" + escapeHtmlSafe(parts.join(" | ") || ("Selector: " + bestSel)) + "</div>" +
+        "</div>";
+    }).join("");
+}
+
+function selectInspectedNodeSelectorFromIndex(idx) {
+  const arr = window.__jarvisLastInspectedElements || [];
+  const el = arr[idx];
+  if (!el) return;
+  const bestSel = el.viewId || el.contentDesc || el.hintText || el.text || (el.editable ? "__PRIMARY_EDITABLE__" : "");
+  selectInspectedNodeSelector(bestSel);
+}
+
+function fillPrimaryEditableSelector() {
+  const inputEl = document.getElementById("a11ySelectorInput");
+  if (inputEl) {
+    inputEl.value = "__PRIMARY_EDITABLE__";
+  }
+  const targetEl = document.getElementById("a11yTargetSelect");
+  if (targetEl && !targetEl.value) {
+    targetEl.value = "chatgpt";
+  }
+  setA11yPanelResult(
+    "Primary Input Selected",
+    true,
+    "Selector = __PRIMARY_EDITABLE__ (ChatGPT/Chrome editable prompt box के लिए तैयार)।",
+    "#38bdf8",
+    "#bae6fd"
+  );
+}
+
+async function checkA11yStatusFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Accessibility Status",
+    function() { return window.jarvisAccessibility.getStatus(); }
+  );
+}
+function openA11ySettingsFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Open Accessibility Settings",
+    function() { return window.jarvisAccessibility.openSettings(); }
+  );
+}
+async function inspectScreenFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
+  const res = await executeDashboardAccessibilityTask(
+    "Inspect Active Screen",
+    function() { return window.jarvisAccessibility.inspect(targetApp); },
+    { useDelayOption: true, keepInspectList: true }
+  );
+  if (res && res.ok && Array.isArray(res.elements)) {
+    renderInspectedElementsList(res.elements, res.targetPackage || "");
+  }
+  return res;
+}
+async function captureResponseFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
+  const res = await executeDashboardAccessibilityTask(
+    "Capture ChatGPT Response",
+    function() {
+      return window.jarvisAccessibility.captureResponse({
+        targetApp: targetApp,
+        submittedPrompt: window.__jarvisLastDashboardPrompt || ""
+      });
+    },
+    { useDelayOption: true }
+  );
+  const card = document.getElementById("a11yCapturedResponseCard");
+  const textEl = document.getElementById("a11yCapturedResponseText");
+  const metaEl = document.getElementById("a11yCapturedMeta");
+  const badgeEl = document.getElementById("a11yCapturedPromptBadge");
+  if (res && res.ok && (res.assistantResponse || res.capturedText)) {
+    const cleanText = res.assistantResponse || res.capturedText || "";
+    if (textEl) textEl.value = cleanText;
+    if (metaEl) metaEl.innerText = res.targetPackage ? ("[" + res.targetPackage + "]") : "";
+    if (badgeEl) {
+      const cnt = typeof res.promptCount === "number" ? res.promptCount : 0;
+      badgeEl.innerText = "✅ " + cnt + " prompt line(s) detected";
+    }
+    if (card) card.style.display = "block";
+  } else if (card) {
+    if (textEl) textEl.value = "";
+    if (badgeEl) {
+      badgeEl.innerText = (res && res.code === "RESPONSE_NOT_FOUND")
+        ? "⚠️ Response not found"
+        : "⚠️ Empty assistant response";
+    }
+    card.style.display = "none";
+  }
+  return res;
+}
+async function saveCapturedResponseToWorkflow(promptKind) {
+  const textEl = document.getElementById("a11yCapturedResponseText");
+  const rawText = textEl ? textEl.value.trim() : "";
+  if (!rawText) {
+    setA11yPanelResult(
+      "Save Workflow Prompts",
+      false,
+      "पहले Capture Response से assistant जवाब प्राप्त करें या टेक्स्ट लिखें।",
+      "#ef4444",
+      "#fecaca"
+    );
+    return { ok: false, code: "EMPTY_RESPONSE", detail: "Empty response text." };
+  }
+  const kind = promptKind === "animation" ? "animation" : "image";
+  const res = await executeDashboardAccessibilityTask(
+    kind === "animation" ? "Save Animation Prompts (Step 5)" : "Save Image Prompts (Step 4)",
+    function() {
+      return window.jarvisTaskEngine.saveStepArtifacts({
+        projectId: "default_youtube_project",
+        promptKind: kind,
+        rawText: rawText
+      });
+    }
+  );
+  if (res && res.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
+    window.renderWorkflowArtifactsSummary(res.workflowArtifacts, res.detail || "", res.ok);
+  }
+  return res;
+}
+function scrollFromDashboard(direction) {
+  const targetApp = getSelectedA11yTarget();
+  return executeDashboardAccessibilityTask(
+    "Scroll " + direction,
+    function() { return window.jarvisAccessibility.scroll(direction, targetApp); },
+    { useDelayOption: true }
+  );
+}
+function backFromDashboard() {
+  const targetApp = getSelectedA11yTarget();
+  return executeDashboardAccessibilityTask(
+    "Accessibility Back",
+    function() { return window.jarvisAccessibility.back(targetApp); },
+    { useDelayOption: true }
+  );
+}
+function verifyTargetsFromDashboard() {
+  return executeDashboardAccessibilityTask(
+    "Verify Target Packages",
+    function() { return window.jarvisAccessibility.verifyTargets(); }
+  );
+}
+function clickFromDashboard() {
+  const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
+  if (!sel) {
+    setA11yPanelResult(
+      "Click Element",
+      false,
+      "कृपया पहले View ID, Text या Content Description लिखें (या Inspect करके किसी element पर टैप करें)।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing selector." });
+  }
+  const targetApp = getSelectedA11yTarget();
+  const isViewId = sel.indexOf(":id/") !== -1;
+  return executeDashboardAccessibilityTask(
+    "Click Element",
+    function() {
+      return window.jarvisAccessibility.click(
+        isViewId
+          ? { viewId: sel, targetApp: targetApp }
+          : { contentDesc: sel, text: sel, targetApp: targetApp }
+      );
+    },
+    { useDelayOption: true }
+  );
+}
+function setTextFromDashboard() {
+  const sel = (document.getElementById("a11ySelectorInput").value || "").trim();
+  const val = document.getElementById("a11yTextValueInput").value || "";
+  const targetApp = getSelectedA11yTarget();
+  if (!val) {
+    setA11yPanelResult(
+      "Set Text",
+      false,
+      "कृपया Set Text बॉक्स में डालने वाला टेक्स्ट लिखें।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing input text." });
+  }
+  if (!sel && !targetApp) {
+    setA11yPanelResult(
+      "Set Text",
+      false,
+      "Selector (View ID / Hint / __PRIMARY_EDITABLE__) लिखें या ऊपर Target चुनें।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing selector." });
+  }
+  const effectiveSel = sel || "__PRIMARY_EDITABLE__";
+  const isViewId = effectiveSel.indexOf(":id/") !== -1;
+  window.__jarvisLastDashboardPrompt = val;
+  return executeDashboardAccessibilityTask(
+    "Set Text",
+    function() {
+      return window.jarvisAccessibility.setText(
+        isViewId
+          ? { viewId: effectiveSel, inputText: val, targetApp: targetApp }
+          : { contentDesc: effectiveSel === "__PRIMARY_EDITABLE__" ? "" : effectiveSel, text: effectiveSel, inputText: val, targetApp: targetApp }
+      );
+    },
+    { useDelayOption: true }
+  );
+}
+function confirmVerifiedPackageFromDashboard() {
+  const alias = document.getElementById("a11yVerifyAlias").value;
+  const pkg = (document.getElementById("a11yVerifyPackageInput").value || "").trim();
+  if (!pkg) {
+    setA11yPanelResult(
+      "Confirm Package",
+      false,
+      "कृपया Device App Info से वास्तविक Android package ID लिखें (जैसे com.frontrow.vlog)।",
+      "#f59e0b",
+      "#fde68a"
+    );
+    return Promise.resolve({ ok: false, code: "INVALID_ARGUMENT", detail: "Missing package ID." });
+  }
+  return executeDashboardAccessibilityTask(
+    "Confirm Verified Package",
+    function() { return window.jarvisAccessibility.confirmTarget(alias, pkg); }
+  );
+}
+
+window.addEventListener("load", function() {
+  restoreYoutubeProject();
+  if (window.jarvisAccessibility) {
+    window.jarvisAccessibility.getStatus();
+  }
+  if (window.jarvisTaskEngine) {
+    window.jarvisTaskEngine.getTaskStatus().then(function(res) {
+      if (res && res.snapshot) {
+        renderTaskEngineSnapshot(res.snapshot);
+      }
+    });
+  }
+});
+ </script>
+
+<script>
+(function(){
+ function initJarvisTwoPages(){
+  if(document.getElementById('jarvisPageNav')) return;
+  const body=document.body;
+  const chat=document.getElementById('status')?.closest('.panel');
+  const project=document.getElementById('youtubeScript')?.closest('.panel');
+  if(!chat||!project) return;
+  const nav=document.createElement('nav');nav.id='jarvisPageNav';nav.setAttribute('aria-label','JARVIS pages');
+  const homeBtn=document.createElement('button');homeBtn.type='button';homeBtn.textContent='⌂ Home';
+  const workBtn=document.createElement('button');workBtn.type='button';workBtn.textContent='⚙ Tools & Workflow';
+  nav.append(homeBtn,workBtn);
+  const home=document.createElement('main');home.id='jarvisPageHome';home.className='jarvis-page';
+  const tools=document.createElement('main');tools.id='jarvisPageTools';tools.className='jarvis-page';tools.hidden=true;
+  const firstHeading=body.querySelector('h1');
+  const subtitle=firstHeading?.nextElementSibling;
+  if(firstHeading) firstHeading.insertAdjacentElement('afterend',nav); else body.prepend(nav);
+  home.appendChild(chat);
+  tools.appendChild(project);
+  const reserved=new Set([firstHeading,subtitle,nav,home,tools,chat,project]);
+  Array.from(body.children).forEach(node=>{
+   if(!reserved.has(node) && node.tagName!=='SCRIPT' && node.tagName!=='STYLE') tools.appendChild(node);
+  });
+  if(subtitle) subtitle.insertAdjacentElement('afterend',home);
+  else nav.insertAdjacentElement('afterend',home);
+  home.insertAdjacentElement('afterend',tools);
+  function show(which){
+   const isHome=which==='home';home.hidden=!isHome;tools.hidden=isHome;
+   homeBtn.classList.toggle('active',isHome);workBtn.classList.toggle('active',!isHome);
+   homeBtn.setAttribute('aria-current',isHome?'page':'false');
+   workBtn.setAttribute('aria-current',!isHome?'page':'false');
+   window.scrollTo({top:0,behavior:'smooth'});
+  }
+  homeBtn.addEventListener('click',()=>show('home'));
+  workBtn.addEventListener('click',()=>show('tools'));
+  show('home');
+  document.addEventListener('click',function(e){
+   const b=e.target.closest('button');if(!b)return;
+   b.classList.remove('jarvis-pressed');void b.offsetWidth;b.classList.add('jarvis-pressed');
+   clearTimeout(b._jarvisPopTimer);b._jarvisPopTimer=setTimeout(()=>b.classList.remove('jarvis-pressed'),260);
+  },true);
+ }
+ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',initJarvisTwoPages,{once:true});
+ else initJarvisTwoPages();
+})();
+</script>
+
+</body>
+</html>

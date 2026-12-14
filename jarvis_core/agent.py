@@ -19,16 +19,15 @@ class JarvisAgent:
         self.planner = CommandPlanner()
 
     def create_project(self, project_id, script, voiceover_path=None):
-        if not project_id or not isinstance(script, str) or not script.strip():
+        if not project_id or not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("Project ID और Hindi script जरूरी हैं।")
+        if not isinstance(script, str) or not script.strip():
             raise ValueError("Project ID और Hindi script जरूरी हैं।")
 
-        voiceover_hash = None
-        if voiceover_path:
-            voiceover_hash = calculate_sha256(voiceover_path)
-
+        voiceover_hash = calculate_sha256(voiceover_path) if voiceover_path else None
         scenes = HindiScriptAnalyzer().analyze(script)
         project = Project(
-            project_id=project_id,
+            project_id=project_id.strip(),
             script=script,
             voiceover_path=voiceover_path,
             voiceover_sha256=voiceover_hash,
@@ -79,7 +78,7 @@ class JarvisAgent:
         return package
 
     def export_chatgpt_requests(self, project_id, scene_number=None):
-        """Export only the next pending scene (or one explicitly selected scene)."""
+        """Export exactly the next pending scene, never a later scene."""
         project = self.projects.load(project_id)
         if project is None:
             raise ValueError("Project नहीं मिला।")
@@ -88,22 +87,21 @@ class JarvisAgent:
             project = self.projects.load(project_id)
 
         scenes = project.prompt_package.get("scenes", [])
-        if scene_number is None:
-            selected = next(
-                (s for s in scenes if not s.get("final_prompts_saved", False)),
-                None,
-            )
-        else:
-            selected = next(
-                (s for s in scenes if s.get("scene_number") == scene_number),
-                None,
-            )
-        if selected is None:
+        next_scene = next(
+            (s for s in scenes if not s.get("final_prompts_saved", False)),
+            None,
+        )
+        if next_scene is None:
             raise ValueError("इस Project में कोई pending Scene नहीं बचा है।")
-        if selected.get("final_prompts_saved", False):
-            raise ValueError("इस Scene के final prompts पहले ही save हो चुके हैं।")
+        if (
+            scene_number is not None
+            and scene_number != next_scene["scene_number"]
+        ):
+            raise ValueError(
+                f"पहले Scene {next_scene['scene_number']} पूरा करें।"
+            )
 
-        number = selected["scene_number"]
+        number = next_scene["scene_number"]
         path = (
             self.data_dir / "exports" / project_id
             / f"scene_{number:04d}_chatgpt.md"
@@ -125,13 +123,16 @@ class JarvisAgent:
             raise ValueError("Animation prompt जरूरी है।")
 
         scenes = project.prompt_package["scenes"]
-        target = next(
-            (x for x in scenes if x["scene_number"] == scene_number),
+        next_scene = next(
+            (s for s in scenes if not s.get("final_prompts_saved", False)),
             None,
         )
-        if target is None:
-            raise ValueError("Scene number गलत है।")
+        if next_scene is None:
+            raise ValueError("सभी Scenes के final prompts पहले ही save हो चुके हैं।")
+        if scene_number != next_scene["scene_number"]:
+            raise ValueError(f"पहले Scene {next_scene['scene_number']} पूरा करें।")
 
+        target = next_scene
         target["image_prompt"] = image_prompt.strip()
         target["animation_prompt"] = animation_prompt.strip()
         target["final_prompts_saved"] = True
@@ -151,7 +152,6 @@ class JarvisAgent:
         )
         self.projects.save(project)
 
-        # Only advance the workflow after every scene has its own saved prompts.
         if all_saved:
             for task in self.tasks.tasks:
                 if (
@@ -161,7 +161,10 @@ class JarvisAgent:
                 ):
                     self.tasks.complete_user_step(
                         task.task_id,
-                        artifact={"scene_count": len(scenes), "all_scene_prompts_saved": True},
+                        artifact={
+                            "scene_count": len(scenes),
+                            "all_scene_prompts_saved": True,
+                        },
                     )
         return target
 
@@ -180,11 +183,6 @@ class JarvisAgent:
         if not isinstance(item, dict):
             raise ValueError("Scene data गलत है।")
         number = item.get("scene_number")
-        existing = {
-            x["scene_number"]: x for x in project.prompt_package["scenes"]
-        }
-        if number not in existing:
-            raise ValueError("गलत scene number: " + str(number))
         image = item.get("image_prompt", "")
         animation = item.get("animation_prompt", "")
         if not isinstance(image, str) or not image.strip():

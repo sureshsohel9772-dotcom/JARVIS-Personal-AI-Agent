@@ -210,6 +210,15 @@ public class GoogleFlowStepAutomation {
             if (entry == null) {
                 return new ClipVerificationSummary(verifiedCount, false, "Invalid clip metadata.");
             }
+            int storedSceneNumber = entry.optInt("sceneNumber", i + 1);
+            if (storedSceneNumber != i + 1) {
+                return new ClipVerificationSummary(
+                    verifiedCount,
+                    false,
+                    "Clip #" + (i + 1) + " is marked as Scene " + storedSceneNumber
+                        + "; clips must be imported in scene order."
+                );
+            }
             String path = entry.optString("relativePath", entry.optString("filePath", ""));
             String expectedSha = entry.optString("sha256", "");
             File resolved = projectRepository.resolveArtifactFile(projectId, path);

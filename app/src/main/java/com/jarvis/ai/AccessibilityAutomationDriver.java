@@ -80,6 +80,26 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return flowUrl != null && launchUrl(flowUrl, key);
         }
 
+        // Meta AI must be opened only as its installed native app. Never silently
+        // send the user to Chrome when package detection or native launch fails.
+        if ("meta_ai".equals(key) || "metaai".equals(key)) {
+            String metaPackage = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
+            if (metaPackage.isEmpty()) {
+                return false;
+            }
+            Intent metaLaunch = pm.getLaunchIntentForPackage(metaPackage);
+            if (metaLaunch == null) {
+                return false;
+            }
+            try {
+                metaLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                appContext.startActivity(metaLaunch);
+                return true;
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+
         String pkg = resolveLaunchPackage(key);
         if (pkg != null && !pkg.isEmpty()) {
             try {
@@ -104,6 +124,13 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     public boolean launchUrl(String url, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return false;
         if (url == null || !url.startsWith("https://")) {
+            return false;
+        }
+        String normalizedTarget = targetAlias == null
+            ? ""
+            : targetAlias.trim().toLowerCase(Locale.ROOT);
+        if ("meta_ai".equals(normalizedTarget) || "metaai".equals(normalizedTarget)) {
+            // Explicitly prohibit Chrome/web fallback for Meta AI.
             return false;
         }
         PackageManager pm = appContext.getPackageManager();
@@ -287,23 +314,21 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
-        JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
-            ref.set(res);
-            latch.countDown();
-        });
-        if (!awaitLatch(latch)) return awaitFailure();
-        ActionOutcome accessibilityResult = convertResult(ref.get(), false);
-        if (accessibilityResult.ok) {
-            return accessibilityResult;
+        String normalized = direction == null ? "forward" : direction.trim().toLowerCase(Locale.ROOT);
+        if (!"forward".equals(normalized) && !"backward".equals(normalized)) {
+            return ActionOutcome.error(
+                "INVALID_ARGUMENT",
+                "Scroll direction must be 'forward' or 'backward'.",
+                targetAlias
+            );
         }
 
-        // ChatGPT and some WebView containers expose no usable scroll action.
-        // Fall back to a real vertical Accessibility gesture instead of stopping.
+        // Prefer a real screen gesture. AccessibilityNodeInfo.performAction() can
+        // return true merely because a container accepted the request, even when
+        // a WebView does not visibly move. A swipe works with more app/WebView UIs.
         final CountDownLatch gestureLatch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> gestureRef = new AtomicReference<>();
-        String swipeDirection = "backward".equalsIgnoreCase(direction) ? "down" : "up";
+        String swipeDirection = "backward".equals(normalized) ? "down" : "up";
         JarvisAccessibilityService.performSwipe(
             appContext,
             swipeDirection,
@@ -311,7 +336,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             null,
             null,
             null,
-            350,
+            450,
             targetAlias,
             result -> {
                 gestureRef.set(result);
@@ -321,15 +346,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         if (!awaitLatch(gestureLatch)) return awaitFailure();
         ActionOutcome gestureResult = convertResult(gestureRef.get(), false);
         if (gestureResult.ok) {
-            return gestureResult;
+            return ActionOutcome.success(
+                "Scroll gesture dispatched to the active target app (" + swipeDirection + ").",
+                gestureResult.targetPackage
+            );
         }
         return ActionOutcome.error(
-            "SCROLL_AND_GESTURE_FAILED",
-            "Accessibility scroll failed (" + accessibilityResult.detail
-                + "); gesture fallback failed (" + gestureResult.detail + ").",
-            gestureResult.targetPackage.isEmpty()
-                ? accessibilityResult.targetPackage
-                : gestureResult.targetPackage
+            "SCROLL_GESTURE_FAILED",
+            "JARVIS could not dispatch the scroll gesture: " + gestureResult.detail,
+            gestureResult.targetPackage
         );
     }
 

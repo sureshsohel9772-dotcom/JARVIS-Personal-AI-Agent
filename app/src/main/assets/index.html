@@ -1455,14 +1455,20 @@ async function runTaskControlFromDashboard(label, actionFactory) {
   const logEl = document.getElementById("taskLog");
   try {
     const res = await actionFactory();
-    if (res && res.snapshot) {
+    const hasSnapshot = Boolean(res && res.snapshot);
+    if (hasSnapshot) {
+      // The native TaskEngine snapshot is authoritative. Rendering it updates
+      // the current step, progress, LIVE Activity, step list, and task history.
+      // Do not overwrite that log with the generic bridge acknowledgement:
+      // doing so hid the real step detail immediately after Resume/Pause/Stop.
       renderTaskEngineSnapshot(res.snapshot);
-    }
-    const detail = res && (res.detail || res.message)
-      ? (res.detail || res.message)
-      : (res && res.ok ? "Action completed." : "Action was not accepted.");
-    if (logEl) {
-      logEl.innerText = (res && res.ok ? "✅ " : "⚠️ ") + label + ": " + detail;
+    } else {
+      const detail = res && (res.detail || res.message)
+        ? (res.detail || res.message)
+        : (res && res.ok ? "Action completed." : "Action was not accepted.");
+      if (logEl) {
+        logEl.innerText = (res && res.ok ? "✅ " : "⚠️ ") + label + ": " + detail;
+      }
     }
     return res;
   } catch (error) {

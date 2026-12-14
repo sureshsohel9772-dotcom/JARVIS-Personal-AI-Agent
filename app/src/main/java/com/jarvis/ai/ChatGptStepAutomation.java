@@ -844,7 +844,7 @@ public class ChatGptStepAutomation {
             if (inString) {
                 if (escaped) {
                     escaped = false;
-                } else if (ch == '\\\\') {
+                } else if (ch == '\\') {
                     escaped = true;
                 } else if (ch == '"') {
                     inString = false;

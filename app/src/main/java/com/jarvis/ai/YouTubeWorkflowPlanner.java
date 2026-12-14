@@ -131,11 +131,11 @@ public final class YouTubeWorkflowPlanner {
             + "STYLE: 16:9 aspect ratio, 4K; very pale/white dotted background; navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. "
             + "Include people only when a technician/customer/person is genuinely required; never add filler characters. Use a distinct composition. No unrelated text or decorative filler icons. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
-            + "{\\\"prompts\\\":[{\\\"scene_number\\\":" + sceneNumber
-            + ",\\\"prompt\\\":\\\"complete multi-sentence prompt\\\"}]}. "
+            + "{\"prompts\":[{\"scene_number\":" + sceneNumber
+            + ",\"prompt\":\"complete multi-sentence prompt\"}]}. "
             + "The prompts array must contain exactly one item and its scene_number must be "
-            + sceneNumber + ". The prompt value must contain the FULL prompt as one JSON string.\\n\\n"
-            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\\n"
+            + sceneNumber + ". The prompt value must contain the FULL prompt as one JSON string.\n\n"
+            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n"
             + sceneScript;
     }
 
@@ -157,11 +157,11 @@ public final class YouTubeWorkflowPlanner {
             + "Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. "
             + "No human voice or background music; sound effects only. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
-            + "{\\\"prompts\\\":[{\\\"scene_number\\\":" + sceneNumber
-            + ",\\\"duration_seconds\\\":4,\\\"prompt\\\":\\\"complete animation instructions\\\"}]}. "
+            + "{\"prompts\":[{\"scene_number\":" + sceneNumber
+            + ",\"duration_seconds\":4,\"prompt\":\"complete animation instructions\"}]}. "
             + "The prompts array must contain exactly one item and its scene_number must be "
-            + sceneNumber + ". duration_seconds must be 4, 6, or 8.\\n\\n"
-            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\\n"
+            + sceneNumber + ". duration_seconds must be 4, 6, or 8.\n\n"
+            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n"
             + sceneScript;
     }
 

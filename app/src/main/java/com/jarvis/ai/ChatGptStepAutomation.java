@@ -1027,15 +1027,42 @@ public class ChatGptStepAutomation {
                 // Permit a plain-text response only when it unambiguously matches the requested scene.
             }
         }
-        if (animation) {
-            // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
-            return "";
-        }
         Pattern expectedHeading = Pattern.compile(
-            "(?im)^\\s*(?:#{1,6}\\s*)?(?:scene|image\\s+prompt)\\s*" + expectedSceneNumber + "\\b"
+            "(?im)^\\s*(?:#{1,6}\\s*)?(?:scene|image\\s+prompt|animation\\s+prompt)\\s*" + expectedSceneNumber + "\\b"
         );
         if (!expectedHeading.matcher(normalizedInput).find()) {
             return "";
+        }
+        if (animation) {
+            // Plain-text animation replies are accepted only with an explicit, allowed duration.
+            Pattern durationLine = Pattern.compile(
+                "(?im)^\\s*(?:duration|duration_seconds)\\s*[:=]?\\s*(4|6|8)\\s*(?:seconds?|secs?|s)\\s*\\.?\\s*$"
+            );
+            Matcher durationMatcher = durationLine.matcher(normalizedInput);
+            if (!durationMatcher.find()) {
+                return "";
+            }
+            int duration = Integer.parseInt(durationMatcher.group(1));
+            StringBuilder body = new StringBuilder();
+            String[] lines = normalizedInput.split("\\n", -1);
+            for (String line : lines) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()
+                    || trimmed.matches("(?i)^#{1,6}\\s*(?:scene|image\\s+prompt|animation\\s+prompt)\\s*" + expectedSceneNumber + "\\b.*$")
+                    || durationLine.matcher(trimmed).matches()
+                    || trimmed.startsWith("```")) {
+                    continue;
+                }
+                if (body.length() > 0) body.append('\\n');
+                body.append(line);
+            }
+            String promptBody = body.toString().trim();
+            if (promptBody.length() < 8
+                || isStatusPlaceholder(promptBody)
+                || isGenericConversationalReply(promptBody)) {
+                return "";
+            }
+            return "Duration: " + duration + " seconds.\\n" + promptBody;
         }
         List<String> fallback = parsePromptList(normalizedInput);
         if (fallback.size() != 1

@@ -114,4 +114,35 @@ public class ChatGptPromptParserTest {
             .startsWith("Duration: 8 seconds."));
     }
 
+
+    @Test
+    public void acceptsPlainTextAnimationPromptOnlyWithSceneHeadingAndAllowedDuration() {
+        String response = "Scene 2 — Animation Prompt\\n"
+            + "Duration: 6 seconds.\\n"
+            + "Start with a blank screen, then reveal the infographic elements progressively.\\n"
+            + "Finish with a gentle left/down page scroll; sound effects only.";
+        String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 2, true);
+        assertTrue(parsed.startsWith("Duration: 6 seconds."));
+        assertTrue(parsed.contains("Start with a blank screen"));
+        assertTrue(parsed.contains("sound effects only"));
+    }
+
+    @Test
+    public void rejectsPlainTextAnimationPromptWithForbiddenOrMissingDuration() {
+        String forbidden = "Scene 2 — Animation Prompt\\n"
+            + "Duration: 5 seconds.\\n"
+            + "Animate the scene progressively.";
+        String missing = "Scene 2 — Animation Prompt\\n"
+            + "Animate the scene progressively.";
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(forbidden, 2, true));
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(missing, 2, true));
+    }
+
+    @Test
+    public void rejectsPlainTextAnimationPromptForWrongSceneNumber() {
+        String response = "Scene 3 — Animation Prompt\\n"
+            + "Duration: 4 seconds.\\n"
+            + "Animate the scene progressively.";
+        assertEquals("", ChatGptStepAutomation.parseSingleScenePrompt(response, 2, true));
+    }
 }

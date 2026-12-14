@@ -111,6 +111,60 @@ public final class YouTubeWorkflowPlanner {
         return artifacts;
     }
 
+    /**
+     * Builds a request for one scene only. The original scene number is retained so the
+     * response can be validated and saved without batching neighbouring scenes together.
+     */
+    public static String buildChatGptImagePromptForScene(
+        String title,
+        int sceneNumber,
+        String sceneScript
+    ) {
+        if (sceneNumber < 1 || sceneScript == null || sceneScript.trim().isEmpty()) {
+            return "";
+        }
+        return "You are the visual prompt designer for a Hindi YouTube business-education video titled \""
+            + (title != null ? title : "My YouTube Project")
+            + "\". Create exactly ONE complete, detailed image-generation prompt for Scene "
+            + sceneNumber + " ONLY. Do not create prompts for any other scene. Preserve the scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. "
+            + "The prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. "
+            + "STYLE: 16:9 aspect ratio, 4K; very pale/white dotted background; navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. "
+            + "Include people only when a technician/customer/person is genuinely required; never add filler characters. Use a distinct composition. No unrelated text or decorative filler icons. "
+            + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
+            + "{\\\"prompts\\\":[{\\\"scene_number\\\":" + sceneNumber
+            + ",\\\"prompt\\\":\\\"complete multi-sentence prompt\\\"}]}. "
+            + "The prompts array must contain exactly one item and its scene_number must be "
+            + sceneNumber + ". The prompt value must contain the FULL prompt as one JSON string.\\n\\n"
+            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\\n"
+            + sceneScript;
+    }
+
+    /** Builds one scene-specific animation request, with a machine-checkable duration. */
+    public static String buildChatGptAnimationPromptForScene(
+        String title,
+        int sceneNumber,
+        String sceneScript
+    ) {
+        if (sceneNumber < 1 || sceneScript == null || sceneScript.trim().isEmpty()) {
+            return "";
+        }
+        return "You are the scene-specific animation prompt designer for the Hindi YouTube video titled \""
+            + (title != null ? title : "My YouTube Project")
+            + "\". Create exactly ONE complete animation prompt for Scene " + sceneNumber
+            + " ONLY. Do not create prompts for any other scene. Match the scene's exact meaning. "
+            + "Choose only 4, 6, or 8 seconds; use the shortest duration that clearly communicates the scene (4 simple, 6 moderate, 8 only complex). Never use 5, 7, or 9 seconds. "
+            + "Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. "
+            + "Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. "
+            + "No human voice or background music; sound effects only. "
+            + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
+            + "{\\\"prompts\\\":[{\\\"scene_number\\\":" + sceneNumber
+            + ",\\\"duration_seconds\\\":4,\\\"prompt\\\":\\\"complete animation instructions\\\"}]}. "
+            + "The prompts array must contain exactly one item and its scene_number must be "
+            + sceneNumber + ". duration_seconds must be 4, 6, or 8.\\n\\n"
+            + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\\n"
+            + sceneScript;
+    }
+
     public static String buildChatGptImagePrompt(String title, List<String> scenes) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are the visual prompt designer for a Hindi YouTube business-education video titled \"")

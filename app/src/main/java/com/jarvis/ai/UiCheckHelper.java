@@ -235,6 +235,70 @@ public final class UiCheckHelper {
         return fallbackCreateBtn;
     }
 
+    /**
+     * Finds Meta AI's composer Send/Generate control. Some Meta AI builds expose the
+     * arrow icon as an unlabeled ImageButton/View, so text-only selectors are insufficient.
+     * The geometric fallback is deliberately constrained to a small clickable control
+     * beside the verified composer; it never taps an arbitrary screen coordinate.
+     */
+    public static UiElementInfo findEnabledSendButtonForComposer(
+        List<UiElementInfo> elements,
+        UiElementInfo composer
+    ) {
+        UiElementInfo labelled = findEnabledSendButton(elements);
+        if (labelled != null) {
+            return labelled;
+        }
+        if (elements == null || composer == null
+            || composer.right <= composer.left || composer.bottom <= composer.top) {
+            return null;
+        }
+
+        UiElementInfo best = null;
+        double bestScore = Double.MAX_VALUE;
+        double composerCenterY = (composer.top + composer.bottom) / 2.0;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable
+                || el.left < 0 || el.top < 0 || el.right <= el.left || el.bottom <= el.top) {
+                continue;
+            }
+            int width = el.right - el.left;
+            int height = el.bottom - el.top;
+            if (width < 20 || height < 20 || width > 160 || height > 160) {
+                continue;
+            }
+            String identity = combinedLower(el);
+            if (identity.contains("attach") || identity.contains("camera")
+                || identity.contains("photo") || identity.contains("image picker")
+                || identity.contains("microphone") || identity.contains("mic")
+                || identity.contains("voice") || identity.contains("record")
+                || identity.contains("close") || identity.contains("cancel")
+                || identity.contains("search") || identity.contains("menu")) {
+                continue;
+            }
+            String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
+            if (!(cls.contains("button") || cls.contains("imageview") || cls.endsWith(".view"))) {
+                continue;
+            }
+
+            double centerX = (el.left + el.right) / 2.0;
+            double centerY = (el.top + el.bottom) / 2.0;
+            // Meta AI's submit icon sits at the lower/right edge of the prompt composer.
+            if (centerX < composer.right - 180
+                || centerY < composer.top - 45
+                || centerY > composer.bottom + 65) {
+                continue;
+            }
+            double score = Math.abs(centerY - composerCenterY)
+                + Math.max(0.0, composer.right - centerX) * 0.25;
+            if (score < bestScore) {
+                best = el;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
     public static String selectorDescription(UiElementInfo el) {
         if (el == null) {
             return "";

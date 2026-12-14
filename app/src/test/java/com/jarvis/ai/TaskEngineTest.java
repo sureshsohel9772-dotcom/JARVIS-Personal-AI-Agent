@@ -367,7 +367,7 @@ public class TaskEngineTest {
         assertFalse("Cancel must not auto-start the next FIFO task", secondStarted.await(500, TimeUnit.MILLISECONDS));
 
         TaskSnapshot snapshot = engine.getSnapshot();
-        assertNull("The cancelled workflow must no longer be active", snapshot.currentTask);
+        assertTrue("The cancelled workflow must no longer be active", snapshot.currentTask == null);
         boolean cancelledInHistory = false;
         for (TaskRecord item : snapshot.recentHistory) {
             if (first.taskId.equals(item.taskId) && item.state == TaskState.CANCELLED) {

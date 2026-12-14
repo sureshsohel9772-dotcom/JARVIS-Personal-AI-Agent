@@ -106,6 +106,24 @@ public class ChatGptStepAutomation {
             projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
                 JSONArray current = artifacts.optJSONArray(repairArrayKey);
                 if (current == null || current.length() <= keepCount) return;
+
+                // Preserve the full pre-repair prompt list and raw capture before trimming.
+                String historyKey = repairArrayKey + "RecoveryHistory";
+                JSONArray history = artifacts.optJSONArray(historyKey);
+                if (history == null) history = new JSONArray();
+                JSONObject recoveryRecord = new JSONObject();
+                recoveryRecord.put("capturedAtMs", System.currentTimeMillis());
+                recoveryRecord.put("firstInvalidSceneNumber", keepCount + 1);
+                recoveryRecord.put("originalPrompts", new JSONArray(current.toString()));
+                String oldRaw = artifacts.optString(repairArrayKey + "Raw", "");
+                if (!oldRaw.isEmpty()) recoveryRecord.put("rawResponse", oldRaw);
+                JSONArray oldRawByScene = artifacts.optJSONArray(repairArrayKey + "RawByScene");
+                if (oldRawByScene != null) {
+                    recoveryRecord.put("rawResponsesByScene", new JSONArray(oldRawByScene.toString()));
+                }
+                history.put(recoveryRecord);
+                artifacts.put(historyKey, history);
+
                 JSONArray repaired = new JSONArray();
                 for (int i = 0; i < keepCount; i++) repaired.put(current.optString(i, ""));
                 artifacts.put(repairArrayKey, repaired);
@@ -115,6 +133,14 @@ public class ChatGptStepAutomation {
                 artifacts.put(repairVerifiedKey, false);
                 artifacts.remove(repairArrayKey + "Raw");
                 artifacts.remove(repairArrayKey + "RawByScene");
+
+                // Keep Meta AI's cursor within the retained valid prompt prefix.
+                if ("chatgptImagePrompts".equals(repairArrayKey)) {
+                    int metaCursor = artifacts.optInt("metaAiNextPromptIndex", 0);
+                    if (metaCursor > keepCount) {
+                        artifacts.put("metaAiNextPromptIndex", keepCount);
+                    }
+                }
             });
             existingArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
             savedPrompts = existingArtifacts != null ? existingArtifacts.optJSONArray(promptsArrayKey) : null;

@@ -63,9 +63,9 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
 
 
 def launch_google_flow():
-    """Launch the installed Flow app through its launcher intent."""
+    """Prefer the installed Google Flow app; use the official web app as fallback."""
     try:
-        result = subprocess.run(
+        native = subprocess.run(
             [
                 "am", "start",
                 "-a", "android.intent.action.MAIN",
@@ -77,17 +77,41 @@ def launch_google_flow():
             timeout=15,
             check=False,
         )
-        detail = (result.stdout or result.stderr).strip()
+        native_detail = (native.stdout or native.stderr).strip()
+        if native.returncode == 0:
+            return {
+                "launched": True,
+                "detail": native_detail,
+                "package": GOOGLE_FLOW_PACKAGE,
+                "launch_mode": "native_app",
+                "browser_fallback": False,
+            }
+
+        fallback = subprocess.run(
+            [
+                "am", "start",
+                "-a", "android.intent.action.VIEW",
+                "-d", GOOGLE_FLOW_URL,
+                "-p", "com.android.chrome",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        fallback_detail = (fallback.stdout or fallback.stderr).strip()
         return {
-            "launched": result.returncode == 0,
-            "detail": detail,
+            "launched": fallback.returncode == 0,
+            "detail": fallback_detail or native_detail,
             "package": GOOGLE_FLOW_PACKAGE,
-            "browser_fallback": False,
+            "launch_mode": "chrome_fallback",
+            "browser_fallback": True,
         }
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
             "launched": False,
             "detail": str(exc),
             "package": GOOGLE_FLOW_PACKAGE,
+            "launch_mode": "unavailable",
             "browser_fallback": False,
         }

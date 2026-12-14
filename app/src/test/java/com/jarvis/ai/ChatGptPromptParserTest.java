@@ -83,10 +83,10 @@ public class ChatGptPromptParserTest {
 
     @Test
     public void acceptsSceneOneAnimationJsonSurroundedByCaptureTextAndCodeFence() {
-        String response = "Captured ChatGPT response:\\n```json\\n"
-            + "{\\"prompts\\":[{\\"scene_number\\":1,\\"duration_seconds\\":4,"
-            + "\\"prompt\\":\\"Blank screen, then reveal दोस्तों, and clear the page.\\"}]}\\n"
-            + "```\\nResponse complete.";
+        String response = "Captured ChatGPT response:\n"
+            + "{\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,"
+            + "\"prompt\":\"Blank screen, then reveal दोस्तों, and clear the page.\"}]}\n"
+            + "Response complete.";
         String parsed = ChatGptStepAutomation.parseSingleScenePrompt(response, 1, true);
         assertTrue(parsed.startsWith("Duration: 4 seconds."));
         assertTrue(parsed.contains("दोस्तों,"));

@@ -356,7 +356,7 @@ public class Phase2AutomationExecutorsTest {
         ));
         List<ChatGptResponseExtractor.ResponseSegment> fullHindiSegments = Arrays.asList(
             new ChatGptResponseExtractor.ResponseSegment(
-                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।\nScene 2: पृथ्वी का चमकता चुंबकीय क्षेत्र और सौर हवाएँ, 16:9 इन्फ़ोग्राफ़िक।",
+                "Scene 1: सुनहरा सूर्योदय और शांत पहाड़ी दृश्य, 16:9 अल्ट्रा-रियलिस्टिक फ़ोटोग्राफ़ी।",
                 "", "android.webkit.WebView", 56, 380, 1020, 620, false, true, 1, 0, 360, 1080, 920, true
             ),
             new ChatGptResponseExtractor.ResponseSegment("Copy", "", "Button", 60, 840, 160, 900, true, true, 1, 0, 360, 1080, 920, true),

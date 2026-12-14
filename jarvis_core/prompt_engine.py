@@ -58,7 +58,11 @@ def build_prompt_package(scenes):
             "fences or explanation, using exactly this schema: "
             f'{{"prompts":[{{"scene_number":{scene.number},"duration_seconds":4,"prompt":"complete animation instructions"}}]}}. '
             "The array must contain exactly one item and duration_seconds must "
-            "be 4, 6 or 8.\n\n"
+            "be 4, 6 or 8. IMPORTANT: the value 4 in the JSON schema is only "
+            "an example placeholder, NOT a default or recommendation. Replace "
+            "it with 6 for a moderately complex scene or 8 only for a complex "
+            "scene; choose 4 only when the scene is simple. Always choose the "
+            "shortest duration that comfortably covers all required reveals.\n\n"
             f"SCENE NUMBER: {scene.number}\n"
             f"EXACT ORIGINAL HINDI SCRIPT (do not alter):\n{scene_text}"
         )

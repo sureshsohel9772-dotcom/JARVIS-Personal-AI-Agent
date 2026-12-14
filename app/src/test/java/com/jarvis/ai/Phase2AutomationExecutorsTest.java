@@ -884,6 +884,7 @@ public class Phase2AutomationExecutorsTest {
         int setTextCalls = 0;
         int clickCalls = 0;
         String lastSetTextSelectorText = "";
+        final List<String> setTextValues = new ArrayList<>();
 
         @Override
         public boolean isAccessibilityRegistered() {
@@ -921,6 +922,7 @@ public class Phase2AutomationExecutorsTest {
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
             setTextCalls++;
             lastSetTextSelectorText = text != null ? text : "";
+            setTextValues.add(inputText != null ? inputText : "");
             return ActionOutcome.success("ok", targetAlias);
         }
 

@@ -361,6 +361,10 @@ public class TaskEngineTest {
         assertTrue(engine.cancelTask(first.taskId));
         assertTrue("Cancel must interrupt the active step", firstInterrupted.await(3, TimeUnit.SECONDS));
         assertTrue("The next FIFO task should continue after Cancel", secondStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(
+            "The next FIFO task should reach its WAITING_USER gate",
+            awaitCurrentTaskState(engine, "p2", TaskState.WAITING_USER, 3000L)
+        );
 
         TaskSnapshot snapshot = engine.getSnapshot();
         assertNotNull(snapshot.currentTask);
@@ -394,6 +398,25 @@ public class TaskEngineTest {
         assertTrue(animation.contains("duration_seconds"));
         assertTrue(animation.contains("चौथे दृश्य की मूल हिंदी पंक्ति।"));
         assertFalse(animation.contains("SCENE 1 —"));
+    }
+
+    private static boolean awaitCurrentTaskState(
+        TaskEngine engine,
+        String projectId,
+        TaskState expectedState,
+        long timeoutMs
+    ) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            TaskSnapshot snapshot = engine.getSnapshot();
+            if (snapshot.currentTask != null
+                && projectId.equals(snapshot.currentTask.projectId)
+                && snapshot.currentTask.state == expectedState) {
+                return true;
+            }
+            Thread.sleep(10L);
+        }
+        return false;
     }
 
     private static List<TaskStepRecord> simpleSteps(String... keys) {

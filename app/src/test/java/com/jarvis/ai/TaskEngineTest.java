@@ -376,7 +376,7 @@ public class TaskEngineTest {
             "My YouTube Project", 3, "तीसरे दृश्य की मूल हिंदी पंक्ति।"
         );
         assertTrue(image.contains("Scene 3 ONLY"));
-        assertTrue(image.contains("\\\"scene_number\\\":3"));
+        assertTrue(image.contains("\"scene_number\":3"));
         assertTrue(image.contains("तीसरे दृश्य की मूल हिंदी पंक्ति।"));
         assertFalse(image.contains("SCENE 1 —"));
         assertFalse(image.contains("SCENE 2 —"));

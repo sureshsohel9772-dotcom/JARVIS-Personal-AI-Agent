@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 1002;
     private static final int REQUEST_ARTIFACT_IMPORT = 1003;
     private static final int REQUEST_MEDIA_IMAGES = 1004;
+    private static final int REQUEST_POST_NOTIFICATIONS = 1005;
 
     private LinearLayout accessibilityBanner;
     private TextView accessibilityStatusText;
@@ -314,6 +315,19 @@ public class MainActivity extends Activity {
 
         setContentView(layout);
         refreshAccessibilityStatus();
+        requestNotificationPermissionIfNeeded();
+    }
+
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                REQUEST_POST_NOTIFICATIONS
+            );
+        }
     }
 
     @Override

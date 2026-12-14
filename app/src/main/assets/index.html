@@ -1485,9 +1485,30 @@ async function pauseJarvisTask() {
 }
 
 async function resumeJarvisTask() {
-  return runTaskControlFromDashboard("Resume", function() {
-    return window.jarvisTaskEngine.resume();
-  });
+  const logEl = document.getElementById("taskLog");
+  const statusEl = document.getElementById("taskStatus");
+  const resumeBtn = document.querySelector('button[onclick*="resumeJarvisTask"]');
+  const priorStatus = statusEl ? statusEl.innerText : "";
+  if (resumeBtn) resumeBtn.disabled = true;
+
+  // Render immediately in the foreground WebView before native automation can
+  // bring ChatGPT/another target app to the foreground.
+  if (logEl) {
+    logEl.innerText = "▶ Resume requested. Restoring saved task progress and checking the next unfinished step...";
+  }
+  if (statusEl) statusEl.innerText = "Status: RESUMING — restoring Task Log…";
+
+  try {
+    const result = await runTaskControlFromDashboard("Resume", function() {
+      return window.jarvisTaskEngine.resume();
+    });
+    if (!result || result.ok === false) {
+      if (statusEl && (!result || !result.snapshot)) statusEl.innerText = priorStatus || "Status: Resume not started";
+    }
+    return result;
+  } finally {
+    if (resumeBtn) resumeBtn.disabled = false;
+  }
 }
 
 async function stopJarvisTask() {
@@ -2037,18 +2058,29 @@ function confirmVerifiedPackageFromDashboard() {
   );
 }
 
+function refreshJarvisTaskSnapshot() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getTaskStatus !== "function") return;
+  window.jarvisTaskEngine.getTaskStatus().then(function(res) {
+    if (res && res.snapshot) renderTaskEngineSnapshot(res.snapshot);
+  }).catch(function(error) {
+    const logEl = document.getElementById("taskLog");
+    if (logEl) logEl.innerText = "⚠️ Task Log refresh failed: " + (error && error.message ? error.message : String(error));
+  });
+}
+
 window.addEventListener("load", function() {
   restoreYoutubeProject();
   if (window.jarvisAccessibility) {
     window.jarvisAccessibility.getStatus();
   }
-  if (window.jarvisTaskEngine) {
-    window.jarvisTaskEngine.getTaskStatus().then(function(res) {
-      if (res && res.snapshot) {
-        renderTaskEngineSnapshot(res.snapshot);
-      }
-    });
-  }
+  refreshJarvisTaskSnapshot();
+});
+
+// ChatGPT/Meta AI/Flow take the foreground while JARVIS is running. Restore the
+// authoritative native Task Log whenever the user returns to the JARVIS dashboard.
+window.addEventListener("focus", refreshJarvisTaskSnapshot);
+document.addEventListener("visibilitychange", function() {
+  if (!document.hidden) refreshJarvisTaskSnapshot();
 });
  </script>
 

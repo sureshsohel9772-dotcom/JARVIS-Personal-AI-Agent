@@ -276,31 +276,26 @@ public class TaskEngine {
                     activeTask.waitingReason = "";
                     activeTask.waitingActionHint = "";
                     activeTask.lastError = "";
-                    activeTask.statusMessage = "Re-checking step "
+                    activeTask.statusMessage = "Resume: checking saved progress for step "
                         + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
-                        + ": " + currentStep.label;
+                        + ": " + currentStep.label
+                        + ". Completed scene artifacts will be skipped.";
                     activeTask.addHistory(formatTimestamp(now)
                         + " Resume requested; re-checking the current waiting step.");
                 } else {
-                    activeTask.statusMessage = "Resumed by user.";
+                    activeTask.statusMessage = "Resume requested; restoring the next pending step.";
                     activeTask.addHistory(formatTimestamp(now) + " Task resumed by user.");
                 }
                 activeTask.state = TaskState.RUNNING;
                 activeTask.updatedAtMs = now;
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
-                scheduleWorkerIfNeededLocked();
-                stateLock.notifyAll();
                 changed = true;
             } else if (activeTask != null && activeTask.state == TaskState.RUNNING) {
                 // Idempotent Resume: a task can remain RUNNING after its worker exits
                 // (for example, an interrupted retry wait). Re-attach the worker when
                 // needed instead of rejecting the Resume tap as "not paused".
                 queuePaused = false;
-                if (!workerLoopScheduled) {
-                    scheduleWorkerIfNeededLocked();
-                }
-                stateLock.notifyAll();
                 snapshotToEmit = createSnapshotLocked();
                 changed = true;
             } else if (activeTask == null && !fifoQueue.isEmpty()) {
@@ -314,7 +309,11 @@ public class TaskEngine {
             }
         }
         if (snapshotToEmit != null) {
+            // Publish restored state before the worker can launch an external app.
             emitSnapshot(snapshotToEmit);
+        }
+        if (changed) {
+            scheduleWorkerAfterSnapshot();
         }
         return changed;
     }
@@ -459,13 +458,14 @@ public class TaskEngine {
 
             persistLocked();
             snapshotToEmit = createSnapshotLocked();
-            scheduleWorkerIfNeededLocked();
-            stateLock.notifyAll();
             changed = true;
         }
 
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
+        }
+        if (changed) {
+            scheduleWorkerAfterSnapshot();
         }
         return changed;
     }
@@ -504,13 +504,14 @@ public class TaskEngine {
 
             persistLocked();
             snapshotToEmit = createSnapshotLocked();
-            scheduleWorkerIfNeededLocked();
-            stateLock.notifyAll();
             changed = true;
         }
 
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
+        }
+        if (changed) {
+            scheduleWorkerAfterSnapshot();
         }
         return changed;
     }
@@ -527,6 +528,17 @@ public class TaskEngine {
             stateLock.notifyAll();
         }
         workerExecutor.shutdownNow();
+    }
+
+    /**
+     * Start or wake the worker only after listeners have received the updated task snapshot.
+     * This keeps Resume/Confirm progress visible before an external app is brought foreground.
+     */
+    private void scheduleWorkerAfterSnapshot() {
+        synchronized (stateLock) {
+            scheduleWorkerIfNeededLocked();
+            stateLock.notifyAll();
+        }
     }
 
     private void scheduleWorkerIfNeededLocked() {

@@ -1251,16 +1251,20 @@ public class ChatGptStepAutomation {
 
     private static boolean isPromptJsonContainer(String candidate) {
         try {
-            if (candidate.startsWith("{")) {
-                JSONObject root = new JSONObject(candidate);
+            // Accessibility may capture literal line breaks inside a JSON prompt string.
+            // Repair those before strict validation, otherwise the candidate is discarded
+            // before parseSingleScenePrompt gets a chance to normalize it.
+            String normalizedCandidate = escapeControlCharactersInsideJsonStrings(candidate);
+            if (normalizedCandidate.startsWith("{")) {
+                JSONObject root = new JSONObject(normalizedCandidate);
                 return root.has("prompts")
                     || root.has("image_prompts")
                     || root.has("animation_prompts")
                     || root.has("items")
                     || root.has("scenes");
             }
-            if (candidate.startsWith("[")) {
-                new JSONArray(candidate);
+            if (normalizedCandidate.startsWith("[")) {
+                new JSONArray(normalizedCandidate);
                 return true;
             }
         } catch (JSONException ignored) {

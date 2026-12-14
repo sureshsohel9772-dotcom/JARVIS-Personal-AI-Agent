@@ -25,7 +25,7 @@ public class ChatGptStepAutomation {
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
     private static final long RESPONSE_TIMEOUT_MS = 60000L;
     private static final long POLL_INTERVAL_MS = 1200L;
-    private static final int MAX_TRANSIENT_INSPECT_MISSES = 3;
+    private static final int MAX_TRANSIENT_INSPECT_MISSES = 45;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -701,7 +701,7 @@ public class ChatGptStepAutomation {
                 if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
                     return ResponseWaitResult.fail(
                         "TARGET_APP_LOST",
-                        "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
+                        "ChatGPT अभी foreground में उपलब्ध नहीं है (" + inspect.detail + ")। JARVIS Dashboard पर लौटने के बजाय ChatGPT स्क्रीन खुली रखें; JARVIS थोड़ी देर तक दोबारा जाँच करेगा।"
                     );
                 }
                 continue;

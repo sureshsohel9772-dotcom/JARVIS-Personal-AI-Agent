@@ -1570,49 +1570,16 @@ public class JarvisBridge {
                 JSONArray previousClips = previousArtifacts != null
                     ? previousArtifacts.optJSONArray("generatedClips")
                     : null;
-                JSONArray mergedClips = new JSONArray();
-                Set<String> seenClipIdentities = new HashSet<>();
-
-                if (previousClips != null) {
-                    for (int i = 0; i < previousClips.length(); i++) {
-                        JSONObject previous = previousClips.optJSONObject(i);
-                        if (previous == null) continue;
-                        String sha = previous.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
-                        String path = previous.optString("relativePath", previous.optString("filePath", ""));
-                        String identity = !sha.isEmpty() ? "sha:" + sha : "path:" + path;
-                        if (!seenClipIdentities.add(identity)) continue;
-                        try {
-                            previous.put("sceneNumber", mergedClips.length() + 1);
-                            mergedClips.put(previous);
-                        } catch (JSONException ignored) {
-                        }
-                    }
+                ProjectRepository.ClipMergeResult merge =
+                    ProjectRepository.mergeClipArtifacts(previousClips, verifiedArray);
+                final JSONArray finalMergedClips = merge.mergedClips;
+                newClipCount = merge.appendedCount;
+                duplicateClipCount = merge.duplicateCount;
+                totalClipCount = finalMergedClips.length();
+                for (String duplicatePath : merge.duplicatePaths) {
+                    File duplicateFile = repo.resolveArtifactFile(projectId, duplicatePath);
+                    if (duplicateFile.exists()) duplicateFile.delete();
                 }
-
-                for (int i = 0; i < verifiedArray.length(); i++) {
-                    JSONObject fresh = verifiedArray.optJSONObject(i);
-                    if (fresh == null) continue;
-                    String sha = fresh.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
-                    String path = fresh.optString("relativePath", fresh.optString("filePath", ""));
-                    String identity = !sha.isEmpty() ? "sha:" + sha : "path:" + path;
-                    if (!seenClipIdentities.add(identity)) {
-                        duplicateClipCount++;
-                        if (!path.isEmpty()) {
-                            File duplicateFile = repo.resolveArtifactFile(projectId, path);
-                            if (duplicateFile.exists()) duplicateFile.delete();
-                        }
-                        continue;
-                    }
-                    try {
-                        fresh.put("sceneNumber", mergedClips.length() + 1);
-                        mergedClips.put(fresh);
-                        newClipCount++;
-                    } catch (JSONException ignored) {
-                    }
-                }
-
-                totalClipCount = mergedClips.length();
-                final JSONArray finalMergedClips = mergedClips;
                 if (newClipCount > 0 || duplicateClipCount > 0) {
                     updated = repo.updateWorkflowArtifacts(projectId, art ->
                         art.put("generatedClips", finalMergedClips)

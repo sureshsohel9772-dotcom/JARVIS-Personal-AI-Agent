@@ -2325,7 +2325,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     continue;
                 }
                 try {
-                    if (node.isVisibleToUser() && node.isEnabled() && node.isScrollable()) {
+                    if (node.isVisibleToUser() && node.isEnabled() && node.isScrollable()
+                        && hasAccessibilityAction(node, action)) {
                         if (node.performAction(action)) {
                             Log.i(TAG, "Scroll succeeded direction=" + direction);
                             return ActionResult.success(

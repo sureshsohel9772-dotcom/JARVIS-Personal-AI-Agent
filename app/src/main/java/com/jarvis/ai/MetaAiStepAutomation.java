@@ -139,6 +139,14 @@ public class MetaAiStepAutomation {
 
     public StepOutcome execute(String projectId) {
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        String invalidPrompt = findInvalidImagePrompt(artifacts);
+        if (!invalidPrompt.isEmpty()) {
+            return StepOutcome.waitingUser(
+                "Meta AI: Scene " + invalidPrompt + " में असली image prompt की जगह status text सेव है; JARVIS उसे Meta AI में नहीं डालेगा।",
+                "META_AI_IMAGE_PROMPT_INVALID",
+                "ChatGPT Image Prompt Generation दोबारा चलाएँ और सुनिश्चित करें कि Scene का पूरा image prompt सेव हुआ है।"
+            );
+        }
         List<String> prompts = readSavedImagePrompts(artifacts);
         if (prompts.isEmpty()) {
             return StepOutcome.waitingUser(
@@ -664,6 +672,41 @@ public class MetaAiStepAutomation {
             verifiedCount++;
         }
         return new ImageVerificationSummary(verifiedCount, verifiedCount > 0, "");
+    }
+
+    /**
+     * Reject transient UI/status strings accidentally captured from ChatGPT instead
+     * of the actual scene image prompt. Keep the original prompt text unchanged.
+     */
+    private static String findInvalidImagePrompt(JSONObject artifacts) {
+        if (artifacts == null) return "";
+        JSONArray arr = artifacts.optJSONArray("chatgptImagePrompts");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String value = arr.optString(i, "").trim();
+                if (isStatusPlaceholder(value)) return String.valueOf(i + 1);
+            }
+        } else {
+            String raw = artifacts.optString("chatgptImagePromptsRaw", "").trim();
+            if (isStatusPlaceholder(raw)) return "1";
+        }
+        return "";
+    }
+
+    private static boolean isStatusPlaceholder(String value) {
+        if (value == null || value.trim().isEmpty()) return true;
+        String normalized = value.toLowerCase(Locale.ROOT)
+            .replaceAll("[^a-z0-9]+", " ").trim();
+        return normalized.equals("greeting a response")
+            || normalized.equals("generating a response")
+            || normalized.equals("creating a response")
+            || normalized.equals("thinking")
+            || normalized.equals("searching")
+            || normalized.equals("loading")
+            || normalized.equals("working")
+            || normalized.equals("please wait")
+            || normalized.equals("response is being generated")
+            || normalized.equals("generating response");
     }
 
     private static List<String> readSavedImagePrompts(JSONObject artifacts) {

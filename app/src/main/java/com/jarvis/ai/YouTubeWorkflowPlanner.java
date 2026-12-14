@@ -133,6 +133,7 @@ public final class YouTubeWorkflowPlanner {
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
             + "{\"prompts\":[{\"scene_number\":" + sceneNumber
             + ",\"prompt\":\"complete multi-sentence prompt\"}]}. "
+            + "IMPORTANT: the duration_seconds value 4 in this schema is only an example placeholder, NOT a default or recommendation. Replace it with 6 for a moderately complex scene or 8 only for a complex scene; choose 4 only for a simple scene. Always choose the shortest duration that comfortably covers all required reveals. "
             + "The prompts array must contain exactly one item and its scene_number must be "
             + sceneNumber + ". The prompt value must contain the FULL prompt as one JSON string.\n\n"
             + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n"

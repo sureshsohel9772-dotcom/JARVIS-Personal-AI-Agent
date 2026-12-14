@@ -528,6 +528,7 @@ public class ChatGptStepAutomation {
             if (jsonState == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
                 // The required one-scene JSON is complete; additional page scrolling cannot
                 // add another valid prompt and risks scrolling into unrelated chat history.
+                // Persist only after the response has also remained stable across two polls.
                 return ResponseWaitResult.success(merged);
             }
 

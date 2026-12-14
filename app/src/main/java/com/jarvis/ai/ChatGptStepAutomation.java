@@ -812,15 +812,78 @@ public class ChatGptStepAutomation {
         return prompts;
     }
 
+    /**
+     * Finds the first complete prompt JSON container inside captured ChatGPT text.
+     * Accessibility capture can include surrounding UI text, code fences, or braces
+     * from unrelated snippets. Do not join the first opening brace to the last
+     * closing brace: that can turn an otherwise valid response into invalid JSON.
+     */
     private static String extractJsonCandidate(String text) {
         if (text == null || text.isEmpty()) return "";
-        int objectStart = text.indexOf('{');
-        int arrayStart = text.indexOf('[');
-        int start = objectStart < 0 ? arrayStart
-            : arrayStart < 0 ? objectStart : Math.min(objectStart, arrayStart);
-        if (start < 0) return "";
-        int end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-        return end >= start ? text.substring(start, end + 1).trim() : "";
+        for (int start = 0; start < text.length(); start++) {
+            char first = text.charAt(start);
+            if (first != '{' && first != '[') continue;
+            int end = findBalancedJsonEnd(text, start);
+            if (end < start) continue;
+            String candidate = text.substring(start, end + 1).trim();
+            if (isPromptJsonContainer(candidate)) return candidate;
+            start = end;
+        }
+        return "";
+    }
+
+    private static int findBalancedJsonEnd(String text, int start) {
+        char[] stack = new char[text.length() - start];
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch == '\\\\') {
+                    escaped = true;
+                } else if (ch == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch == '"') {
+                inString = true;
+            } else if (ch == '{' || ch == '[') {
+                stack[depth++] = ch;
+            } else if (ch == '}' || ch == ']') {
+                if (depth == 0) return -1;
+                char opening = stack[depth - 1];
+                if ((ch == '}' && opening != '{') || (ch == ']' && opening != '[')) {
+                    return -1;
+                }
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isPromptJsonContainer(String candidate) {
+        try {
+            if (candidate.startsWith("{")) {
+                JSONObject root = new JSONObject(candidate);
+                return root.has("prompts")
+                    || root.has("image_prompts")
+                    || root.has("animation_prompts")
+                    || root.has("items")
+                    || root.has("scenes");
+            }
+            if (candidate.startsWith("[")) {
+                new JSONArray(candidate);
+                return true;
+            }
+        } catch (JSONException ignored) {
+            // Keep scanning: a later balanced JSON block may be the actual response.
+        }
+        return false;
     }
 
     private static void appendJsonPrompts(List<String> output, JSONArray items) {

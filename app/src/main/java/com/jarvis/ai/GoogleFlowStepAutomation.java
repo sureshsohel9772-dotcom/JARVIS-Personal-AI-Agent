@@ -22,7 +22,7 @@ public class GoogleFlowStepAutomation {
 
     public static final String GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long DURATION_TOLERANCE_MS = 1000L;
+    private static final long DURATION_TOLERANCE_MS = 500L;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;

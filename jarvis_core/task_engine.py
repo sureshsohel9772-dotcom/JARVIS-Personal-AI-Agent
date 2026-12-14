@@ -160,15 +160,9 @@ class TaskEngine:
 
     def run_next(self, project_id):
         with self._lock:
-            task = next(
-                (
-                    t for t in self.tasks
-                    if t.status == TaskStatus.QUEUED
-                    and t.project_id == project_id
-                ),
-                None,
-            )
-            if task is None:
+            # Preserve strict FIFO: do not skip an earlier queued project.
+            task = self.next_task()
+            if task is None or task.project_id != project_id:
                 return None
             if task.cancel_requested:
                 task.status = TaskStatus.CANCELLED

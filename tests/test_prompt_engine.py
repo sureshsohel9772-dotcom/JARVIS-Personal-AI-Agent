@@ -38,6 +38,10 @@ class PromptEngineTests(unittest.TestCase):
             self.assertIn("16:9 aspect ratio, 4K", image_request)
             self.assertIn('"scene_number":1', image_request)
             self.assertIn('"duration_seconds":4', animation_request)
+            self.assertIn("only an example placeholder", animation_request)
+            self.assertIn("NOT a default or recommendation", animation_request)
+            self.assertIn("6 for a moderately complex scene", animation_request)
+            self.assertIn("8 only for a complex scene", animation_request)
             self.assertIn("Never use 5, 7 or 9 seconds", animation_request)
             self.assertIn("second-by-second", animation_request)
 

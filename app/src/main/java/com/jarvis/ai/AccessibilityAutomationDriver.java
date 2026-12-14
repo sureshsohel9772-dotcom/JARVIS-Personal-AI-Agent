@@ -89,7 +89,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
             Intent metaLaunch = pm.getLaunchIntentForPackage(metaPackage);
             if (metaLaunch == null) {
-                return false;
+                // Some OEM/Android builds hide the package launch intent even though
+                // the package is installed. Resolve its launcher activity explicitly.
+                metaLaunch = new Intent(Intent.ACTION_MAIN);
+                metaLaunch.addCategory(Intent.CATEGORY_LAUNCHER);
+                metaLaunch.setPackage(metaPackage);
             }
             try {
                 metaLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);

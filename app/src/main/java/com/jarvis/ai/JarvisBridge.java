@@ -1559,20 +1559,75 @@ public class JarvisBridge {
             }
 
             final int finalVerifiedCount = verifiedCount;
-            final JSONArray finalArray = verifiedArray;
             final JSONObject finalVideoMeta = verifiedFinal;
+            int newClipCount = 0;
+            int duplicateClipCount = 0;
+            int totalClipCount = 0;
             boolean updated = false;
-            if (finalVerifiedCount > 0) {
-                updated = repo.updateWorkflowArtifacts(projectId, art -> {
-                    if ("clips".equals(safeType)) {
-                        art.put("generatedClips", finalArray);
-                    } else if ("final_mp4".equals(safeType) && finalVideoMeta != null) {
-                        art.put("finalExportedVideo", finalVideoMeta);
+
+            if ("clips".equals(safeType)) {
+                JSONObject previousArtifacts = repo.loadWorkflowArtifacts(projectId);
+                JSONArray previousClips = previousArtifacts != null
+                    ? previousArtifacts.optJSONArray("generatedClips")
+                    : null;
+                JSONArray mergedClips = new JSONArray();
+                Set<String> seenClipIdentities = new HashSet<>();
+
+                if (previousClips != null) {
+                    for (int i = 0; i < previousClips.length(); i++) {
+                        JSONObject previous = previousClips.optJSONObject(i);
+                        if (previous == null) continue;
+                        String sha = previous.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+                        String path = previous.optString("relativePath", previous.optString("filePath", ""));
+                        String identity = !sha.isEmpty() ? "sha:" + sha : "path:" + path;
+                        if (!seenClipIdentities.add(identity)) continue;
+                        try {
+                            previous.put("sceneNumber", mergedClips.length() + 1);
+                            mergedClips.put(previous);
+                        } catch (JSONException ignored) {
+                        }
                     }
-                });
+                }
+
+                for (int i = 0; i < verifiedArray.length(); i++) {
+                    JSONObject fresh = verifiedArray.optJSONObject(i);
+                    if (fresh == null) continue;
+                    String sha = fresh.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+                    String path = fresh.optString("relativePath", fresh.optString("filePath", ""));
+                    String identity = !sha.isEmpty() ? "sha:" + sha : "path:" + path;
+                    if (!seenClipIdentities.add(identity)) {
+                        duplicateClipCount++;
+                        if (!path.isEmpty()) {
+                            File duplicateFile = repo.resolveArtifactFile(projectId, path);
+                            if (duplicateFile.exists()) duplicateFile.delete();
+                        }
+                        continue;
+                    }
+                    try {
+                        fresh.put("sceneNumber", mergedClips.length() + 1);
+                        mergedClips.put(fresh);
+                        newClipCount++;
+                    } catch (JSONException ignored) {
+                    }
+                }
+
+                totalClipCount = mergedClips.length();
+                final JSONArray finalMergedClips = mergedClips;
+                if (newClipCount > 0 || duplicateClipCount > 0) {
+                    updated = repo.updateWorkflowArtifacts(projectId, art ->
+                        art.put("generatedClips", finalMergedClips)
+                    );
+                }
+            } else if ("final_mp4".equals(safeType) && finalVerifiedCount > 0 && finalVideoMeta != null) {
+                updated = repo.updateWorkflowArtifacts(projectId, art ->
+                    art.put("finalExportedVideo", finalVideoMeta)
+                );
             }
 
-            if (updated && finalVerifiedCount > 0) {
+            int totalVerifiedCount = "clips".equals(safeType)
+                ? totalClipCount
+                : finalVerifiedCount;
+            if (updated && totalVerifiedCount > 0) {
                 TaskModels.TaskSnapshot snap = engine.getSnapshot();
                 TaskModels.TaskStepRecord cur = snap.currentTask != null
                     ? snap.currentTask.getCurrentStep()
@@ -1582,7 +1637,9 @@ public class JarvisBridge {
                     && cur != null) {
                     if ("clips".equals(safeType)
                         && TaskModels.ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(cur.stepKey)) {
-                        engine.recheckWaitingStep("Imported & verified " + finalVerifiedCount + " video clip(s).");
+                        engine.recheckWaitingStep(
+                            "Imported & verified " + totalVerifiedCount + " video clip(s) in scene order."
+                        );
                     } else if ("final_mp4".equals(safeType)
                         && TaskModels.ProductionStepType.VN_EDITOR_HANDOFF.name().equals(cur.stepKey)) {
                         engine.confirmWaitingStep("Final MP4 imported & queued for Step 9 verification.");
@@ -1594,13 +1651,24 @@ public class JarvisBridge {
             }
 
             JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
-            boolean ok = updated && finalVerifiedCount > 0;
-            String detail = ok
-                ? ("Verified & saved " + finalVerifiedCount + " " + safeType + " artifact(s)"
-                    + (failureNotes.length() > 0 ? (" (Skipped invalid: " + failureNotes + ")") : "."))
-                : (failureNotes.length() > 0
-                    ? ("Artifact verification failed: " + failureNotes)
-                    : "No valid artifacts imported.");
+            boolean ok = "clips".equals(safeType)
+                ? (newClipCount > 0 || duplicateClipCount > 0)
+                : finalVerifiedCount > 0;
+            String detail;
+            if ("clips".equals(safeType) && newClipCount > 0) {
+                detail = "Verified & saved " + newClipCount + " new video clip(s); "
+                    + totalClipCount + " total scene clip(s) now stored in order."
+                    + (duplicateClipCount > 0 ? (" Skipped " + duplicateClipCount + " duplicate clip(s).") : "");
+            } else if ("clips".equals(safeType) && duplicateClipCount > 0) {
+                detail = "Selected clip(s) were already verified; " + totalClipCount
+                    + " total scene clip(s) remain stored in order.";
+            } else if ("final_mp4".equals(safeType) && finalVerifiedCount > 0) {
+                detail = "Verified & saved final MP4 export.";
+            } else if (failureNotes.length() > 0) {
+                detail = "Artifact verification failed: " + failureNotes;
+            } else {
+                detail = "No valid artifacts imported.";
+            }
 
             JSONObject payload = buildTaskControlPayload(
                 requestId,
@@ -1613,6 +1681,10 @@ public class JarvisBridge {
             try {
                 if (latestArtifacts != null) {
                     payload.put("workflowArtifacts", latestArtifacts);
+                }
+                if ("clips".equals(safeType)) {
+                    payload.put("newClipCount", newClipCount);
+                    payload.put("totalClipCount", totalClipCount);
                 }
             } catch (JSONException ignored) {
             }

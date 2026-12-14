@@ -782,7 +782,7 @@ public class ChatGptStepAutomation {
                 if (items == null || items.length() != 1) return "";
                 JSONObject item = items.optJSONObject(0);
                 int responseSceneNumber = item != null
-                    ? item.optInt("scene_number", item.optInt("scene", -1))
+                    ? readIntegerField(item, "scene_number", readIntegerField(item, "scene", -1))
                     : -1;
                 if (item == null || responseSceneNumber != expectedSceneNumber) {
                     return "";
@@ -793,7 +793,7 @@ public class ChatGptStepAutomation {
                 ).trim();
                 if (prompt.isEmpty()) return "";
                 if (animation) {
-                    int duration = item.optInt("duration_seconds", 0);
+                    int duration = readIntegerField(item, "duration_seconds", 0);
                     if (duration != 4 && duration != 6 && duration != 8) return "";
                     return "Duration: " + duration + " seconds.\n" + prompt;
                 }
@@ -889,15 +889,48 @@ public class ChatGptStepAutomation {
         return prompts;
     }
 
+    private static int readIntegerField(JSONObject object, String key, int fallback) {
+        if (object == null) return fallback;
+        Object value = object.opt(key);
+        if (value instanceof Number) return ((Number) value).intValue();
+        if (value instanceof String) {
+            Matcher matcher = Pattern.compile("(?<!\\d)(\\d+)").matcher(((String) value).trim());
+            if (matcher.find()) {
+                try {
+                    return Integer.parseInt(matcher.group(1));
+                } catch (NumberFormatException ignored) {
+                    return fallback;
+                }
+            }
+        }
+        return fallback;
+    }
+
     private static String extractJsonCandidate(String text) {
         if (text == null || text.isEmpty()) return "";
-        int objectStart = text.indexOf('{');
-        int arrayStart = text.indexOf('[');
-        int start = objectStart < 0 ? arrayStart
-            : arrayStart < 0 ? objectStart : Math.min(objectStart, arrayStart);
-        if (start < 0) return "";
-        int end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
-        return end >= start ? text.substring(start, end + 1).trim() : "";
+        // Accessibility capture can append UI fragments after the assistant's JSON.
+        // Return the first complete balanced object instead of spanning to the final brace.
+        for (int start = 0; start < text.length(); start++) {
+            if (text.charAt(start) != '{') continue;
+            int depth = 0;
+            boolean inString = false;
+            boolean escaped = false;
+            for (int i = start; i < text.length(); i++) {
+                char ch = text.charAt(i);
+                if (inString) {
+                    if (escaped) escaped = false;
+                    else if (ch == '\\') escaped = true;
+                    else if (ch == '"') inString = false;
+                    continue;
+                }
+                if (ch == '"') inString = true;
+                else if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0) {
+                    return text.substring(start, i + 1).trim();
+                }
+            }
+        }
+        return "";
     }
 
     private static void appendJsonPrompts(List<String> output, JSONArray items) {

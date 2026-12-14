@@ -2070,7 +2070,19 @@ public class JarvisBridge {
         String verified = JarvisAccessibilityService.getVerifiedTargetPackage(context, "meta_ai");
         return resolveInstalledMetaAiPackage(
             verified,
-            pkg -> pkg != null && !pkg.isEmpty() && pm.getLaunchIntentForPackage(pkg) != null
+            pkg -> {
+                if (pkg == null || pkg.isEmpty()) {
+                    return false;
+                }
+                try {
+                    pm.getPackageInfo(pkg, 0);
+                    return true;
+                } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+                    return false;
+                } catch (RuntimeException ignored) {
+                    return false;
+                }
+            }
         );
     }
 

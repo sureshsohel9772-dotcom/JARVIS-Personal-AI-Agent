@@ -807,7 +807,7 @@ public class ChatGptStepAutomation {
             // The duration must appear exactly once and must be 4, 6, or 8 seconds.
             String normalized = responseText.replace("\r\n", "\n").trim();
             Matcher durationMatcher = Pattern.compile(
-                "(?im)^\s*(?:duration\s*:\s*)?(4|6|8)\s*(?:seconds?|s)\.?\s*$"
+                "(?im)^\\s*(?:duration\\s*:\\s*)?(4|6|8)\\s*(?:seconds?|s)\\.?\\s*$"
             ).matcher(normalized);
             int duration = 0;
             int durationMatches = 0;
@@ -818,7 +818,7 @@ public class ChatGptStepAutomation {
             if (durationMatches != 1) return "";
 
             Matcher sceneMatcher = Pattern.compile(
-                "(?im)^\s*(?:#{1,6}\s*)?scene\s*(\d+)\b"
+                "(?im)^\\s*(?:#{1,6}\\s*)?scene\\s*(\\d+)\\b"
             ).matcher(normalized);
             int sceneMatches = 0;
             while (sceneMatcher.find()) {
@@ -831,9 +831,9 @@ public class ChatGptStepAutomation {
             String[] lines = normalized.split("\n", -1);
             for (String line : lines) {
                 String trimmed = line.trim();
-                if (trimmed.matches("(?i)^(?:duration\s*:\s*)?(?:4|6|8)\s*(?:seconds?|s)\.?$")
-                    || trimmed.matches("(?i)^#{1,6}\s*scene\s*\d+.*$")
-                    || trimmed.matches("(?i)^scene\s*\d+.*$")) {
+                if (trimmed.matches("(?i)^(?:duration\\s*:\\s*)?(?:4|6|8)\\s*(?:seconds?|s)\\.?$")
+                    || trimmed.matches("(?i)^#{1,6}\\s*scene\\s*\\d+.*$")
+                    || trimmed.matches("(?i)^scene\\s*\\d+.*$")) {
                     continue;
                 }
                 if (body.length() > 0) body.append('\n');

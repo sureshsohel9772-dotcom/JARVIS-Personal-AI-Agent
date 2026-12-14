@@ -694,7 +694,7 @@ public class MetaAiStepAutomation {
     }
 
     static boolean isStatusPlaceholder(String value) {
-        if (value == null || value.trim().isEmpty()) return false;
+        if (value == null || value.trim().isEmpty()) return true;
         String normalized = value.toLowerCase(Locale.ROOT)
             .replaceAll("[^a-z0-9]+", " ").trim();
         return normalized.equals("greeting a response")
@@ -709,25 +709,24 @@ public class MetaAiStepAutomation {
             || normalized.equals("generating response");
     }
 
-    private static List<String> readSavedImagePrompts(JSONObject artifacts) {
+    static List<String> readSavedImagePrompts(JSONObject artifacts) {
         List<String> list = new ArrayList<>();
         if (artifacts == null) {
             return list;
         }
+        // Meta AI receives only parsed, scene-ordered prompt strings.
+        // Raw ChatGPT capture may contain JSON, UI text, the original instruction,
+        // or a transient status, so it must never be submitted as an image prompt.
         JSONArray arr = artifacts.optJSONArray("chatgptImagePrompts");
-        if (arr != null) {
-            for (int i = 0; i < arr.length(); i++) {
-                String item = arr.optString(i, "").trim();
-                if (!item.isEmpty()) {
-                    list.add(item);
-                }
-            }
+        if (arr == null) {
+            return list;
         }
-        if (list.isEmpty()) {
-            String raw = artifacts.optString("chatgptImagePromptsRaw", "").trim();
-            if (!raw.isEmpty()) {
-                list.add(raw);
+        for (int i = 0; i < arr.length(); i++) {
+            String item = arr.optString(i, "").trim();
+            if (item.isEmpty() || isStatusPlaceholder(item)) {
+                return new ArrayList<>();
             }
+            list.add(item);
         }
         return list;
     }

@@ -56,6 +56,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public boolean launchApp(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return false;
         if (targetAlias == null) {
             return false;
         }
@@ -87,6 +88,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public boolean launchUrl(String url, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return false;
         if (url == null || !url.startsWith("https://")) {
             return false;
         }
@@ -113,6 +115,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         long deadline = SystemClock.elapsedRealtime() + Math.max(500L, timeoutMs);
         ActionOutcome last = ActionOutcome.error(
             "TARGET_APP_UNAVAILABLE",
@@ -149,6 +152,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome inspectScreen(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, res -> {
@@ -167,6 +171,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String inputText,
         String targetAlias
     ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.setText(
@@ -192,6 +197,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String text,
         String targetAlias
     ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.clickElement(
@@ -211,6 +217,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome tapAt(float x, float y, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.performSwipe(
@@ -225,6 +232,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome swipe(String direction, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.performSwipe(
@@ -239,6 +247,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome goBack(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.goBack(appContext, targetAlias, res -> {
@@ -251,6 +260,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.scroll(appContext, direction, targetAlias, res -> {
@@ -299,6 +309,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome captureVisibleResponse(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.readApprovedResponseText(appContext, targetAlias, res -> {
@@ -336,6 +347,14 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "vn_editor");
         }
         return null;
+    }
+
+    private static ActionOutcome cancelledOutcome(String targetAlias) {
+        return ActionOutcome.error(
+            "CANCELLED",
+            "Accessibility operation cancelled before dispatch.",
+            targetAlias
+        );
     }
 
     private static boolean awaitLatch(CountDownLatch latch) {

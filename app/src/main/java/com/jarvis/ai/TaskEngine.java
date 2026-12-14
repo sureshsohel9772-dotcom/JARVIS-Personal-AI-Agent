@@ -344,7 +344,9 @@ public class TaskEngine {
                 threadToInterrupt = interruptStep ? workerThread : null;
                 cancelTaskRecordLocked(activeTask, "Cancelled by user.");
                 archiveAndClearActiveLocked();
-                if (!queuePaused) promoteNextQueuedTaskLocked();
+                // Cancel means stop this workflow without silently starting another queued
+                // workflow (which could immediately launch ChatGPT and submit a new prompt).
+                queuePaused = true;
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
                 scheduleWorkerIfNeededLocked();

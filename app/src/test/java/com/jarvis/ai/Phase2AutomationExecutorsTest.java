@@ -544,7 +544,17 @@ public class Phase2AutomationExecutorsTest {
         MockDriver driver = new MockDriver();
         driver.registered = true;
         driver.connected = true;
-        ArtifactVerifier verifier = new ArtifactVerifier(alwaysValidProbe());
+        ArtifactVerifier verifier = new ArtifactVerifier(new MediaProbe() {
+            @Override
+            public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(true, 1920, 1080, "image/png", "ok");
+            }
+
+            @Override
+            public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(true, true, false, 4000L, 1920, 1080, "video/mp4", "ok");
+            }
+        });
         GoogleFlowStepAutomation flow = new GoogleFlowStepAutomation(repo, driver, verifier, 50L);
 
         // Missing animation prompts & images
@@ -552,10 +562,13 @@ public class Phase2AutomationExecutorsTest {
         assertEquals(StepOutcome.Type.WAITING_USER, noAnim.type);
         assertEquals("MISSING_ANIMATION_PROMPTS", noAnim.waitingReason);
 
-        repo.updateWorkflowArtifacts("proj_flow", art -> art.put(
-            "chatgptAnimationPrompts",
-            new JSONArray().put("Slow zoom in with soft whoosh SFX (4s)")
-        ));
+        repo.updateWorkflowArtifacts("proj_flow", art -> {
+            art.put(
+                "chatgptAnimationPrompts",
+                new JSONArray().put("Duration: 4 seconds. Slow zoom in with soft whoosh SFX.")
+            );
+            art.put("chatgptAnimationPromptsVerified", true);
+        });
         StepOutcome noImgs = flow.execute("proj_flow");
         assertEquals(StepOutcome.Type.WAITING_USER, noImgs.type);
         assertEquals("MISSING_SOURCE_IMAGES", noImgs.waitingReason);

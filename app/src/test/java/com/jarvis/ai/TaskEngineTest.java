@@ -325,6 +325,10 @@ public class TaskEngineTest {
         assertTrue(restarted.resume());
         assertTrue("Resume should start the queued task after restart",
             queuedTaskStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(
+            "The restarted FIFO task should reach its WAITING_USER gate",
+            awaitCurrentTaskState(restarted, "p2", TaskState.WAITING_USER, 3000L)
+        );
         assertEquals(TaskState.WAITING_USER, restarted.getSnapshot().currentTask.state);
         restarted.shutdown();
     }

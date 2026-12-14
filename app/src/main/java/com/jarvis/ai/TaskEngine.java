@@ -260,13 +260,33 @@ public class TaskEngine {
             if (shutdownRequested) {
                 return false;
             }
-            if (activeTask != null && activeTask.state == TaskState.PAUSED) {
+            if (activeTask != null && (activeTask.state == TaskState.PAUSED
+                || activeTask.state == TaskState.WAITING_USER)) {
                 queuePaused = false;
                 long now = System.currentTimeMillis();
+                TaskState previousState = activeTask.state;
+                if (previousState == TaskState.WAITING_USER) {
+                    // Resume must re-check the current gated step. Never skip it or mark it
+                    // complete without the StepExecutor verifying its real output.
+                    TaskStepRecord currentStep = activeTask.getCurrentStep();
+                    if (currentStep == null) {
+                        return false;
+                    }
+                    currentStep.status = StepStatus.PENDING;
+                    activeTask.waitingReason = "";
+                    activeTask.waitingActionHint = "";
+                    activeTask.lastError = "";
+                    activeTask.statusMessage = "Re-checking step "
+                        + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
+                        + ": " + currentStep.label;
+                    activeTask.addHistory(formatTimestamp(now)
+                        + " Resume requested; re-checking the current waiting step.");
+                } else {
+                    activeTask.statusMessage = "Resumed by user.";
+                    activeTask.addHistory(formatTimestamp(now) + " Task resumed by user.");
+                }
                 activeTask.state = TaskState.RUNNING;
-                activeTask.statusMessage = "Resumed by user.";
                 activeTask.updatedAtMs = now;
-                activeTask.addHistory(formatTimestamp(now) + " Task resumed by user.");
                 persistLocked();
                 snapshotToEmit = createSnapshotLocked();
                 scheduleWorkerIfNeededLocked();

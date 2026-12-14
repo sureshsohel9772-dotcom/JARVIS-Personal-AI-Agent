@@ -137,6 +137,47 @@ public class TaskEngineTest {
     }
 
     @Test
+    public void resumeRechecksWaitingUserStepWithoutSkippingIt() throws Exception {
+        File stateDir = tempFolder.newFolder("tasks_resume_waiting");
+        TaskStateStore store = new TaskStateStore(stateDir);
+        AtomicInteger attempts = new AtomicInteger(0);
+        CountDownLatch waitingReached = new CountDownLatch(1);
+        CountDownLatch completedReached = new CountDownLatch(1);
+
+        TaskEngine engine = new TaskEngine(store, (task, step) -> {
+            if (attempts.incrementAndGet() == 1) {
+                return StepOutcome.waitingUser(
+                    "Waiting for verified output",
+                    "OUTPUT_NOT_READY",
+                    "Complete the current step, then tap Resume to verify again."
+                );
+            }
+            return StepOutcome.completed("Output verified on re-check.");
+        }, 10L);
+
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask != null
+                && snapshot.currentTask.state == TaskState.WAITING_USER) {
+                waitingReached.countDown();
+            }
+            if (snapshot.currentTask == null && !snapshot.recentHistory.isEmpty()
+                && snapshot.recentHistory.get(0).state == TaskState.COMPLETED) {
+                completedReached.countDown();
+            }
+        });
+
+        engine.enqueueCustomTask("Resume Waiting Workflow", "TEST", "p1", simpleSteps("verify_output"));
+        assertTrue("Task should reach WAITING_USER", waitingReached.await(3, TimeUnit.SECONDS));
+        assertEquals(TaskState.WAITING_USER, engine.getSnapshot().currentTask.state);
+
+        assertTrue("Resume should re-run the current gated step", engine.resume());
+        assertTrue("Re-checked step should complete", completedReached.await(3, TimeUnit.SECONDS));
+        assertEquals(2, attempts.get());
+        assertEquals(TaskState.COMPLETED, engine.getSnapshot().recentHistory.get(0).state);
+        engine.shutdown();
+    }
+
+    @Test
     public void pauseResumeStopAndCancelWorkPredictably() throws Exception {
         File stateDir = tempFolder.newFolder("tasks_controls");
         TaskStateStore store = new TaskStateStore(stateDir);

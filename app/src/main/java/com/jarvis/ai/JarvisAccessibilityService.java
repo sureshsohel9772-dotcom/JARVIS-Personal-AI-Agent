@@ -1973,6 +1973,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 if (!clickBounds.isEmpty()) {
                     showClickIndicator(clickBounds.exactCenterX(), clickBounds.exactCenterY());
                 }
+                if (isAutomationOperationCancelled()) {
+                    return automationCancelledResult(pkg);
+                }
                 boolean clicked = current.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 if (current != root && current != matchedNode) {
                     safeRecycle(current);
@@ -2293,6 +2296,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         AccessibilityNodeInfo root = window.root;
         String pkg = window.packageName;
+        if (isAutomationOperationCancelled()) {
+            safeRecycle(root);
+            return automationCancelledResult(pkg);
+        }
         int action = "backward".equals(direction)
             ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;

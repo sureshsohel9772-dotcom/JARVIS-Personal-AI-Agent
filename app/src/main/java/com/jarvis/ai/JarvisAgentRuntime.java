@@ -40,6 +40,7 @@ public final class JarvisAgentRuntime {
             permissionController
         );
         this.taskEngine = new TaskEngine(this.taskStateStore, executor);
+        this.taskEngine.addListener(snapshot -> TaskProgressNotifier.update(appContext, snapshot));
     }
 
     public static JarvisAgentRuntime getInstance(Context context) {

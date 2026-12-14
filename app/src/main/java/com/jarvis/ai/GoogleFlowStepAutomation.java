@@ -59,20 +59,19 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        if (!artifacts.optBoolean("chatgptAnimationPromptsVerified", false)) {
-            return StepOutcome.waitingUser(
-                "Google Flow Video Generation: सभी scene-specific Animation Prompts verify नहीं हुए हैं।",
-                "ANIMATION_PROMPTS_INCOMPLETE",
-                "पहले ChatGPT Step 5 के सभी scenes पूरे करें।"
-            );
-        }
-
         List<String> animationPrompts = readSavedAnimationPrompts(artifacts);
         if (animationPrompts.isEmpty()) {
             return StepOutcome.waitingUser(
                 "Google Flow Video Generation: verified Animation Prompts उपलब्ध नहीं हैं।",
                 "MISSING_ANIMATION_PROMPTS",
                 "पहले Step 5 (ChatGPT Animation Prompts) पूरा करें।"
+            );
+        }
+        if (!artifacts.optBoolean("chatgptAnimationPromptsVerified", false)) {
+            return StepOutcome.waitingUser(
+                "Google Flow Video Generation: सभी scene-specific Animation Prompts verify नहीं हुए हैं।",
+                "ANIMATION_PROMPTS_INCOMPLETE",
+                "पहले ChatGPT Step 5 के सभी scenes पूरे करें।"
             );
         }
 

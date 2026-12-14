@@ -132,6 +132,11 @@ public final class MediaStoreImageScanner {
             if (row.dateAddedSec <= baseline.timestampSeconds) {
                 continue;
             }
+            if (row.dateAddedSec == baseline.timestampSeconds
+                && row.dateTakenMs > 0L
+                && row.dateTakenMs < baseline.timestampMs) {
+                continue;
+            }
             // DATE_TAKEN is embedded capture metadata, not the time the file
             // was downloaded. Some generated images carry an older/zero capture
             // timestamp; DATE_ADDED plus the pre-download ID snapshot is authoritative.

@@ -1474,6 +1474,15 @@ public class JarvisBridge {
                 ImageArtifactImporter.ImportBatchResult batch = importer.importAndVerifyImages(projectId, candidates);
 
                 if (batch.totalVerifiedCount > 0) {
+                    repo.updateWorkflowArtifacts(projectId, current -> {
+                        int existingCursor = current.optInt("metaAiNextPromptIndex", 0);
+                        int nextCursor = Math.max(existingCursor, batch.totalVerifiedCount);
+                        JSONArray savedPrompts = current.optJSONArray("chatgptImagePrompts");
+                        if (savedPrompts != null && savedPrompts.length() > 0) {
+                            nextCursor = Math.min(nextCursor, savedPrompts.length());
+                        }
+                        current.put("metaAiNextPromptIndex", nextCursor);
+                    });
                     TaskModels.TaskSnapshot snap = engine.getSnapshot();
                     TaskModels.TaskStepRecord cur = snap.currentTask != null
                         ? snap.currentTask.getCurrentStep()

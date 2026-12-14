@@ -334,6 +334,20 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome swipe(String direction, String targetAlias) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(
+            appContext, direction, null, null, null, null, 350, targetAlias, res -> {
+                ref.set(res);
+                latch.countDown();
+            }
+        );
+        awaitLatch(latch);
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome captureVisibleResponse(String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
@@ -374,7 +388,9 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 }
                 return resolved;
             }
-            return JarvisAccessibilityService.PKG_CHROME;
+            // Return null so launchApp("meta_ai") opens META_AI_URL in Chrome rather than
+            // foregrounding Chrome on an unrelated previous tab.
+            return null;
         }
         if ("vn_editor".equals(key) || "vn".equals(key)) {
             return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, "vn_editor");
@@ -480,6 +496,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optBoolean("editable", false),
                 obj.optBoolean("scrollable", false),
                 obj.optBoolean("enabled", true),
+                obj.optBoolean("canScrollForward", false),
                 obj.optInt("left", 0),
                 obj.optInt("top", 0),
                 obj.optInt("right", 0),

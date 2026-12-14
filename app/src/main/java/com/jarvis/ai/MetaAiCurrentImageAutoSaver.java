@@ -55,7 +55,7 @@ public final class MetaAiCurrentImageAutoSaver {
         this.verifier = new ArtifactVerifier();
     }
 
-    private static UiElementInfo findGeneratedImagePreview(List<UiElementInfo> elements) {
+    static UiElementInfo findGeneratedImagePreview(List<UiElementInfo> elements) {
         if (elements == null) return null;
         UiElementInfo best = null;
         long bestArea = 0L;
@@ -70,14 +70,15 @@ public final class MetaAiCurrentImageAutoSaver {
                 || identity.contains("download") || identity.contains("close")) continue;
             boolean imageView = cls.contains("imageview");
             boolean describedImage = identity.contains("generated image")
+                || identity.contains("generated result")
                 || identity.contains("image preview") || identity.contains("photo preview")
                 || identity.contains("generated photo");
             long width = Math.max(0, el.right - el.left);
             long height = Math.max(0, el.bottom - el.top);
             long area = width * height;
-            if ((imageView || describedImage) && area > bestArea) {
+            if ((imageView || describedImage) && (area > bestArea || (best == null && describedImage))) {
                 best = el;
-                bestArea = area;
+                bestArea = Math.max(bestArea, area);
             }
             // Some Meta AI builds render the image inside a large, unlabeled clickable web/compose card.
             if (el.clickable && area > bestArea && area >= 180000L
@@ -96,7 +97,7 @@ public final class MetaAiCurrentImageAutoSaver {
      * strictly as a positional anchor; never click it. The Download icon is immediately
      * to its left on the viewer toolbar.
      */
-    private static UiElementInfo findTopToolbarShareAnchor(List<UiElementInfo> elements) {
+    static UiElementInfo findTopToolbarShareAnchor(List<UiElementInfo> elements) {
         if (elements == null) return null;
         UiElementInfo best = null;
         for (UiElementInfo el : elements) {
@@ -137,17 +138,16 @@ public final class MetaAiCurrentImageAutoSaver {
         }
 
         String expectedPackage = driver.getVerifiedPackage("meta_ai");
-        if (expectedPackage == null || expectedPackage.trim().isEmpty()) {
-            return Result.error(
-                "META_AI_PACKAGE_UNVERIFIED",
-                "Meta AI का installed package सत्यापित नहीं है।"
-            );
-        }
-
-        if (!driver.launchApp("meta_ai")) {
+        boolean useNativeApp = expectedPackage != null
+            && !expectedPackage.trim().isEmpty()
+            && !JarvisAccessibilityService.PKG_CHROME.equals(expectedPackage.trim());
+        boolean launched = useNativeApp
+            ? driver.launchApp("meta_ai")
+            : driver.launchUrl(MetaAiStepAutomation.META_AI_URL, "meta_ai");
+        if (!launched) {
             return Result.waiting(
                 "META_AI_LAUNCH_FAILED",
-                "Meta AI ऐप दोबारा foreground में नहीं लाया जा सका।"
+                "Meta AI (app/Chrome) दोबारा foreground में नहीं लाया जा सका।"
             );
         }
         ActionOutcome screen = driver.waitForForeground("meta_ai", 8000L);
@@ -157,10 +157,13 @@ public final class MetaAiCurrentImageAutoSaver {
                 "Meta AI की मौजूदा image conversation foreground में नहीं आई: " + screen.detail
             );
         }
-        if (screen.targetPackage == null || !expectedPackage.equals(screen.targetPackage)) {
+        if (UiCheckHelper.isWrongForegroundForMetaAi(screen.targetPackage)
+            || !UiCheckHelper.isVerifiedMetaAiScreen(screen.targetPackage, screen.elements)) {
             return Result.waiting(
                 "META_AI_NOT_FOREGROUND",
-                "Meta AI की image screen foreground में नहीं है। Meta AI image वाली स्क्रीन सामने रखें।"
+                "Meta AI की image screen foreground में नहीं है ("
+                    + (screen.targetPackage != null ? screen.targetPackage : "unknown")
+                    + ")। Meta AI image वाली स्क्रीन सामने रखें।"
             );
         }
 

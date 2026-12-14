@@ -97,7 +97,10 @@ public final class UiCheckHelper {
                 && (combined.contains("stop generating")
                     || combined.contains("stop streaming")
                     || combined.contains("generating...")
+                    || combined.contains("generating image")
                     || combined.contains("creating image")
+                    || combined.contains("creating your image")
+                    || combined.contains("imagining")
                     || combined.contains("generating video"))) {
                 return true;
             }
@@ -172,6 +175,145 @@ public final class UiCheckHelper {
         return false;
     }
 
+    public static boolean isWrongForegroundForMetaAi(String targetPackage) {
+        if (targetPackage == null || targetPackage.trim().isEmpty()) {
+            return true;
+        }
+        String pkg = targetPackage.trim().toLowerCase(Locale.ROOT);
+        return JarvisAccessibilityService.PKG_CHATGPT.equals(pkg)
+            || pkg.startsWith("com.jarvis.ai")
+            || "com.android.settings".equals(pkg)
+            || "com.android.systemui".equals(pkg);
+    }
+
+    public static boolean isChromeUrlOrWrongPageForMetaAi(
+        String targetPackage,
+        List<UiElementInfo> elements
+    ) {
+        if (isWrongForegroundForMetaAi(targetPackage)) {
+            return true;
+        }
+        if (!JarvisAccessibilityService.PKG_CHROME.equals(targetPackage)) {
+            return false;
+        }
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        boolean sawMetaSignal = false;
+        boolean sawForeignChromeUrl = false;
+        boolean sawForeignPageBrand = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (isBrowserAddressBar(el)) {
+                String urlText = (el.text + " " + el.contentDesc).toLowerCase(Locale.ROOT);
+                if (urlText.contains("meta.ai") || urlText.contains("imagine.meta")) {
+                    sawMetaSignal = true;
+                } else if (urlText.contains("chatgpt.com")
+                    || urlText.contains("openai.com")
+                    || urlText.contains("labs.google")
+                    || urlText.contains("google.com")
+                    || urlText.contains("youtube.com")) {
+                    sawForeignChromeUrl = true;
+                }
+                continue;
+            }
+            if (combined.contains("meta.ai")
+                || combined.contains("meta ai")
+                || combined.contains("ask meta ai")
+                || combined.contains("imagine with meta")) {
+                sawMetaSignal = true;
+            }
+            if (combined.contains("message chatgpt")
+                || combined.contains("upgrade to chatgpt")
+                || combined.contains("labs.google")
+                || combined.contains("google flow")) {
+                sawForeignPageBrand = true;
+            }
+        }
+        if (sawForeignChromeUrl || (sawForeignPageBrand && !sawMetaSignal)) {
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean isVerifiedMetaAiScreen(
+        String targetPackage,
+        List<UiElementInfo> elements
+    ) {
+        if (isWrongForegroundForMetaAi(targetPackage)) {
+            return false;
+        }
+        if (!JarvisAccessibilityService.PKG_CHROME.equals(targetPackage)) {
+            return true;
+        }
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        boolean sawMetaSignal = false;
+        boolean sawForeignUrl = false;
+        boolean sawForeignPage = false;
+        boolean sawNewTabSearch = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (isBrowserAddressBar(el)) {
+                String urlText = (el.text + " " + el.contentDesc).toLowerCase(Locale.ROOT);
+                if (urlText.contains("meta.ai") || urlText.contains("imagine.meta")) {
+                    sawMetaSignal = true;
+                } else if (urlText.contains("chatgpt.com")
+                    || urlText.contains("openai.com")
+                    || urlText.contains("labs.google")
+                    || urlText.contains("google.com")
+                    || urlText.contains("youtube.com")) {
+                    sawForeignUrl = true;
+                } else if (urlText.contains("search or type") || urlText.contains("वेब पता")) {
+                    sawNewTabSearch = true;
+                }
+                continue;
+            }
+            if (combined.contains("meta.ai")
+                || combined.contains("meta ai")
+                || combined.contains("ask meta ai")
+                || combined.contains("imagine with meta")
+                || combined.contains("stella")) {
+                sawMetaSignal = true;
+            }
+            if (combined.contains("message chatgpt")
+                || combined.contains("upgrade to chatgpt")
+                || combined.contains("labs.google")
+                || combined.contains("google flow")) {
+                sawForeignPage = true;
+            }
+        }
+        if (sawForeignUrl || (sawForeignPage && !sawMetaSignal)) {
+            return false;
+        }
+        return sawMetaSignal && !sawNewTabSearch;
+    }
+
+    public static boolean isBrowserAddressBar(UiElementInfo el) {
+        if (el == null) {
+            return false;
+        }
+        String viewIdLower = el.viewId.toLowerCase(Locale.ROOT);
+        String hintAndDesc = (el.hintText + " " + el.contentDesc + " " + el.text).toLowerCase(Locale.ROOT);
+        return viewIdLower.contains("url_bar")
+            || viewIdLower.contains("location_bar")
+            || viewIdLower.contains("omnibox")
+            || viewIdLower.contains("toolbar_url")
+            || viewIdLower.contains("address_bar")
+            || viewIdLower.contains("search_box_text")
+            || hintAndDesc.contains("search or type")
+            || hintAndDesc.contains("type web address")
+            || hintAndDesc.contains("वेब पता")
+            || hintAndDesc.contains("यूआरएल");
+    }
+
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;
@@ -179,6 +321,9 @@ public final class UiCheckHelper {
         UiElementInfo firstEditable = null;
         for (UiElementInfo el : elements) {
             if (el == null || !el.editable || !el.enabled) {
+                continue;
+            }
+            if (isBrowserAddressBar(el)) {
                 continue;
             }
             String combined = combinedLower(el);

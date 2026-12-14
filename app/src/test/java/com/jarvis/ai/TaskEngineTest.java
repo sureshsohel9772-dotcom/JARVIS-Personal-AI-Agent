@@ -317,10 +317,16 @@ public class TaskEngineTest {
         assertEquals(1, stopped.queuedTasks.size());
         assertEquals(TaskState.QUEUED, stopped.queuedTasks.get(0).state);
 
-        assertTrue(engine.resume());
-        assertTrue("Resume should start the queued task", queuedTaskStarted.await(3, TimeUnit.SECONDS));
-        assertEquals(TaskState.WAITING_USER, engine.getSnapshot().currentTask.state);
+        // A stopped queue must remain paused after process recreation.
         engine.shutdown();
+        TaskEngine restarted = new TaskEngine(store, executor, 10L);
+        assertEquals(null, restarted.getSnapshot().currentTask);
+        assertEquals(1, restarted.getSnapshot().queuedTasks.size());
+        assertTrue(restarted.resume());
+        assertTrue("Resume should start the queued task after restart",
+            queuedTaskStarted.await(3, TimeUnit.SECONDS));
+        assertEquals(TaskState.WAITING_USER, restarted.getSnapshot().currentTask.state);
+        restarted.shutdown();
     }
 
     @Test

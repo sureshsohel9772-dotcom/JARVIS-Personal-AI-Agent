@@ -1473,28 +1473,8 @@ public class JarvisBridge {
                 ImageArtifactImporter importer = new ImageArtifactImporter(activity, repo, verifier);
                 ImageArtifactImporter.ImportBatchResult batch = importer.importAndVerifyImages(projectId, candidates);
 
-                if (batch.totalVerifiedCount > 0) {
-                    repo.updateWorkflowArtifacts(projectId, current -> {
-                        int existingCursor = current.optInt("metaAiNextPromptIndex", 0);
-                        int nextCursor = Math.max(existingCursor, batch.totalVerifiedCount);
-                        JSONArray savedPrompts = current.optJSONArray("chatgptImagePrompts");
-                        if (savedPrompts != null && savedPrompts.length() > 0) {
-                            nextCursor = Math.min(nextCursor, savedPrompts.length());
-                        }
-                        current.put("metaAiNextPromptIndex", nextCursor);
-                    });
-                    TaskModels.TaskSnapshot snap = engine.getSnapshot();
-                    TaskModels.TaskStepRecord cur = snap.currentTask != null
-                        ? snap.currentTask.getCurrentStep()
-                        : null;
-                    if (snap.currentTask != null
-                        && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-                        && cur != null
-                        && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
-                        engine.recheckWaitingStep("Imported & verified " + batch.totalVerifiedCount + " image(s).");
-                    }
-                }
-
+                // Import is a storage/verification operation only.
+                // Never advance the Meta AI prompt cursor or re-run a waiting workflow step here.
                 JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
                 boolean ok = (batch.updated && batch.importedCount > 0) || (batch.skippedDuplicateCount > 0 && batch.totalVerifiedCount > 0);
                 String detail;

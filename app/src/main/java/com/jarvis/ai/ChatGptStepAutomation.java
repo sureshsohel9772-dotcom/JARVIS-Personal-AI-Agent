@@ -990,9 +990,12 @@ public class ChatGptStepAutomation {
         if (isStatusPlaceholder(responseText) || isGenericConversationalReply(responseText)) {
             return "";
         }
-        String normalizedInput = responseText.replace("\r\n", "\n").trim();
+        String normalizedInput = responseText.replace("\uFEFF", "").replace("\r\n", "\n").trim();
         String candidate = extractJsonCandidate(normalizedInput);
         if (!candidate.isEmpty()) {
+            // ChatGPT sometimes places literal line breaks/tabs inside the prompt string.
+            // Escape control characters only inside quoted JSON strings before strict validation.
+            candidate = escapeControlCharactersInsideJsonStrings(candidate);
             try {
                 JSONObject root = new JSONObject(candidate);
                 JSONArray items = root.optJSONArray("prompts");
@@ -1044,6 +1047,42 @@ public class ChatGptStepAutomation {
             return "";
         }
         return fallback.get(0);
+    }
+
+    private static String escapeControlCharactersInsideJsonStrings(String json) {
+        if (json == null || json.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(json.length() + 32);
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char ch = json.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    out.append(ch);
+                    escaped = false;
+                } else if (ch == '\\') {
+                    out.append(ch);
+                    escaped = true;
+                } else if (ch == '"') {
+                    out.append(ch);
+                    inString = false;
+                } else if (ch == '\n') {
+                    out.append("\\n");
+                } else if (ch == '\r') {
+                    out.append("\\r");
+                } else if (ch == '\t') {
+                    out.append("\\t");
+                } else if (ch < 0x20) {
+                    out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) ch));
+                } else {
+                    out.append(ch);
+                }
+            } else {
+                out.append(ch);
+                if (ch == '"') inString = true;
+            }
+        }
+        return out.toString();
     }
 
     static boolean isStatusPlaceholder(String value) {

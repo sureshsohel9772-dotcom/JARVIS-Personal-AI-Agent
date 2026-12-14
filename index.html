@@ -35,6 +35,25 @@ button{
  font-size:16px;font-weight:bold;margin:6px;
 }
 #reply{margin-top:20px;color:#00eaff;line-height:1.6}
+
+/* JARVIS two-page mobile control UI + tactile button feedback */
+body{padding:14px 12px 88px!important}
+h1{font-size:27px!important;margin:10px 0 2px}
+.panel{max-width:620px!important;margin:14px auto!important;padding:16px!important;border-radius:16px!important}
+#jarvisPageNav{position:sticky;top:0;z-index:9999;display:flex;gap:8px;max-width:620px;margin:12px auto;padding:7px;background:#0b192a;border:1px solid #244766;border-radius:14px;backdrop-filter:blur(12px)}
+#jarvisPageNav button{flex:1;margin:0!important;border:1px solid #24506b!important;background:#132b42!important;color:#c9eaff!important;padding:10px 8px!important;font-size:13px!important}
+#jarvisPageNav button.active{background:linear-gradient(135deg,#00c8ff,#087dba)!important;color:#001522!important;box-shadow:0 0 16px #00c8ff55}
+.jarvis-page{max-width:680px;margin:0 auto}
+.jarvis-page[hidden]{display:none!important}
+button{padding:9px 13px!important;font-size:13px!important;min-height:36px;transition:transform .12s ease,filter .12s ease,box-shadow .12s ease!important;transform-origin:center;touch-action:manipulation}
+button:active,button.jarvis-pressed{transform:scale(.92)!important;filter:brightness(1.25)!important;box-shadow:0 0 0 4px #00c8ff33,0 0 18px #00c8ff88!important}
+button.jarvis-pressed{animation:jarvisPop .22s ease-out}
+@keyframes jarvisPop{0%{transform:scale(.88)}65%{transform:scale(1.045)}100%{transform:scale(1)}}
+button:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
+input,textarea,select{max-width:100%}
+#taskDashboard{max-width:620px;margin:14px auto!important;padding:14px!important}
+@media(max-width:420px){.panel{padding:13px!important}#jarvisPageNav button{font-size:12px!important;padding:9px 5px!important}}
+
 </style>
 </head>
 <body>
@@ -2024,5 +2043,53 @@ window.addEventListener("load", function() {
   }
 });
  </script>
+
+<script>
+(function(){
+ function initJarvisTwoPages(){
+  if(document.getElementById('jarvisPageNav')) return;
+  const body=document.body;
+  const chat=document.getElementById('status')?.closest('.panel');
+  const project=document.getElementById('youtubeScript')?.closest('.panel');
+  if(!chat||!project) return;
+  const nav=document.createElement('nav');nav.id='jarvisPageNav';nav.setAttribute('aria-label','JARVIS pages');
+  const homeBtn=document.createElement('button');homeBtn.type='button';homeBtn.textContent='⌂ Home';
+  const workBtn=document.createElement('button');workBtn.type='button';workBtn.textContent='⚙ Tools & Workflow';
+  nav.append(homeBtn,workBtn);
+  const home=document.createElement('main');home.id='jarvisPageHome';home.className='jarvis-page';
+  const tools=document.createElement('main');tools.id='jarvisPageTools';tools.className='jarvis-page';tools.hidden=true;
+  const firstHeading=body.querySelector('h1');
+  const subtitle=firstHeading?.nextElementSibling;
+  if(firstHeading) firstHeading.insertAdjacentElement('afterend',nav); else body.prepend(nav);
+  home.appendChild(chat);
+  tools.appendChild(project);
+  const reserved=new Set([firstHeading,subtitle,nav,home,tools,chat,project]);
+  Array.from(body.children).forEach(node=>{
+   if(!reserved.has(node) && node.tagName!=='SCRIPT' && node.tagName!=='STYLE') tools.appendChild(node);
+  });
+  if(subtitle) subtitle.insertAdjacentElement('afterend',home);
+  else nav.insertAdjacentElement('afterend',home);
+  home.insertAdjacentElement('afterend',tools);
+  function show(which){
+   const isHome=which==='home';home.hidden=!isHome;tools.hidden=isHome;
+   homeBtn.classList.toggle('active',isHome);workBtn.classList.toggle('active',!isHome);
+   homeBtn.setAttribute('aria-current',isHome?'page':'false');
+   workBtn.setAttribute('aria-current',!isHome?'page':'false');
+   window.scrollTo({top:0,behavior:'smooth'});
+  }
+  homeBtn.addEventListener('click',()=>show('home'));
+  workBtn.addEventListener('click',()=>show('tools'));
+  show('home');
+  document.addEventListener('click',function(e){
+   const b=e.target.closest('button');if(!b)return;
+   b.classList.remove('jarvis-pressed');void b.offsetWidth;b.classList.add('jarvis-pressed');
+   clearTimeout(b._jarvisPopTimer);b._jarvisPopTimer=setTimeout(()=>b.classList.remove('jarvis-pressed'),260);
+  },true);
+ }
+ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',initJarvisTwoPages,{once:true});
+ else initJarvisTwoPages();
+})();
+</script>
+
 </body>
 </html>

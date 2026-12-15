@@ -86,7 +86,7 @@ public class GoogleFlowStepAutomationTest {
 
         assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
         assertEquals("ANIMATION_PROMPTS_INCOMPLETE", outcome.waitingReason);
-        assertEquals(0, driver.launchUrlCalls);
+        assertEquals(0, driver.launchAppCalls);
     }
 
     private ProjectRepository createTwoSceneProject(String projectId) throws Exception {

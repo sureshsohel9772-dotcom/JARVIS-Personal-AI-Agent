@@ -592,12 +592,13 @@ public class Phase2AutomationExecutorsTest {
             "ok",
             "com.google.android.apps.labs.whisk",
             Collections.singletonList(
-                new UiElementInfo("prompt", "EditText", "Describe motion", "", true, true, false, true)
+                new UiElementInfo("prompt", "EditText", "Describe motion", "", true, true, false, true),
+                new UiElementInfo("generate", "Button", "Generate", "", true, false, false, true)
             )
         );
         StepOutcome waitingClips = flow.execute("proj_flow");
         assertEquals(StepOutcome.Type.WAITING_USER, waitingClips.type);
-        assertEquals("CLIP_IMPORT_REQUIRED", waitingClips.waitingReason);
+        assertEquals("FLOW_GENERATION_STARTED", waitingClips.waitingReason);
         assertEquals(Collections.singletonList("google_flow"), driver.launchedApps);
         assertTrue(driver.launchedUrls.isEmpty());
 

@@ -85,8 +85,9 @@ public final class MediaStoreVideoScanner {
             List<Video> stable = new ArrayList<>();
             for (Video video : found) {
                 Long previousSize = lastSizes.put(video.id, video.sizeBytes);
+                Integer previousCount = stableReads.get(video.id);
                 int count = previousSize != null && previousSize.longValue() == video.sizeBytes
-                    ? stableReads.getOrDefault(video.id, 1) + 1 : 1;
+                    ? (previousCount == null ? 2 : previousCount + 1) : 1;
                 stableReads.put(video.id, count);
                 // Require the same non-zero file size across three reads before copying.
                 // This avoids importing a partially-written Flow download.

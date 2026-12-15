@@ -134,6 +134,18 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        // Hard fail closed: a successful launch result is not enough. Every
+        // subsequent Flow action is permitted only while the exact native Flow
+        // package is the foreground window. Chrome and all browser wrappers are rejected.
+        if (!JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+            return StepOutcome.waitingUser(
+                "Google Flow का native app foreground में verify नहीं हुआ ("
+                    + fg.targetPackage + ")।",
+                "GOOGLE_FLOW_NATIVE_APP_REQUIRED",
+                "केवल Google Flow native app खोलें। Chrome/browser में कोई कार्रवाई नहीं होगी।"
+            );
+        }
+
         if (UiCheckHelper.containsLoginOrCaptcha(fg.elements)) {
             return StepOutcome.waitingUser(
                 "Google Flow में Google Login / CAPTCHA सत्यापन दिखाई दिया।",

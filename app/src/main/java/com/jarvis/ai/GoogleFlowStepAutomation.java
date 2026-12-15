@@ -7,22 +7,19 @@ import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Phase 2 Step 7 Google Flow automation handler.
  * It enters one scene's animation prompt at a time and does not complete until every
- * scene clip is imported in order and its file, SHA-256 and expected 4/6/8 second
- * duration have been verified.
+ * scene clip is imported in order and its file and SHA-256 have been verified.
+ * Google Flow's existing duration setting is left untouched; clip duration is not checked.
  */
 public class GoogleFlowStepAutomation {
 
     public static final String GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long DURATION_TOLERANCE_MS = 500L;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -92,7 +89,7 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow Clip Verification विफल: " + clipSummary.failureDetail,
                 "CLIP_ARTIFACT_VERIFICATION_FAILED",
-                "गलत/अधूरे clips हटाकर सही Scene order और 4s/6s/8s duration वाले clips Import करें।"
+                "गलत/अधूरे clips हटाकर सही Scene order में valid video files Import करें।"
             );
         }
         if (clipSummary.verifiedCount > animationPrompts.size()) {
@@ -105,7 +102,7 @@ public class GoogleFlowStepAutomation {
         if (clipSummary.verifiedCount == animationPrompts.size() && clipSummary.allValid) {
             return StepOutcome.completed(
                 "सभी " + clipSummary.verifiedCount + "/" + animationPrompts.size()
-                    + " Google Flow clips scene order, duration और SHA-256 के साथ verified हैं।"
+                    + " Google Flow clips scene order और SHA-256 के साथ verified हैं।"
             );
         }
 
@@ -175,7 +172,7 @@ public class GoogleFlowStepAutomation {
         String msg = promptEntered
             ? ("Google Flow में Scene " + (nextPromptIndex + 1) + "/" + animationPrompts.size()
                 + " का Animation Prompt दर्ज हुआ। उसी Scene की image attach करें, "
-                + "4s/6s/8s clip generate/download करें।")
+                + "Generate दबाकर clip download करें।")
             : ("Google Flow (" + fg.targetPackage + ") खुला है। Scene "
                 + (nextPromptIndex + 1) + " की matching image और Animation Prompt इस्तेमाल करें।");
 
@@ -230,32 +227,9 @@ public class GoogleFlowStepAutomation {
                 );
             }
 
-            int expectedDuration = parseExpectedDurationSeconds(animationPrompts.get(i));
-            if (expectedDuration != 4 && expectedDuration != 6 && expectedDuration != 8) {
-                return new ClipVerificationSummary(
-                    verifiedCount, false,
-                    "Animation Prompt #" + (i + 1) + " has no valid 4/6/8 second duration."
-                );
-            }
-            long expectedDurationMs = expectedDuration * 1000L;
-            if (Math.abs(check.durationMs - expectedDurationMs) > DURATION_TOLERANCE_MS) {
-                return new ClipVerificationSummary(
-                    verifiedCount, false,
-                    "Clip #" + (i + 1) + " duration is " + check.durationMs
-                        + "ms; expected about " + expectedDurationMs + "ms."
-                );
-            }
             verifiedCount++;
         }
         return new ClipVerificationSummary(verifiedCount, verifiedCount == clips.length(), "");
-    }
-
-    private static int parseExpectedDurationSeconds(String prompt) {
-        if (prompt == null) return 0;
-        Matcher matcher = Pattern.compile(
-            "(?i)duration\\s*:\\s*(4|6|8)\\s*seconds?"
-        ).matcher(prompt);
-        return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
     }
 
     private static List<String> readSavedAnimationPrompts(JSONObject artifacts) {

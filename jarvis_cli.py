@@ -35,6 +35,11 @@ def main():
     clip.add_argument("scene_number", type=int)
     clip.add_argument("video_file")
 
+    image = sub.add_parser("import-image", help="Import a Meta AI scene image")
+    image.add_argument("project_id")
+    image.add_argument("scene_number", type=int)
+    image.add_argument("image_file")
+
     sub.add_parser("status")
     sub.add_parser("pause")
     sub.add_parser("resume")
@@ -108,6 +113,12 @@ def main():
         elif args.command == "import-clip":
             result = agent.import_google_flow_clip(
                 args.project_id, args.scene_number, args.video_file
+            )
+            show(result)
+
+        elif args.command == "import-image":
+            result = agent.import_meta_ai_image(
+                args.project_id, args.scene_number, args.image_file
             )
             show(result)
 

@@ -149,8 +149,9 @@ public class JarvisBridge {
         PACKAGES.put("google", "com.google.android.googlequicksearchbox");
         PACKAGES.put("chatgpt", JarvisAccessibilityService.PKG_CHATGPT);
         PACKAGES.put("chrome", JarvisAccessibilityService.PKG_CHROME);
-        PACKAGES.put("google_flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
-        PACKAGES.put("flow", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        // Google Flow is web-based; launch Chrome and navigate to the Flow URL below.
+        PACKAGES.put("google_flow", JarvisAccessibilityService.PKG_CHROME);
+        PACKAGES.put("flow", JarvisAccessibilityService.PKG_CHROME);
 
         URLS.put("youtube", "https://www.youtube.com");
         URLS.put("google", "https://www.google.com");

@@ -90,6 +90,7 @@ public class GoogleFlowStepAutomationTest {
     @Test
     public void refusesSceneImageWithWrongSceneAssignment() throws Exception {
         ProjectRepository repo = createTwoSceneProject("flow-wrong-image");
+        addClip(repo, "flow-wrong-image", "artifacts/clips/scene_0001.mp4");
         repo.updateWorkflowArtifacts("flow-wrong-image", artifacts -> {
             JSONArray images = artifacts.optJSONArray("generatedImages");
             JSONObject second = images.optJSONObject(1);

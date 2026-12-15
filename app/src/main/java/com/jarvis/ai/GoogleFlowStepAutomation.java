@@ -117,7 +117,7 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        boolean launched = driver.launchUrl(GOOGLE_FLOW_URL, "google_flow");
+        boolean launched = driver.launchApp("google_flow");
         if (!launched) {
             return StepOutcome.waitingUser(
                 "Google Flow app/website खोला नहीं जा सका।",
@@ -130,10 +130,9 @@ public class GoogleFlowStepAutomation {
         ActionOutcome fg = driver.waitForForeground("google_flow", foregroundTimeoutMs);
         if (!fg.ok) {
             return StepOutcome.waitingUser(
-                "Google Flow app/Chrome समय पर foreground में नहीं आया (" + fg.detail + ")।",
+                "Google Flow native app समय पर foreground में नहीं आया (" + fg.detail + ")।",
                 "GOOGLE_FLOW_FOREGROUND_TIMEOUT",
-                "Google Flow app में Login/CAPTCHA पूरा करें, फिर Scene "
-                    + (nextPromptIndex + 1) + " का clip generate करके Import करें।"
+                "Google Flow native app में Login/CAPTCHA पूरा करें; फिर JARVIS में Confirm Step दबाएँ।"
             );
         }
 
@@ -179,9 +178,8 @@ public class GoogleFlowStepAutomation {
         return StepOutcome.waitingUser(
             msg,
             "CLIP_IMPORT_REQUIRED",
-            "Scene " + (nextPromptIndex + 1) + " का clip डाउनलोड करके JARVIS में Import करें। "
-                + "Import के बाद JARVIS अगला Scene अपने आप शुरू करेगा; यदि रुका दिखे तो Confirm Step दबाएँ। "
-                + "सभी clips के बाद Step पूरा होगा।"
+            "Scene " + (nextPromptIndex + 1) + " की matching image attach करके Generate करें। Clip download/save automation अभी अगला अधूरा चरण है; "
+                + "download और SHA-256 verification के बाद ही अगला Scene शुरू होगा।"
         );
     }
 

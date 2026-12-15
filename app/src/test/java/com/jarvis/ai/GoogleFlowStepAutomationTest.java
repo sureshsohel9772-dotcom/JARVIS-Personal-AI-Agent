@@ -82,7 +82,7 @@ public class GoogleFlowStepAutomationTest {
         ).execute("flow-bad-duration");
 
         assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
-        assertEquals("CLIP_IMPORT_REQUIRED", outcome.waitingReason);
+        assertEquals("FLOW_GENERATION_STARTED", outcome.waitingReason);
         assertEquals(1, driver.launchAppCalls);
         assertEquals(1, driver.setTextValues.size());
         assertEquals("Duration: 6 seconds.\nAnimate second scene.", driver.setTextValues.get(0));

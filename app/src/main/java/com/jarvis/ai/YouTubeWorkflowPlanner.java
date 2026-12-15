@@ -158,9 +158,9 @@ public final class YouTubeWorkflowPlanner {
             + "No human voice or background music; sound effects only. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
             + "{\"prompts\":[{\"scene_number\":" + sceneNumber
-            + ",\"duration_seconds\":4,\"prompt\":\"complete animation instructions\"}]}. "
+            + ",\"prompt\":\"complete animation instructions\"}]}. "
             + "The prompts array must contain exactly one item and its scene_number must be "
-            + sceneNumber + ". duration_seconds must be 4, 6, or 8.\n\n"
+            + sceneNumber + ".\n\n"
             + "SCENE " + sceneNumber + " — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n"
             + sceneScript;
     }
@@ -192,7 +192,7 @@ public final class YouTubeWorkflowPlanner {
             .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. ")
             .append("Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. ")
             .append("No human voice or background music; sound effects only. ")
-            .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,\"prompt\":\"complete animation instructions\"}]}. ")
+            .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete animation instructions\"}]}. ")
             .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL animation prompt as one JSON string.\n\n");
         for (int i = 0; i < scenes.size(); i++) {
             sb.append("SCENE ").append(i + 1).append(" — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n")

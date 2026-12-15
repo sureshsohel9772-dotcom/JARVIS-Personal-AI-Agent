@@ -49,7 +49,7 @@ public class GoogleFlowStepAutomationTest {
         addClip(repo, "flow-two-scenes", "clips/scene_2.mp4");
         StepOutcome completed = automation.execute("flow-two-scenes");
         assertEquals(StepOutcome.Type.COMPLETED, completed.type);
-        assertEquals(2, driver.launchUrlCalls);
+        assertEquals(2, driver.launchAppCalls);
         assertEquals(2, driver.setTextValues.size());
     }
 
@@ -65,7 +65,7 @@ public class GoogleFlowStepAutomationTest {
 
         assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
         assertEquals("CLIP_IMPORT_REQUIRED", outcome.waitingReason);
-        assertEquals(1, driver.launchUrlCalls);
+        assertEquals(1, driver.launchAppCalls);
         assertEquals(1, driver.setTextValues.size());
         assertEquals("Duration: 6 seconds.\nAnimate second scene.", driver.setTextValues.get(0));
     }
@@ -160,7 +160,7 @@ public class GoogleFlowStepAutomationTest {
 
     private static final class FakeDriver implements AutomationDriver {
         final List<String> setTextValues = new ArrayList<>();
-        int launchUrlCalls;
+        int launchAppCalls;
 
         private final List<UiElementInfo> screen = Arrays.asList(
             new UiElementInfo("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true)
@@ -173,12 +173,14 @@ public class GoogleFlowStepAutomationTest {
         public boolean isAccessibilityConnected() { return true; }
 
         @Override
-        public boolean launchApp(String targetAlias) { return true; }
+        public boolean launchApp(String targetAlias) {
+            launchAppCalls++;
+            return "google_flow".equals(targetAlias);
+        }
 
         @Override
         public boolean launchUrl(String url, String targetAlias) {
-            launchUrlCalls++;
-            return "google_flow".equals(targetAlias) && GoogleFlowStepAutomation.GOOGLE_FLOW_URL.equals(url);
+            return false;
         }
 
         @Override

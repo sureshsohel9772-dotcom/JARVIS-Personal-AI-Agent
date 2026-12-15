@@ -10,6 +10,7 @@ from jarvis_core.models import Project, TaskStatus
 from jarvis_core.project_store import ProjectStore
 from jarvis_core.script_analyzer import ScriptScene
 from jarvis_core.task_engine import TaskEngine
+from jarvis_core.workflow import get_workflow
 
 
 class TestHindiScriptIntegration(unittest.TestCase):
@@ -301,6 +302,41 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(task.current_step, 5)
         verified = task.artifacts[-1]["verified_result"]["verified_clips"]
         self.assertEqual([item["scene_number"] for item in verified], [1, 2])
+
+    def test_verified_assets_create_vn_handoff_and_final_mp4_is_verified(self):
+        agent = JarvisAgent(str(self.data_dir))
+        agent.create_project(
+            "vn-ready",
+            "एक दृश्य।",
+            str(self.audio),
+        )
+        image = self.data_dir / "scene.png"
+        image.write_bytes(bytes.fromhex("89504e470d0a1a0a") + b"image")
+        clip = self.data_dir / "scene.mp4"
+        clip.write_bytes(b"video-content")
+        agent.import_meta_ai_image("vn-ready", 1, str(image))
+        agent.import_google_flow_clip("vn-ready", 1, str(clip))
+
+        task = agent.tasks.enqueue("vn-ready")
+        agent.tasks._execute_step(task, get_workflow()[5])
+        handoff = Path(task.artifacts[-1]["vn_handoff_file"])
+        self.assertTrue(handoff.is_file())
+        handoff_data = json.loads(handoff.read_text(encoding="utf-8"))
+        self.assertTrue(handoff_data["ready_for_vn_editing"])
+        self.assertEqual(handoff_data["scenes"][0]["scene_number"], 1)
+
+        final_mp4 = self.data_dir / "final.mp4"
+        final_mp4.write_bytes(b"final-rendered-video")
+        from jarvis_core.voiceover import calculate_sha256
+        task.artifacts.append({
+            "step": "export_video",
+            "verified_result": {
+                "output_file": str(final_mp4),
+                "sha256": calculate_sha256(final_mp4),
+            },
+        })
+        agent.tasks._execute_step(task, get_workflow()[8])
+        self.assertTrue(task.artifacts[-1]["output_verified"])
 
     def test_handle_command_create_project_includes_scene_count(self):
         agent = JarvisAgent(str(self.data_dir))

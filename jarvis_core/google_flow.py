@@ -67,7 +67,7 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
 
 
 def launch_google_flow():
-    """Prefer the installed Google Flow app; use the official web app as fallback."""
+    """Launch only the installed Google Flow Android app; never open Chrome."""
     try:
         native = subprocess.run(
             [
@@ -81,35 +81,16 @@ def launch_google_flow():
             timeout=15,
             check=False,
         )
-        native_detail = (native.stdout or native.stderr).strip()
-        if native.returncode == 0:
-            return {
-                "launched": True,
-                "detail": native_detail,
-                "package": GOOGLE_FLOW_PACKAGE,
-                "launch_mode": "native_app",
-                "browser_fallback": False,
-            }
-
-        fallback = subprocess.run(
-            [
-                "am", "start",
-                "-a", "android.intent.action.VIEW",
-                "-d", GOOGLE_FLOW_URL,
-                "-p", "com.android.chrome",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        fallback_detail = (fallback.stdout or fallback.stderr).strip()
+        detail = (native.stdout or native.stderr).strip()
+        launched = native.returncode == 0 and "Error" not in detail
         return {
-            "launched": fallback.returncode == 0,
-            "detail": fallback_detail or native_detail,
+            "launched": launched,
+            "detail": detail or (
+                "Google Flow native app launch failed; browser fallback is disabled."
+            ),
             "package": GOOGLE_FLOW_PACKAGE,
-            "launch_mode": "chrome_fallback",
-            "browser_fallback": True,
+            "launch_mode": "native_app" if launched else "unavailable",
+            "browser_fallback": False,
         }
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {
@@ -119,7 +100,6 @@ def launch_google_flow():
             "launch_mode": "unavailable",
             "browser_fallback": False,
         }
-
 
 
 def import_google_flow_clip(project_id, scene_number, source_file, output_dir="data/projects"):

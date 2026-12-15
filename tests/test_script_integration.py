@@ -249,7 +249,7 @@ class TestHindiScriptIntegration(unittest.TestCase):
         agent = JarvisAgent(str(self.data_dir))
         agent.create_project(
             "image-import",
-            "पहला दृश्य।\\n\\nदूसरा दृश्य।",
+            "पहला दृश्य।\n\nदूसरा दृश्य।",
             str(self.audio),
         )
         task = agent.tasks.enqueue("image-import")

@@ -77,6 +77,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     public static final String PKG_CHATGPT = "com.openai.chatgpt";
     public static final String PKG_CHROME = "com.android.chrome";
+    public static final String PKG_GOOGLE_FLOW = "com.google.android.apps.labs.whisk";
     public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
 
     private static final Set<String> CONFIRMED_TARGET_PACKAGES;
@@ -87,6 +88,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         Set<String> confirmed = new HashSet<>();
         confirmed.add(PKG_CHATGPT);
         confirmed.add(PKG_CHROME);
+        confirmed.add(PKG_GOOGLE_FLOW);
         confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
         CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
 
@@ -101,9 +103,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         Map<String, Set<String>> aliases = new HashMap<>();
         aliases.put("chatgpt", setOf(PKG_CHATGPT, PKG_CHROME));
-        // Google Flow is a web app, not the Whisk Android package. Use Chrome for its URL.
-        aliases.put("google_flow", setOf(PKG_CHROME));
-        aliases.put("flow", setOf(PKG_CHROME));
+        aliases.put("google_flow", setOf(PKG_GOOGLE_FLOW));
+        aliases.put("flow", setOf(PKG_GOOGLE_FLOW));
         aliases.put("chrome", setOf(PKG_CHROME));
         aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);

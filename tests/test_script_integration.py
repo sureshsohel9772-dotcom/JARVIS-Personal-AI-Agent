@@ -245,6 +245,35 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(completed_step2.status, TaskStatus.WAITING_USER)
         self.assertEqual(len(restarted_agent.projects.load("p1").scenes), 2)
 
+    def test_meta_ai_images_are_imported_in_order_and_complete_step_after_all_verify(self):
+        agent = JarvisAgent(str(self.data_dir))
+        agent.create_project(
+            "image-import",
+            "पहला दृश्य।\\n\\nदूसरा दृश्य।",
+            str(self.audio),
+        )
+        task = agent.tasks.enqueue("image-import")
+        task.current_step = 3
+        task.status = TaskStatus.WAITING_USER
+        agent.tasks._save()
+
+        image1 = self.data_dir / "meta-scene-1.png"
+        image2 = self.data_dir / "meta-scene-2.png"
+        signature = bytes.fromhex("89504e470d0a1a0a")
+        image1.write_bytes(signature + b"image-one")
+        image2.write_bytes(signature + b"image-two")
+
+        first = agent.import_meta_ai_image("image-import", 1, str(image1))
+        self.assertTrue(first["saved"])
+        self.assertEqual(task.status, TaskStatus.WAITING_USER)
+
+        second = agent.import_meta_ai_image("image-import", 2, str(image2))
+        self.assertTrue(second["saved"])
+        self.assertEqual(task.status, TaskStatus.QUEUED)
+        self.assertEqual(task.current_step, 4)
+        verified = task.artifacts[-1]["verified_result"]["verified_images"]
+        self.assertEqual([item["scene_number"] for item in verified], [1, 2])
+
     def test_flow_clips_are_imported_in_order_and_complete_step_after_all_verify(self):
         agent = JarvisAgent(str(self.data_dir))
         agent.create_project(

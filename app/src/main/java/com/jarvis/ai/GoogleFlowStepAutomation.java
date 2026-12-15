@@ -10,6 +10,8 @@ import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -29,6 +31,7 @@ public class GoogleFlowStepAutomation {
     private final ArtifactVerifier artifactVerifier;
     private final long foregroundTimeoutMs;
     private final GoogleFlowImageHandoff imageHandoff;
+    private final GoogleFlowClipImportService clipImportService;
 
     public GoogleFlowStepAutomation(
         ProjectRepository projectRepository,
@@ -49,6 +52,7 @@ public class GoogleFlowStepAutomation {
         this.artifactVerifier = artifactVerifier;
         this.foregroundTimeoutMs = foregroundTimeoutMs;
         this.imageHandoff = null;
+        this.clipImportService = null;
     }
 
     /** Production constructor: prepares the exact verified scene image for Flow's picker. */
@@ -64,6 +68,7 @@ public class GoogleFlowStepAutomation {
         this.artifactVerifier = artifactVerifier;
         this.foregroundTimeoutMs = FOREGROUND_TIMEOUT_MS;
         this.imageHandoff = new GoogleFlowImageHandoff(context);
+        this.clipImportService = new GoogleFlowClipImportService(context, projectRepository);
     }
 
     public StepOutcome execute(String projectId) {
@@ -266,11 +271,73 @@ public class GoogleFlowStepAutomation {
             );
         }
         if ("VIDEO_LIBRARY_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
-            return StepOutcome.waitingUser(
-                "Google Flow की Videos library खुली है; Scene " + stagedScene + " की clip पहचान बाकी है।",
-                "FLOW_VIDEO_ITEM_IDENTIFICATION_REQUIRED",
-                "गलत पुरानी clip डाउनलोड न हो, इसलिए JARVIS बिना verified clip selector के कोई item नहीं चुनेगा।"
+            UiElementInfo videoTile = UiCheckHelper.findUniqueVideoTile(fg.elements);
+            if (videoTile == null) return flowWait("FLOW_VIDEO_ITEM_NOT_UNIQUELY_IDENTIFIED",
+                "Videos library में Scene " + stagedScene + " की एक unique video tile पहचान नहीं हुई।",
+                "गलत पुरानी clip नहीं चुनी गई; screen Inspect करके exact video tile selector जोड़ें।");
+            ActionOutcome opened = driver.click(videoTile.viewId, videoTile.contentDesc, videoTile.text, "google_flow");
+            if (!opened.ok) return flowWait("FLOW_VIDEO_OPEN_FAILED", "Generated video नहीं खुली।", "Videos library में सही नई clip खोलकर Resume करें।");
+            persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", stagedScene);
+            return flowWait("FLOW_VIDEO_DETAIL_OPEN", "Scene " + stagedScene + " की video detail खुली।", "अगले चरण में JARVIS More options खोलेगा।");
+        }
+        if ("VIDEO_DETAIL_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            UiElementInfo more = UiCheckHelper.findExactAction(fg.elements, "More options");
+            if (more == null) more = UiCheckHelper.findExactAction(fg.elements, "More");
+            if (more == null) return flowWait("FLOW_MORE_MENU_NOT_FOUND", "Video detail में More options button नहीं मिला।", "तीन-बिंदु menu उपलब्ध होने पर Resume करें।");
+            ActionOutcome opened = driver.click(more.viewId, more.contentDesc, more.text, "google_flow");
+            if (!opened.ok) return flowWait("FLOW_MORE_MENU_OPEN_FAILED", "Video options menu नहीं खुला।", "More options खोलकर Resume करें।");
+            persistFlowStage(projectId, "VIDEO_MENU_OPEN", stagedScene);
+            return flowWait("FLOW_VIDEO_MENU_OPEN", "Scene " + stagedScene + " का options menu खुला।", "अगले चरण में Download चुना जाएगा।");
+        }
+        if ("VIDEO_MENU_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            if (clipImportService == null) return flowWait("FLOW_CLIP_IMPORT_UNAVAILABLE", "Clip import service उपलब्ध नहीं है।", "Android production build में चलाएँ।");
+            UiElementInfo download = UiCheckHelper.findExactAction(fg.elements, "Download");
+            if (download == null) return flowWait("FLOW_DOWNLOAD_MENU_ITEM_NOT_FOUND", "Options menu में Download नहीं मिला।", "Download विकल्प दिखने पर Resume करें।");
+            MediaStoreVideoScanner.Baseline baseline = clipImportService.captureDownloadBaseline();
+            boolean baselineSaved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
+                JSONObject b = new JSONObject();
+                b.put("timestampMs", baseline.timestampMs);
+                JSONArray ids = new JSONArray();
+                for (Long id : baseline.existingIds) ids.put(id);
+                b.put("existingIds", ids);
+                data.put("googleFlowDownloadBaseline", b);
+            });
+            if (!baselineSaved) return flowWait("FLOW_DOWNLOAD_BASELINE_SAVE_FAILED", "Download baseline save नहीं हुआ।", "Project metadata ठीक करके फिर प्रयास करें।");
+            ActionOutcome clicked = driver.click(download.viewId, download.contentDesc, download.text, "google_flow");
+            if (!clicked.ok) return flowWait("FLOW_DOWNLOAD_MENU_CLICK_FAILED", "Download विकल्प नहीं खुला।", "Flow menu में Download दबाकर Resume करें।");
+            persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", stagedScene);
+            return flowWait("FLOW_DOWNLOAD_DIALOG_OPEN", "Download resolution dialog खुलना चाहिए।", "Default selected resolution बदले बिना Download दबाने का अगला चरण चलेगा।");
+        }
+        if ("DOWNLOAD_DIALOG_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            UiElementInfo confirmDownload = UiCheckHelper.findExactAction(fg.elements, "Download");
+            if (confirmDownload == null) return flowWait("FLOW_DOWNLOAD_CONFIRM_NOT_FOUND", "Download confirmation button नहीं मिला।", "Resolution dialog में Download button दिखने पर Resume करें।");
+            ActionOutcome clicked = driver.click(confirmDownload.viewId, confirmDownload.contentDesc, confirmDownload.text, "google_flow");
+            if (!clicked.ok) return flowWait("FLOW_DOWNLOAD_CONFIRM_FAILED", "Clip download शुरू नहीं हुआ।", "Download दबाकर Resume करें।");
+            persistFlowStage(projectId, "DOWNLOAD_STARTED", stagedScene);
+            return flowWait("FLOW_DOWNLOAD_STARTED", "Scene " + stagedScene + " की clip download शुरू हुई।", "JARVIS नई video को MediaStore से खोजकर project में save करेगा।");
+        }
+        if ("DOWNLOAD_STARTED".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            if (clipImportService == null) return flowWait("FLOW_CLIP_IMPORT_UNAVAILABLE", "Clip import service उपलब्ध नहीं है।", "Android production build में चलाएँ।");
+            JSONObject baselineJson = artifacts.optJSONObject("googleFlowDownloadBaseline");
+            if (baselineJson == null) return flowWait("FLOW_DOWNLOAD_BASELINE_MISSING", "Download baseline नहीं मिला।", "Download दोबारा शुरू करने से पहले baseline capture करें।");
+            Set<Long> ids = new HashSet<>();
+            JSONArray idArray = baselineJson.optJSONArray("existingIds");
+            if (idArray != null) for (int i = 0; i < idArray.length(); i++) ids.add(idArray.optLong(i));
+            MediaStoreVideoScanner.Baseline baseline = new MediaStoreVideoScanner.Baseline(baselineJson.optLong("timestampMs"), ids);
+            GoogleFlowClipImportService.ImportResult imported = clipImportService.waitAndImport(
+                projectId, stagedScene, baseline, 120000L
             );
+            if (!imported.imported) return flowWait(imported.code, imported.detail,
+                "Download पूरा होने और Gallery/Files में नई clip दिखने पर Resume करें; गलत file import नहीं होगी।");
+            projectRepository.updateWorkflowArtifacts(projectId, data -> {
+                data.remove("googleFlowStage");
+                data.remove("googleFlowStageScene");
+                data.remove("googleFlowDownloadBaseline");
+                data.put("googleFlowLastImportedScene", stagedScene);
+            });
+            return flowWait("FLOW_CLIP_IMPORTED_VERIFIED",
+                "Scene " + stagedScene + " की clip project में save और SHA-256 verify हो गई।",
+                "अगली Scene शुरू करने के लिए Resume करें।");
         }
 
         // Production automation uses the real picker. The dependency-free constructor

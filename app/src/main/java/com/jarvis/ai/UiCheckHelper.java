@@ -314,6 +314,26 @@ public final class UiCheckHelper {
             || hintAndDesc.contains("यूआरएल");
     }
 
+    /** Finds only the unique clickable thumbnail/name for this exact JARVIS scene image. */
+    public static UiElementInfo findExactSceneImage(
+        List<UiElementInfo> elements,
+        String sceneImageName
+    ) {
+        if (elements == null || elements.isEmpty() || sceneImageName == null
+            || sceneImageName.trim().isEmpty()) return null;
+        String expected = sceneImageName.trim().toLowerCase(Locale.ROOT);
+        UiElementInfo match = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable) continue;
+            String identity = (el.text + " " + el.contentDesc + " " + el.hintText)
+                .toLowerCase(Locale.ROOT);
+            if (!identity.contains(expected)) continue;
+            if (match != null) return null; // ambiguous: never tap an arbitrary duplicate
+            match = el;
+        }
+        return match;
+    }
+
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;

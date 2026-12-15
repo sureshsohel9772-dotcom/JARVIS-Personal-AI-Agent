@@ -81,20 +81,24 @@ class GoogleFlowTests(unittest.TestCase):
                 import_google_flow_clip("demo", 3, source, folder)
 
     @patch("jarvis_core.google_flow.subprocess.run")
-    def test_android_launch_falls_back_to_official_flow_web_app_when_native_missing(self, mocked_run):
-        native = type("Result", (), {"returncode": 1, "stdout": "", "stderr": "package missing"})()
-        browser = type("Result", (), {"returncode": 0, "stdout": "Starting Flow URL", "stderr": ""})()
-        mocked_run.side_effect = [native, browser]
+    def test_android_launch_fails_closed_when_native_app_missing(self, mocked_run):
+        native = type("Result", (), {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "package missing",
+        })()
+        mocked_run.return_value = native
 
         result = launch_google_flow()
 
-        self.assertTrue(result["launched"])
-        self.assertTrue(result["browser_fallback"])
-        self.assertEqual(result["launch_mode"], "chrome_fallback")
-        fallback_args = mocked_run.call_args_list[1].args[0]
-        self.assertIn("android.intent.action.VIEW", fallback_args)
-        self.assertIn("https://labs.google/fx/tools/flow", fallback_args)
-        self.assertIn("com.android.chrome", fallback_args)
+        self.assertFalse(result["launched"])
+        self.assertFalse(result["browser_fallback"])
+        self.assertEqual(result["launch_mode"], "unavailable")
+        self.assertEqual(mocked_run.call_count, 1)
+        launch_args = mocked_run.call_args.args[0]
+        self.assertIn("android.intent.action.MAIN", launch_args)
+        self.assertIn(GOOGLE_FLOW_PACKAGE, launch_args)
+        self.assertNotIn("com.android.chrome", launch_args)
 
     @patch("jarvis_core.google_flow.subprocess.run")
     def test_android_launch_uses_google_flow_package_launcher(self, mocked_run):

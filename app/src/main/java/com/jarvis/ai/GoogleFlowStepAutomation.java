@@ -1,5 +1,8 @@
 package com.jarvis.ai;
 
+import android.content.Context;
+import android.net.Uri;
+import java.io.IOException;
 import com.jarvis.ai.ArtifactVerifier.ArtifactCheckResult;
 import com.jarvis.ai.AutomationDriver.ActionOutcome;
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
@@ -25,6 +28,7 @@ public class GoogleFlowStepAutomation {
     private final AutomationDriver driver;
     private final ArtifactVerifier artifactVerifier;
     private final long foregroundTimeoutMs;
+    private final GoogleFlowImageHandoff imageHandoff;
 
     public GoogleFlowStepAutomation(
         ProjectRepository projectRepository,
@@ -44,6 +48,22 @@ public class GoogleFlowStepAutomation {
         this.driver = driver;
         this.artifactVerifier = artifactVerifier;
         this.foregroundTimeoutMs = foregroundTimeoutMs;
+        this.imageHandoff = null;
+    }
+
+    /** Production constructor: prepares the exact verified scene image for Flow's picker. */
+    public GoogleFlowStepAutomation(
+        Context context,
+        ProjectRepository projectRepository,
+        AutomationDriver driver,
+        ArtifactVerifier artifactVerifier
+    ) {
+        if (context == null) throw new IllegalArgumentException("Context is required.");
+        this.projectRepository = projectRepository;
+        this.driver = driver;
+        this.artifactVerifier = artifactVerifier;
+        this.foregroundTimeoutMs = FOREGROUND_TIMEOUT_MS;
+        this.imageHandoff = new GoogleFlowImageHandoff(context);
     }
 
     public StepOutcome execute(String projectId) {
@@ -115,6 +135,39 @@ public class GoogleFlowStepAutomation {
                 "SCENE_IMAGE_NOT_VERIFIED",
                 "Meta AI से इसी Scene की image JARVIS Project में दोबारा Import करें। गलत Scene की image Flow में attach नहीं होगी।"
             );
+        }
+
+        // Publish a copy with a deterministic scene filename so the Flow picker
+        // can select the correct source without moving the original project file.
+        if (imageHandoff != null) {
+            try {
+                JSONObject imageEntry = images.optJSONObject(nextPromptIndex);
+                String imagePath = imageEntry.optString("relativePath",
+                    imageEntry.optString("filePath", ""));
+                File verifiedImage = projectRepository.resolveArtifactFile(projectId, imagePath);
+                Uri pickerUri = imageHandoff.publishSceneImage(verifiedImage, nextPromptIndex + 1);
+                final String pickerUriString = pickerUri.toString();
+                final int scene = nextPromptIndex + 1;
+                boolean recorded = projectRepository.updateWorkflowArtifacts(projectId, data -> {
+                    data.put("googleFlowPickerImageScene", scene);
+                    data.put("googleFlowPickerImageUri", pickerUriString);
+                    data.put("googleFlowPickerImageName",
+                        String.format(java.util.Locale.US, "JARVIS_Flow_Scene_%04d", scene));
+                });
+                if (!recorded) {
+                    return StepOutcome.waitingUser(
+                        "Scene image Flow picker के लिए तैयार हुई, लेकिन handoff metadata save नहीं हुआ।",
+                        "FLOW_IMAGE_HANDOFF_METADATA_FAILED",
+                        "Project metadata ठीक करके फिर Resume करें।"
+                    );
+                }
+            } catch (IOException | SecurityException e) {
+                return StepOutcome.waitingUser(
+                    "Scene " + (nextPromptIndex + 1) + " की verified image Flow picker में publish नहीं हो सकी।",
+                    "FLOW_IMAGE_HANDOFF_FAILED",
+                    "Android Photos/Media permission जाँचें और फिर Resume करें।"
+                );
+            }
         }
         if (!driver.isAccessibilityRegistered() || !driver.isAccessibilityConnected()) {
             return StepOutcome.waitingUser(

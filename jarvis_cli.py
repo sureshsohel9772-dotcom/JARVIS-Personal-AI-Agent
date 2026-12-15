@@ -34,6 +34,10 @@ def main():
     sub.add_parser("pause")
     sub.add_parser("resume")
 
+    complete = sub.add_parser("complete", help="Complete a user-gated workflow step")
+    complete.add_argument("task_id")
+    complete.add_argument("artifact_json", help="JSON file containing the verified step result")
+
     cancel = sub.add_parser("cancel")
     cancel.add_argument("task_id")
 
@@ -131,6 +135,23 @@ def main():
         elif args.command == "resume":
             agent.resume()
             show({"ok": True, "message": "Resume request भेज दी गई।"})
+
+        elif args.command == "complete":
+            artifact_path = Path(args.artifact_json)
+            if not artifact_path.is_file():
+                raise FileNotFoundError(f"Verification JSON file नहीं मिली: {artifact_path}")
+            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+            if not isinstance(artifact, dict) or not artifact:
+                raise ValueError("Verified artifact JSON एक non-empty object होना चाहिए।")
+            completed = agent.complete_user_step(args.task_id, artifact)
+            show({
+                "ok": completed,
+                "message": (
+                    "Step complete; next workflow step queued."
+                    if completed else
+                    "Step complete नहीं हुआ: task WAITING_USER में नहीं है या artifact invalid है।"
+                ),
+            })
 
         elif args.command == "cancel":
             show({"ok": agent.cancel(args.task_id)})

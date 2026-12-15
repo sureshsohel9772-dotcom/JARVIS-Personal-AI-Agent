@@ -111,9 +111,8 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow Video Generation: Accessibility उपलब्ध नहीं है।",
                 "ACCESSIBILITY_UNAVAILABLE",
-                "Google Flow native app खोलें (न मिले तो Chrome में " + GOOGLE_FLOW_URL
-                    + "), Scene " + (nextPromptIndex + 1)
-                    + " की matching image upload करें और clip JARVIS में Import करें।"
+                "JARVIS Accessibility Service को Android Settings में enable करें; Chrome fallback नहीं होगा। Scene "
+                    + (nextPromptIndex + 1) + " की image और prompt तभी automate होंगे।"
             );
         }
 

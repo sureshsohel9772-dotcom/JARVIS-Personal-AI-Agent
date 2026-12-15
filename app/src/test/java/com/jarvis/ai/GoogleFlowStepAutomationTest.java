@@ -28,6 +28,18 @@ public class GoogleFlowStepAutomationTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
+    public void animationPromptTemplatesNeverConstrainGoogleFlowDuration() {
+        String one = YouTubeWorkflowPlanner.buildChatGptAnimationPromptForScene("Test", 1, "Scene text");
+        String all = YouTubeWorkflowPlanner.buildChatGptAnimationPrompt("Test", Arrays.asList("Scene text"));
+        assertFalse(one.contains("duration_seconds"));
+        assertFalse(all.contains("duration_seconds"));
+        assertFalse(one.contains("Choose only 4, 6, or 8"));
+        assertFalse(all.contains("Choose only 4, 6, or 8"));
+        assertTrue(one.contains("duration settings must remain untouched"));
+        assertTrue(all.contains("duration settings must remain untouched"));
+    }
+
+    @Test
     public void generatesOneScenePromptAndWaitsForEachVerifiedClipBeforeNextScene() throws Exception {
         ProjectRepository repo = createTwoSceneProject("flow-two-scenes");
         FakeDriver driver = new FakeDriver();

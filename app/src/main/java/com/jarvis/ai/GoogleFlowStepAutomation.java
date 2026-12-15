@@ -281,8 +281,7 @@ public class GoogleFlowStepAutomation {
             return flowWait("FLOW_VIDEO_DETAIL_OPEN", "Scene " + stagedScene + " की video detail खुली।", "अगले चरण में JARVIS More options खोलेगा।");
         }
         if ("VIDEO_DETAIL_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
-            UiElementInfo more = UiCheckHelper.findExactAction(fg.elements, "More options");
-            if (more == null) more = UiCheckHelper.findExactAction(fg.elements, "More");
+            UiElementInfo more = UiCheckHelper.findMoreOptionsAction(fg.elements);
             if (more == null) return flowWait("FLOW_MORE_MENU_NOT_FOUND", "Video detail में More options button नहीं मिला।", "तीन-बिंदु menu उपलब्ध होने पर Resume करें।");
             ActionOutcome opened = driver.click(more.viewId, more.contentDesc, more.text, "google_flow");
             if (!opened.ok) return flowWait("FLOW_MORE_MENU_OPEN_FAILED", "Video options menu नहीं खुला।", "More options खोलकर Resume करें।");

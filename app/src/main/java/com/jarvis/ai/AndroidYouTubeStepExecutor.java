@@ -112,6 +112,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             new ImageArtifactImporter(appContext, projectRepository, artifactVerifier)
         );
         this.googleFlowAutomation = new GoogleFlowStepAutomation(
+            appContext,
             projectRepository,
             automationDriver,
             artifactVerifier

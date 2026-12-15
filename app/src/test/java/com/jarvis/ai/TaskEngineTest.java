@@ -476,7 +476,8 @@ public class TaskEngineTest {
             "My YouTube Project", 4, "चौथे दृश्य की मूल हिंदी पंक्ति।"
         );
         assertTrue(animation.contains("Scene 4 ONLY"));
-        assertTrue(animation.contains("duration_seconds"));
+        assertFalse(animation.contains("duration_seconds"));
+        assertTrue(animation.contains("duration settings must remain untouched"));
         assertTrue(animation.contains("चौथे दृश्य की मूल हिंदी पंक्ति।"));
         assertFalse(animation.contains("SCENE 1 —"));
     }

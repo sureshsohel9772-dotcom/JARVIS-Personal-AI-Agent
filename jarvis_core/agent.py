@@ -6,6 +6,7 @@ from .script_analyzer import HindiScriptAnalyzer
 from .voiceover import calculate_sha256, verify_voiceover
 from .prompt_engine import build_prompt_package, save_chatgpt_handoff
 from .google_flow import import_google_flow_clip as save_google_flow_clip
+from .meta_ai import import_meta_ai_image as save_meta_ai_image
 from pathlib import Path
 import json
 
@@ -53,6 +54,55 @@ class JarvisAgent:
     def complete_user_step(self, task_id, verified_artifact):
         """Complete the current externally executed step and queue the next one."""
         return self.tasks.complete_user_step(task_id, artifact=verified_artifact)
+
+    def import_meta_ai_image(self, project_id, scene_number, source_file):
+        """Import one Meta AI scene image and advance only after all scenes verify."""
+        project = self.projects.load(project_id)
+        if project is None:
+            raise ValueError("Project नहीं मिला।")
+        result = save_meta_ai_image(
+            project_id,
+            scene_number,
+            source_file,
+            output_dir=self.data_dir / "projects",
+        )
+
+        manifest_path = (
+            self.data_dir / "projects" / project_id / "meta_ai_images.json"
+        )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        images = manifest.get("images", [])
+        expected = len(project.scenes)
+        verified = (
+            len(images) == expected
+            and [item.get("scene_number") for item in images]
+            == list(range(1, expected + 1))
+        )
+        if verified:
+            for item in images:
+                image_path = (
+                    self.data_dir / "projects" / project_id / item["file"]
+                )
+                if (
+                    not image_path.is_file()
+                    or image_path.stat().st_size <= 0
+                    or calculate_sha256(image_path) != item.get("sha256")
+                ):
+                    verified = False
+                    break
+
+        if verified:
+            for task in self.tasks.tasks:
+                if (
+                    task.project_id == project_id
+                    and task.status == TaskStatus.WAITING_USER
+                    and task.current_step == 3
+                ):
+                    self.complete_user_step(
+                        task.task_id,
+                        {"verified_images": images, "scene_count": expected},
+                    )
+        return result
 
     def import_google_flow_clip(self, project_id, scene_number, source_file):
         """Import one downloaded Flow clip and complete the Flow step after all scenes verify."""

@@ -392,11 +392,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return JarvisAccessibilityService.PKG_CHROME;
         }
         if (isGoogleFlowAlias(key)) {
-            PackageManager pm = appContext.getPackageManager();
-            return pm != null
-                && pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW) != null
-                ? JarvisAccessibilityService.PKG_GOOGLE_FLOW
-                : JarvisAccessibilityService.PKG_CHROME;
+            // Flow is a native-app-only target. Never route this alias to Chrome.
+            return JarvisAccessibilityService.PKG_GOOGLE_FLOW;
         }
         if ("meta_ai".equals(key) || "metaai".equals(key)) {
             String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);

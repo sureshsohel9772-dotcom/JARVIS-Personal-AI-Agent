@@ -14,6 +14,7 @@ public final class MediaPermissionHelper {
 
     public static final String PERM_READ_EXTERNAL_STORAGE = Manifest.permission.READ_EXTERNAL_STORAGE;
     public static final String PERM_READ_MEDIA_IMAGES = Manifest.permission.READ_MEDIA_IMAGES;
+    public static final String PERM_READ_MEDIA_VIDEO = Manifest.permission.READ_MEDIA_VIDEO;
     public static final String PERM_READ_MEDIA_VISUAL_USER_SELECTED =
         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED;
 
@@ -50,6 +51,37 @@ public final class MediaPermissionHelper {
             return new String[]{PERM_READ_EXTERNAL_STORAGE};
         }
         return new String[0];
+    }
+
+    /** Permissions needed to scan both imported source images and downloaded Flow clips. */
+    public static String[] requiredWorkflowMediaPermissionsForApi(int sdkInt) {
+        if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return new String[]{
+                PERM_READ_MEDIA_IMAGES,
+                PERM_READ_MEDIA_VIDEO,
+                PERM_READ_MEDIA_VISUAL_USER_SELECTED
+            };
+        }
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            return new String[]{PERM_READ_MEDIA_IMAGES, PERM_READ_MEDIA_VIDEO};
+        }
+        if (sdkInt >= Build.VERSION_CODES.M) {
+            return new String[]{PERM_READ_EXTERNAL_STORAGE};
+        }
+        return new String[0];
+    }
+
+    public static boolean hasVideoReadPermission(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return context.checkSelfPermission(PERM_READ_MEDIA_VIDEO)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return context.checkSelfPermission(PERM_READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
     }
 
     public static PermissionStatus evaluatePermissionState(
@@ -100,7 +132,7 @@ public final class MediaPermissionHelper {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return false;
         }
-        String[] permissions = requiredPermissionsForApi(Build.VERSION.SDK_INT);
+        String[] permissions = requiredWorkflowMediaPermissionsForApi(Build.VERSION.SDK_INT);
         if (permissions.length == 0) {
             return false;
         }

@@ -40,6 +40,7 @@ public class GoogleFlowStepAutomationTest {
         assertEquals("CLIP_IMPORT_REQUIRED", sceneOne.waitingReason);
         assertEquals(1, driver.setTextValues.size());
         assertEquals("Duration: 4 seconds.\nAnimate first scene.", driver.setTextValues.get(0));
+        assertTrue(driver.clickedLabels.contains("Generate"));
 
         addClip(repo, "flow-two-scenes", "clips/scene_1.mp4");
         StepOutcome sceneTwo = automation.execute("flow-two-scenes");
@@ -210,6 +211,7 @@ public class GoogleFlowStepAutomationTest {
 
     private static final class FakeDriver implements AutomationDriver {
         final List<String> setTextValues = new ArrayList<>();
+        final List<String> clickedLabels = new ArrayList<>();
         int launchAppCalls;
         String foregroundPackage = "com.google.android.apps.labs.whisk";
 
@@ -258,6 +260,7 @@ public class GoogleFlowStepAutomationTest {
 
         @Override
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+            clickedLabels.add(!contentDesc.isEmpty() ? contentDesc : text);
             return ActionOutcome.success("ok", targetAlias);
         }
 

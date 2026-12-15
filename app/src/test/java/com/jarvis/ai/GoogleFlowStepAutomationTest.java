@@ -154,7 +154,7 @@ public class GoogleFlowStepAutomationTest {
             JSONArray images = new JSONArray();
             for (int scene = 1; scene <= 2; scene++) {
                 try {
-                    File image = repo.resolveArtifactFile(projectId, "images/scene_" + scene + ".png");
+                    File image = repo.resolveArtifactFile(projectId, "artifacts/images/scene_" + scene + ".png");
                     File parent = image.getParentFile();
                     if (parent != null) parent.mkdirs();
                     Files.write(image.toPath(), ("image-bytes-" + scene).getBytes(StandardCharsets.UTF_8));

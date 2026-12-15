@@ -40,6 +40,26 @@ public final class GoogleFlowImageHandoff {
         String displayName = String.format(Locale.US, "JARVIS_Flow_Scene_%04d%s", sceneNumber, extension);
 
         ContentResolver resolver = context.getContentResolver();
+        // Make Resume idempotent: remove any previous handoff copy for this scene
+        // before publishing the current verified source image.
+        try (android.database.Cursor existing = resolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Images.Media._ID},
+                MediaStore.Images.Media.DISPLAY_NAME + " = ?",
+                new String[]{displayName},
+                null)) {
+            if (existing != null) {
+                while (existing.moveToNext()) {
+                    long id = existing.getLong(0);
+                    if (id > 0L) {
+                        resolver.delete(android.content.ContentUris.withAppendedId(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id), null, null);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Insertion below remains authoritative; a stale duplicate is not selected by JARVIS.
+        }
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName);
         values.put(MediaStore.Images.Media.MIME_TYPE, mime);

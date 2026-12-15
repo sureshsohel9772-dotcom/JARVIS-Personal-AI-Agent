@@ -79,7 +79,9 @@ public final class GoogleFlowClipImportService {
             return failure("UNSUPPORTED_FLOW_VIDEO", "New media is not a supported video file.");
         }
 
-        String fileName = String.format(java.util.Locale.US, "scene_%04d.mp4", sceneNumber);
+        String extension = name.endsWith(".mov") ? ".mov"
+            : (name.endsWith(".webm") ? ".webm" : (name.endsWith(".m4v") ? ".m4v" : ".mp4"));
+        String fileName = String.format(java.util.Locale.US, "scene_%04d%s", sceneNumber, extension);
         File saved;
         try {
             saved = repository.saveArtifactFromUri(appContext, projectId, "clips", fileName, video.uri);

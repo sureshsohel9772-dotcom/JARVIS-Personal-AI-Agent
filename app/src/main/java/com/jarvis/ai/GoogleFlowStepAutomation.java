@@ -227,6 +227,52 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        String flowStage = artifacts.optString("googleFlowStage", "");
+        int stagedScene = artifacts.optInt("googleFlowStageScene", 0);
+        if ("GENERATION_STARTED".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            if (UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
+                return StepOutcome.waitingUser(
+                    "Google Flow Scene " + stagedScene + " अभी generate हो रही है।",
+                    "FLOW_GENERATION_IN_PROGRESS",
+                    "JARVIS generation indicator हटने तक इंतजार करेगा; फिर Videos tab खोलेगा।"
+                );
+            }
+            UiElementInfo videosTab = UiCheckHelper.findExactAction(fg.elements, "Videos");
+            if (videosTab == null) {
+                return StepOutcome.waitingUser(
+                    "Scene " + stagedScene + " की generation रुक गई है, लेकिन unique Videos tab नहीं मिला।",
+                    "FLOW_VIDEOS_TAB_NOT_FOUND",
+                    "Flow में Videos tab दिखने पर Resume करें; नया Generate दोबारा नहीं दबाया जाएगा।"
+                );
+            }
+            ActionOutcome openedVideos = driver.click(
+                videosTab.viewId, videosTab.contentDesc, videosTab.text, "google_flow"
+            );
+            if (!openedVideos.ok) {
+                return StepOutcome.waitingUser(
+                    "Google Flow Videos tab नहीं खुला।",
+                    "FLOW_VIDEOS_TAB_OPEN_FAILED",
+                    "Videos tab पर manually जाएँ और Resume करें।"
+                );
+            }
+            projectRepository.updateWorkflowArtifacts(projectId, data -> {
+                data.put("googleFlowStage", "VIDEO_LIBRARY_OPEN");
+                data.put("googleFlowStageScene", stagedScene);
+            });
+            return StepOutcome.waitingUser(
+                "Scene " + stagedScene + " generate हो चुकी है; Videos library खुल गई है।",
+                "FLOW_VIDEO_LIBRARY_OPEN",
+                "JARVIS अब इसी Scene की नई clip को uniquely पहचानकर Download करेगा।"
+            );
+        }
+        if ("VIDEO_LIBRARY_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
+            return StepOutcome.waitingUser(
+                "Google Flow की Videos library खुली है; Scene " + stagedScene + " की clip पहचान बाकी है।",
+                "FLOW_VIDEO_ITEM_IDENTIFICATION_REQUIRED",
+                "गलत पुरानी clip डाउनलोड न हो, इसलिए JARVIS बिना verified clip selector के कोई item नहीं चुनेगा।"
+            );
+        }
+
         // Production automation uses the real picker. The dependency-free constructor
         // is retained for JVM tests, where no Android picker can be foregrounded.
         if (imageHandoff != null) {
@@ -353,11 +399,24 @@ public class GoogleFlowStepAutomation {
                 "Flow screen verify करें और Resume करें।"
             );
         }
+        final int generatedScene = nextPromptIndex + 1;
+        boolean stageSaved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowStage", "GENERATION_STARTED");
+            data.put("googleFlowStageScene", generatedScene);
+            data.put("googleFlowGenerationRequestedAtMs", System.currentTimeMillis());
+        });
+        if (!stageSaved) {
+            return StepOutcome.waitingUser(
+                "Generate दबा दिया गया, लेकिन Scene generation state save नहीं हुई।",
+                "FLOW_GENERATION_STATE_SAVE_FAILED",
+                "Flow में चल रही generation को दोबारा Generate न करें; project state जाँचें।"
+            );
+        }
         return StepOutcome.waitingUser(
-            "Google Flow ने Scene " + (nextPromptIndex + 1) + "/" + animationPrompts.size()
+            "Google Flow ने Scene " + generatedScene + "/" + animationPrompts.size()
                 + " के लिए Generate action स्वीकार किया।",
             "FLOW_GENERATION_STARTED",
-            "Generation पूरी होने पर अगला Resume चरण clip ढूँढेगा, Download करेगा और SHA-256 से verify करके save करेगा।"
+            "JARVIS अब generation status जाँचेगा और पूरा होने पर Videos tab खोलेगा।"
         );
     }
 

@@ -272,9 +272,20 @@ public class GoogleFlowStepAutomation {
         }
         if ("VIDEO_LIBRARY_OPEN".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
             UiElementInfo videoTile = UiCheckHelper.findUniqueVideoTile(fg.elements);
-            if (videoTile == null) return flowWait("FLOW_VIDEO_ITEM_NOT_UNIQUELY_IDENTIFIED",
-                "Videos library में Scene " + stagedScene + " की एक unique video tile पहचान नहीं हुई।",
-                "गलत पुरानी clip नहीं चुनी गई; screen Inspect करके exact video tile selector जोड़ें।");
+            if (videoTile == null) {
+                // Safe recovery: if the user has already opened the newly generated clip,
+                // recognize its detail screen by the unique overflow action. Never guess a tile.
+                UiElementInfo detailMenu = UiCheckHelper.findMoreOptionsAction(fg.elements);
+                if (detailMenu != null) {
+                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", stagedScene);
+                    return flowWait("FLOW_VIDEO_DETAIL_RECOGNIZED",
+                        "Generated clip की detail screen पहचान ली गई; अब Download menu खुलेगा।",
+                        "Resume करें।");
+                }
+                return flowWait("FLOW_VIDEO_ITEM_NOT_UNIQUELY_IDENTIFIED",
+                    "Videos library में Scene " + stagedScene + " की एक unique video tile पहचान नहीं हुई।",
+                    "गलत पुरानी clip नहीं चुनी गई। Scene " + stagedScene + " की नई clip पर manually tap करें, फिर Resume करें।");
+            }
             ActionOutcome opened = driver.click(videoTile.viewId, videoTile.contentDesc, videoTile.text, "google_flow");
             if (!opened.ok) return flowWait("FLOW_VIDEO_OPEN_FAILED", "Generated video नहीं खुली।", "Videos library में सही नई clip खोलकर Resume करें।");
             persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", stagedScene);

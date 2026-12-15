@@ -107,6 +107,15 @@ public class GoogleFlowStepAutomation {
         }
 
         final int nextPromptIndex = clipSummary.verifiedCount;
+        String imageFailure = verifySceneImage(projectId, images, nextPromptIndex);
+        if (!imageFailure.isEmpty()) {
+            return StepOutcome.waitingUser(
+                "Google Flow: Scene " + (nextPromptIndex + 1)
+                    + " की matching Meta AI image verify नहीं हुई: " + imageFailure,
+                "SCENE_IMAGE_NOT_VERIFIED",
+                "Meta AI से इसी Scene की image JARVIS Project में दोबारा Import करें। गलत Scene की image Flow में attach नहीं होगी।"
+            );
+        }
         if (!driver.isAccessibilityRegistered() || !driver.isAccessibilityConnected()) {
             return StepOutcome.waitingUser(
                 "Google Flow Video Generation: Accessibility उपलब्ध नहीं है।",
@@ -191,6 +200,37 @@ public class GoogleFlowStepAutomation {
             "Scene " + (nextPromptIndex + 1) + " की matching image attach करके Generate करें। Clip download/save automation अभी अगला अधूरा चरण है; "
                 + "download और SHA-256 verification के बाद ही अगला Scene शुरू होगा।"
         );
+    }
+
+
+    /**
+     * Resolves the image assigned to the next clip scene. Imported image metadata
+     * is scene-ordered by ImageArtifactImporter; verify the actual project file and
+     * SHA-256 again immediately before handing it to Google Flow.
+     */
+    private String verifySceneImage(String projectId, JSONArray images, int sceneIndex) {
+        if (images == null || sceneIndex < 0 || sceneIndex >= images.length()) {
+            return "matching image entry is missing";
+        }
+        JSONObject entry = images.optJSONObject(sceneIndex);
+        if (entry == null) {
+            return "image metadata is missing; re-import the image through JARVIS";
+        }
+        int sceneNumber = entry.optInt("sceneNumber", sceneIndex + 1);
+        if (sceneNumber != sceneIndex + 1) {
+            return "image is assigned to Scene " + sceneNumber + " instead";
+        }
+        String path = entry.optString("relativePath", entry.optString("filePath", ""));
+        if (path.trim().isEmpty()) {
+            return "project image path is missing";
+        }
+        String sha = entry.optString("sha256", "");
+        if (sha.trim().isEmpty()) {
+            return "image SHA-256 metadata is missing";
+        }
+        File imageFile = projectRepository.resolveArtifactFile(projectId, path);
+        ArtifactCheckResult check = artifactVerifier.verifyImageFile(imageFile, sha);
+        return check.verified ? "" : check.detail;
     }
 
     private ClipVerificationSummary verifyPersistedClips(

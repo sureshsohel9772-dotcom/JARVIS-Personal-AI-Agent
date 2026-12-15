@@ -37,7 +37,7 @@ public class GoogleFlowStepAutomationTest {
 
         StepOutcome sceneOne = automation.execute("flow-two-scenes");
         assertEquals(StepOutcome.Type.WAITING_USER, sceneOne.type);
-        assertEquals("CLIP_IMPORT_REQUIRED", sceneOne.waitingReason);
+        assertEquals("FLOW_GENERATION_STARTED", sceneOne.waitingReason);
         assertEquals(1, driver.setTextValues.size());
         assertEquals("Duration: 4 seconds.\nAnimate first scene.", driver.setTextValues.get(0));
         assertTrue(driver.clickedLabels.contains("Generate"));
@@ -45,7 +45,7 @@ public class GoogleFlowStepAutomationTest {
         addClip(repo, "flow-two-scenes", "clips/scene_1.mp4");
         StepOutcome sceneTwo = automation.execute("flow-two-scenes");
         assertEquals(StepOutcome.Type.WAITING_USER, sceneTwo.type);
-        assertEquals("CLIP_IMPORT_REQUIRED", sceneTwo.waitingReason);
+        assertEquals("FLOW_GENERATION_STARTED", sceneTwo.waitingReason);
         assertEquals(2, driver.setTextValues.size());
         assertEquals("Duration: 6 seconds.\nAnimate second scene.", driver.setTextValues.get(1));
 
@@ -217,7 +217,8 @@ public class GoogleFlowStepAutomationTest {
 
         private final List<UiElementInfo> screen = Arrays.asList(
             new UiElementInfo("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true),
-            new UiElementInfo("generate_button", "Button", "Generate", "", true, false, false, true)
+            new UiElementInfo("generate_button", "Button", "Generate", "", true, false, false, true),
+            new UiElementInfo("videos_tab", "Button", "Videos", "", true, false, false, true)
         );
 
         @Override

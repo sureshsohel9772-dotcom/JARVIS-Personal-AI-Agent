@@ -573,10 +573,19 @@ public class Phase2AutomationExecutorsTest {
         assertEquals(StepOutcome.Type.WAITING_USER, noImgs.type);
         assertEquals("MISSING_SOURCE_IMAGES", noImgs.waitingReason);
 
-        // Provide verified source image
+        // Provide a readable source image with scene assignment and SHA-256 metadata.
+        File sourceImage = repo.resolveArtifactFile("proj_flow", "artifacts/images/s1.png");
+        sourceImage.getParentFile().mkdirs();
+        try (FileOutputStream imageOut = new FileOutputStream(sourceImage)) {
+            imageOut.write("fake-image-bytes".getBytes(StandardCharsets.UTF_8));
+        }
+        String imageSha = ProjectRepository.computeSha256Hex(sourceImage);
         repo.updateWorkflowArtifacts("proj_flow", art -> art.put(
             "generatedImages",
-            new JSONArray().put(new JSONObject().put("relativePath", "artifacts/images/s1.png"))
+            new JSONArray().put(new JSONObject()
+                .put("sceneNumber", 1)
+                .put("relativePath", "artifacts/images/s1.png")
+                .put("sha256", imageSha))
         ));
 
         driver.waitForegroundResult = ActionOutcome.inspection(

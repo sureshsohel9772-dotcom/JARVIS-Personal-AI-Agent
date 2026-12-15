@@ -216,7 +216,8 @@ public class GoogleFlowStepAutomationTest {
         String foregroundPackage = "com.google.android.apps.labs.whisk";
 
         private final List<UiElementInfo> screen = Arrays.asList(
-            new UiElementInfo("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true)
+            new UiElementInfo("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true),
+            new UiElementInfo("generate_button", "Button", "Generate", "", true, false, false, true)
         );
 
         @Override

@@ -22,6 +22,8 @@ import static org.junit.Assert.*;
 
 public class GoogleFlowStepAutomationTest {
 
+    // Native Flow launch path is tested without any browser fallback.
+
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
 

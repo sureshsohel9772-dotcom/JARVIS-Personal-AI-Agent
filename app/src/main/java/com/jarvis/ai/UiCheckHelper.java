@@ -349,6 +349,26 @@ public final class UiCheckHelper {
         return match;
     }
 
+    /** Finds a unique overflow/menu control using accessibility labels or resource IDs. */
+    public static UiElementInfo findMoreOptionsAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo match = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable) continue;
+            String identity = (el.contentDesc + " " + el.text + " " + el.viewId)
+                .toLowerCase(Locale.ROOT);
+            boolean menuAction = identity.contains("more_options")
+                || identity.contains("more options")
+                || identity.contains("overflow")
+                || identity.contains("menu_more")
+                || identity.matches(".*\\bmore\\b.*");
+            if (!menuAction) continue;
+            if (match != null) return null;
+            match = el;
+        }
+        return match;
+    }
+
     /** Selects only one clearly labelled video thumbnail/card; no coordinate guessing. */
     public static UiElementInfo findUniqueVideoTile(List<UiElementInfo> elements) {
         if (elements == null) return null;

@@ -79,6 +79,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static final String PKG_CHROME = "com.android.chrome";
     public static final String PKG_GOOGLE_FLOW = "com.google.android.apps.labs.whisk";
     public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
+    public static final String PKG_MEDIA_PICKER = "com.google.android.providers.media.module";
 
     private static final Set<String> CONFIRMED_TARGET_PACKAGES;
     private static final Set<String> DISALLOWED_PACKAGE_PREFIXES;
@@ -90,6 +91,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         confirmed.add(PKG_CHROME);
         confirmed.add(PKG_GOOGLE_FLOW);
         confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
+        confirmed.add(PKG_MEDIA_PICKER);
         CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
 
         Set<String> disallowed = new HashSet<>();
@@ -106,7 +108,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         aliases.put("google_flow", setOf(PKG_GOOGLE_FLOW));
         aliases.put("flow", setOf(PKG_GOOGLE_FLOW));
         aliases.put("chrome", setOf(PKG_CHROME));
-        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE));
+        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE, PKG_MEDIA_PICKER));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
     }
 

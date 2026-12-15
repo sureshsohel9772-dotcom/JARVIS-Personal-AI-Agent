@@ -349,6 +349,23 @@ public final class UiCheckHelper {
         return match;
     }
 
+    /** Selects only one clearly labelled video thumbnail/card; no coordinate guessing. */
+    public static UiElementInfo findUniqueVideoTile(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        UiElementInfo match = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable) continue;
+            String cls = el.className.toLowerCase(Locale.ROOT);
+            String identity = (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
+            boolean cardLike = cls.contains("imageview") || cls.contains("card") || cls.contains("viewgroup");
+            boolean videoLabel = identity.contains("video") || identity.contains("play");
+            if (!cardLike || !videoLabel) continue;
+            if (match != null) return null;
+            match = el;
+        }
+        return match;
+    }
+
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;

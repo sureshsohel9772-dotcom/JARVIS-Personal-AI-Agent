@@ -689,7 +689,8 @@ public class MainActivity extends Activity {
             return false;
         }
         MediaPermissionHelper.PermissionStatus current = MediaPermissionHelper.checkMediaPermission(this);
-        if (current == MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+        boolean videoGranted = MediaPermissionHelper.hasVideoReadPermission(this);
+        if (current == MediaPermissionHelper.PermissionStatus.FULL_GRANTED && videoGranted) {
             return false;
         }
         runOnUiThread(() -> MediaPermissionHelper.requestMediaPermission(MainActivity.this, REQUEST_MEDIA_IMAGES));

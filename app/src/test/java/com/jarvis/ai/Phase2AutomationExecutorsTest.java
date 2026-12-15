@@ -581,7 +581,7 @@ public class Phase2AutomationExecutorsTest {
 
         driver.waitForegroundResult = ActionOutcome.inspection(
             "ok",
-            "com.android.chrome",
+            "com.google.android.apps.labs.whisk",
             Collections.singletonList(
                 new UiElementInfo("prompt", "EditText", "Describe motion", "", true, true, false, true)
             )
@@ -589,7 +589,8 @@ public class Phase2AutomationExecutorsTest {
         StepOutcome waitingClips = flow.execute("proj_flow");
         assertEquals(StepOutcome.Type.WAITING_USER, waitingClips.type);
         assertEquals("CLIP_IMPORT_REQUIRED", waitingClips.waitingReason);
-        assertEquals(Collections.singletonList(GoogleFlowStepAutomation.GOOGLE_FLOW_URL), driver.launchedUrls);
+        assertEquals(Collections.singletonList("google_flow"), driver.launchedApps);
+        assertTrue(driver.launchedUrls.isEmpty());
 
         // Save valid clip artifact
         File clipDir = new File(tempFolder.getRoot(), "proj_flow/artifacts/clips");

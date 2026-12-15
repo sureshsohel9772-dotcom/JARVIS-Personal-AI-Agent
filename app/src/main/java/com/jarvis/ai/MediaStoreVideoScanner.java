@@ -103,11 +103,11 @@ public final class MediaStoreVideoScanner {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             columns.add(MediaStore.MediaColumns.IS_PENDING);
         }
-        String selection = MediaStore.MediaColumns.DATE_ADDED + " > ?";
+        String selection = MediaStore.MediaColumns.DATE_ADDED + " >= ?";
         List<Video> result = new ArrayList<>();
         try (Cursor c = resolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 columns.toArray(new String[0]), selection,
-                new String[]{String.valueOf(baseline.timestampSeconds)},
+                new String[]{String.valueOf(Math.max(0L, baseline.timestampSeconds - 1L))},
                 MediaStore.Video.Media.DATE_ADDED + " ASC, " + MediaStore.Video.Media._ID + " ASC")) {
             if (c == null) return result;
             int idCol = c.getColumnIndex(MediaStore.Video.Media._ID);
@@ -124,7 +124,7 @@ public final class MediaStoreVideoScanner {
                 long size = sizeCol >= 0 ? c.getLong(sizeCol) : 0L;
                 boolean pending = pendingCol >= 0 && c.getInt(pendingCol) != 0;
                 if (id <= 0L || baseline.existingIds.contains(id) || !seen.add(id)
-                        || added <= baseline.timestampSeconds || size <= 0L || pending) continue;
+                        || added < Math.max(0L, baseline.timestampSeconds - 1L) || size <= 0L || pending) continue;
                 String mime = mimeCol >= 0 ? c.getString(mimeCol) : "";
                 if (mime != null && !mime.isEmpty() && !mime.toLowerCase().startsWith("video/")) continue;
                 Uri uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);

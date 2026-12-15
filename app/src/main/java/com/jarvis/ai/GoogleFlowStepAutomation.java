@@ -227,6 +227,81 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        // Open Flow's Images picker and select only the uniquely named JARVIS handoff image.
+        // Android photo picker packages are explicitly allow-listed under the file_picker alias.
+        UiElementInfo imagesButton = null;
+        for (UiElementInfo element : fg.elements) {
+            if (element != null && element.enabled && element.clickable
+                && "images".equalsIgnoreCase(element.contentDesc.trim())) {
+                imagesButton = element;
+                break;
+            }
+        }
+        if (imagesButton == null) {
+            return StepOutcome.waitingUser(
+                "Google Flow में Images picker button नहीं मिला।",
+                "FLOW_IMAGES_BUTTON_NOT_FOUND",
+                "Flow की Video Generation screen खोलकर JARVIS में Resume करें।"
+            );
+        }
+        ActionOutcome openPicker = driver.click(
+            imagesButton.viewId, imagesButton.contentDesc,
+            imagesButton.text, "google_flow"
+        );
+        if (!openPicker.ok) {
+            return StepOutcome.waitingUser(
+                "Google Flow का Images picker नहीं खुला।",
+                "FLOW_IMAGE_PICKER_OPEN_FAILED",
+                "Flow में Images दबाकर picker खोलें, फिर JARVIS में Resume करें।"
+            );
+        }
+
+        ActionOutcome picker = driver.waitForForeground("file_picker", foregroundTimeoutMs);
+        if (!picker.ok) {
+            return StepOutcome.waitingUser(
+                "Android image picker foreground में नहीं आया।",
+                "FLOW_IMAGE_PICKER_NOT_VISIBLE",
+                "Android photo picker में JARVIS image folder उपलब्ध होने की जाँच करें।"
+            );
+        }
+        String expectedImageName = artifacts.optString(
+            "googleFlowPickerImageName",
+            String.format(java.util.Locale.US, "JARVIS_Flow_Scene_%04d", nextPromptIndex + 1)
+        );
+        UiElementInfo exactImage = UiCheckHelper.findExactSceneImage(
+            picker.elements, expectedImageName
+        );
+        if (exactImage == null) {
+            return StepOutcome.waitingUser(
+                "Picker में Scene " + (nextPromptIndex + 1)
+                    + " की exact JARVIS image पहचान नहीं हुई या एक से अधिक matching items मिले।",
+                "FLOW_SCENE_IMAGE_NOT_UNIQUELY_IDENTIFIED",
+                "गलत image चुनने से बचने के लिए कोई thumbnail नहीं दबाया गया। Picker Inspect output में image filename/label उपलब्ध कराएँ।"
+            );
+        }
+        ActionOutcome selectImage = driver.click(
+            exactImage.viewId,
+            exactImage.contentDesc,
+            exactImage.text,
+            "file_picker"
+        );
+        if (!selectImage.ok) {
+            return StepOutcome.waitingUser(
+                "Scene " + (nextPromptIndex + 1) + " की exact image select नहीं हो सकी।",
+                "FLOW_SCENE_IMAGE_SELECT_FAILED",
+                "Picker में उसी JARVIS_Flow_Scene image को चुनकर वापस Flow आएँ।"
+            );
+        }
+        ActionOutcome returnedToFlow = driver.waitForForeground("google_flow", foregroundTimeoutMs);
+        if (!returnedToFlow.ok
+            || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(returnedToFlow.targetPackage)) {
+            return StepOutcome.waitingUser(
+                "Image select हुई, लेकिन Flow screen पर वापसी verify नहीं हुई।",
+                "FLOW_IMAGE_SELECTION_RETURN_UNVERIFIED",
+                "Flow पर वापस आएँ; JARVIS गलत Scene के साथ आगे नहीं बढ़ेगा।"
+            );
+        }
+
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
         boolean promptEntered = false;
         if (inputField != null) {

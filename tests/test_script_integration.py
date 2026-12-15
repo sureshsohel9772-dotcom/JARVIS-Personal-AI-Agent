@@ -245,6 +245,34 @@ class TestHindiScriptIntegration(unittest.TestCase):
         self.assertEqual(completed_step2.status, TaskStatus.WAITING_USER)
         self.assertEqual(len(restarted_agent.projects.load("p1").scenes), 2)
 
+    def test_flow_clips_are_imported_in_order_and_complete_step_after_all_verify(self):
+        agent = JarvisAgent(str(self.data_dir))
+        agent.create_project(
+            "flow-import",
+            "पहला दृश्य।\\n\\nदूसरा दृश्य।",
+            str(self.audio),
+        )
+        task = agent.tasks.enqueue("flow-import")
+        task.current_step = 4
+        task.status = TaskStatus.WAITING_USER
+        agent.tasks._save()
+
+        clip1 = self.data_dir / "flow-scene-1.mp4"
+        clip2 = self.data_dir / "flow-scene-2.mp4"
+        clip1.write_bytes(b"flow-video-one")
+        clip2.write_bytes(b"flow-video-two")
+
+        first = agent.import_google_flow_clip("flow-import", 1, str(clip1))
+        self.assertTrue(first["saved"])
+        self.assertEqual(task.status, TaskStatus.WAITING_USER)
+
+        second = agent.import_google_flow_clip("flow-import", 2, str(clip2))
+        self.assertTrue(second["saved"])
+        self.assertEqual(task.status, TaskStatus.QUEUED)
+        self.assertEqual(task.current_step, 5)
+        verified = task.artifacts[-1]["verified_result"]["verified_clips"]
+        self.assertEqual([item["scene_number"] for item in verified], [1, 2])
+
     def test_handle_command_create_project_includes_scene_count(self):
         agent = JarvisAgent(str(self.data_dir))
         result = agent.handle_command(

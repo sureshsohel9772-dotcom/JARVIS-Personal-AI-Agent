@@ -88,6 +88,25 @@ public class GoogleFlowStepAutomationTest {
     }
 
     @Test
+    public void refusesSceneImageWithWrongSceneAssignment() throws Exception {
+        ProjectRepository repo = createTwoSceneProject("flow-wrong-image");
+        repo.updateWorkflowArtifacts("flow-wrong-image", artifacts -> {
+            JSONArray images = artifacts.optJSONArray("generatedImages");
+            JSONObject second = images.optJSONObject(1);
+            second.put("sceneNumber", 1);
+        });
+        FakeDriver driver = new FakeDriver();
+
+        StepOutcome outcome = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), 100L
+        ).execute("flow-wrong-image");
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("SCENE_IMAGE_NOT_VERIFIED", outcome.waitingReason);
+        assertEquals(0, driver.launchAppCalls);
+    }
+
+    @Test
     public void refusesUnverifiedAnimationPromptPackage() throws Exception {
         ProjectRepository repo = createTwoSceneProject("flow-unverified");
         repo.updateWorkflowArtifacts("flow-unverified", artifacts -> {
@@ -133,8 +152,21 @@ public class GoogleFlowStepAutomationTest {
             current.put("chatgptAnimationPrompts", prompts);
             current.put("chatgptAnimationPromptsVerified", true);
             JSONArray images = new JSONArray();
-            images.put("verified-image-1");
-            images.put("verified-image-2");
+            for (int scene = 1; scene <= 2; scene++) {
+                try {
+                    File image = repo.resolveArtifactFile(projectId, "images/scene_" + scene + ".png");
+                    File parent = image.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    Files.write(image.toPath(), ("image-bytes-" + scene).getBytes(StandardCharsets.UTF_8));
+                    JSONObject entry = new JSONObject();
+                    entry.put("sceneNumber", scene);
+                    entry.put("relativePath", "artifacts/images/scene_" + scene + ".png");
+                    entry.put("sha256", ProjectRepository.computeSha256Hex(image));
+                    images.put(entry);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
             current.put("generatedImages", images);
         });
         return repo;

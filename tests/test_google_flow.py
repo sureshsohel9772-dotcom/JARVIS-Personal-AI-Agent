@@ -45,6 +45,41 @@ class GoogleFlowTests(unittest.TestCase):
             self.assertIn("ANIMATION PROMPT", content)
             self.assertIn("labs.google/fx/tools/flow", content)
 
+    def test_export_does_not_impose_a_clip_duration_setting(self):
+        project = Project(
+            project_id="demo",
+            script="Hindi script",
+            prompt_package={"scenes": [{
+                "scene_number": 1,
+                "image_prompt": "IMAGE",
+                "animation_prompt": "ANIMATION",
+                "final_prompts_saved": True,
+            }]},
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = export_google_flow_handoff(project, folder)
+            content = Path(path).read_text(encoding="utf-8")
+            self.assertIn("default settings", content)
+            self.assertNotIn("केवल 4, 6 या 8 सेकंड", content)
+
+    def test_import_saves_clip_and_sha256_in_scene_order(self):
+        from jarvis_core.google_flow import import_google_flow_clip
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "flow-download.mp4"
+            source.write_bytes(b"fake-video-content")
+            result = import_google_flow_clip("demo", 1, source, folder)
+            self.assertTrue(result["saved"])
+            self.assertFalse(result["duration_verified"])
+            saved = Path(result["path"])
+            self.assertTrue(saved.is_file())
+            self.assertEqual(
+                result["sha256"],
+                hashlib.sha256(b"fake-video-content").hexdigest(),
+            )
+            with self.assertRaises(ValueError):
+                import_google_flow_clip("demo", 3, source, folder)
+
     @patch("jarvis_core.google_flow.subprocess.run")
     def test_android_launch_falls_back_to_official_flow_web_app_when_native_missing(self, mocked_run):
         native = type("Result", (), {"returncode": 1, "stdout": "", "stderr": "package missing"})()

@@ -565,6 +565,18 @@ public class GoogleFlowStepAutomation {
         return new ClipVerificationSummary(verifiedCount, verifiedCount == clips.length(), "");
     }
 
+    private boolean persistFlowStage(String projectId, String stage, int sceneNumber) {
+        return projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowStage", stage);
+            data.put("googleFlowStageScene", sceneNumber);
+            data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
+        });
+    }
+
+    private static StepOutcome flowWait(String code, String message, String nextAction) {
+        return StepOutcome.waitingUser(message, code, nextAction);
+    }
+
     private static List<String> readSavedAnimationPrompts(JSONObject artifacts) {
         List<String> list = new ArrayList<>();
         JSONArray arr = artifacts.optJSONArray("chatgptAnimationPrompts");

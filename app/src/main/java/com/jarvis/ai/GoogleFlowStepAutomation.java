@@ -121,8 +121,7 @@ public class GoogleFlowStepAutomation {
             return StepOutcome.waitingUser(
                 "Google Flow app/website खोला नहीं जा सका।",
                 "GOOGLE_FLOW_LAUNCH_FAILED",
-                "Google Flow app खोलें; app उपलब्ध न हो तो Chrome में " + GOOGLE_FLOW_URL
-                    + " खोलकर Scene " + (nextPromptIndex + 1) + " का clip बनाएं।"
+                "Google Flow का supported app/package इस फोन में उपलब्ध नहीं है। JARVIS Chrome fallback नहीं करेगा। Google Flow को सही app environment में उपलब्ध कराएँ, फिर Resume करें।"
             );
         }
 

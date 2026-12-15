@@ -54,7 +54,7 @@ public class GoogleFlowStepAutomationTest {
     }
 
     @Test
-    public void rejectsImportedClipWhoseDurationDoesNotMatchScenePrompt() throws Exception {
+    public void acceptsImportedClipWithoutCheckingItsDuration() throws Exception {
         ProjectRepository repo = createTwoSceneProject("flow-bad-duration");
         addClip(repo, "flow-bad-duration", "clips/scene_1_bad_duration.mp4");
         FakeDriver driver = new FakeDriver();
@@ -64,9 +64,10 @@ public class GoogleFlowStepAutomationTest {
         ).execute("flow-bad-duration");
 
         assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
-        assertEquals("CLIP_ARTIFACT_VERIFICATION_FAILED", outcome.waitingReason);
-        assertTrue(outcome.detail.contains("duration"));
-        assertEquals(0, driver.launchUrlCalls);
+        assertEquals("CLIP_IMPORT_REQUIRED", outcome.waitingReason);
+        assertEquals(1, driver.launchUrlCalls);
+        assertEquals(1, driver.setTextValues.size());
+        assertEquals("Duration: 6 seconds.\nAnimate second scene.", driver.setTextValues.get(0));
     }
 
     @Test

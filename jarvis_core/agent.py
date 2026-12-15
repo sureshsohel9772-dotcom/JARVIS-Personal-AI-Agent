@@ -49,6 +49,10 @@ class JarvisAgent:
     def run_next_step(self, project_id):
         return self.tasks.run_next(project_id)
 
+    def complete_user_step(self, task_id, verified_artifact):
+        """Complete the current externally executed step and queue the next one."""
+        return self.tasks.complete_user_step(task_id, artifact=verified_artifact)
+
     def pause(self):
         self.tasks.pause()
 

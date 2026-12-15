@@ -304,8 +304,14 @@ public class GoogleFlowStepAutomation {
                     "Flow पर वापस आएँ; JARVIS गलत Scene के साथ आगे नहीं बढ़ेगा।"
                 );
             }
-    
-    
+            fg = driver.inspectScreen("google_flow");
+            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                return StepOutcome.waitingUser(
+                    "Image attach होने के बाद Flow की नई स्क्रीन verify नहीं हुई।",
+                    "FLOW_POST_PICKER_SCREEN_UNVERIFIED",
+                    "Flow Video Generation screen पर लौटें और Resume करें।"
+                );
+            }
         }
 
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
@@ -321,18 +327,37 @@ public class GoogleFlowStepAutomation {
             promptEntered = typed.ok;
         }
 
-        String msg = promptEntered
-            ? ("Google Flow में Scene " + (nextPromptIndex + 1) + "/" + animationPrompts.size()
-                + " का Animation Prompt दर्ज हुआ। उसी Scene की image attach करें, "
-                + "Generate दबाकर clip download करें।")
-            : ("Google Flow (" + fg.targetPackage + ") खुला है। Scene "
-                + (nextPromptIndex + 1) + " की matching image और Animation Prompt इस्तेमाल करें।");
-
+        if (!promptEntered) {
+            return StepOutcome.waitingUser(
+                "Google Flow में Scene " + (nextPromptIndex + 1) + " का Animation Prompt दर्ज नहीं हो सका।",
+                "FLOW_PROMPT_ENTRY_FAILED",
+                "Prompt field की पहचान जाँचें; JARVIS Generate दबाए बिना रुकेगा।"
+            );
+        }
+        UiElementInfo generateButton = UiCheckHelper.findExactAction(fg.elements, "Generate");
+        if (generateButton == null) {
+            return StepOutcome.waitingUser(
+                "Scene " + (nextPromptIndex + 1) + " का prompt दर्ज है, लेकिन unique enabled Generate button नहीं मिला।",
+                "FLOW_GENERATE_BUTTON_NOT_FOUND",
+                "Flow की Video Generation screen पर Generate button उपलब्ध होने पर Resume करें।"
+            );
+        }
+        ActionOutcome generate = driver.click(
+            generateButton.viewId, generateButton.contentDesc,
+            generateButton.text, "google_flow"
+        );
+        if (!generate.ok) {
+            return StepOutcome.waitingUser(
+                "Scene " + (nextPromptIndex + 1) + " के लिए Generate दबाया नहीं जा सका।",
+                "FLOW_GENERATE_CLICK_FAILED",
+                "Flow screen verify करें और Resume करें।"
+            );
+        }
         return StepOutcome.waitingUser(
-            msg,
-            "CLIP_IMPORT_REQUIRED",
-            "Scene " + (nextPromptIndex + 1) + " की matching image attach करके Generate करें। Clip download/save automation अभी अगला अधूरा चरण है; "
-                + "download और SHA-256 verification के बाद ही अगला Scene शुरू होगा।"
+            "Google Flow ने Scene " + (nextPromptIndex + 1) + "/" + animationPrompts.size()
+                + " के लिए Generate action स्वीकार किया।",
+            "FLOW_GENERATION_STARTED",
+            "Generation पूरी होने पर अगला Resume चरण clip ढूँढेगा, Download करेगा और SHA-256 से verify करके save करेगा।"
         );
     }
 

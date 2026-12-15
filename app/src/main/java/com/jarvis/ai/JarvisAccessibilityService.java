@@ -91,7 +91,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
         confirmed.add(PKG_CHROME);
         confirmed.add(PKG_GOOGLE_FLOW);
         confirmed.add(PKG_DOCUMENTS_UI_GOOGLE);
-        confirmed.add(PKG_MEDIA_PICKER);
         CONFIRMED_TARGET_PACKAGES = Collections.unmodifiableSet(confirmed);
 
         Set<String> disallowed = new HashSet<>();

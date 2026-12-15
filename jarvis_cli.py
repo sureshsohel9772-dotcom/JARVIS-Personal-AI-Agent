@@ -30,6 +30,11 @@ def main():
     imp.add_argument("project_id")
     imp.add_argument("json_file")
 
+    clip = sub.add_parser("import-clip", help="Import a downloaded Google Flow scene clip")
+    clip.add_argument("project_id")
+    clip.add_argument("scene_number", type=int)
+    clip.add_argument("video_file")
+
     sub.add_parser("status")
     sub.add_parser("pause")
     sub.add_parser("resume")
@@ -99,6 +104,12 @@ def main():
 
         elif args.command == "import":
             show(agent.import_final_prompts(args.project_id, args.json_file))
+
+        elif args.command == "import-clip":
+            result = agent.import_google_flow_clip(
+                args.project_id, args.scene_number, args.video_file
+            )
+            show(result)
 
         elif args.command == "start":
             task = agent.start_youtube_workflow(args.project_id)

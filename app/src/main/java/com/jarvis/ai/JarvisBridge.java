@@ -1473,10 +1473,28 @@ public class JarvisBridge {
                 ImageArtifactImporter importer = new ImageArtifactImporter(activity, repo, verifier);
                 ImageArtifactImporter.ImportBatchResult batch = importer.importAndVerifyImages(projectId, candidates);
 
-                // Import is a storage/verification operation only.
-                // Never advance the Meta AI prompt cursor or re-run a waiting workflow step here.
+                // A verified image import is the handoff signal for the current Meta AI scene.
+                // Recheck the waiting Step 6: MetaAiStepAutomation derives its next prompt index
+                // from verified image artifacts, so already-imported scenes are never resubmitted.
+                boolean ok = (batch.updated && batch.importedCount > 0)
+                    || (batch.skippedDuplicateCount > 0 && batch.totalVerifiedCount > 0);
+                if (ok) {
+                    TaskModels.TaskSnapshot before = engine.getSnapshot();
+                    TaskModels.TaskStepRecord currentStep = before.currentTask != null
+                        ? before.currentTask.getCurrentStep()
+                        : null;
+                    if (before.currentTask != null
+                        && before.currentTask.state == TaskModels.TaskState.WAITING_USER
+                        && currentStep != null
+                        && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name()
+                            .equals(currentStep.stepKey)) {
+                        engine.recheckWaitingStep(
+                            "Imported & verified " + batch.totalVerifiedCount
+                                + " Meta AI image(s); continue with the next unprocessed scene."
+                        );
+                    }
+                }
                 JSONObject latestArtifacts = repo.loadWorkflowArtifacts(projectId);
-                boolean ok = (batch.updated && batch.importedCount > 0) || (batch.skippedDuplicateCount > 0 && batch.totalVerifiedCount > 0);
                 String detail;
                 if (batch.importedCount > 0) {
                     detail = "Verified & saved " + batch.importedCount + " new image artifact(s)"

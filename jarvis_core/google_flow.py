@@ -1,5 +1,9 @@
 """Python-only Google Flow handoff and Android app launcher."""
 
+import hashlib
+import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,7 +24,7 @@ def export_google_flow_handoff(project, output_dir="data/exports"):
         f"Flow URL: {GOOGLE_FLOW_URL}",
         "",
         "हर scene के लिए संबंधित image upload करें और Animation Prompt इस्तेमाल करें।",
-        "केवल 4, 6 या 8 सेकंड की अवधि रखें।",
+        "Google Flow की मौजूदा default settings रहने दें; duration selector न बदलें।",
         "",
     ]
 
@@ -115,3 +119,84 @@ def launch_google_flow():
             "launch_mode": "unavailable",
             "browser_fallback": False,
         }
+
+
+
+def import_google_flow_clip(project_id, scene_number, source_file, output_dir="data/projects"):
+    """Save a downloaded Flow clip into the project in strict scene order.
+
+    Duration is deliberately not checked: Flow's current default setting is
+    authoritative. The imported file is checked for existence, non-zero size,
+    video extension, and SHA-256 integrity.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("Project ID जरूरी है।")
+    if not isinstance(scene_number, int) or scene_number < 1:
+        raise ValueError("Scene number 1 या उससे बड़ा होना चाहिए।")
+
+    source = Path(source_file)
+    if not source.is_file() or source.stat().st_size <= 0:
+        raise ValueError("Downloaded clip file नहीं मिली या खाली है।")
+    suffix = source.suffix.lower()
+    if suffix not in {".mp4", ".mov", ".webm", ".m4v"}:
+        raise ValueError("केवल MP4, MOV, WEBM या M4V video import करें।")
+
+    project_root = Path(output_dir) / project_id
+    clips_dir = project_root / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = project_root / "google_flow_clips.json"
+
+    manifest = {"project_id": project_id, "clips": []}
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("Google Flow clips manifest पढ़ा नहीं जा सका।") from exc
+        if manifest.get("project_id") != project_id or not isinstance(manifest.get("clips"), list):
+            raise ValueError("Google Flow clips manifest दूसरे Project का है या गलत है।")
+
+    clips = manifest["clips"]
+    expected_scene = len(clips) + 1
+    if scene_number != expected_scene:
+        raise ValueError(f"पहले Scene {expected_scene} का clip import करें।")
+    if any(item.get("scene_number") == scene_number for item in clips):
+        raise ValueError(f"Scene {scene_number} का clip पहले से मौजूद है।")
+
+    target = clips_dir / f"scene_{scene_number:04d}{suffix}"
+    if target.exists():
+        raise ValueError(f"Scene {scene_number} की clip file पहले से मौजूद है।")
+
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    shutil.copyfile(source, temporary)
+    if temporary.stat().st_size <= 0:
+        temporary.unlink(missing_ok=True)
+        raise ValueError("Clip copy अधूरी या खाली है।")
+    digest = hashlib.sha256()
+    with temporary.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    sha256 = digest.hexdigest()
+    os.replace(temporary, target)
+
+    clips.append({
+        "scene_number": scene_number,
+        "file": str(target.relative_to(project_root)),
+        "size_bytes": target.stat().st_size,
+        "sha256": sha256,
+    })
+    manifest_tmp = manifest_path.with_suffix(".json.tmp")
+    manifest_tmp.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    os.replace(manifest_tmp, manifest_path)
+
+    return {
+        "saved": True,
+        "project_id": project_id,
+        "scene_number": scene_number,
+        "path": str(target),
+        "size_bytes": target.stat().st_size,
+        "sha256": sha256,
+        "duration_verified": False,
+    }

@@ -334,6 +334,21 @@ public final class UiCheckHelper {
         return match;
     }
 
+    /** Finds one unique enabled action by exact visible label; ambiguity fails closed. */
+    public static UiElementInfo findExactAction(List<UiElementInfo> elements, String label) {
+        if (elements == null || elements.isEmpty() || label == null || label.trim().isEmpty()) return null;
+        String expected = label.trim().toLowerCase(Locale.ROOT);
+        UiElementInfo match = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable) continue;
+            if (!expected.equals(el.contentDesc.trim().toLowerCase(Locale.ROOT))
+                && !expected.equals(el.text.trim().toLowerCase(Locale.ROOT))) continue;
+            if (match != null) return null;
+            match = el;
+        }
+        return match;
+    }
+
     public static UiElementInfo findPromptInputField(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;

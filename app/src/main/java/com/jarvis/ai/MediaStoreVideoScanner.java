@@ -78,9 +78,21 @@ public final class MediaStoreVideoScanner {
     public List<Video> findNewVideosSince(Baseline baseline, long timeoutMs) {
         if (baseline == null) return Collections.emptyList();
         long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        java.util.Map<Long, Long> lastSizes = new java.util.HashMap<>();
+        java.util.Map<Long, Integer> stableReads = new java.util.HashMap<>();
         while (!Thread.currentThread().isInterrupted()) {
             List<Video> found = queryNewVideos(baseline);
-            if (!found.isEmpty()) return found;
+            List<Video> stable = new ArrayList<>();
+            for (Video video : found) {
+                Long previousSize = lastSizes.put(video.id, video.sizeBytes);
+                int count = previousSize != null && previousSize.longValue() == video.sizeBytes
+                    ? stableReads.getOrDefault(video.id, 1) + 1 : 1;
+                stableReads.put(video.id, count);
+                // Require the same non-zero file size across three reads before copying.
+                // This avoids importing a partially-written Flow download.
+                if (count >= 3) stable.add(video);
+            }
+            if (!stable.isEmpty()) return stable;
             if (System.currentTimeMillis() >= deadline) return Collections.emptyList();
             try { Thread.sleep(pollIntervalMs); }
             catch (InterruptedException e) {

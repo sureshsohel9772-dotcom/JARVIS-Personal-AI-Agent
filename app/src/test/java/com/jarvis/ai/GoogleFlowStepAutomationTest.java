@@ -56,6 +56,21 @@ public class GoogleFlowStepAutomationTest {
     }
 
     @Test
+    public void refusesChromeEvenIfLaunchOrForegroundInspectionReportsSuccess() throws Exception {
+        ProjectRepository repo = createTwoSceneProject("flow-reject-chrome");
+        FakeDriver driver = new FakeDriver();
+        driver.foregroundPackage = "com.android.chrome";
+
+        StepOutcome outcome = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), 100L
+        ).execute("flow-reject-chrome");
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("GOOGLE_FLOW_NATIVE_APP_REQUIRED", outcome.waitingReason);
+        assertTrue(driver.setTextValues.isEmpty());
+    }
+
+    @Test
     public void acceptsImportedClipWithoutCheckingItsDuration() throws Exception {
         ProjectRepository repo = createTwoSceneProject("flow-bad-duration");
         addClip(repo, "flow-bad-duration", "clips/scene_1_bad_duration.mp4");
@@ -163,6 +178,7 @@ public class GoogleFlowStepAutomationTest {
     private static final class FakeDriver implements AutomationDriver {
         final List<String> setTextValues = new ArrayList<>();
         int launchAppCalls;
+        String foregroundPackage = "com.google.android.apps.labs.whisk";
 
         private final List<UiElementInfo> screen = Arrays.asList(
             new UiElementInfo("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true)
@@ -188,7 +204,7 @@ public class GoogleFlowStepAutomationTest {
         @Override
         public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
             return ActionOutcome.inspection(
-                "ok", "com.google.android.apps.labs.whisk", screen
+                "ok", foregroundPackage, screen
             );
         }
 

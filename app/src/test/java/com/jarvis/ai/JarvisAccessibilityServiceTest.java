@@ -65,7 +65,8 @@ public class JarvisAccessibilityServiceTest {
         assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
             "com.openai.chatgpt", "chatgpt", "", ""
         ));
-        assertTrue(JarvisAccessibilityService.matchesRequestedTarget(
+        // Flow must launch and accept accessibility actions only in its native package.
+        assertFalse(JarvisAccessibilityService.matchesRequestedTarget(
             "com.android.chrome", "google_flow", "", ""
         ));
         assertTrue(JarvisAccessibilityService.matchesRequestedTarget(

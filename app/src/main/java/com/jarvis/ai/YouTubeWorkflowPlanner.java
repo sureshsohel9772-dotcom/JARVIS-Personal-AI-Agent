@@ -139,7 +139,7 @@ public final class YouTubeWorkflowPlanner {
             + sceneScript;
     }
 
-    /** Builds one scene-specific animation request, with a machine-checkable duration. */
+    /** Builds one scene-specific animation request without controlling Flow duration settings. */
     public static String buildChatGptAnimationPromptForScene(
         String title,
         int sceneNumber,
@@ -152,7 +152,7 @@ public final class YouTubeWorkflowPlanner {
             + (title != null ? title : "My YouTube Project")
             + "\". Create exactly ONE complete animation prompt for Scene " + sceneNumber
             + " ONLY. Do not create prompts for any other scene. Match the scene's exact meaning. "
-            + "Choose only 4, 6, or 8 seconds; use the shortest duration that clearly communicates the scene (4 simple, 6 moderate, 8 only complex). Never use 5, 7, or 9 seconds. "
+            + "Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. "
             + "Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. "
             + "Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. "
             + "No human voice or background music; sound effects only. "
@@ -188,7 +188,7 @@ public final class YouTubeWorkflowPlanner {
         sb.append("You are the scene-specific animation prompt designer for the Hindi YouTube video titled \"")
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete animation prompt for EACH scene below, matching its image and exact script meaning. ")
-            .append("Choose only 4, 6, or 8 seconds; always use the shortest duration that clearly communicates the scene (4 simple, 6 moderate, 8 only complex). Never use 5, 7, or 9 seconds. ")
+            .append("Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. ")
             .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. ")
             .append("Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. ")
             .append("No human voice or background music; sound effects only. ")

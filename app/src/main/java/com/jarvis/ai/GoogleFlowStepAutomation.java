@@ -421,46 +421,70 @@ public class GoogleFlowStepAutomation {
         // Production automation uses the real picker. The dependency-free constructor
         // is retained for JVM tests, where no Android picker can be foregrounded.
         if (imageHandoff != null) {
-            // Open Flow's Images picker and select only the uniquely named JARVIS handoff image.
-            // Android photo picker packages are explicitly allow-listed under the file_picker alias.
-            UiElementInfo imagesButton = null;
+            // Flow's observed UI is two-stage: Images opens the media panel inside
+            // Flow; Upload in that panel opens Android's system photo picker.
+            UiElementInfo mediaAction = null;
             for (UiElementInfo element : fg.elements) {
-                if (element != null && element.enabled && element.clickable
-                    && ("images".equalsIgnoreCase(element.contentDesc.trim())
-                        || "add media".equalsIgnoreCase(element.contentDesc.trim())
-                        || "add media".equalsIgnoreCase(element.text.trim()))) {
-                    if (imagesButton != null) {
-                        imagesButton = null;
+                if (element == null || !element.enabled || !element.clickable) continue;
+                String desc = element.contentDesc == null ? "" : element.contentDesc.trim();
+                String label = element.text == null ? "" : element.text.trim();
+                if ("images".equalsIgnoreCase(desc)
+                    || "add media".equalsIgnoreCase(desc)
+                    || "add media".equalsIgnoreCase(label)) {
+                    if (mediaAction != null) {
+                        mediaAction = null;
                         break;
                     }
-                    imagesButton = element;
+                    mediaAction = element;
                 }
             }
-            if (imagesButton == null) {
+            if (mediaAction == null) {
                 return StepOutcome.waitingUser(
-                    "Google Flow में Images picker button नहीं मिला।",
+                    "Google Flow में Images/Add media action uniquely नहीं मिला।",
                     "FLOW_IMAGES_BUTTON_NOT_FOUND",
-                    "Flow की Video Generation screen खोलकर JARVIS में Resume करें।"
+                    "Flow Video composer पर लौटें और Resume करें।"
                 );
             }
-            ActionOutcome openPicker = driver.click(
-                imagesButton.viewId, imagesButton.contentDesc,
-                imagesButton.text, "google_flow"
+            ActionOutcome openMedia = driver.click(
+                mediaAction.viewId, mediaAction.contentDesc,
+                mediaAction.text, "google_flow"
             );
-            if (!openPicker.ok) {
+            if (!openMedia.ok) {
                 return StepOutcome.waitingUser(
-                    "Google Flow का Images picker नहीं खुला।",
-                    "FLOW_IMAGE_PICKER_OPEN_FAILED",
-                    "Flow में Images दबाकर picker खोलें, फिर JARVIS में Resume करें।"
+                    "Google Flow का media panel नहीं खुला।",
+                    "FLOW_MEDIA_PANEL_OPEN_FAILED",
+                    "Flow में Images या Add media दबाकर media panel खोलें; फिर Resume करें।"
                 );
             }
-    
+
+            // Do not assume Images itself opens Android's picker. Re-inspect Flow
+            // first and look for the actual Upload action shown in the media panel.
+            ActionOutcome mediaScreen = driver.waitForForeground("google_flow", foregroundTimeoutMs);
+            if (!mediaScreen.ok
+                || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(mediaScreen.targetPackage)) {
+                return flowWait("FLOW_MEDIA_PANEL_NOT_VERIFIED",
+                    "Flow का media panel foreground में verify नहीं हुआ।",
+                    "Flow के media panel पर लौटकर Resume करें।");
+            }
+            UiElementInfo uploadAction = UiCheckHelper.findExactAction(mediaScreen.elements, "Upload");
+            if (uploadAction != null) {
+                ActionOutcome uploadClicked = driver.click(
+                    uploadAction.viewId, uploadAction.contentDesc,
+                    uploadAction.text, "google_flow"
+                );
+                if (!uploadClicked.ok) {
+                    return flowWait("FLOW_UPLOAD_ACTION_FAILED",
+                        "Flow का Upload action दबाया नहीं जा सका।",
+                        "Media panel में Upload दबाकर फिर Resume करें।");
+                }
+            }
+
             ActionOutcome picker = driver.waitForForeground("file_picker", foregroundTimeoutMs);
             if (!picker.ok) {
                 return StepOutcome.waitingUser(
-                    "Android image picker foreground में नहीं आया।",
+                    "Flow के Upload के बाद Android image picker foreground में नहीं आया।",
                     "FLOW_IMAGE_PICKER_NOT_VISIBLE",
-                    "Android photo picker में JARVIS image folder उपलब्ध होने की जाँच करें।"
+                    "Flow media panel में Upload दबाएँ; Android photo picker खुलने पर JARVIS में Resume करें।"
                 );
             }
             String expectedImageName = artifacts.optString(
@@ -475,7 +499,7 @@ public class GoogleFlowStepAutomation {
                     "Picker में Scene " + (nextPromptIndex + 1)
                         + " की exact JARVIS image पहचान नहीं हुई या एक से अधिक matching items मिले।",
                     "FLOW_SCENE_IMAGE_NOT_UNIQUELY_IDENTIFIED",
-                    "गलत image चुनने से बचने के लिए कोई thumbnail नहीं दबाया गया। Picker Inspect output में image filename/label उपलब्ध कराएँ।"
+                    "गलत thumbnail नहीं चुना गया। Picker में JARVIS_Flow_Scene image दिखाई देने पर Inspect output भेजें।"
                 );
             }
             ActionOutcome selectImage = driver.click(

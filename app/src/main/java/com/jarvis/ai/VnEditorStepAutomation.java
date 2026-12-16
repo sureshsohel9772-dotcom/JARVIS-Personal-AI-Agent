@@ -52,12 +52,46 @@ public class VnEditorStepAutomation {
 
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
         JSONArray clips = artifacts != null ? artifacts.optJSONArray("generatedClips") : null;
-        if (clips == null || clips.length() == 0) {
+        int expectedSceneCount = artifacts != null ? artifacts.optInt("sceneCount", 0) : 0;
+        if (clips == null || clips.length() == 0 || expectedSceneCount <= 0
+            || clips.length() != expectedSceneCount) {
             return StepOutcome.waitingUser(
-                "VN Editor Handoff: Step 7 के verified video clips उपलब्ध नहीं हैं।",
-                "MISSING_VIDEO_CLIPS",
-                "पहले Google Flow video clips Import करें।"
+                "VN Editor Handoff: सभी scene के video clips उपलब्ध नहीं हैं ("
+                    + (clips != null ? clips.length() : 0) + "/" + expectedSceneCount + ").",
+                "VIDEO_CLIP_COUNT_MISMATCH",
+                "Google Flow के सभी scene clips को सही क्रम में पूरा और Import करें।"
             );
+        }
+
+        // Re-verify every clip immediately before VN handoff. Do not trust only the
+        // metadata written at download time: the file may have been moved, replaced,
+        // truncated, or corrupted since Google Flow completed.
+        ArtifactVerifier clipVerifier = new ArtifactVerifier();
+        for (int i = 0; i < clips.length(); i++) {
+            JSONObject clip = clips.optJSONObject(i);
+            int expectedSceneNumber = i + 1;
+            if (clip == null || clip.optInt("sceneNumber", -1) != expectedSceneNumber) {
+                return StepOutcome.waitingUser(
+                    "VN Editor Handoff: Scene " + expectedSceneNumber + " का clip क्रम गलत है।",
+                    "VIDEO_CLIP_ORDER_INVALID",
+                    "Google Flow clips को Scene 1 से " + expectedSceneCount
+                        + " तक सही क्रम में Import करें।"
+                );
+            }
+            String relativePath = clip.optString("relativePath", "");
+            String expectedSha = clip.optString("sha256", "");
+            File clipFile = projectRepository.resolveArtifactFile(projectId, relativePath);
+            ArtifactVerifier.ArtifactCheckResult check =
+                clipVerifier.verifyVideoClipFile(clipFile, expectedSha);
+            if (!check.verified) {
+                return StepOutcome.waitingUser(
+                    "VN Editor Handoff: Scene " + expectedSceneNumber
+                        + " का video clip verify नहीं हुआ (" + check.status + ": " + check.detail + ").",
+                    "VIDEO_CLIP_REVERIFICATION_FAILED",
+                    "Google Flow से Scene " + expectedSceneNumber
+                        + " का clip दोबारा download/import करें; मूल voice-over सुरक्षित रहेगा।"
+                );
+            }
         }
 
         JSONArray sequence = buildEditingSequence(loaded.project, clips);

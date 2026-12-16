@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Preserve the native project repository across supported Android backups. -->
+    <include domain="file" path="jarvis_projects/" />
+    <include domain="sharedpref" path="." />
+</full-backup-content>

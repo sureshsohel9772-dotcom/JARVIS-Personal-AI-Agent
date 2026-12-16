@@ -325,7 +325,10 @@ public final class UiCheckHelper {
         UiElementInfo match = null;
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || !el.clickable) continue;
-            String identity = (el.text + " " + el.contentDesc + " " + el.hintText)
+            // Android photo pickers may expose the file name only through the
+            // resource/view ID (for example, a document row ID), not visible text.
+            // Include every stable accessibility identity field before failing closed.
+            String identity = (el.viewId + " " + el.text + " " + el.contentDesc + " " + el.hintText)
                 .toLowerCase(Locale.ROOT);
             if (!identity.contains(expected)) continue;
             if (match != null) return null; // ambiguous: never tap an arbitrary duplicate

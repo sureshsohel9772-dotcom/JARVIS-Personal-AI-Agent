@@ -624,17 +624,20 @@ public class Phase2AutomationExecutorsTest {
         seedScenes(repo, "proj_vn");
         File clipDir = new File(tempFolder.getRoot(), "proj_vn/artifacts/clips");
         clipDir.mkdirs();
-        File clipFile = new File(clipDir, "clip1.mp4");
-        try (FileOutputStream fos = new FileOutputStream(clipFile)) {
-            fos.write("clip".getBytes(StandardCharsets.UTF_8));
+        JSONObject seededArtifacts = repo.loadWorkflowArtifacts("proj_vn");
+        int sceneCount = seededArtifacts.optInt("sceneCount", 0);
+        JSONArray generatedClips = new JSONArray();
+        for (int scene = 1; scene <= sceneCount; scene++) {
+            File clipFile = new File(clipDir, "clip" + scene + ".mp4");
+            try (FileOutputStream fos = new FileOutputStream(clipFile)) {
+                fos.write(("clip" + scene).getBytes(StandardCharsets.UTF_8));
+            }
+            generatedClips.put(new JSONObject()
+                .put("sceneNumber", scene)
+                .put("relativePath", "artifacts/clips/clip" + scene + ".mp4")
+                .put("sha256", ProjectRepository.computeSha256Hex(clipFile)));
         }
-        String clipSha = ProjectRepository.computeSha256Hex(clipFile);
-        repo.updateWorkflowArtifacts("proj_vn", art -> art.put("generatedClips", new JSONArray().put(
-            new JSONObject()
-                .put("sceneNumber", 1)
-                .put("relativePath", "artifacts/clips/clip1.mp4")
-                .put("sha256", clipSha)
-        )));
+        repo.updateWorkflowArtifacts("proj_vn", art -> art.put("generatedClips", generatedClips));
 
         MockDriver driver = new MockDriver();
         driver.registered = true;

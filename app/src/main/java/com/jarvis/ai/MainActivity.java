@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
                             .getTaskEngine()
                             .getSnapshot()
                     );
+                    LegacyProjectRecovery.tryRecover(MainActivity.this, webView);
                 }
             }
 

@@ -591,7 +591,7 @@ public class Phase2AutomationExecutorsTest {
         driver.waitForegroundResult = ActionOutcome.inspection(
             "ok",
             "com.google.android.apps.labs.whisk",
-            Collections.singletonList(
+            Arrays.asList(
                 new UiElementInfo("prompt", "EditText", "Describe motion", "", true, true, false, true),
                 new UiElementInfo("generate", "Button", "Generate", "", true, false, false, true)
             )

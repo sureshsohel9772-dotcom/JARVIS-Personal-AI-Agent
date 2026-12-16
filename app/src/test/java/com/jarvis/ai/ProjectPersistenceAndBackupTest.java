@@ -507,6 +507,94 @@ public class ProjectPersistenceAndBackupTest {
         assertTrue(extraction.contains("jarvis_tasks"));
     }
 
+    @Test
+    public void backupExportAndRestorePreservesTaskRecoverySnapshotAndFlowReport() throws Exception {
+        File repoRoot = tempFolder.newFolder("flow_backup_source");
+        File restoreRepoRoot = tempFolder.newFolder("flow_backup_target");
+        File stagingRoot = tempFolder.newFolder("flow_backup_staging");
+        File tasksRoot = tempFolder.newFolder("flow_backup_tasks");
+        File exportFile = new File(tempFolder.newFolder("flow_exports"), "flow_project.jarvisbackup.zip");
+
+        ProjectRepository sourceRepo = new ProjectRepository(repoRoot);
+        String projectId = "proj_flow_backup";
+        String script = "सीन 1: पहला दृश्य।\n\nसीन 2: दूसरा दृश्य।";
+        ProjectResult saved = sourceRepo.saveProject(
+            projectId,
+            "Flow Backup Test",
+            script,
+            "voice.mp3",
+            "audio/mpeg",
+            "FLOW-AUDIO".getBytes(StandardCharsets.UTF_8)
+        );
+        assertTrue(saved.ok);
+
+        File clipFile = sourceRepo.saveArtifactFromStream(
+            projectId,
+            "clips",
+            "scene_0001.mp4",
+            new ByteArrayInputStream("FAKE-MP4-BYTES-SCENE-1".getBytes(StandardCharsets.UTF_8))
+        );
+        String clipSha = ProjectRepository.computeSha256Hex(clipFile);
+        assertTrue(sourceRepo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("sceneCount", 2);
+            art.put("chatgptAnimationPrompts", new JSONArray().put("Anim 1").put("Anim 2"));
+            art.put("chatgptAnimationPromptsVerified", true);
+            art.put("generatedClips", new JSONArray().put(
+                new JSONObject()
+                    .put("sceneNumber", 1)
+                    .put("fileName", "scene_0001.mp4")
+                    .put("relativePath", "artifacts/clips/" + clipFile.getName())
+                    .put("sizeBytes", clipFile.length())
+                    .put("sha256", clipSha)
+                    .put("verifiedAtMs", 1000L)
+            ));
+        }));
+        GoogleFlowSceneModels.updateSceneState(
+            sourceRepo, projectId, 1, GoogleFlowSceneModels.SceneState.COMPLETED, "", "", 500L, null
+        );
+        GoogleFlowSceneModels.appendDiagnostic(
+            sourceRepo, projectId, 1, "com.google.android.apps.labs.whisk",
+            GoogleFlowSceneModels.SceneState.COMPLETED, null, "verify_clip", "ok", ""
+        );
+
+        TaskEngine engine = new TaskEngine(
+            new TaskStateStore(tasksRoot),
+            (task, step) -> StepOutcome.waitingUser("Paused at Flow", "FLOW_TEST_WAIT", "Continue"),
+            10L
+        );
+        engine.enqueueYouTubeProductionTask(projectId);
+        Thread.sleep(100L);
+        TaskSnapshot snapshot = engine.getSnapshot();
+        engine.shutdown();
+
+        BackupResult exported = ProjectBackupManager.exportProjectBackupToFile(
+            sourceRepo, projectId, exportFile, snapshot
+        );
+        assertTrue(exported.ok);
+        assertTrue(exported.verified);
+
+        ProjectRepository restoredRepo = new ProjectRepository(restoreRepoRoot);
+        BackupResult restored = ProjectBackupManager.restoreProjectBackupFromFile(
+            restoredRepo, stagingRoot, exportFile, null
+        );
+        assertTrue(restored.ok);
+        assertTrue(restored.verified);
+
+        File restoredDir = restoredRepo.getProjectDirectoryForBackup(projectId);
+        JSONObject recoveredSnapshot = ProjectBackupManager.readProjectTaskRecoverySnapshot(restoredDir);
+        assertNotNull(recoveredSnapshot);
+        assertEquals(projectId, recoveredSnapshot.getString("projectId"));
+        assertTrue(recoveredSnapshot.has("snapshot"));
+
+        JSONObject restoredArtifacts = restoredRepo.loadWorkflowArtifacts(projectId);
+        assertNotNull(restoredArtifacts);
+        JSONObject report = GoogleFlowSceneModels.buildFlowReport(restoredArtifacts);
+        assertEquals(2, report.getInt("totalScenes"));
+        assertEquals(1, report.getInt("completedScenes"));
+        assertEquals(1, report.getInt("verifiedVideos"));
+        assertEquals(1, report.getJSONArray("diagnostics").length());
+    }
+
     private static File locateProjectFile(String rootRelative, String moduleRelative) {
         File f = new File(rootRelative);
         return f.exists() ? f : new File(moduleRelative);

@@ -41,6 +41,7 @@ import org.json.JSONObject;
 public class ProjectBackupManager {
 
     public static final String MANIFEST_FILE_NAME = "backup_manifest.json";
+    public static final String TASK_RECOVERY_SNAPSHOT_FILE = "task_recovery_snapshot.json";
     public static final int FORMAT_VERSION = 1;
     private static final int BUFFER_SIZE = 8192;
     private static final long MAX_ENTRY_BYTES = 256L * 1024L * 1024L;
@@ -128,6 +129,16 @@ public class ProjectBackupManager {
         String rawProjectId,
         Uri destUri
     ) {
+        return exportProjectBackupToUri(context, repo, rawProjectId, destUri, null);
+    }
+
+    public static BackupResult exportProjectBackupToUri(
+        Context context,
+        ProjectRepository repo,
+        String rawProjectId,
+        Uri destUri,
+        TaskModels.TaskSnapshot taskSnapshot
+    ) {
         if (context == null || repo == null || destUri == null) {
             return BackupResult.error("INVALID_ARGUMENT", "Valid context, repository, and destination URI required.");
         }
@@ -142,7 +153,7 @@ public class ProjectBackupManager {
         }
         File tempZip = new File(cacheDir, "export_" + UUID.randomUUID().toString().replace("-", "") + ".zip");
         try {
-            BackupResult stagedExport = exportProjectBackupToFile(repo, rawProjectId, tempZip);
+            BackupResult stagedExport = exportProjectBackupToFile(repo, rawProjectId, tempZip, taskSnapshot);
             if (!stagedExport.ok || !stagedExport.verified) {
                 return stagedExport;
             }
@@ -198,6 +209,15 @@ public class ProjectBackupManager {
         String rawProjectId,
         File destZipFile
     ) {
+        return exportProjectBackupToFile(repo, rawProjectId, destZipFile, null);
+    }
+
+    public static BackupResult exportProjectBackupToFile(
+        ProjectRepository repo,
+        String rawProjectId,
+        File destZipFile,
+        TaskModels.TaskSnapshot taskSnapshot
+    ) {
         if (repo == null || destZipFile == null) {
             return BackupResult.error("INVALID_ARGUMENT", "Repository and destination file are required.");
         }
@@ -223,6 +243,10 @@ public class ProjectBackupManager {
         File projectDir = repo.getProjectDirectoryForBackup(projectId);
         if (projectDir == null || !projectDir.isDirectory()) {
             return BackupResult.error("PROJECT_NOT_FOUND", "Project directory does not exist.");
+        }
+
+        if (taskSnapshot != null) {
+            writeProjectTaskRecoverySnapshot(projectDir, projectId, taskSnapshot);
         }
 
         File parent = destZipFile.getParentFile();
@@ -694,12 +718,66 @@ public class ProjectBackupManager {
                 if ("project.json".equals(rel)
                     || "workflow_artifacts.json".equals(rel)
                     || "voiceover_original.audio".equals(rel)
+                    || TASK_RECOVERY_SNAPSHOT_FILE.equals(rel)
                     || rel.startsWith("artifacts/")) {
                     long size = child.length();
                     String sha = ProjectRepository.computeSha256Hex(child);
                     out.add(new FileEntrySpec(rel, child, size, sha));
                 }
             }
+        }
+    }
+
+    public static boolean writeProjectTaskRecoverySnapshot(
+        File projectDir,
+        String projectId,
+        TaskModels.TaskSnapshot snapshot
+    ) {
+        if (projectDir == null || !projectDir.isDirectory() || snapshot == null) {
+            return false;
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("formatVersion", FORMAT_VERSION);
+            payload.put("projectId", projectId != null ? projectId : "");
+            payload.put("savedAtMs", System.currentTimeMillis());
+            payload.put("snapshot", snapshot.toJson());
+            byte[] bytes = payload.toString(2).getBytes(StandardCharsets.UTF_8);
+            File dest = new File(projectDir, TASK_RECOVERY_SNAPSHOT_FILE);
+            File tmp = new File(projectDir, TASK_RECOVERY_SNAPSHOT_FILE + ".tmp");
+            if (tmp.exists()) tmp.delete();
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes);
+                out.getFD().sync();
+            }
+            if (dest.exists() && !dest.delete()) {
+                // fallback overwrite directly if rename blocked
+            }
+            if (!tmp.renameTo(dest)) {
+                try (FileOutputStream out = new FileOutputStream(dest)) {
+                    out.write(bytes);
+                    out.getFD().sync();
+                }
+                tmp.delete();
+            }
+            return true;
+        } catch (IOException | JSONException | SecurityException ignored) {
+            return false;
+        }
+    }
+
+    public static JSONObject readProjectTaskRecoverySnapshot(File projectDir) {
+        if (projectDir == null || !projectDir.isDirectory()) {
+            return null;
+        }
+        File file = new File(projectDir, TASK_RECOVERY_SNAPSHOT_FILE);
+        if (!file.exists() || !file.isFile() || file.length() <= 0L) {
+            return null;
+        }
+        try {
+            return new JSONObject(new String(readFileBytes(file), StandardCharsets.UTF_8));
+        } catch (IOException | JSONException ignored) {
+            return null;
         }
     }
 

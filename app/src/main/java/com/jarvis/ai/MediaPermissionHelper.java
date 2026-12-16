@@ -32,6 +32,10 @@ public final class MediaPermissionHelper {
         PermissionStatus checkStatus();
 
         boolean requestPermission();
+
+        default boolean hasWorkflowVideoPermission() {
+            return checkStatus() != PermissionStatus.DENIED;
+        }
     }
 
     private MediaPermissionHelper() {

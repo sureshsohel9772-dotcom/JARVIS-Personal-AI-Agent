@@ -44,6 +44,9 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_PICK_WORKFLOW_ARTIFACTS));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_STEP_ARTIFACTS));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_REQUEST_MEDIA_PERMISSION));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_RETRY_FLOW_SCENE));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SKIP_FLOW_SCENE));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_GET_FLOW_REPORT));
 
         assertTrue(JarvisBridge.requiresAccessibilityServiceRegistration(
             JarvisBridge.ACTION_ACCESSIBILITY_INSPECT
@@ -256,7 +259,28 @@ public class JarvisBridgeValidationTest {
         assertTrue(html.contains("Status: WAITING_USER"));
         assertTrue(html.contains("id=\"grantMediaPermissionBtn\""));
         assertTrue(html.contains("requestMediaPermissionFromDashboard"));
+        assertTrue(html.contains("id=\"flowAutomationReportCard\""));
+        assertTrue(html.contains("id=\"flowReportSummary\""));
+        assertTrue(html.contains("id=\"flowDiagnosticsList\""));
+        assertTrue(html.contains("id=\"retryFlowSceneBtn\""));
+        assertTrue(html.contains("id=\"skipFlowSceneBtn\""));
+        assertTrue(html.contains("retryFlowScene"));
+        assertTrue(html.contains("skipFlowScene"));
+        assertTrue(html.contains("getFlowReport"));
+        assertTrue(html.contains("window.confirm("));
         assertTrue(html.indexOf("parseMetaAiImageTestCommand(cmd)") < html.indexOf("jarvis-ai-backen.sureshsohel9772.workers.dev"));
+
+        java.io.File assetsHtmlFile = new java.io.File("app/src/main/assets/index.html");
+        if (!assetsHtmlFile.exists()) {
+            assetsHtmlFile = new java.io.File("src/main/assets/index.html");
+        }
+        assertTrue("app/src/main/assets/index.html must exist", assetsHtmlFile.exists());
+        byte[] rootBytes = java.nio.file.Files.readAllBytes(htmlFile.toPath());
+        byte[] assetBytes = java.nio.file.Files.readAllBytes(assetsHtmlFile.toPath());
+        assertEquals("index.html and app/src/main/assets/index.html must be byte-identical",
+            rootBytes.length, assetBytes.length);
+        assertTrue("index.html and app/src/main/assets/index.html content must match",
+            java.util.Arrays.equals(rootBytes, assetBytes));
     }
 
     @Test

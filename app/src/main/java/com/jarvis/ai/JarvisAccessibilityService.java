@@ -80,6 +80,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static final String PKG_GOOGLE_FLOW = "com.google.android.apps.labs.whisk";
     public static final String PKG_DOCUMENTS_UI_GOOGLE = "com.google.android.documentsui";
     public static final String PKG_MEDIA_PICKER = "com.google.android.providers.media.module";
+    public static final String PKG_AOSP_MEDIA_PICKER = "com.android.providers.media.module";
+    public static final String PKG_GOOGLE_PHOTOPICKER = "com.google.android.photopicker";
 
     private static final Set<String> CONFIRMED_TARGET_PACKAGES;
     private static final Set<String> DISALLOWED_PACKAGE_PREFIXES;
@@ -107,7 +109,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
         aliases.put("google_flow", setOf(PKG_GOOGLE_FLOW));
         aliases.put("flow", setOf(PKG_GOOGLE_FLOW));
         aliases.put("chrome", setOf(PKG_CHROME));
-        aliases.put("file_picker", setOf(PKG_DOCUMENTS_UI_GOOGLE, PKG_MEDIA_PICKER));
+        aliases.put("file_picker", setOf(
+            PKG_DOCUMENTS_UI_GOOGLE,
+            PKG_MEDIA_PICKER,
+            PKG_AOSP_MEDIA_PICKER,
+            PKG_GOOGLE_PHOTOPICKER
+        ));
         STATIC_TARGET_ALIASES = Collections.unmodifiableMap(aliases);
     }
 
@@ -796,6 +803,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return;
             }
             Set<String> pkgs = new HashSet<>(CONFIRMED_TARGET_PACKAGES);
+            pkgs.add(PKG_MEDIA_PICKER);
+            pkgs.add(PKG_AOSP_MEDIA_PICKER);
+            pkgs.add(PKG_GOOGLE_PHOTOPICKER);
             Context appCtx = getApplicationContext();
             String verifiedMeta = getVerifiedTargetPackage(appCtx, "meta_ai");
             if (!isBlank(verifiedMeta)) {
@@ -890,13 +900,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String verifiedMetaAiPackage,
         String verifiedVnEditorPackage
     ) {
+        String normalized = requestedTarget == null ? "" : requestedTarget.trim().toLowerCase(Locale.ROOT);
+        if ("file_picker".equals(normalized)) {
+            if (isBlank(activePackage) || isDisallowedPackage(activePackage)) {
+                return false;
+            }
+            Set<String> pickerSet = STATIC_TARGET_ALIASES.get("file_picker");
+            return pickerSet != null && pickerSet.contains(activePackage.trim());
+        }
         if (!isApprovedTargetPackage(activePackage, verifiedMetaAiPackage, verifiedVnEditorPackage)) {
             return false;
         }
         if (isBlank(requestedTarget)) {
             return true;
         }
-        String normalized = requestedTarget.trim().toLowerCase(Locale.ROOT);
         Set<String> staticSet = STATIC_TARGET_ALIASES.get(normalized);
         if (staticSet != null) {
             return staticSet.contains(activePackage);

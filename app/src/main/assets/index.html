@@ -414,7 +414,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
    }
   } else if (data.type === "jarvis_workflow_artifacts") {
    if (typeof window.renderWorkflowArtifactsSummary === "function") {
-    window.renderWorkflowArtifactsSummary(data.workflowArtifacts || null, data.detail || "", data.ok);
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts || null, data.detail || "", data.ok, data.flowReport || null);
    }
   } else if (data.type === "jarvis_project_backup_result") {
    if (typeof window.handleJarvisBackupResultEvent === "function") {
@@ -424,8 +424,12 @@ function openJarvisTarget(target, query, fallbackUrl) {
    window.__jarvisLastTaskSnapshot = data.snapshot;
    window.renderTaskEngineSnapshot(data.snapshot);
    if (data.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
-    window.renderWorkflowArtifactsSummary(data.workflowArtifacts, data.detail || "", data.ok);
+    window.renderWorkflowArtifactsSummary(data.workflowArtifacts, data.detail || "", data.ok, data.flowReport || null);
+   } else if (data.flowReport && typeof window.renderGoogleFlowReport === "function") {
+    window.renderGoogleFlowReport(data.flowReport, null);
    }
+  } else if (data.flowReport && typeof window.renderGoogleFlowReport === "function") {
+   window.renderGoogleFlowReport(data.flowReport, data.workflowArtifacts || null);
   } else if (data.action && (data.action.indexOf("accessibility") === 0 || data.action.indexOf("Target") !== -1 || data.action === "openTarget" || data.action === "runMetaAiImageTest")) {
    window.dispatchEvent(new CustomEvent("jarvis:accessibility-result", { detail: data }));
   }
@@ -579,6 +583,24 @@ function openJarvisTarget(target, query, fallbackUrl) {
   },
   requestMediaPermission: function() {
    return callBridge("requestMediaPermission", {});
+  },
+  retryFlowScene: function(projectId, sceneNumber) {
+   return callBridge("retryFlowScene", {
+    projectId: projectId || getActiveProjectId(),
+    sceneNumber: sceneNumber || 0
+   }, 20000);
+  },
+  skipFlowScene: function(projectId, sceneNumber, confirmed) {
+   return callBridge("skipFlowScene", {
+    projectId: projectId || getActiveProjectId(),
+    sceneNumber: sceneNumber || 0,
+    confirmed: Boolean(confirmed)
+   }, 20000);
+  },
+  getFlowReport: function(projectId) {
+   return callBridge("getFlowReport", {
+    projectId: projectId || getActiveProjectId()
+   });
   }
  };
 })();
@@ -1263,6 +1285,18 @@ function getYoutubeMemory() {
         <button onclick="saveManualPromptsFromDashboard()">💾 Save Current Scene Prompt</button>
       </div>
     </div>
+    <div id="flowAutomationReportCard" style="margin-top:10px;padding-top:10px;border-top:1px solid #334155;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <strong style="color:#a78bfa;">🎥 Google Flow Automation Report &amp; Diagnostics</strong>
+        <button id="refreshFlowReportBtn" type="button" onclick="refreshFlowReportFromDashboard()" style="font-size:12px;padding:6px 10px;background:#334155;color:#e2e8f0;">📊 Refresh Report</button>
+      </div>
+      <div id="flowReportSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">Google Flow scene report यहाँ दिखेगा।</div>
+      <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+        <button id="retryFlowSceneBtn" type="button" onclick="retryFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#0ea5e9;color:#082f49;">🔁 Retry Failed Scene</button>
+        <button id="skipFlowSceneBtn" type="button" onclick="skipFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#f59e0b;color:#422006;">⏭ Skip Failed Scene</button>
+      </div>
+      <div id="flowDiagnosticsList" style="display:none;margin-top:8px;max-height:160px;overflow-y:auto;padding:8px;border-radius:6px;background:#020617;border:1px solid #1e293b;font-size:11px;color:#94a3b8;line-height:1.4;"></div>
+    </div>
   </div>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
@@ -1584,6 +1618,146 @@ async function requestMediaPermissionFromDashboard() {
   }
 }
 
+let lastRenderedFlowReport = null;
+function renderGoogleFlowReport(flowReport, artifacts) {
+  const summaryEl = document.getElementById("flowReportSummary");
+  const diagEl = document.getElementById("flowDiagnosticsList");
+  const retryBtn = document.getElementById("retryFlowSceneBtn");
+  const skipBtn = document.getElementById("skipFlowSceneBtn");
+  if (!summaryEl) return;
+
+  let rep = flowReport;
+  if (!rep && artifacts) {
+    const animCount = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
+    const total = Math.max(animCount, artifacts.sceneCount || 0);
+    const clipsCount = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
+    const scenesArr = Array.isArray(artifacts.googleFlowScenes) ? artifacts.googleFlowScenes : [];
+    const diagsArr = Array.isArray(artifacts.googleFlowDiagnostics) ? artifacts.googleFlowDiagnostics : [];
+    rep = {
+      totalScenes: total,
+      completedScenes: clipsCount,
+      pendingScenes: Math.max(0, total - clipsCount),
+      failedScenes: scenesArr.filter(function(s) { return s && s.state === "FAILED"; }).length,
+      skippedScenes: scenesArr.filter(function(s) { return s && s.state === "SKIPPED"; }).length,
+      downloadedVideos: clipsCount,
+      verifiedVideos: clipsCount,
+      lastSuccessfulScene: clipsCount,
+      currentScene: artifacts.googleFlowCurrentScene || artifacts.googleFlowStageScene || 0,
+      currentAutomationState: artifacts.googleFlowCurrentState || artifacts.googleFlowStage || "IDLE",
+      lastError: artifacts.googleFlowLastError || "",
+      scenes: scenesArr,
+      diagnostics: diagsArr
+    };
+  }
+  if (!rep) {
+    lastRenderedFlowReport = null;
+    summaryEl.innerHTML = "कोई Google Flow डेटा अभी मौजूद नहीं है।";
+    if (diagEl) {
+      diagEl.style.display = "none";
+      diagEl.innerHTML = "";
+    }
+    if (retryBtn) retryBtn.disabled = false;
+    if (skipBtn) skipBtn.disabled = false;
+    return;
+  }
+  lastRenderedFlowReport = rep;
+
+  const sceneRows = Array.isArray(rep.scenes) ? rep.scenes : [];
+  const badges = sceneRows.map(function(s) {
+    const sn = s.sceneNumber || "?";
+    const st = String(s.state || "PENDING");
+    let icon = "⬜";
+    if (st === "COMPLETED") icon = "✅";
+    else if (st === "FAILED") icon = "❌";
+    else if (st === "SKIPPED") icon = "⏭";
+    else if (st === "WAITING_USER") icon = "⏸";
+    else if (st !== "PENDING") icon = "⚡";
+    return "<span style='display:inline-block;margin:2px 4px 2px 0;padding:2px 6px;border-radius:4px;background:#1e293b;'>"
+      + icon + " S" + escapeHtmlSafe(String(sn)) + ": " + escapeHtmlSafe(st) + "</span>";
+  }).join("");
+
+  const errLine = rep.lastError
+    ? ("<br><span style='color:#fca5a5;'>Last Error: " + escapeHtmlSafe(rep.lastError) + "</span>")
+    : "";
+  summaryEl.innerHTML =
+    "• Scenes: " + (rep.completedScenes || 0) + "/" + (rep.totalScenes || 0) + " completed" +
+    " | Pending: " + (rep.pendingScenes || 0) +
+    " | Failed: " + (rep.failedScenes || 0) +
+    " | Skipped: " + (rep.skippedScenes || 0) +
+    "<br>• Downloaded/Verified Clips: " + (rep.downloadedVideos || 0) + "/" + (rep.verifiedVideos || 0) +
+    " | Last OK: " + (rep.lastSuccessfulScene ? ("Scene " + rep.lastSuccessfulScene) : "—") +
+    " | Active: " + (rep.currentScene ? ("Scene " + rep.currentScene) : "—") +
+    " (" + escapeHtmlSafe(rep.currentAutomationState || "IDLE") + ")" +
+    errLine +
+    (badges ? ("<div style='margin-top:6px;'>" + badges + "</div>") : "");
+
+  if (diagEl) {
+    const diags = Array.isArray(rep.diagnostics) ? rep.diagnostics : [];
+    if (diags.length === 0) {
+      diagEl.style.display = "none";
+      diagEl.innerHTML = "";
+    } else {
+      diagEl.style.display = "block";
+      diagEl.innerHTML = diags.slice(-8).reverse().map(function(d) {
+        const ts = escapeHtmlSafe((d.timestampIso || "").slice(11, 19) || "");
+        const act = escapeHtmlSafe((d.action || "") + " -> " + (d.result || ""));
+        const err = d.errorDetails ? (" | " + escapeHtmlSafe(d.errorDetails)) : "";
+        return "<div style='padding:2px 0;border-bottom:1px solid #0f172a;'>"
+          + "[" + ts + "] S" + escapeHtmlSafe(String(d.sceneNumber || 0))
+          + " [" + escapeHtmlSafe(d.automationState || "") + "] "
+          + act + err
+          + (d.foregroundPackage ? (" (" + escapeHtmlSafe(d.foregroundPackage) + ")") : "")
+          + "</div>";
+      }).join("");
+    }
+  }
+}
+window.renderGoogleFlowReport = renderGoogleFlowReport;
+
+async function refreshFlowReportFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getFlowReport !== "function") return;
+  const res = await window.jarvisTaskEngine.getFlowReport(getActiveProjectId());
+  if (res && res.ok) {
+    renderGoogleFlowReport(res.flowReport || null, res.workflowArtifacts || null);
+  }
+}
+
+async function retryFailedFlowSceneFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.retryFlowScene !== "function") return;
+  const targetScene = (lastRenderedFlowReport && lastRenderedFlowReport.currentScene) ? lastRenderedFlowReport.currentScene : 0;
+  const res = await runTaskControlFromDashboard("Retry Flow Scene", function() {
+    return window.jarvisTaskEngine.retryFlowScene(getActiveProjectId(), targetScene);
+  });
+  if (res && (res.flowReport || res.workflowArtifacts)) {
+    renderGoogleFlowReport(res.flowReport || null, res.workflowArtifacts || null);
+  }
+}
+
+async function skipFailedFlowSceneFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.skipFlowScene !== "function") return;
+  let targetScene = 0;
+  if (lastRenderedFlowReport && Array.isArray(lastRenderedFlowReport.scenes)) {
+    const failed = lastRenderedFlowReport.scenes.find(function(s) {
+      return s && (s.state === "FAILED" || s.state === "WAITING_USER");
+    });
+    if (failed) targetScene = failed.sceneNumber || 0;
+  }
+  if (!targetScene && lastRenderedFlowReport && lastRenderedFlowReport.currentScene) {
+    targetScene = lastRenderedFlowReport.currentScene;
+  }
+  const label = targetScene > 0 ? ("Scene " + targetScene) : "current failed/blocked scene";
+  const confirmed = window.confirm(
+    "क्या आप वाकई " + label + " को SKIP करना चाहते हैं? बिना आपकी अनुमति के JARVIS कभी कोई scene skip नहीं करता।"
+  );
+  if (!confirmed) return;
+  const res = await runTaskControlFromDashboard("Skip Flow Scene", function() {
+    return window.jarvisTaskEngine.skipFlowScene(getActiveProjectId(), targetScene, true);
+  });
+  if (res && (res.flowReport || res.workflowArtifacts)) {
+    renderGoogleFlowReport(res.flowReport || null, res.workflowArtifacts || null);
+  }
+}
+
 let artifactRefreshTimer = null;
 function refreshWorkflowArtifactsFromProject() {
   if (!window.jarvisTaskEngine) return;
@@ -1591,48 +1765,50 @@ function refreshWorkflowArtifactsFromProject() {
   artifactRefreshTimer = setTimeout(async function() {
     try {
       const res = await window.jarvisTaskEngine.loadProject(getActiveProjectId());
-      if (res && res.workflowArtifacts) {
-        renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
+      if (res && (res.workflowArtifacts || res.flowReport)) {
+        renderWorkflowArtifactsSummary(res.workflowArtifacts || null, "", true, res.flowReport || null);
       }
     } catch (e) {}
   }, 250);
 }
 window.refreshWorkflowArtifactsFromProject = refreshWorkflowArtifactsFromProject;
 
-function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag) {
+function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowReport) {
   const el = document.getElementById("workflowArtifactsSummary");
-  if (!el) return;
-  if (!artifacts) {
-    el.innerHTML = statusNote
-      ? ("<span style='color:" + (okFlag === false ? "#fca5a5" : "#cbd5e1") + ";'>" + escapeHtmlSafe(statusNote) + "</span>")
-      : "कोई workflow artifacts अभी सत्यापित नहीं हैं।";
-    return;
+  if (el) {
+    if (!artifacts) {
+      el.innerHTML = statusNote
+        ? ("<span style='color:" + (okFlag === false ? "#fca5a5" : "#cbd5e1") + ";'>" + escapeHtmlSafe(statusNote) + "</span>")
+        : "कोई workflow artifacts अभी सत्यापित नहीं हैं।";
+    } else {
+      const imgPrompts = Array.isArray(artifacts.chatgptImagePrompts) ? artifacts.chatgptImagePrompts.length : 0;
+      const animPrompts = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
+      const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
+      const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
+      const finalVid = artifacts.finalExportedVideo || null;
+      let finalLine = "⏳ Not imported";
+      if (finalVid && finalVid.verified) {
+        const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
+        const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
+        const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
+        const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
+        finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + ")";
+      }
+      const lines = [
+        "• Scenes: " + (artifacts.sceneCount || 0) +
+          " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
+          " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
+        "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
+          " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
+        "• Final MP4: " + finalLine
+      ];
+      if (statusNote) {
+        lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
+      }
+      el.innerHTML = lines.join("<br>");
+    }
   }
-  const imgPrompts = Array.isArray(artifacts.chatgptImagePrompts) ? artifacts.chatgptImagePrompts.length : 0;
-  const animPrompts = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
-  const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
-  const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
-  const finalVid = artifacts.finalExportedVideo || null;
-  let finalLine = "⏳ Not imported";
-  if (finalVid && finalVid.verified) {
-    const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
-    const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
-    const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
-    const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
-    finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + ")";
-  }
-  const lines = [
-    "• Scenes: " + (artifacts.sceneCount || 0) +
-      " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
-      " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
-    "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
-      " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
-    "• Final MP4: " + finalLine
-  ];
-  if (statusNote) {
-    lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
-  }
-  el.innerHTML = lines.join("<br>");
+  renderGoogleFlowReport(flowReport || null, artifacts || null);
 }
 window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
 
@@ -1786,7 +1962,7 @@ function applyLoadedProjectToUi(res) {
     updateRestoredAudioBanner(res.project, res.audioVerification);
     renderSaveVerificationReport(res.saveVerification, res.project);
     if (typeof window.renderWorkflowArtifactsSummary === "function") {
-      window.renderWorkflowArtifactsSummary(res.workflowArtifacts || null, "", Boolean(res.workflowArtifacts));
+      window.renderWorkflowArtifactsSummary(res.workflowArtifacts || null, "", Boolean(res.workflowArtifacts), res.flowReport || null);
     }
     if (statusEl) {
       if (res.recoveredFromBackup) {
@@ -1895,7 +2071,8 @@ function handleJarvisBackupResultEvent(data) {
   if (data.ok && data.verified) {
     if (backupStatusEl) {
       backupStatusEl.style.color = "#86efac";
-      backupStatusEl.innerText = "✅ " + (data.detail || "Backup Verified!") + " [Manifest: " + (data.manifestSha256 ? data.manifestSha256.slice(0, 12) + "…" : "OK") + "]";
+      const recNote = data.taskRecoverySnapshot ? " + Task Recovery Snapshot OK" : "";
+      backupStatusEl.innerText = "✅ " + (data.detail || "Backup Verified!") + recNote + " [Manifest: " + (data.manifestSha256 ? data.manifestSha256.slice(0, 12) + "…" : "OK") + "]";
     }
     if (data.action === "importProjectBackup" && data.project) {
       applyLoadedProjectToUi({
@@ -1904,6 +2081,7 @@ function handleJarvisBackupResultEvent(data) {
         audioVerification: data.audioVerification,
         saveVerification: data.saveVerification,
         workflowArtifacts: data.workflowArtifacts,
+        flowReport: data.flowReport || null,
         recoveredFromBackup: false,
         detail: data.detail
       });

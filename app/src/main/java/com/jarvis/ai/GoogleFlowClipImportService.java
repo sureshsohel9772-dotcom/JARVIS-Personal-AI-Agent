@@ -55,10 +55,24 @@ public final class GoogleFlowClipImportService {
         }
         JSONObject artifacts = repository.loadWorkflowArtifacts(projectId);
         JSONArray existing = artifacts == null ? new JSONArray() : artifacts.optJSONArray("generatedClips");
-        int existingCount = existing == null ? 0 : existing.length();
-        if (sceneNumber != existingCount + 1) {
-            return failure("SCENE_ORDER_MISMATCH", "Expected Scene " + (existingCount + 1)
-                    + " but received Scene " + sceneNumber + ".");
+        java.util.Set<Integer> existingScenes = new java.util.HashSet<>();
+        if (existing != null) {
+            for (int i = 0; i < existing.length(); i++) {
+                org.json.JSONObject item = existing.optJSONObject(i);
+                if (item != null) {
+                    int sn = item.optInt("sceneNumber", i + 1);
+                    existingScenes.add(sn);
+                }
+            }
+        }
+        if (existingScenes.contains(sceneNumber)) {
+            return failure("SCENE_ALREADY_IMPORTED", "Scene " + sceneNumber + " clip is already stored.");
+        }
+        for (int prev = 1; prev < sceneNumber; prev++) {
+            if (!existingScenes.contains(prev) && !GoogleFlowSceneModels.isSceneSkipped(artifacts, prev)) {
+                return failure("SCENE_ORDER_MISMATCH", "Expected Scene " + prev
+                    + " before Scene " + sceneNumber + ".");
+            }
         }
 
         List<MediaStoreVideoScanner.Video> candidates = scanner.findNewVideosSince(baseline, timeoutMs);
@@ -122,11 +136,15 @@ public final class GoogleFlowClipImportService {
             saved.delete();
             return failure("FLOW_CLIP_METADATA_FAILED", "Clip was copied but workflow metadata could not be saved.");
         }
-        return new ImportResult(true, "SUCCESS",
+        return success(
                 "Scene " + sceneNumber + " MP4 saved and SHA-256 recorded.", saved, sha);
     }
 
-    private static ImportResult failure(String code, String detail) {
+    public static ImportResult success(String detail, File file, String sha256) {
+        return new ImportResult(true, "SUCCESS", detail, file, sha256);
+    }
+
+    public static ImportResult failure(String code, String detail) {
         return new ImportResult(false, code, detail, null, "");
     }
 }

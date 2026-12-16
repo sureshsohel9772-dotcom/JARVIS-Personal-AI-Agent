@@ -58,6 +58,66 @@ public final class UiCheckHelper {
         return "";
     }
 
+    /** Detects transient connectivity/server errors eligible for bounded automatic retry. */
+    public static String detectTransientNetworkError(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return "";
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("network error")
+                || combined.contains("connection lost")
+                || combined.contains("no internet")
+                || combined.contains("offline")
+                || combined.contains("timed out")
+                || combined.contains("temporarily unavailable")) {
+                return !el.text.isEmpty() ? el.text : el.contentDesc;
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Hard safety guard: Google Flow's duration controls (4s, 6s, 8s, duration, clip length)
+     * MUST NEVER be targeted, clicked, changed, or confused with automation controls.
+     */
+    public static boolean isDurationSelectorElement(UiElementInfo el) {
+        if (el == null) {
+            return false;
+        }
+        String text = el.text == null ? "" : el.text.trim().toLowerCase(Locale.ROOT);
+        String desc = el.contentDesc == null ? "" : el.contentDesc.trim().toLowerCase(Locale.ROOT);
+        String hint = el.hintText == null ? "" : el.hintText.trim().toLowerCase(Locale.ROOT);
+        String viewId = el.viewId == null ? "" : el.viewId.trim().toLowerCase(Locale.ROOT);
+        if (viewId.contains("duration")
+            || viewId.contains("clip_length")
+            || viewId.contains("video_length")
+            || viewId.contains("seconds_selector")
+            || viewId.contains("time_chip")) {
+            return true;
+        }
+        return isDurationToken(text) || isDurationToken(desc) || isDurationToken(hint);
+    }
+
+    private static boolean isDurationToken(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String norm = value.replaceAll("\\s+", " ").trim();
+        if (norm.equals("4") || norm.equals("6") || norm.equals("8")
+            || norm.equals("4s") || norm.equals("6s") || norm.equals("8s")
+            || norm.equals("4 sec") || norm.equals("6 sec") || norm.equals("8 sec")
+            || norm.equals("4 secs") || norm.equals("6 secs") || norm.equals("8 secs")
+            || norm.equals("4 second") || norm.equals("6 second") || norm.equals("8 second")
+            || norm.equals("4 seconds") || norm.equals("6 seconds") || norm.equals("8 seconds")) {
+            return true;
+        }
+        return norm.contains("duration") && !norm.contains("prompt") && norm.length() <= 40;
+    }
+
     public static boolean isGenerationStillInProgress(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return false;
@@ -327,49 +387,103 @@ public final class UiCheckHelper {
     ) {
         if (elements == null || elements.isEmpty() || sceneImageName == null
             || sceneImageName.trim().isEmpty()) return null;
-        String expected = sceneImageName.trim().toLowerCase(Locale.ROOT);
+        String expected = stripKnownImageExtension(sceneImageName.trim().toLowerCase(Locale.ROOT));
+        if (expected.isEmpty()) return null;
         UiElementInfo best = null;
         int bestScore = Integer.MIN_VALUE;
-        boolean tied = false;
+        boolean duplicatedDistinctCard = false;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled) continue;
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
             String viewId = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
             String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
             String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
             String hint = el.hintText == null ? "" : el.hintText.toLowerCase(Locale.ROOT);
-            if (!(viewId.contains(expected) || text.contains(expected)
-                || desc.contains(expected) || hint.contains(expected))) continue;
 
-            // Prefer an explicit filename label over a resource-ID-only match.
-            // A clickable match wins when the same filename is exposed twice.
+            boolean matchText = matchesSceneStem(text, expected);
+            boolean matchDesc = matchesSceneStem(desc, expected);
+            boolean matchHint = matchesSceneStem(hint, expected);
+            boolean matchViewId = viewId.contains(expected);
+            if (!(matchText || matchDesc || matchHint || matchViewId)) continue;
+
             int score = 0;
-            if (text.contains(expected)) score += 8;
-            if (desc.contains(expected)) score += 8;
-            if (hint.contains(expected)) score += 6;
-            if (viewId.contains(expected)) score += 4;
+            if (matchText) score += 8;
+            if (matchDesc) score += 8;
+            if (matchHint) score += 6;
+            if (matchViewId) score += 4;
             if (el.clickable) score += 2;
             if (el.className != null
                 && el.className.toLowerCase(Locale.ROOT).contains("imageview")) score += 1;
 
-            if (score > bestScore) {
+            if (best == null) {
                 best = el;
                 bestScore = score;
-                tied = false;
+            } else if (!boundsOverlapOrUnbounded(best, el)) {
+                // Two physically distinct picker cards match this scene filename (e.g. duplicate files).
+                // Never guess between duplicate candidates.
+                duplicatedDistinctCard = true;
+            } else if (score > bestScore) {
+                best = el;
+                bestScore = score;
             } else if (score == bestScore) {
-                tied = true;
+                duplicatedDistinctCard = true;
             }
         }
-        // Never select an arbitrary item when two equally strong matches exist.
-        return tied ? null : best;
+        return duplicatedDistinctCard ? null : best;
     }
 
-    /** Finds one unique enabled action by exact visible label; ambiguity fails closed. */
+    private static boolean matchesSceneStem(String rawValue, String expectedStem) {
+        if (rawValue == null || rawValue.isEmpty() || expectedStem.isEmpty()) {
+            return false;
+        }
+        String clean = rawValue.trim().toLowerCase(Locale.ROOT);
+        int idx = clean.indexOf(expectedStem);
+        if (idx < 0) return false;
+        // Ensure stem boundary: next char after stem must be end-of-string, '.', whitespace, or '/' —
+        // NOT a digit or copy suffix like " (1)" or "_00010".
+        int afterIdx = idx + expectedStem.length();
+        if (afterIdx >= clean.length()) {
+            return true;
+        }
+        String rest = clean.substring(afterIdx);
+        if (rest.startsWith(".png") || rest.startsWith(".jpg")
+            || rest.startsWith(".jpeg") || rest.startsWith(".webp")) {
+            int extEnd = rest.indexOf('.');
+            String afterExt = rest.substring(extEnd);
+            return afterExt.equals(".png") || afterExt.equals(".jpg")
+                || afterExt.equals(".jpeg") || afterExt.equals(".webp")
+                || afterExt.startsWith(".png ") || afterExt.startsWith(".jpg ")
+                || afterExt.startsWith(".jpeg ") || afterExt.startsWith(".webp ");
+        }
+        char next = rest.charAt(0);
+        return !Character.isDigit(next) && next != '(' && next != '_';
+    }
+
+    private static String stripKnownImageExtension(String name) {
+        if (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".webp")) {
+            return name.substring(0, name.lastIndexOf('.'));
+        }
+        if (name.endsWith(".jpeg")) {
+            return name.substring(0, name.length() - 5);
+        }
+        return name;
+    }
+
+    private static boolean boundsOverlapOrUnbounded(UiElementInfo a, UiElementInfo b) {
+        boolean aEmpty = a.right <= a.left || a.bottom <= a.top;
+        boolean bEmpty = b.right <= b.left || b.bottom <= b.top;
+        if (aEmpty || bEmpty) {
+            return false;
+        }
+        return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }
+
+    /** Finds one unique enabled action by exact visible label; ambiguity or duration selector fails closed. */
     public static UiElementInfo findExactAction(List<UiElementInfo> elements, String label) {
         if (elements == null || elements.isEmpty() || label == null || label.trim().isEmpty()) return null;
         String expected = label.trim().toLowerCase(Locale.ROOT);
         UiElementInfo match = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable) continue;
+            if (el == null || !el.enabled || !el.clickable || isDurationSelectorElement(el)) continue;
             if (!expected.equals(el.contentDesc.trim().toLowerCase(Locale.ROOT))
                 && !expected.equals(el.text.trim().toLowerCase(Locale.ROOT))) continue;
             if (match != null) return null;
@@ -378,12 +492,157 @@ public final class UiCheckHelper {
         return match;
     }
 
+    /**
+     * Resolves an action strictly following View ID -> contentDescription -> exact text priority,
+     * allowing non-clickable child labels when a single unambiguous candidate exists (clickable parent
+     * is clicked by JarvisAccessibilityService). Always skips duration selectors.
+     */
+    public static UiElementInfo findActionWithPriority(
+        List<UiElementInfo> elements,
+        String label,
+        String... viewIdFragments
+    ) {
+        if (elements == null || elements.isEmpty()) return null;
+
+        // 1. View ID fragments
+        if (viewIdFragments != null) {
+            for (String frag : viewIdFragments) {
+                if (frag == null || frag.trim().isEmpty()) continue;
+                String f = frag.trim().toLowerCase(Locale.ROOT);
+                UiElementInfo clickableMatch = null;
+                boolean clickableAmbiguous = false;
+                UiElementInfo anyMatch = null;
+                boolean anyAmbiguous = false;
+                for (UiElementInfo el : elements) {
+                    if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+                    String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+                    if (!vid.contains(f)) continue;
+                    if (el.clickable) {
+                        if (clickableMatch == null) clickableMatch = el;
+                        else clickableAmbiguous = true;
+                    }
+                    if (anyMatch == null) anyMatch = el;
+                    else if (!boundsOverlapOrUnbounded(anyMatch, el)) anyAmbiguous = true;
+                }
+                if (clickableMatch != null && !clickableAmbiguous) return clickableMatch;
+                if (clickableMatch == null && anyMatch != null && !anyAmbiguous) return anyMatch;
+            }
+        }
+
+        if (label == null || label.trim().isEmpty()) return null;
+        String expected = label.trim().toLowerCase(Locale.ROOT);
+
+        // 2. contentDescription
+        UiElementInfo descResult = findUniqueByExactField(elements, expected, true);
+        if (descResult != null) return descResult;
+
+        // 3. exact text
+        return findUniqueByExactField(elements, expected, false);
+    }
+
+    private static UiElementInfo findUniqueByExactField(
+        List<UiElementInfo> elements,
+        String expectedLower,
+        boolean matchContentDesc
+    ) {
+        UiElementInfo clickableMatch = null;
+        boolean clickableAmbiguous = false;
+        UiElementInfo parentChildMatch = null;
+        boolean parentChildAmbiguous = false;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String val = matchContentDesc
+                ? (el.contentDesc == null ? "" : el.contentDesc.trim().toLowerCase(Locale.ROOT))
+                : (el.text == null ? "" : el.text.trim().toLowerCase(Locale.ROOT));
+            if (!expectedLower.equals(val)) continue;
+            if (el.clickable) {
+                if (clickableMatch == null) clickableMatch = el;
+                else clickableAmbiguous = true;
+            }
+            if (parentChildMatch == null) {
+                parentChildMatch = el;
+            } else if (!boundsOverlapOrUnbounded(parentChildMatch, el)) {
+                parentChildAmbiguous = true;
+            }
+        }
+        if (clickableMatch != null && !clickableAmbiguous) return clickableMatch;
+        if (clickableMatch == null && !clickableAmbiguous && parentChildMatch != null && !parentChildAmbiguous) {
+            return parentChildMatch;
+        }
+        return null;
+    }
+
+    /** Finds Flow's media attachment trigger on the Video composer (supports clickable parent). */
+    public static UiElementInfo findFlowMediaTriggerAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "add_media", "add_image", "attach_media", "media_button", "frames_button"
+        );
+        if (byId != null) return byId;
+        String[] candidates = {"Add media", "Images", "Add image", "Frame", "Reference image", "Attach"};
+        for (String label : candidates) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Finds Flow's Images / Upload media-source control (prefers Images, then Upload). */
+    public static UiElementInfo findFlowMediaSourceAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo images = findActionWithPriority(
+            elements, "Images", "media_source_images", "source_images"
+        );
+        if (images != null) return images;
+        UiElementInfo upload = findActionWithPriority(
+            elements, "Upload", "upload_media", "upload_image"
+        );
+        if (upload != null) return upload;
+        return findActionWithPriority(elements, "Photos", "gallery_button");
+    }
+
+    /** Verifies whether Google Flow's composer shows an attached/selected media indicator. */
+    public static boolean hasFlowAttachedMediaIndicator(
+        List<UiElementInfo> elements,
+        UiElementInfo composer
+    ) {
+        if (elements == null || elements.isEmpty()) return false;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
+            String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
+            String combined = vid + " " + desc + " " + text;
+            if (vid.contains("attached_media")
+                || vid.contains("media_preview")
+                || vid.contains("selected_image")
+                || vid.contains("remove_media")
+                || desc.contains("remove image")
+                || desc.contains("remove media")
+                || desc.contains("attached image")
+                || desc.contains("selected image")
+                || desc.contains("jarvis_flow_scene")
+                || text.contains("jarvis_flow_scene")) {
+                return true;
+            }
+            if (composer != null && el.className != null
+                && el.className.toLowerCase(Locale.ROOT).contains("imageview")
+                && !el.clickable
+                && (combined.contains("preview") || combined.contains("thumbnail")
+                    || combined.contains("frame") || combined.contains("reference"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Finds a unique overflow/menu control using accessibility labels or resource IDs. */
     public static UiElementInfo findMoreOptionsAction(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) return null;
         UiElementInfo match = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable) continue;
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            if (!el.clickable && el.viewId.isEmpty() && el.contentDesc.isEmpty()) continue;
             String identity = (el.contentDesc + " " + el.text + " " + el.viewId)
                 .toLowerCase(Locale.ROOT);
             boolean menuAction = identity.contains("more_options")
@@ -392,8 +651,8 @@ public final class UiCheckHelper {
                 || identity.contains("menu_more")
                 || identity.matches(".*\\bmore\\b.*");
             if (!menuAction) continue;
-            if (match != null) return null;
-            match = el;
+            if (match != null && !boundsOverlapOrUnbounded(match, el)) return null;
+            if (match == null || el.clickable) match = el;
         }
         return match;
     }
@@ -403,19 +662,24 @@ public final class UiCheckHelper {
         if (elements == null) return null;
         UiElementInfo match = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable) continue;
+            if (el == null || !el.enabled || !el.clickable || isDurationSelectorElement(el)) continue;
             String cls = el.className.toLowerCase(Locale.ROOT);
-            String identity = (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
-            // Flow's project gallery exposes media cards as plain clickable
-            // android.view.View nodes (not always Card/ViewGroup/ImageView).
-            // Accept a generic View only when its accessibility identity explicitly
-            // says it is a video item/clip; this excludes the adjacent image card.
+            String vid = el.viewId == null ? "" : el.viewId.trim().toLowerCase(Locale.ROOT);
+            String txt = el.text == null ? "" : el.text.trim().toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc == null ? "" : el.contentDesc.trim().toLowerCase(Locale.ROOT);
+            if ("videos".equals(txt) || "videos".equals(desc)
+                || vid.contains("videos_tab") || vid.contains("tab_videos")) {
+                continue;
+            }
+            String identity = (txt + " " + desc + " " + vid).trim();
             boolean genericView = cls.equals("view") || cls.endsWith(".view");
             boolean cardLike = cls.contains("imageview") || cls.contains("card")
-                || cls.contains("viewgroup") || genericView;
+                || cls.contains("viewgroup") || cls.contains("framelayout")
+                || cls.contains("linearlayout") || cls.contains("relativelayout")
+                || cls.contains("constraintlayout") || genericView;
             boolean videoLabel = identity.contains("video") || identity.contains("play");
             boolean explicitVideoItem = identity.contains("video")
-                && (identity.contains("item") || identity.contains("clip"));
+                && (identity.contains("item") || identity.contains("clip") || identity.contains("result"));
             if (!cardLike || !videoLabel || (genericView && !explicitVideoItem)) continue;
             if (match != null) return null;
             match = el;
@@ -429,7 +693,7 @@ public final class UiCheckHelper {
         }
         UiElementInfo firstEditable = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.editable || !el.enabled) {
+            if (el == null || !el.editable || !el.enabled || isDurationSelectorElement(el)) {
                 continue;
             }
             if (isBrowserAddressBar(el)) {
@@ -460,7 +724,7 @@ public final class UiCheckHelper {
         }
         UiElementInfo fallbackCreateBtn = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || el.editable) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) {
                 continue;
             }
             String combined = combinedLower(el);

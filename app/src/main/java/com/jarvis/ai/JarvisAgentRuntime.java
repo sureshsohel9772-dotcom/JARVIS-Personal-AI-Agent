@@ -33,6 +33,11 @@ public final class JarvisAgentRuntime {
             public boolean requestPermission() {
                 return requestMediaPermissionFromActiveUi();
             }
+
+            @Override
+            public boolean hasWorkflowVideoPermission() {
+                return MediaPermissionHelper.hasVideoReadPermission(appContext);
+            }
         };
         AndroidYouTubeStepExecutor executor = new AndroidYouTubeStepExecutor(
             appContext,
@@ -97,7 +102,8 @@ public final class JarvisAgentRuntime {
 
     public boolean onMediaPermissionUpdated() {
         PermissionStatus status = getMediaPermissionStatus();
-        if (status == PermissionStatus.DENIED) {
+        boolean hasVideoPerm = MediaPermissionHelper.hasVideoReadPermission(appContext);
+        if (status == PermissionStatus.DENIED && !hasVideoPerm) {
             return false;
         }
         TaskModels.TaskSnapshot snap = taskEngine.getSnapshot();
@@ -106,11 +112,20 @@ public final class JarvisAgentRuntime {
             : null;
         if (snap.currentTask != null
             && snap.currentTask.state == TaskModels.TaskState.WAITING_USER
-            && cur != null
-            && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
-            return taskEngine.recheckWaitingStep(
-                "Media permission granted (" + status.name() + "); continuing Meta AI image auto-save."
-            );
+            && cur != null) {
+            if (status != PermissionStatus.DENIED
+                && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(cur.stepKey)) {
+                return taskEngine.recheckWaitingStep(
+                    "Media permission granted (" + status.name() + "); continuing Meta AI image auto-save."
+                );
+            }
+            if (status != PermissionStatus.DENIED
+                && hasVideoPerm
+                && TaskModels.ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(cur.stepKey)) {
+                return taskEngine.recheckWaitingStep(
+                    "Media photo/video permissions granted (" + status.name() + "); continuing Google Flow automation."
+                );
+            }
         }
         return false;
     }

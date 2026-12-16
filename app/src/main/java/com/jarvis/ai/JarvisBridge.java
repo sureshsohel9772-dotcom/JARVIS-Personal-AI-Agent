@@ -96,6 +96,9 @@ public class JarvisBridge {
     public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
+    public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
+    public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
+    public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
     public static final String STATUS_DIAGNOSTIC_UNAVAILABLE = "NOT_REGISTERED_DIAGNOSTIC";
     public static final String CODE_SERVICE_NOT_REGISTERED = "SERVICE_NOT_REGISTERED";
@@ -155,6 +158,9 @@ public class JarvisBridge {
         actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
+        actions.add(ACTION_RETRY_FLOW_SCENE);
+        actions.add(ACTION_SKIP_FLOW_SCENE);
+        actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
 
         PACKAGES.put("youtube", "com.google.android.youtube");
@@ -795,6 +801,18 @@ public class JarvisBridge {
                     handleRequestMediaPermission(requestId, action, replyProxy);
                     return;
                 }
+                case ACTION_RETRY_FLOW_SCENE: {
+                    handleRetryFlowScene(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SKIP_FLOW_SCENE: {
+                    handleSkipFlowScene(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_GET_FLOW_REPORT: {
+                    handleGetFlowReport(json, requestId, action, replyProxy);
+                    return;
+                }
                 default:
                     deliverResponse(
                         replyProxy,
@@ -1175,9 +1193,11 @@ public class JarvisBridge {
             return;
         }
         ioExecutor.execute(() -> {
-            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo = runtime.getProjectRepository();
+            TaskModels.TaskSnapshot snapshot = runtime.getTaskEngine().getSnapshot();
             ProjectBackupManager.BackupResult result =
-                ProjectBackupManager.exportProjectBackupToUri(activity, repo, projectId, destUri);
+                ProjectBackupManager.exportProjectBackupToUri(activity, repo, projectId, destUri, snapshot);
             JSONObject payload = result.toJson();
             try {
                 payload.put("type", "jarvis_project_backup_result");
@@ -1222,6 +1242,12 @@ public class JarvisBridge {
                     JSONObject artifacts = repo.loadWorkflowArtifacts(result.projectId);
                     if (artifacts != null) {
                         payload.put("workflowArtifacts", artifacts);
+                        payload.put("flowReport", GoogleFlowSceneModels.buildFlowReport(artifacts));
+                    }
+                    File restoredDir = repo.getProjectDirectoryForBackup(result.projectId);
+                    JSONObject recoveryMeta = ProjectBackupManager.readProjectTaskRecoverySnapshot(restoredDir);
+                    if (recoveryMeta != null) {
+                        payload.put("taskRecoverySnapshot", recoveryMeta);
                     }
                     if (result.restoredProjectResult.audioVerification != null) {
                         payload.put(
@@ -1992,7 +2018,8 @@ public class JarvisBridge {
     ) {
         MediaPermissionHelper.PermissionStatus currentStatus =
             MediaPermissionHelper.checkMediaPermission(activity);
-        if (currentStatus == MediaPermissionHelper.PermissionStatus.FULL_GRANTED) {
+        boolean hasVideo = MediaPermissionHelper.hasVideoReadPermission(activity);
+        if (currentStatus == MediaPermissionHelper.PermissionStatus.FULL_GRANTED && hasVideo) {
             JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
             runtime.onMediaPermissionUpdated();
             JSONObject payload = buildTaskControlPayload(
@@ -2000,7 +2027,7 @@ public class JarvisBridge {
                 action,
                 true,
                 "MEDIA_PERMISSION_GRANTED",
-                "Media/Photos permission already granted; checking Meta AI step.",
+                "Media Photos & Videos permission already granted; checking workflow step.",
                 runtime.getTaskEngine().getSnapshot()
             );
             deliverResponse(replyProxy, payload);
@@ -2021,11 +2048,162 @@ public class JarvisBridge {
             prompted,
             prompted ? "MEDIA_PERMISSION_REQUESTED" : "MEDIA_PERMISSION_UNAVAILABLE",
             prompted
-                ? "Android Media/Photos permission dialog opened."
-                : "Could not open Android Media/Photos permission dialog.",
+                ? "Android Media Photos & Videos permission dialog opened."
+                : "Could not open Android Media Photos & Videos permission dialog.",
             engine.getSnapshot()
         );
         deliverResponse(replyProxy, payload);
+    }
+
+    private void handleRetryFlowScene(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String requestedId = boundText(json.optString("projectId", ""), 64);
+        final int requestedScene = json.optInt("sceneNumber", 0);
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo = runtime.getProjectRepository();
+            TaskEngine engine = runtime.getTaskEngine();
+            String projectId = requestedId.isEmpty() ? repo.getActiveProjectId() : requestedId;
+            JSONObject artifacts = repo.loadWorkflowArtifacts(projectId);
+            int sceneNumber = requestedScene > 0
+                ? requestedScene
+                : GoogleFlowSceneModels.findFirstFailedScene(artifacts);
+            if (sceneNumber < 1) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "NO_FAILED_SCENE",
+                    "Retry करने के लिए कोई pending या failed Google Flow scene नहीं मिला।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+            boolean prepared = GoogleFlowSceneModels.prepareSceneRetry(repo, projectId, sceneNumber);
+            if (!prepared) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "RETRY_PREPARE_FAILED",
+                    "Scene " + sceneNumber + " retry state अपडेट नहीं हो सका।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+            boolean woken = engine.recheckOrRetryProjectStep(
+                projectId,
+                "Retrying Google Flow Scene " + sceneNumber + " (completed clips preserved)."
+            );
+            JSONObject updatedArtifacts = repo.loadWorkflowArtifacts(projectId);
+            JSONObject flowReport = GoogleFlowSceneModels.buildFlowReport(updatedArtifacts);
+            String detail = "Scene " + sceneNumber + " retry तैयार है।"
+                + (woken ? " Google Flow step दोबारा चल रहा है।" : " Run Workflow / Resume दबाकर आगे बढ़ाएँ।");
+            JSONObject payload = buildTaskControlPayload(
+                requestId, action, true, "FLOW_SCENE_RETRY_QUEUED", detail, engine.getSnapshot()
+            );
+            try {
+                payload.put("sceneNumber", sceneNumber);
+                if (updatedArtifacts != null) payload.put("workflowArtifacts", updatedArtifacts);
+                payload.put("flowReport", flowReport);
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
+        });
+    }
+
+    private void handleSkipFlowScene(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String requestedId = boundText(json.optString("projectId", ""), 64);
+        final int requestedScene = json.optInt("sceneNumber", 0);
+        final boolean confirmed = json.optBoolean("confirmed", false);
+        if (!confirmed) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId,
+                action,
+                "SKIP_CONFIRMATION_REQUIRED",
+                "Scene skip करने के लिए user confirmation (confirmed=true) आवश्यक है।"
+            ));
+            return;
+        }
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo = runtime.getProjectRepository();
+            TaskEngine engine = runtime.getTaskEngine();
+            String projectId = requestedId.isEmpty() ? repo.getActiveProjectId() : requestedId;
+            JSONObject artifacts = repo.loadWorkflowArtifacts(projectId);
+            int sceneNumber = requestedScene > 0
+                ? requestedScene
+                : GoogleFlowSceneModels.findFirstFailedScene(artifacts);
+            if (sceneNumber < 1) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "NO_SCENE_TO_SKIP",
+                    "Skip करने के लिए कोई active या failed Google Flow scene नहीं मिला।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+            boolean skipped = GoogleFlowSceneModels.markSceneSkipped(repo, projectId, sceneNumber, true);
+            if (!skipped) {
+                deliverResponse(replyProxy, buildTaskControlPayload(
+                    requestId, action, false, "SKIP_FAILED",
+                    "Scene " + sceneNumber + " skip नहीं हो सका।",
+                    engine.getSnapshot()
+                ));
+                return;
+            }
+            boolean woken = engine.recheckOrRetryProjectStep(
+                projectId,
+                "Skipped Google Flow Scene " + sceneNumber + " after user confirmation; continuing next scene."
+            );
+            JSONObject updatedArtifacts = repo.loadWorkflowArtifacts(projectId);
+            JSONObject flowReport = GoogleFlowSceneModels.buildFlowReport(updatedArtifacts);
+            String detail = "Scene " + sceneNumber + " user confirmation से SKIPPED मार्क किया गया।"
+                + (woken ? " अगला Scene जारी है।" : "");
+            JSONObject payload = buildTaskControlPayload(
+                requestId, action, true, "FLOW_SCENE_SKIPPED", detail, engine.getSnapshot()
+            );
+            try {
+                payload.put("sceneNumber", sceneNumber);
+                if (updatedArtifacts != null) payload.put("workflowArtifacts", updatedArtifacts);
+                payload.put("flowReport", flowReport);
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+            emitWorkflowArtifactsEvent(projectId, updatedArtifacts, detail, true);
+        });
+    }
+
+    private void handleGetFlowReport(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String requestedId = boundText(json.optString("projectId", ""), 64);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            String projectId = requestedId.isEmpty() ? repo.getActiveProjectId() : requestedId;
+            JSONObject artifacts = repo.loadWorkflowArtifacts(projectId);
+            JSONObject flowReport = GoogleFlowSceneModels.buildFlowReport(artifacts);
+            JSONObject payload = buildSimplePayload(
+                requestId,
+                action,
+                true,
+                "SUCCESS",
+                "Google Flow scene report loaded."
+            );
+            try {
+                payload.put("projectId", projectId);
+                if (artifacts != null) payload.put("workflowArtifacts", artifacts);
+                payload.put("flowReport", flowReport);
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
     }
 
     private void emitWorkflowArtifactsEvent(
@@ -2042,6 +2220,7 @@ public class JarvisBridge {
             ev.put("detail", detail != null ? detail : "");
             if (workflowArtifacts != null) {
                 ev.put("workflowArtifacts", workflowArtifacts);
+                ev.put("flowReport", GoogleFlowSceneModels.buildFlowReport(workflowArtifacts));
             }
         } catch (JSONException ignored) {
         }
@@ -2089,6 +2268,7 @@ public class JarvisBridge {
             }
             if (workflowArtifacts != null) {
                 payload.put("workflowArtifacts", workflowArtifacts);
+                payload.put("flowReport", GoogleFlowSceneModels.buildFlowReport(workflowArtifacts));
             }
         } catch (JSONException ignored) {
         }

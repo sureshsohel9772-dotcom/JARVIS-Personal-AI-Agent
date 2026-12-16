@@ -115,7 +115,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             appContext,
             projectRepository,
             automationDriver,
-            artifactVerifier
+            artifactVerifier,
+            resolvedPermController
         );
         this.vnEditorAutomation = new VnEditorStepAutomation(projectRepository, automationDriver);
     }

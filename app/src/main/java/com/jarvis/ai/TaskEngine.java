@@ -568,6 +568,98 @@ public class TaskEngine {
             + " Invalid Meta AI image prompt detected; rewound to ChatGPT Image Prompt Generation.");
     }
 
+    /**
+     * Retries or wakes the workflow for the given project when it is WAITING_USER, PAUSED,
+     * or archived as FAILED in recentHistory. Preserves completed steps and scene artifacts.
+     */
+    public boolean recheckOrRetryProjectStep(String rawProjectId, String userNote) {
+        String projectId = ProjectRepository.normalizeProjectId(rawProjectId);
+        if (projectId == null) {
+            projectId = ProjectRepository.DEFAULT_PROJECT_ID;
+        }
+        TaskSnapshot snapshotToEmit = null;
+        boolean changed = false;
+
+        synchronized (stateLock) {
+            if (shutdownRequested) {
+                return false;
+            }
+            if (activeTask != null && projectId.equals(activeTask.projectId)) {
+                if (activeTask.state == TaskState.WAITING_USER || activeTask.state == TaskState.PAUSED) {
+                    long now = System.currentTimeMillis();
+                    queuePaused = false;
+                    TaskStepRecord step = activeTask.getCurrentStep();
+                    if (step != null) {
+                        step.status = StepStatus.PENDING;
+                        step.attempts = 0;
+                        if (userNote != null && !userNote.trim().isEmpty()) {
+                            step.detail = userNote.trim();
+                        }
+                    }
+                    activeTask.waitingReason = "";
+                    activeTask.waitingActionHint = "";
+                    activeTask.lastError = "";
+                    activeTask.state = TaskState.RUNNING;
+                    activeTask.updatedAtMs = now;
+                    activeTask.statusMessage = (userNote != null && !userNote.trim().isEmpty())
+                        ? userNote.trim()
+                        : ("Retrying step " + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size());
+                    activeTask.addHistory(formatTimestamp(now) + " " + activeTask.statusMessage);
+                    persistLocked();
+                    snapshotToEmit = createSnapshotLocked();
+                    changed = true;
+                } else if (activeTask.state == TaskState.RUNNING) {
+                    queuePaused = false;
+                    snapshotToEmit = createSnapshotLocked();
+                    changed = true;
+                }
+            } else if (activeTask == null) {
+                for (int i = recentHistory.size() - 1; i >= 0; i--) {
+                    TaskRecord candidate = recentHistory.get(i);
+                    if (candidate != null
+                        && projectId.equals(candidate.projectId)
+                        && candidate.state == TaskState.FAILED) {
+                        recentHistory.remove(i);
+                        TaskRecord restored = copyTask(candidate);
+                        long now = System.currentTimeMillis();
+                        queuePaused = false;
+                        TaskStepRecord step = restored.getCurrentStep();
+                        if (step != null) {
+                            step.status = StepStatus.PENDING;
+                            step.attempts = 0;
+                            step.finishedAtMs = 0L;
+                            if (userNote != null && !userNote.trim().isEmpty()) {
+                                step.detail = userNote.trim();
+                            }
+                        }
+                        restored.state = TaskState.RUNNING;
+                        restored.waitingReason = "";
+                        restored.waitingActionHint = "";
+                        restored.lastError = "";
+                        restored.updatedAtMs = now;
+                        restored.statusMessage = (userNote != null && !userNote.trim().isEmpty())
+                            ? userNote.trim()
+                            : ("Retrying failed step " + (restored.currentStepIndex + 1) + "/" + restored.steps.size());
+                        restored.addHistory(formatTimestamp(now) + " Restored failed task for user retry.");
+                        activeTask = restored;
+                        persistLocked();
+                        snapshotToEmit = createSnapshotLocked();
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
+        if (changed) {
+            scheduleWorkerAfterSnapshot();
+        }
+        return changed;
+    }
+
     public TaskSnapshot getSnapshot() {
         synchronized (stateLock) {
             return createSnapshotLocked();

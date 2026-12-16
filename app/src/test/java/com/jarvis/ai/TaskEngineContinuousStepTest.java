@@ -36,11 +36,18 @@ public class TaskEngineContinuousStepTest {
                 if (scene < 10) {
                     return StepOutcome.continueStep("Scene " + scene + "/10 saved.");
                 }
-                finished.countDown();
                 return StepOutcome.completed("All 10 scene prompts saved in order.");
             },
             0L
         );
+
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask == null
+                && !snapshot.recentHistory.isEmpty()
+                && snapshot.recentHistory.get(0).state == TaskState.COMPLETED) {
+                finished.countDown();
+            }
+        });
 
         try {
             TaskStepRecord onlyStep = new TaskStepRecord(

@@ -863,6 +863,26 @@ public class TaskEngine {
                             snapshotAfterStep = createSnapshotLocked();
                             break;
                         }
+                        case CONTINUE: {
+                            // The current step has safely persisted one unit of incremental
+                            // work (for example, one scene prompt). Keep the same step active
+                            // and immediately execute it again; this is not a retry and must
+                            // not require user confirmation or consume retry budget.
+                            if (liveStep != null) {
+                                liveStep.status = StepStatus.PENDING;
+                                liveStep.detail = outcome.detail;
+                            }
+                            activeTask.waitingReason = "";
+                            activeTask.waitingActionHint = "";
+                            activeTask.lastError = "";
+                            activeTask.statusMessage = outcome.detail;
+                            activeTask.updatedAtMs = now;
+                            activeTask.addHistory(formatTimestamp(now) + " Continuing same step automatically: "
+                                + (liveStep != null ? liveStep.label : ""));
+                            persistLocked();
+                            snapshotAfterStep = createSnapshotLocked();
+                            break;
+                        }
                         case WAITING_USER: {
                             if (liveStep != null) {
                                 liveStep.status = StepStatus.WAITING_USER;

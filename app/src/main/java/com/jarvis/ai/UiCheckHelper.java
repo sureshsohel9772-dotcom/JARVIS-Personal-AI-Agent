@@ -314,7 +314,13 @@ public final class UiCheckHelper {
             || hintAndDesc.contains("यूआरएल");
     }
 
-    /** Finds only the unique clickable thumbnail/name for this exact JARVIS scene image. */
+    /** Finds the exact JARVIS scene image in Android's picker.
+     *
+     * Photo-picker trees often put the filename on a non-clickable ImageView or
+     * text child while the clickable target is its parent. The accessibility
+     * service safely walks from the matched node to its clickable parent, so
+     * requiring the filename node itself to be clickable rejects valid entries.
+     */
     public static UiElementInfo findExactSceneImage(
         List<UiElementInfo> elements,
         String sceneImageName
@@ -322,19 +328,39 @@ public final class UiCheckHelper {
         if (elements == null || elements.isEmpty() || sceneImageName == null
             || sceneImageName.trim().isEmpty()) return null;
         String expected = sceneImageName.trim().toLowerCase(Locale.ROOT);
-        UiElementInfo match = null;
+        UiElementInfo best = null;
+        int bestScore = Integer.MIN_VALUE;
+        boolean tied = false;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable) continue;
-            // Android photo pickers may expose the file name only through the
-            // resource/view ID (for example, a document row ID), not visible text.
-            // Include every stable accessibility identity field before failing closed.
-            String identity = (el.viewId + " " + el.text + " " + el.contentDesc + " " + el.hintText)
-                .toLowerCase(Locale.ROOT);
-            if (!identity.contains(expected)) continue;
-            if (match != null) return null; // ambiguous: never tap an arbitrary duplicate
-            match = el;
+            if (el == null || !el.enabled) continue;
+            String viewId = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
+            String hint = el.hintText == null ? "" : el.hintText.toLowerCase(Locale.ROOT);
+            if (!(viewId.contains(expected) || text.contains(expected)
+                || desc.contains(expected) || hint.contains(expected))) continue;
+
+            // Prefer an explicit filename label over a resource-ID-only match.
+            // A clickable match wins when the same filename is exposed twice.
+            int score = 0;
+            if (text.contains(expected)) score += 8;
+            if (desc.contains(expected)) score += 8;
+            if (hint.contains(expected)) score += 6;
+            if (viewId.contains(expected)) score += 4;
+            if (el.clickable) score += 2;
+            if (el.className != null
+                && el.className.toLowerCase(Locale.ROOT).contains("imageview")) score += 1;
+
+            if (score > bestScore) {
+                best = el;
+                bestScore = score;
+                tied = false;
+            } else if (score == bestScore) {
+                tied = true;
+            }
         }
-        return match;
+        // Never select an arbitrary item when two equally strong matches exist.
+        return tied ? null : best;
     }
 
     /** Finds one unique enabled action by exact visible label; ambiguity fails closed. */

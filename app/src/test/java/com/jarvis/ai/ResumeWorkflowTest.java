@@ -182,35 +182,23 @@ public class ResumeWorkflowTest {
         TaskSnapshot pausedSnap = awaitState(engine, TaskState.PAUSED, 3000L);
         assertNotNull(pausedSnap);
 
-        // Resume after PAUSED: must continue at paused step/scene (Scene 2, never Scene 1 and never "Response ready")
+        // Resume after PAUSED: continue at Scene 2, then Meta AI must auto-advance to Scene 2 image.
         assertTrue(engine.resume());
-        assertTrue("Workflow must reach Step 6 META_AI_NEXT_PROMPT_READY",
-            step6WaitingNextPrompt.await(4, TimeUnit.SECONDS));
+        TaskSnapshot finalSnap = awaitCompletedInHistory(engine, 6000L);
+        assertNotNull("Task should complete after both Meta AI images are verified", finalSnap);
 
-        TaskSnapshot midStep6 = awaitState(engine, TaskState.WAITING_USER, 3000L);
-        assertNotNull(midStep6);
-        assertEquals(5, midStep6.currentTask.currentStepIndex);
-        assertEquals("META_AI_NEXT_PROMPT_READY", midStep6.currentTask.waitingReason);
-
-        JSONObject midArtifacts = repo.loadWorkflowArtifacts(projectId);
-        assertEquals(1, midArtifacts.optInt("metaAiNextPromptIndex", 0));
-        assertEquals(2, midArtifacts.optJSONArray("chatgptImagePrompts").length());
-        // Verify Scene 2 ChatGPT prompt and Scene 1 Meta AI prompt were submitted (never "Response ready")
-        assertEquals(2, driver.setTextValues.size());
+        JSONObject finalArtifacts = repo.loadWorkflowArtifacts(projectId);
+        assertEquals(2, finalArtifacts.optInt("metaAiNextPromptIndex", 0));
+        assertEquals(2, finalArtifacts.optJSONArray("chatgptImagePrompts").length());
+        assertEquals(2, step6Runs.get());
+        assertEquals(3, driver.setTextValues.size());
         assertTrue(driver.setTextValues.get(0).contains("Scene 2 ONLY"));
         assertFalse(driver.setTextValues.get(0).contains("SCENE 1 —"));
         assertEquals("Clean 16:9 infographic for Scene 1 sunrise.", driver.setTextValues.get(1));
+        assertEquals("Detailed 4K mountain diagram for Scene 2.", driver.setTextValues.get(2));
         for (String typed : driver.setTextValues) {
             assertFalse("Response ready must never be typed", typed.toLowerCase().contains("response ready"));
         }
-
-        // Now pause again from Step 6/or resume from WAITING_USER -> must continue at prompt index 1 (Scene 2)
-        assertTrue(engine.resume());
-        TaskSnapshot finalSnap = awaitCompletedInHistory(engine, 4000L);
-        assertNotNull("Task should complete after Scene 2 Meta AI verification", finalSnap);
-        assertEquals(2, step6Runs.get());
-        assertEquals(3, driver.setTextValues.size());
-        assertEquals("Detailed 4K mountain diagram for Scene 2.", driver.setTextValues.get(2));
         assertEquals("com.facebook.stella", driver.lastSetTextTargetAlias.equals("meta_ai")
             ? "com.facebook.stella" : "");
         engine.shutdown();

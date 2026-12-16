@@ -102,7 +102,14 @@ final class LegacyProjectRecovery {
                                 return;
                             }
 
-                            byte[] audio = decodeLegacyAudio(old.optString("voiceData", ""));
+                            String legacyVoiceData = old.optString("voiceData", "");
+                            byte[] audio = decodeLegacyAudio(legacyVoiceData);
+                            // If the old project had audio but it cannot be decoded safely,
+                            // do not migrate a misleading script-only copy.
+                            if (!legacyVoiceData.trim().isEmpty() && audio == null) {
+                                cleanup.run();
+                                return;
+                            }
                             String voiceName = old.optString("voiceName", "voiceover.mp3");
                             String voiceMime = old.optString("voiceType", "audio/mpeg");
                             String title = old.optString("name", "My YouTube Project");

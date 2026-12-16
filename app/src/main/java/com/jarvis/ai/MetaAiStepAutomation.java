@@ -562,11 +562,9 @@ public class MetaAiStepAutomation {
                         + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
                 );
             }
-            return StepOutcome.waitingUser(
+            return StepOutcome.continueStep(
                 "Image " + completedPromptCount + "/" + prompts.size()
-                    + " JARVIS में सेव और SHA-256 verified हुई। अगला prompt तैयार है।",
-                "META_AI_NEXT_PROMPT_READY",
-                "Meta AI में image viewer से Back करके prompt composer पर लौटें, फिर JARVIS में Confirm Step दबाएँ।"
+                    + " JARVIS में सेव और SHA-256 verified हुई। अगली image अपने-आप generate होगी।"
             );
         }
 

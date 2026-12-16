@@ -58,6 +58,7 @@ public final class TaskModels {
     public static final class StepOutcome {
         public enum Type {
             COMPLETED,
+            CONTINUE,
             WAITING_USER,
             RETRYABLE_ERROR,
             FATAL_ERROR
@@ -77,6 +78,11 @@ public final class TaskModels {
 
         public static StepOutcome completed(String detail) {
             return new StepOutcome(Type.COMPLETED, detail, "", "");
+        }
+
+        /** Continue the same workflow step automatically without consuming a retry. */
+        public static StepOutcome continueStep(String detail) {
+            return new StepOutcome(Type.CONTINUE, detail, "", "");
         }
 
         public static StepOutcome waitingUser(String detail, String reason, String actionHint) {

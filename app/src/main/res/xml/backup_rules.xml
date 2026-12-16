@@ -2,5 +2,6 @@
 <full-backup-content>
     <!-- Preserve the native project repository across supported Android backups. -->
     <include domain="file" path="jarvis_projects/" />
+    <include domain="file" path="jarvis_tasks/" />
     <include domain="sharedpref" path="." />
 </full-backup-content>

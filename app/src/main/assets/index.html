@@ -80,6 +80,16 @@ input,textarea,select{max-width:100%;border-radius:10px!important}
 
   <h2>🎬 YouTube Video Project</h2>
 
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 6px;">
+    <select id="projectSelector" onchange="switchActiveProjectFromDashboard(this.value)" style="flex:1;min-width:180px;padding:10px;border-radius:10px;border:1px solid #285675;background:#0a1929;color:#e2e8f0;font-size:13px;">
+      <option value="default_youtube_project">My YouTube Project (default_youtube_project)</option>
+    </select>
+    <button id="newProjectBtn" type="button" onclick="createNewProjectFromDashboard()" style="background:#0284c7;color:#f0f9ff;padding:10px 14px;border-radius:10px;">➕ New Project</button>
+  </div>
+
+  <input id="youtubeProjectTitle" type="text" placeholder="Project का नाम लिखें (जैसे: Space Mystery Ep 1)" value="My YouTube Project" style="width:100%;padding:10px 12px;margin:6px 0;border-radius:10px;border:1px solid #285675;background:#091727;color:#ffffff;font-size:14px;">
+  <div id="activeProjectIdBadge" style="font-size:11px;color:#93c5fd;text-align:left;margin-bottom:8px;">Project ID: default_youtube_project</div>
+
   <h3>1. अपनी Hindi Script डालें</h3>
 
   <textarea
@@ -87,6 +97,8 @@ input,textarea,select{max-width:100%;border-radius:10px!important}
     placeholder="यहाँ अपनी पूरी Hindi Script डालें..."
     style="width:100%;height:180px;padding:12px;border-radius:10px;box-sizing:border-box;"
   ></textarea>
+
+  <div id="scriptAutosaveStatus" style="font-size:11px;color:#94a3b8;text-align:left;margin:4px 0 8px;">Script autosave तैयार है।</div>
 
   <h3>2. अपना Voice-over Upload करें</h3>
 
@@ -102,7 +114,9 @@ input,textarea,select{max-width:100%;border-radius:10px!important}
   <p id="projectStatus">
     Script और Voice-over का इंतजार है।
   </p>
-<button onclick="saveYoutubeProject()"
+  <p id="saveVerificationDetails" style="font-size:11px;color:#94a3b8;margin:4px 0;text-align:left;"></p>
+
+<button id="saveProjectBtn" onclick="saveYoutubeProject()"
 style="width:100%;padding:14px;background:#00c8f5;color:#001525;border:0;border-radius:10px;font-size:16px;margin-top:12px;">
 💾 Save Project
 </button>
@@ -110,6 +124,15 @@ style="width:100%;padding:14px;background:#00c8f5;color:#001525;border:0;border-
 style="width:100%;padding:14px;background:#22c55e;color:#042411;border:0;border-radius:10px;font-size:16px;margin-top:8px;">
 🎬 Run 9-Step YouTube Workflow
 </button>
+
+<div style="margin-top:12px;padding-top:10px;border-top:1px solid #244766;text-align:left;">
+  <div style="font-size:13px;font-weight:bold;color:#7dd3fc;margin-bottom:6px;">🛡 Project Backup &amp; Recovery (SHA-256 Verified)</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button id="exportBackupBtn" type="button" onclick="exportProjectBackupFromDashboard()" style="flex:1;min-width:140px;background:#1e40af;color:#eff6ff;">📦 Export Verified Backup</button>
+    <button id="importBackupBtn" type="button" onclick="importProjectBackupFromDashboard()" style="flex:1;min-width:140px;background:#0f766e;color:#f0fdfa;">♻️ Restore from Backup</button>
+  </div>
+  <p id="projectBackupStatus" style="font-size:12px;color:#cbd5e1;margin:6px 0 0;">Android Auto Backup चालू है (Google Drive 25 MB सीमा के कारण बड़े Audio/Video प्रोजेक्ट्स के लिए Verified Backup Export उपयोग करें)।</p>
+</div>
 </div>
 <script>
 async function openMetaAiViaAccessibilityBridge() {
@@ -393,6 +416,10 @@ function openJarvisTarget(target, query, fallbackUrl) {
    if (typeof window.renderWorkflowArtifactsSummary === "function") {
     window.renderWorkflowArtifactsSummary(data.workflowArtifacts || null, data.detail || "", data.ok);
    }
+  } else if (data.type === "jarvis_project_backup_result") {
+   if (typeof window.handleJarvisBackupResultEvent === "function") {
+    window.handleJarvisBackupResultEvent(data);
+   }
   } else if (data.snapshot && typeof window.renderTaskEngineSnapshot === "function") {
    window.__jarvisLastTaskSnapshot = data.snapshot;
    window.renderTaskEngineSnapshot(data.snapshot);
@@ -510,16 +537,30 @@ function openJarvisTarget(target, query, fallbackUrl) {
  };
 
  window.jarvisTaskEngine = {
-  saveProject: function(opts) { return callBridge("saveProject", opts || {}, 30000); },
+  saveProject: function(opts) { return callBridge("saveProject", opts || {}, 45000); },
+  autosaveProjectScript: function(opts) { return callBridge("autosaveProjectScript", opts || {}, 15000); },
   uploadAudioBase64Chunked: uploadAudioBase64Chunked,
   loadProject: function(projectId) {
-   return callBridge("loadProject", { projectId: projectId || "default_youtube_project" });
+   return callBridge("loadProject", { projectId: projectId || "" });
+  },
+  listProjects: function() { return callBridge("listProjects", {}); },
+  createProject: function(title) {
+   return callBridge("createProject", { title: title || "New YouTube Project" });
+  },
+  setActiveProject: function(projectId) {
+   return callBridge("setActiveProject", { projectId: projectId || "default_youtube_project" });
+  },
+  exportProjectBackup: function(projectId) {
+   return callBridge("exportProjectBackup", { projectId: projectId || "" }, 60000);
+  },
+  importProjectBackup: function() {
+   return callBridge("importProjectBackup", {}, 60000);
   },
   verifyAudio: function(projectId) {
-   return callBridge("verifyProjectAudio", { projectId: projectId || "default_youtube_project" });
+   return callBridge("verifyProjectAudio", { projectId: projectId || getActiveProjectId() });
   },
   startYoutubeWorkflow: function(projectId) {
-   return callBridge("startYoutubeWorkflow", { projectId: projectId || "default_youtube_project" });
+   return callBridge("startYoutubeWorkflow", { projectId: projectId || getActiveProjectId() });
   },
   getTaskStatus: function() { return callBridge("getTaskStatus"); },
   pause: function() { return callBridge("pauseTask"); },
@@ -530,7 +571,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
   pickWorkflowArtifacts: function(artifactType, projectId) {
    return callBridge("pickWorkflowArtifacts", {
     artifactType: artifactType || "images",
-    projectId: projectId || "default_youtube_project"
+    projectId: projectId || getActiveProjectId()
    });
   },
   saveStepArtifacts: function(opts) {
@@ -1409,7 +1450,7 @@ async function startYoutubeWorkflowFromDashboard() {
     if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.startYoutubeWorkflow !== "function") {
       throw new Error("TASK_ENGINE_UNAVAILABLE: Dashboard Task Engine लोड नहीं हुआ। JARVIS ऐप बंद करके दोबारा खोलें।");
     }
-    const res = await window.jarvisTaskEngine.startYoutubeWorkflow("default_youtube_project");
+    const res = await window.jarvisTaskEngine.startYoutubeWorkflow(getActiveProjectId());
     if (!res) {
       throw new Error("NO_BRIDGE_RESPONSE: Android Bridge से खाली जवाब मिला।");
     }
@@ -1549,7 +1590,7 @@ function refreshWorkflowArtifactsFromProject() {
   if (artifactRefreshTimer) clearTimeout(artifactRefreshTimer);
   artifactRefreshTimer = setTimeout(async function() {
     try {
-      const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+      const res = await window.jarvisTaskEngine.loadProject(getActiveProjectId());
       if (res && res.workflowArtifacts) {
         renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
       }
@@ -1600,7 +1641,7 @@ async function pickWorkflowArtifactsFromDashboard(artifactType) {
   if (statusEl) {
     statusEl.innerText = "फ़ाइल चुनने के लिए Android Picker खोला जा रहा है (" + artifactType + ")...";
   }
-  await window.jarvisTaskEngine.pickWorkflowArtifacts(artifactType, "default_youtube_project");
+  await window.jarvisTaskEngine.pickWorkflowArtifacts(artifactType, getActiveProjectId());
 }
 
 function toggleManualPromptDrawer() {
@@ -1618,7 +1659,7 @@ async function saveManualPromptsFromDashboard() {
     return;
   }
   const res = await window.jarvisTaskEngine.saveStepArtifacts({
-    projectId: "default_youtube_project",
+    projectId: getActiveProjectId(),
     promptKind: kind,
     rawText: raw
   });
@@ -1652,11 +1693,300 @@ function updateRestoredAudioBanner(project, verification) {
     (shortHash ? (" [" + shortHash + "]") : "");
 }
 
-// JARVIS YOUTUBE PROJECT SAVE SYSTEM (Native App-Private Storage + SHA-256 Verification)
-async function saveYoutubeProject() {
+let currentActiveProjectId = "default_youtube_project";
+let scriptAutosaveTimer = null;
+let isProgrammaticProjectLoad = false;
+
+function getActiveProjectId() {
+  return currentActiveProjectId || "default_youtube_project";
+}
+
+function getProjectTitleInputValue() {
+  const titleEl = document.getElementById("youtubeProjectTitle");
+  const val = titleEl ? titleEl.value.trim() : "";
+  return val || "My YouTube Project";
+}
+
+function updateActiveProjectBadge(projectId) {
+  currentActiveProjectId = projectId || "default_youtube_project";
+  const badge = document.getElementById("activeProjectIdBadge");
+  if (badge) {
+    badge.innerText = "Project ID: " + currentActiveProjectId;
+  }
+}
+
+function renderProjectsSelectorOptions(projects, activeId) {
+  const sel = document.getElementById("projectSelector");
+  if (!sel) return;
+  const list = Array.isArray(projects) ? projects : [];
+  if (list.length === 0) {
+    sel.innerHTML = "<option value='" + escapeHtmlSafe(activeId || "default_youtube_project") + "'>My YouTube Project (" + escapeHtmlSafe(activeId || "default_youtube_project") + ")</option>";
+    sel.value = activeId || "default_youtube_project";
+    return;
+  }
+  const hasActive = list.some(function(p) { return p && p.projectId === activeId; });
+  sel.innerHTML = list.map(function(p) {
+    const badge = p.saveVerified ? "✅ " : "📝 ";
+    const label = badge + (p.title || p.projectId) + " [" + p.projectId + "]";
+    return "<option value='" + escapeHtmlSafe(p.projectId) + "'>" + escapeHtmlSafe(label) + "</option>";
+  }).join("");
+  if (!hasActive && activeId) {
+    const opt = document.createElement("option");
+    opt.value = activeId;
+    opt.textContent = "📝 " + getProjectTitleInputValue() + " [" + activeId + "]";
+    sel.prepend(opt);
+  }
+  sel.value = activeId || list[0].projectId;
+}
+
+async function refreshProjectsSelectorList(preferredId) {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.listProjects !== "function") return null;
+  try {
+    const listRes = await window.jarvisTaskEngine.listProjects();
+    if (listRes && listRes.ok) {
+      const targetId = preferredId || listRes.activeProjectId || getActiveProjectId();
+      renderProjectsSelectorOptions(listRes.projects, targetId);
+    }
+    return listRes;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderSaveVerificationReport(report, project) {
+  const el = document.getElementById("saveVerificationDetails");
+  if (!el) return;
+  if (!report) {
+    el.innerText = "";
+    return;
+  }
+  const scriptShaShort = report.scriptSha256 ? report.scriptSha256.slice(0, 12) + "…" : "—";
+  const audioShaShort = report.audioSha256 ? report.audioSha256.slice(0, 12) + "…" : "—";
+  el.style.color = report.verified ? "#86efac" : "#fcd34d";
+  el.innerText =
+    "Verification: Metadata=" + (report.metadataValid ? "OK" : "ERR") +
+    " | ID=" + (report.projectIdMatches ? "OK" : "ERR") +
+    " | Script SHA=" + scriptShaShort +
+    " | Audio SHA=" + (report.audioVerified ? ("OK (" + audioShaShort + ")") : "Pending") +
+    " | Backup(.bak)=" + ((report.metadataBackupReady && (!report.audioExpected || report.audioBackupReady)) ? "OK" : "Wait");
+}
+
+function applyLoadedProjectToUi(res) {
+  const scriptEl = document.getElementById("youtubeScript");
+  const titleEl = document.getElementById("youtubeProjectTitle");
+  const statusEl = document.getElementById("projectStatus");
+  const voiceEl = document.getElementById("youtubeVoice");
+  if (!res || !res.project) return;
+  isProgrammaticProjectLoad = true;
+  try {
+    updateActiveProjectBadge(res.project.projectId);
+    if (titleEl) titleEl.value = res.project.title || "My YouTube Project";
+    if (scriptEl) scriptEl.value = res.project.originalScript || "";
+    if (voiceEl) voiceEl.value = "";
+    updateRestoredAudioBanner(res.project, res.audioVerification);
+    renderSaveVerificationReport(res.saveVerification, res.project);
+    if (typeof window.renderWorkflowArtifactsSummary === "function") {
+      window.renderWorkflowArtifactsSummary(res.workflowArtifacts || null, "", Boolean(res.workflowArtifacts));
+    }
+    if (statusEl) {
+      if (res.recoveredFromBackup) {
+        statusEl.innerText = "🛡️ Primary file क्षतिग्रस्त थी — Verified .bak Backup से Project सुरक्षित Recover हो गया (" + res.project.projectId + ")!";
+      } else if (res.saveVerification && res.saveVerification.verified) {
+        statusEl.innerText = "✅ Project Restore & Verified (" + res.project.projectId + ") — Script + Audio SHA-256 OK!";
+      } else if (res.audioVerification && res.audioVerification.verified) {
+        statusEl.innerText = "✅ Project Restore हो गया (Audio SHA-256 Verified)!";
+      } else {
+        statusEl.innerText = "📝 Project Restore हुआ: " + ((res.audioVerification && res.audioVerification.detail) || res.detail || "");
+      }
+    }
+  } finally {
+    isProgrammaticProjectLoad = false;
+  }
+}
+
+async function createNewProjectFromDashboard() {
+  const titlePrompt = window.prompt("नए YouTube Project का नाम लिखें:", "YouTube Project " + new Date().toLocaleDateString("en-IN"));
+  if (titlePrompt === null) return;
+  const statusEl = document.getElementById("projectStatus");
+  const scriptEl = document.getElementById("youtubeScript");
+  const voiceEl = document.getElementById("youtubeVoice");
+  const titleEl = document.getElementById("youtubeProjectTitle");
+  const autosaveEl = document.getElementById("scriptAutosaveStatus");
+  try {
+    const res = await window.jarvisTaskEngine.createProject(titlePrompt.trim() || "New YouTube Project");
+    if (res && res.ok && res.project) {
+      isProgrammaticProjectLoad = true;
+      updateActiveProjectBadge(res.project.projectId);
+      if (titleEl) titleEl.value = res.project.title;
+      if (scriptEl) scriptEl.value = "";
+      if (voiceEl) voiceEl.value = "";
+      isProgrammaticProjectLoad = false;
+      updateRestoredAudioBanner(res.project, res.audioVerification);
+      renderSaveVerificationReport(res.saveVerification, res.project);
+      if (typeof window.renderWorkflowArtifactsSummary === "function") {
+        window.renderWorkflowArtifactsSummary(null, "नया Project तैयार है (" + res.project.projectId + ")।", true);
+      }
+      renderProjectsSelectorOptions(res.projects, res.project.projectId);
+      if (statusEl) statusEl.innerText = "🆕 नया Project बनाया गया (" + res.project.projectId + ")। अपनी Hindi Script और Voice-over जोड़ें।";
+      if (autosaveEl) autosaveEl.innerText = "Script autosave इस नए Project के लिए तैयार है।";
+    } else if (statusEl) {
+      statusEl.innerText = "❌ नया Project नहीं बन सका: " + ((res && res.detail) || "Error");
+    }
+  } catch (e) {
+    isProgrammaticProjectLoad = false;
+    if (statusEl) statusEl.innerText = "❌ नया Project बनाने में त्रुटि: " + String(e);
+  }
+}
+
+async function switchActiveProjectFromDashboard(projectId) {
+  if (!projectId || !window.jarvisTaskEngine) return;
+  const statusEl = document.getElementById("projectStatus");
+  if (statusEl) statusEl.innerText = "⏳ Project लोड और सत्यापित हो रहा है...";
+  try {
+    const res = await window.jarvisTaskEngine.setActiveProject(projectId);
+    if (res && res.ok && res.project) {
+      applyLoadedProjectToUi(res);
+      await refreshProjectsSelectorList(res.project.projectId);
+    } else if (statusEl) {
+      statusEl.innerText = "❌ Project लोड नहीं हो सका: " + ((res && res.detail) || "Error");
+    }
+  } catch (e) {
+    if (statusEl) statusEl.innerText = "❌ Project switch error: " + String(e);
+  }
+}
+
+async function exportProjectBackupFromDashboard() {
+  const backupStatusEl = document.getElementById("projectBackupStatus");
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.exportProjectBackup !== "function") {
+    if (backupStatusEl) backupStatusEl.innerText = "❌ Backup bridge उपलब्ध नहीं है।";
+    return;
+  }
+  if (backupStatusEl) {
+    backupStatusEl.style.color = "#bae6fd";
+    backupStatusEl.innerText = "⏳ Backup फ़ाइल स्थान चुनने के लिए Android Picker खोला जा रहा है...";
+  }
+  const res = await window.jarvisTaskEngine.exportProjectBackup(getActiveProjectId());
+  if (res && !res.ok && backupStatusEl) {
+    backupStatusEl.style.color = "#fca5a5";
+    backupStatusEl.innerText = "❌ Export Error: " + (res.detail || res.code || "Failed");
+  }
+}
+
+async function importProjectBackupFromDashboard() {
+  const backupStatusEl = document.getElementById("projectBackupStatus");
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.importProjectBackup !== "function") {
+    if (backupStatusEl) backupStatusEl.innerText = "❌ Backup bridge उपलब्ध नहीं है।";
+    return;
+  }
+  if (backupStatusEl) {
+    backupStatusEl.style.color = "#bae6fd";
+    backupStatusEl.innerText = "⏳ Backup (.zip) चुनने के लिए Android File Picker खोला जा रहा है...";
+  }
+  const res = await window.jarvisTaskEngine.importProjectBackup();
+  if (res && !res.ok && backupStatusEl) {
+    backupStatusEl.style.color = "#fca5a5";
+    backupStatusEl.innerText = "❌ Restore Error: " + (res.detail || res.code || "Failed");
+  }
+}
+
+function handleJarvisBackupResultEvent(data) {
+  const backupStatusEl = document.getElementById("projectBackupStatus");
+  if (!data) return;
+  if (data.ok && data.verified) {
+    if (backupStatusEl) {
+      backupStatusEl.style.color = "#86efac";
+      backupStatusEl.innerText = "✅ " + (data.detail || "Backup Verified!") + " [Manifest: " + (data.manifestSha256 ? data.manifestSha256.slice(0, 12) + "…" : "OK") + "]";
+    }
+    if (data.action === "importProjectBackup" && data.project) {
+      applyLoadedProjectToUi({
+        ok: true,
+        project: data.project,
+        audioVerification: data.audioVerification,
+        saveVerification: data.saveVerification,
+        workflowArtifacts: data.workflowArtifacts,
+        recoveredFromBackup: false,
+        detail: data.detail
+      });
+      renderProjectsSelectorOptions(data.projects, data.project.projectId);
+    }
+  } else {
+    if (backupStatusEl) {
+      backupStatusEl.style.color = data.code === "PICKER_CANCELLED" ? "#cbd5e1" : "#fca5a5";
+      backupStatusEl.innerText = (data.code === "PICKER_CANCELLED" ? "ℹ️ " : "❌ ") + (data.detail || "Backup action cancelled or failed.");
+    }
+  }
+}
+window.handleJarvisBackupResultEvent = handleJarvisBackupResultEvent;
+
+function scheduleScriptAutosave() {
+  if (isProgrammaticProjectLoad || !window.jarvisTaskEngine) return;
+  const scriptEl = document.getElementById("youtubeScript");
+  const autosaveEl = document.getElementById("scriptAutosaveStatus");
+  const script = scriptEl ? scriptEl.value : "";
+  if (!script || !script.trim()) return;
+  if (autosaveEl) {
+    autosaveEl.style.color = "#93c5fd";
+    autosaveEl.innerText = "⏳ Script autosave हो रहा है...";
+  }
+  if (scriptAutosaveTimer) clearTimeout(scriptAutosaveTimer);
+  scriptAutosaveTimer = setTimeout(async function() {
+    try {
+      const res = await window.jarvisTaskEngine.autosaveProjectScript({
+        projectId: getActiveProjectId(),
+        title: getProjectTitleInputValue(),
+        script: script
+      });
+      if (res && res.ok) {
+        if (autosaveEl) {
+          autosaveEl.style.color = "#86efac";
+          autosaveEl.innerText = "✅ Script Draft Auto-Saved (" + getActiveProjectId() + ")";
+        }
+        renderSaveVerificationReport(res.saveVerification, res.project);
+        refreshProjectsSelectorList(getActiveProjectId());
+      } else if (autosaveEl) {
+        autosaveEl.style.color = "#fca5a5";
+        autosaveEl.innerText = "⚠️ Autosave विफल: " + ((res && res.detail) || "Error");
+      }
+    } catch (e) {
+      if (autosaveEl) {
+        autosaveEl.style.color = "#fca5a5";
+        autosaveEl.innerText = "⚠️ Autosave त्रुटि।";
+      }
+    }
+  }, 1200);
+}
+
+function initProjectAutoSaveListeners() {
+  const scriptEl = document.getElementById("youtubeScript");
+  const titleEl = document.getElementById("youtubeProjectTitle");
+  const voiceEl = document.getElementById("youtubeVoice");
+  if (scriptEl && !scriptEl.__jarvisAutosaveBound) {
+    scriptEl.__jarvisAutosaveBound = true;
+    scriptEl.addEventListener("input", scheduleScriptAutosave);
+  }
+  if (titleEl && !titleEl.__jarvisAutosaveBound) {
+    titleEl.__jarvisAutosaveBound = true;
+    titleEl.addEventListener("input", scheduleScriptAutosave);
+  }
+  if (voiceEl && !voiceEl.__jarvisAutoVoiceBound) {
+    voiceEl.__jarvisAutoVoiceBound = true;
+    voiceEl.addEventListener("change", function() {
+      const f = voiceEl.files && voiceEl.files[0];
+      const s = scriptEl ? scriptEl.value.trim() : "";
+      if (f && s) {
+        saveYoutubeProject({ autoTriggered: true });
+      }
+    });
+  }
+}
+
+// JARVIS YOUTUBE PROJECT SAVE SYSTEM (Native App-Private Storage + Strict Save Verification)
+async function saveYoutubeProject(opts) {
   const script = document.getElementById("youtubeScript").value.trim();
   const voiceFile = document.getElementById("youtubeVoice").files[0];
   const status = document.getElementById("projectStatus");
+  const projectId = getActiveProjectId();
+  const title = getProjectTitleInputValue();
 
   if (!script) {
     status.innerText = "पहले अपनी Hindi Script डालो।";
@@ -1668,14 +1998,14 @@ async function saveYoutubeProject() {
     return;
   }
 
-  status.innerText = "⏳ App-private storage में सुरक्षित सेव व SHA-256 सत्यापन हो रहा है...";
+  status.innerText = "⏳ App-private storage में सुरक्षित सेव, Backup (.bak) व SHA-256 सत्यापन हो रहा है...";
 
   try {
     let res;
     if (voiceFile) {
       res = await window.jarvisTaskEngine.saveProject({
-        projectId: "default_youtube_project",
-        title: "My YouTube Project",
+        projectId: projectId,
+        title: title,
         script: script,
         voiceName: voiceFile.name || "voiceover.mp3",
         voiceMimeType: voiceFile.type || "audio/mpeg",
@@ -1694,8 +2024,8 @@ async function saveYoutubeProject() {
           return;
         }
         res = await window.jarvisTaskEngine.saveProject({
-          projectId: "default_youtube_project",
-          title: "My YouTube Project",
+          projectId: projectId,
+          title: title,
           script: script,
           voiceName: voiceFile.name || "voiceover.mp3",
           voiceMimeType: voiceFile.type || "audio/mpeg",
@@ -1704,20 +2034,28 @@ async function saveYoutubeProject() {
       }
     } else {
       res = await window.jarvisTaskEngine.saveProject({
-        projectId: "default_youtube_project",
-        title: "My YouTube Project",
+        projectId: projectId,
+        title: title,
         script: script
       });
     }
 
     if (res && res.ok) {
       localStorage.removeItem("jarvisYoutubeProject");
+      updateActiveProjectBadge((res.project && res.project.projectId) || projectId);
       updateRestoredAudioBanner(res.project, res.audioVerification);
-      const shaOk = res.audioVerification && res.audioVerification.verified;
-      status.innerText = shaOk
-        ? "✅ Script और Voice-over App Storage में सेव व SHA-256 सत्यापित हो गए!"
-        : "✅ Script सेव हुई (" + ((res.audioVerification && res.audioVerification.detail) || res.detail) + ")";
+      renderSaveVerificationReport(res.saveVerification, res.project);
+      await refreshProjectsSelectorList(getActiveProjectId());
+
+      const report = res.saveVerification || null;
+      const strictlyVerified = Boolean(report ? report.verified : (res.audioVerification && res.audioVerification.verified));
+      if (strictlyVerified) {
+        status.innerText = "✅ Project Saved & Verified — Script, Voice-over SHA-256 और Backup (.bak) सत्यापित हो गए!";
+      } else {
+        status.innerText = "❌ Save Verification Failed: " + ((report && report.detail) || (res.audioVerification && res.audioVerification.detail) || res.detail);
+      }
     } else {
+      renderSaveVerificationReport(res && res.saveVerification, null);
       status.innerText = "❌ Project सेव नहीं हुआ: " + ((res && res.detail) || "Error");
     }
   } catch (error) {
@@ -1725,32 +2063,27 @@ async function saveYoutubeProject() {
   }
 }
 
-// JARVIS YOUTUBE PROJECT RESTORE SYSTEM (With safe legacy localStorage migration)
+// JARVIS YOUTUBE PROJECT RESTORE SYSTEM (Native ProjectRepository First + Backup Auto-Recovery)
 async function restoreYoutubeProject() {
   const statusEl = document.getElementById("projectStatus");
   const scriptEl = document.getElementById("youtubeScript");
 
   try {
-    const res = await window.jarvisTaskEngine.loadProject("default_youtube_project");
+    const listRes = await refreshProjectsSelectorList();
+    const targetId = (listRes && listRes.activeProjectId) ? listRes.activeProjectId : "default_youtube_project";
+    const res = await window.jarvisTaskEngine.loadProject(targetId);
     if (res && res.ok && res.project) {
-      if (scriptEl) {
-        scriptEl.value = res.project.originalScript || "";
-      }
-      updateRestoredAudioBanner(res.project, res.audioVerification);
-      if (res.workflowArtifacts && typeof window.renderWorkflowArtifactsSummary === "function") {
-        window.renderWorkflowArtifactsSummary(res.workflowArtifacts, "", true);
-      }
-      if (statusEl) {
-        statusEl.innerText = (res.audioVerification && res.audioVerification.verified)
-          ? "✅ पुराना Project Restore हो गया (Audio SHA-256 Verified)!"
-          : "⚠️ Script Restore हुई: " + ((res.audioVerification && res.audioVerification.detail) || res.detail);
-      }
+      applyLoadedProjectToUi(res);
+      await refreshProjectsSelectorList(res.project.projectId);
       return;
     }
 
     const legacyRaw = localStorage.getItem("jarvisYoutubeProject");
     if (!legacyRaw) {
-      if (statusEl) statusEl.innerText = "अभी कोई Project सेव नहीं है। अपनी Hindi Script डालकर Save Project दबाएँ।";
+      updateActiveProjectBadge(targetId);
+      if (statusEl) {
+        statusEl.innerText = "कोई सेव किया हुआ Project नहीं मिला — अपनी Hindi Script और Voice-over चुनकर नया Project बनाएँ या सेव करें।";
+      }
       return;
     }
 
@@ -1762,7 +2095,7 @@ async function restoreYoutubeProject() {
       const uploaded = await window.jarvisTaskEngine.uploadAudioBase64Chunked(legacy.voiceData);
       if (uploaded.ok) {
         const migrated = await window.jarvisTaskEngine.saveProject({
-          projectId: "default_youtube_project",
+          projectId: targetId,
           title: legacy.name || "My YouTube Project",
           script: legacy.script,
           voiceName: legacy.voiceName || "voiceover.mp3",
@@ -1771,10 +2104,8 @@ async function restoreYoutubeProject() {
         });
         if (migrated && migrated.ok && migrated.audioVerification && migrated.audioVerification.verified) {
           localStorage.removeItem("jarvisYoutubeProject");
-          updateRestoredAudioBanner(migrated.project, migrated.audioVerification);
-          if (statusEl) {
-            statusEl.innerText = "✅ पुराना Project सुरक्षित App Storage में माइग्रेट व सत्यापित हो गया!";
-          }
+          applyLoadedProjectToUi(migrated);
+          await refreshProjectsSelectorList(migrated.project.projectId);
           return;
         }
       }
@@ -1944,7 +2275,7 @@ async function saveCapturedResponseToWorkflow(promptKind) {
     kind === "animation" ? "Save Animation Prompts (Step 5)" : "Save Image Prompts (Step 4)",
     function() {
       return window.jarvisTaskEngine.saveStepArtifacts({
-        projectId: "default_youtube_project",
+        projectId: getActiveProjectId(),
         promptKind: kind,
         rawText: rawText
       });
@@ -2072,6 +2403,7 @@ function refreshJarvisTaskSnapshot() {
 }
 
 window.addEventListener("load", function() {
+  initProjectAutoSaveListeners();
   restoreYoutubeProject();
   if (window.jarvisAccessibility) {
     window.jarvisAccessibility.getStatus();

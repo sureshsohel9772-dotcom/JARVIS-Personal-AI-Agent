@@ -628,8 +628,12 @@ public class Phase2AutomationExecutorsTest {
         try (FileOutputStream fos = new FileOutputStream(clipFile)) {
             fos.write("clip".getBytes(StandardCharsets.UTF_8));
         }
+        String clipSha = ProjectRepository.computeSha256Hex(clipFile);
         repo.updateWorkflowArtifacts("proj_vn", art -> art.put("generatedClips", new JSONArray().put(
-            new JSONObject().put("relativePath", "artifacts/clips/clip1.mp4")
+            new JSONObject()
+                .put("sceneNumber", 1)
+                .put("relativePath", "artifacts/clips/clip1.mp4")
+                .put("sha256", clipSha)
         )));
 
         MockDriver driver = new MockDriver();
@@ -644,7 +648,9 @@ public class Phase2AutomationExecutorsTest {
             )
         );
 
-        VnEditorStepAutomation vn = new VnEditorStepAutomation(repo, driver, 50L);
+        VnEditorStepAutomation vn = new VnEditorStepAutomation(
+            repo, driver, 50L, new ArtifactVerifier(alwaysValidProbe())
+        );
         StepOutcome vnOutcome = vn.execute("proj_vn");
         assertEquals(StepOutcome.Type.WAITING_USER, vnOutcome.type);
         assertEquals("VN_MANUAL_EXPORT_REQUIRED", vnOutcome.waitingReason);

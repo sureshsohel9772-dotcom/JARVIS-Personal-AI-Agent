@@ -595,12 +595,10 @@ public class ChatGptStepAutomation {
         int finalCount = finalPrompts != null ? finalPrompts.length() : 0;
         String savedSha = savedArtifacts != null ? savedArtifacts.optString(shaKey, "") : "";
         if (finalCount < expectedSceneCount) {
-            return StepOutcome.waitingUser(
+            return StepOutcome.continueStep(
                 stepLabel + ": Scene " + sceneNumber + "/" + expectedSceneCount
-                    + " का एक prompt सेव और verify हो गया।",
-                "NEXT_SCENE_READY",
-                "Scene " + sceneNumber + " पूरा है। अगला Scene " + (sceneNumber + 1)
-                    + " बनाने के लिए Confirm Step दबाएँ। एक बार में केवल एक Scene बनेगा।"
+                    + " का prompt सेव और verify हो गया। अब Scene " + (sceneNumber + 1)
+                    + " अपने-आप शुरू होगा (" + finalCount + "/" + expectedSceneCount + ")."
             );
         }
 

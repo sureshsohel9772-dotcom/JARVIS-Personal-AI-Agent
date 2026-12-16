@@ -25,9 +25,10 @@ public class VnEditorStepAutomation {
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
     private final long foregroundTimeoutMs;
+    private final ArtifactVerifier artifactVerifier;
 
     public VnEditorStepAutomation(ProjectRepository projectRepository, AutomationDriver driver) {
-        this(projectRepository, driver, FOREGROUND_TIMEOUT_MS);
+        this(projectRepository, driver, FOREGROUND_TIMEOUT_MS, new ArtifactVerifier());
     }
 
     public VnEditorStepAutomation(
@@ -35,9 +36,19 @@ public class VnEditorStepAutomation {
         AutomationDriver driver,
         long foregroundTimeoutMs
     ) {
+        this(projectRepository, driver, foregroundTimeoutMs, new ArtifactVerifier());
+    }
+
+    VnEditorStepAutomation(
+        ProjectRepository projectRepository,
+        AutomationDriver driver,
+        long foregroundTimeoutMs,
+        ArtifactVerifier artifactVerifier
+    ) {
         this.projectRepository = projectRepository;
         this.driver = driver;
         this.foregroundTimeoutMs = foregroundTimeoutMs;
+        this.artifactVerifier = artifactVerifier;
     }
 
     public StepOutcome execute(String projectId) {
@@ -67,7 +78,6 @@ public class VnEditorStepAutomation {
         // Re-verify every clip immediately before VN handoff. Do not trust only the
         // metadata written at download time: the file may have been moved, replaced,
         // truncated, or corrupted since Google Flow completed.
-        ArtifactVerifier clipVerifier = new ArtifactVerifier();
         for (int i = 0; i < clips.length(); i++) {
             JSONObject clip = clips.optJSONObject(i);
             int expectedSceneNumber = i + 1;
@@ -83,7 +93,7 @@ public class VnEditorStepAutomation {
             String expectedSha = clip.optString("sha256", "");
             File clipFile = projectRepository.resolveArtifactFile(projectId, relativePath);
             ArtifactVerifier.ArtifactCheckResult check =
-                clipVerifier.verifyVideoClipFile(clipFile, expectedSha);
+                artifactVerifier.verifyVideoClipFile(clipFile, expectedSha);
             if (!check.verified) {
                 return StepOutcome.waitingUser(
                     "VN Editor Handoff: Scene " + expectedSceneNumber

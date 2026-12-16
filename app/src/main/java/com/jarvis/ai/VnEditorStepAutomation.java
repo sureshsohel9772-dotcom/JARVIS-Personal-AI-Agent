@@ -1,5 +1,6 @@
 package com.jarvis.ai;
 
+import java.io.File;
 import com.jarvis.ai.AutomationDriver.ActionOutcome;
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
 import com.jarvis.ai.ProjectRepository.AudioVerificationResult;

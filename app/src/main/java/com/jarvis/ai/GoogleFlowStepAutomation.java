@@ -232,6 +232,49 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        // Navigate from Flow Projects / empty-project screens into the video composer.
+        // Observed Create screen: Video radio, prompt field, Add media, Generate.
+        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
+            UiElementInfo createAction = UiCheckHelper.findExactAction(fg.elements, "Create");
+            if (createAction != null) {
+                ActionOutcome createClicked = driver.click(
+                    createAction.viewId, createAction.contentDesc, createAction.text, "google_flow"
+                );
+                if (!createClicked.ok) {
+                    return flowWait("FLOW_CREATE_OPEN_FAILED",
+                        "Google Flow का Create screen नहीं खुला।", "Flow Projects screen पर Create दबाकर Resume करें।");
+                }
+                fg = driver.inspectScreen("google_flow");
+                if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                    return flowWait("FLOW_CREATE_SCREEN_UNVERIFIED",
+                        "Create के बाद Flow की अगली screen verify नहीं हुई।", "Flow में Video creation screen खोलकर Resume करें।");
+                }
+            }
+        }
+
+        // Explicitly choose Video mode using the observed RadioButton label.
+        UiElementInfo videoMode = UiCheckHelper.findExactAction(fg.elements, "Video");
+        if (videoMode != null && "android.widget.RadioButton".equals(videoMode.className)) {
+            ActionOutcome selectedVideo = driver.click(
+                videoMode.viewId, videoMode.contentDesc, videoMode.text, "google_flow"
+            );
+            if (!selectedVideo.ok) {
+                return flowWait("FLOW_VIDEO_MODE_SELECT_FAILED",
+                    "Google Flow में Video mode select नहीं हुआ।", "Video mode चुनकर Resume करें।");
+            }
+            fg = driver.inspectScreen("google_flow");
+            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                return flowWait("FLOW_VIDEO_MODE_SCREEN_UNVERIFIED",
+                    "Video mode के बाद Flow screen verify नहीं हुई।", "Video composer पर लौटकर Resume करें।");
+            }
+        }
+
+        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
+            return flowWait("FLOW_VIDEO_COMPOSER_NOT_FOUND",
+                "Google Flow का Video composer अभी उपलब्ध नहीं है।",
+                "Create > Video screen खोलें; JARVIS गलत screen पर prompt या Generate नहीं दबाएगा।");
+        }
+
         String flowStage = artifacts.optString("googleFlowStage", "");
         int stagedScene = artifacts.optInt("googleFlowStageScene", 0);
         if ("GENERATION_STARTED".equals(flowStage) && stagedScene == nextPromptIndex + 1) {
@@ -358,9 +401,14 @@ public class GoogleFlowStepAutomation {
             UiElementInfo imagesButton = null;
             for (UiElementInfo element : fg.elements) {
                 if (element != null && element.enabled && element.clickable
-                    && "images".equalsIgnoreCase(element.contentDesc.trim())) {
+                    && ("images".equalsIgnoreCase(element.contentDesc.trim())
+                        || "add media".equalsIgnoreCase(element.contentDesc.trim())
+                        || "add media".equalsIgnoreCase(element.text.trim()))) {
+                    if (imagesButton != null) {
+                        imagesButton = null;
+                        break;
+                    }
                     imagesButton = element;
-                    break;
                 }
             }
             if (imagesButton == null) {

@@ -79,6 +79,12 @@ public class JarvisBridge {
     public static final String ACTION_SAVE_PROJECT = "saveProject";
     public static final String ACTION_SAVE_PROJECT_CHUNK = "saveProjectChunk";
     public static final String ACTION_LOAD_PROJECT = "loadProject";
+    public static final String ACTION_LIST_PROJECTS = "listProjects";
+    public static final String ACTION_CREATE_PROJECT = "createProject";
+    public static final String ACTION_SET_ACTIVE_PROJECT = "setActiveProject";
+    public static final String ACTION_AUTOSAVE_PROJECT_SCRIPT = "autosaveProjectScript";
+    public static final String ACTION_EXPORT_PROJECT_BACKUP = "exportProjectBackup";
+    public static final String ACTION_IMPORT_PROJECT_BACKUP = "importProjectBackup";
     public static final String ACTION_VERIFY_PROJECT_AUDIO = "verifyProjectAudio";
     public static final String ACTION_START_YOUTUBE_WORKFLOW = "startYoutubeWorkflow";
     public static final String ACTION_GET_TASK_STATUS = "getTaskStatus";
@@ -132,6 +138,12 @@ public class JarvisBridge {
         actions.add(ACTION_SAVE_PROJECT);
         actions.add(ACTION_SAVE_PROJECT_CHUNK);
         actions.add(ACTION_LOAD_PROJECT);
+        actions.add(ACTION_LIST_PROJECTS);
+        actions.add(ACTION_CREATE_PROJECT);
+        actions.add(ACTION_SET_ACTIVE_PROJECT);
+        actions.add(ACTION_AUTOSAVE_PROJECT_SCRIPT);
+        actions.add(ACTION_EXPORT_PROJECT_BACKUP);
+        actions.add(ACTION_IMPORT_PROJECT_BACKUP);
         actions.add(ACTION_VERIFY_PROJECT_AUDIO);
         actions.add(ACTION_START_YOUTUBE_WORKFLOW);
         actions.add(ACTION_GET_TASK_STATUS);
@@ -651,6 +663,30 @@ public class JarvisBridge {
                     handleLoadProject(json, requestId, action, replyProxy);
                     return;
                 }
+                case ACTION_LIST_PROJECTS: {
+                    handleListProjects(requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_CREATE_PROJECT: {
+                    handleCreateProject(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SET_ACTIVE_PROJECT: {
+                    handleSetActiveProject(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_AUTOSAVE_PROJECT_SCRIPT: {
+                    handleAutosaveProjectScript(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_EXPORT_PROJECT_BACKUP: {
+                    handleExportProjectBackup(json, requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_IMPORT_PROJECT_BACKUP: {
+                    handleImportProjectBackup(requestId, action, replyProxy);
+                    return;
+                }
                 case ACTION_VERIFY_PROJECT_AUDIO: {
                     handleVerifyProjectAudio(json, requestId, action, replyProxy);
                     return;
@@ -946,12 +982,270 @@ public class JarvisBridge {
         String action,
         JavaScriptReplyProxy replyProxy
     ) {
+        final String requestedId = boundText(json.optString("projectId", ""), 64);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            String projectId = requestedId.isEmpty()
+                ? repo.getActiveProjectId()
+                : requestedId;
+            ProjectRepository.ProjectResult result = repo.loadProject(projectId);
+            JSONObject artifacts = result.ok ? repo.loadWorkflowArtifacts(projectId) : null;
+            if (result.ok) {
+                repo.setActiveProjectId(projectId);
+            }
+            JSONObject payload = buildProjectResponsePayload(requestId, action, result, artifacts);
+            try {
+                payload.put("activeProjectId", repo.getActiveProjectId());
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
+    private void handleListProjects(
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            List<ProjectRepository.ProjectSummary> summaries = repo.listProjects();
+            String activeId = repo.getActiveProjectId();
+            JSONArray projectsArr = new JSONArray();
+            for (ProjectRepository.ProjectSummary s : summaries) {
+                projectsArr.put(s.toJson());
+            }
+            JSONObject payload = buildSimplePayload(
+                requestId,
+                action,
+                true,
+                "SUCCESS",
+                summaries.isEmpty()
+                    ? "No saved projects found in native repository."
+                    : ("Found " + summaries.size() + " saved project(s).")
+            );
+            try {
+                payload.put("projects", projectsArr);
+                payload.put("activeProjectId", activeId);
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
+    private void handleCreateProject(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String title = boundText(json.optString("title", "New YouTube Project"), 120);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectRepository.ProjectResult created = repo.createProject(title);
+            JSONObject payload = buildProjectResponsePayload(requestId, action, created, null);
+            try {
+                List<ProjectRepository.ProjectSummary> summaries = repo.listProjects();
+                JSONArray projectsArr = new JSONArray();
+                for (ProjectRepository.ProjectSummary s : summaries) {
+                    projectsArr.put(s.toJson());
+                }
+                payload.put("projects", projectsArr);
+                payload.put("activeProjectId", repo.getActiveProjectId());
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
+    private void handleSetActiveProject(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
         final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
         ioExecutor.execute(() -> {
             ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
-            ProjectRepository.ProjectResult result = repo.loadProject(projectId);
-            JSONObject artifacts = result.ok ? repo.loadWorkflowArtifacts(projectId) : null;
-            deliverResponse(replyProxy, buildProjectResponsePayload(requestId, action, result, artifacts));
+            repo.setActiveProjectId(projectId);
+            ProjectRepository.ProjectResult loaded = repo.loadProject(projectId);
+            JSONObject artifacts = loaded.ok ? repo.loadWorkflowArtifacts(projectId) : null;
+            JSONObject payload = buildProjectResponsePayload(requestId, action, loaded, artifacts);
+            try {
+                payload.put("activeProjectId", repo.getActiveProjectId());
+            } catch (JSONException ignored) {
+            }
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
+    private void handleAutosaveProjectScript(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String projectId = boundText(json.optString("projectId", ProjectRepository.DEFAULT_PROJECT_ID), 64);
+        final String title = boundText(json.optString("title", ""), 120);
+        final String script = boundText(json.optString("script", ""), 100000);
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectRepository.ProjectResult result = repo.autosaveScript(projectId, title, script);
+            deliverResponse(replyProxy, buildProjectResponsePayload(requestId, action, result, null));
+        });
+    }
+
+    private void handleExportProjectBackup(
+        JSONObject json,
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        final String requestedId = boundText(json.optString("projectId", ""), 64);
+        if (!(activity instanceof MainActivity)) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "PICKER_UNAVAILABLE", "MainActivity file picker unavailable."
+            ));
+            return;
+        }
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            String projectId = requestedId.isEmpty() ? repo.getActiveProjectId() : requestedId;
+            ProjectRepository.ProjectResult check = repo.loadProject(projectId);
+            if (!check.ok || check.project == null) {
+                deliverResponse(replyProxy, buildErrorPayload(
+                    requestId, action, "PROJECT_NOT_FOUND", "पहले कम से कम एक Project सेव करें।"
+                ));
+                return;
+            }
+            if (replyProxy != null) {
+                deliverResponse(replyProxy, buildSimplePayload(
+                    requestId,
+                    action,
+                    true,
+                    "PICKER_OPENED",
+                    "Opening Android destination picker to export verified backup..."
+                ));
+            }
+            activity.runOnUiThread(() ->
+                ((MainActivity) activity).launchBackupExportPicker(projectId, requestId)
+            );
+        });
+    }
+
+    private void handleImportProjectBackup(
+        String requestId,
+        String action,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        if (!(activity instanceof MainActivity)) {
+            deliverResponse(replyProxy, buildErrorPayload(
+                requestId, action, "PICKER_UNAVAILABLE", "MainActivity file picker unavailable."
+            ));
+            return;
+        }
+        if (replyProxy != null) {
+            deliverResponse(replyProxy, buildSimplePayload(
+                requestId,
+                action,
+                true,
+                "PICKER_OPENED",
+                "Opening Android file picker to select verified backup..."
+            ));
+        }
+        activity.runOnUiThread(() ->
+            ((MainActivity) activity).launchBackupRestorePicker(requestId)
+        );
+    }
+
+    public void handleExportBackupUri(String projectId, String requestId, Uri destUri) {
+        if (destUri == null) {
+            JSONObject cancelled = buildSimplePayload(
+                requestId,
+                ACTION_EXPORT_PROJECT_BACKUP,
+                false,
+                "PICKER_CANCELLED",
+                "Backup export cancelled."
+            );
+            try {
+                cancelled.put("type", "jarvis_project_backup_result");
+            } catch (JSONException ignored) {
+            }
+            dispatchToDashboard(cancelled);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectBackupManager.BackupResult result =
+                ProjectBackupManager.exportProjectBackupToUri(activity, repo, projectId, destUri);
+            JSONObject payload = result.toJson();
+            try {
+                payload.put("type", "jarvis_project_backup_result");
+                payload.put("action", ACTION_EXPORT_PROJECT_BACKUP);
+                if (requestId != null && !requestId.isEmpty()) {
+                    payload.put("requestId", requestId);
+                }
+            } catch (JSONException ignored) {
+            }
+            dispatchToDashboard(payload);
+        });
+    }
+
+    public void handleImportBackupUri(String requestId, Uri sourceUri) {
+        if (sourceUri == null) {
+            JSONObject cancelled = buildSimplePayload(
+                requestId,
+                ACTION_IMPORT_PROJECT_BACKUP,
+                false,
+                "PICKER_CANCELLED",
+                "Backup restore cancelled."
+            );
+            try {
+                cancelled.put("type", "jarvis_project_backup_result");
+            } catch (JSONException ignored) {
+            }
+            dispatchToDashboard(cancelled);
+            return;
+        }
+        ioExecutor.execute(() -> {
+            ProjectRepository repo = JarvisAgentRuntime.getInstance(activity).getProjectRepository();
+            ProjectBackupManager.BackupResult result =
+                ProjectBackupManager.restoreProjectBackupFromUri(activity, repo, sourceUri);
+            JSONObject payload = result.toJson();
+            try {
+                payload.put("type", "jarvis_project_backup_result");
+                payload.put("action", ACTION_IMPORT_PROJECT_BACKUP);
+                if (requestId != null && !requestId.isEmpty()) {
+                    payload.put("requestId", requestId);
+                }
+                if (result.ok && result.restoredProjectResult != null) {
+                    JSONObject artifacts = repo.loadWorkflowArtifacts(result.projectId);
+                    if (artifacts != null) {
+                        payload.put("workflowArtifacts", artifacts);
+                    }
+                    if (result.restoredProjectResult.audioVerification != null) {
+                        payload.put(
+                            "audioVerification",
+                            audioVerificationToJson(result.restoredProjectResult.audioVerification)
+                        );
+                    }
+                    if (result.restoredProjectResult.saveVerification != null) {
+                        payload.put(
+                            "saveVerification",
+                            result.restoredProjectResult.saveVerification.toJson()
+                        );
+                    }
+                    List<ProjectRepository.ProjectSummary> summaries = repo.listProjects();
+                    JSONArray projectsArr = new JSONArray();
+                    for (ProjectRepository.ProjectSummary s : summaries) {
+                        projectsArr.put(s.toJson());
+                    }
+                    payload.put("projects", projectsArr);
+                    payload.put("activeProjectId", repo.getActiveProjectId());
+                }
+            } catch (JSONException ignored) {
+            }
+            dispatchToDashboard(payload);
         });
     }
 
@@ -1785,6 +2079,13 @@ public class JarvisBridge {
             }
             if (result.audioVerification != null) {
                 payload.put("audioVerification", audioVerificationToJson(result.audioVerification));
+            }
+            if (result.saveVerification != null) {
+                payload.put("saveVerification", result.saveVerification.toJson());
+            }
+            payload.put("recoveredFromBackup", result.recoveredFromBackup);
+            if (result.recoveryDetail != null && !result.recoveryDetail.isEmpty()) {
+                payload.put("recoveryDetail", result.recoveryDetail);
             }
             if (workflowArtifacts != null) {
                 payload.put("workflowArtifacts", workflowArtifacts);

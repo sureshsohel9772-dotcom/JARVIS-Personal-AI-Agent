@@ -27,6 +27,12 @@ public class JarvisBridgeValidationTest {
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SAVE_PROJECT_CHUNK));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_LOAD_PROJECT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_LIST_PROJECTS));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_CREATE_PROJECT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_SET_ACTIVE_PROJECT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_AUTOSAVE_PROJECT_SCRIPT));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_EXPORT_PROJECT_BACKUP));
+        assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_IMPORT_PROJECT_BACKUP));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_VERIFY_PROJECT_AUDIO));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_START_YOUTUBE_WORKFLOW));
         assertTrue(JarvisBridge.isSupportedAction(JarvisBridge.ACTION_GET_TASK_STATUS));

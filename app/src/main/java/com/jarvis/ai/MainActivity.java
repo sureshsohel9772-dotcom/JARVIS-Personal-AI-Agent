@@ -52,6 +52,8 @@ public class MainActivity extends Activity {
     private static final int REQUEST_ARTIFACT_IMPORT = 1003;
     private static final int REQUEST_MEDIA_IMAGES = 1004;
     private static final int REQUEST_POST_NOTIFICATIONS = 1005;
+    private static final int REQUEST_BACKUP_EXPORT = 1006;
+    private static final int REQUEST_BACKUP_IMPORT = 1007;
 
     private LinearLayout accessibilityBanner;
     private TextView accessibilityStatusText;
@@ -71,6 +73,8 @@ public class MainActivity extends Activity {
     private String pendingArtifactType = "";
     private String pendingArtifactProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
     private String pendingArtifactRequestId = "";
+    private String pendingBackupProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
+    private String pendingBackupRequestId = "";
     private TaskEngine.TaskListener taskStateListener;
 
     private OnBackInvokedCallback backInvokedCallback;
@@ -642,6 +646,26 @@ public class MainActivity extends Activity {
             if (jarvisBridge != null) {
                 jarvisBridge.handleImportedArtifactUris(type, projId, reqId, uris);
             }
+            return;
+        }
+        if (requestCode == REQUEST_BACKUP_EXPORT) {
+            String projId = pendingBackupProjectId;
+            String reqId = pendingBackupRequestId;
+            pendingBackupProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
+            pendingBackupRequestId = "";
+            Uri destUri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (jarvisBridge != null) {
+                jarvisBridge.handleExportBackupUri(projId, reqId, destUri);
+            }
+            return;
+        }
+        if (requestCode == REQUEST_BACKUP_IMPORT) {
+            String reqId = pendingBackupRequestId;
+            pendingBackupRequestId = "";
+            Uri sourceUri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (jarvisBridge != null) {
+                jarvisBridge.handleImportBackupUri(reqId, sourceUri);
+            }
         }
     }
 
@@ -682,6 +706,54 @@ public class MainActivity extends Activity {
             pendingArtifactRequestId = "";
             if (jarvisBridge != null) {
                 jarvisBridge.handleImportedArtifactUris(safeType, pendingArtifactProjectId, requestId, new ArrayList<>());
+            }
+        }
+    }
+
+    public void launchBackupExportPicker(String projectId, String requestId) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        String safeId = (projectId == null || projectId.trim().isEmpty())
+            ? ProjectRepository.DEFAULT_PROJECT_ID
+            : projectId.trim();
+        pendingBackupProjectId = safeId;
+        pendingBackupRequestId = requestId != null ? requestId : "";
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "jarvis_" + safeId + "_backup.jarvisbackup.zip");
+        try {
+            startActivityForResult(intent, REQUEST_BACKUP_EXPORT);
+        } catch (ActivityNotFoundException e) {
+            pendingBackupRequestId = "";
+            if (jarvisBridge != null) {
+                jarvisBridge.handleExportBackupUri(safeId, requestId, null);
+            }
+        }
+    }
+
+    public void launchBackupRestorePicker(String requestId) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        pendingBackupRequestId = requestId != null ? requestId : "";
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setType("*/*");
+        intent.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"}
+        );
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Select JARVIS Verified Backup (.zip)"), REQUEST_BACKUP_IMPORT);
+        } catch (ActivityNotFoundException e) {
+            pendingBackupRequestId = "";
+            if (jarvisBridge != null) {
+                jarvisBridge.handleImportBackupUri(requestId, null);
             }
         }
     }

@@ -1749,7 +1749,10 @@ async function restoreYoutubeProject() {
     }
 
     const legacyRaw = localStorage.getItem("jarvisYoutubeProject");
-    if (!legacyRaw) return;
+    if (!legacyRaw) {
+      if (statusEl) statusEl.innerText = "अभी कोई Project सेव नहीं है। अपनी Hindi Script डालकर Save Project दबाएँ।";
+      return;
+    }
 
     const legacy = JSON.parse(legacyRaw);
     if (scriptEl && legacy.script) {

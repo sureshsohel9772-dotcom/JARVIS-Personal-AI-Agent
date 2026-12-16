@@ -303,8 +303,6 @@ public class MainActivity extends Activity {
 
         setupBackNavigation();
 
-        webView.loadUrl(JarvisBridge.DASHBOARD_URL);
-
         layout.addView(
             webView,
             new LinearLayout.LayoutParams(
@@ -314,7 +312,10 @@ public class MainActivity extends Activity {
             )
         );
 
+        // Attach the dashboard before loading it. LegacyProjectRecovery adds a
+        // temporary hidden WebView beside this one and requires an attached parent.
         setContentView(layout);
+        webView.loadUrl(JarvisBridge.DASHBOARD_URL);
         refreshAccessibilityStatus();
         requestNotificationPermissionIfNeeded();
     }

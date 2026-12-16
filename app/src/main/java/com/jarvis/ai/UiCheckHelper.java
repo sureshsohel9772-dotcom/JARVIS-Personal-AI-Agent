@@ -377,9 +377,17 @@ public final class UiCheckHelper {
             if (el == null || !el.enabled || !el.clickable) continue;
             String cls = el.className.toLowerCase(Locale.ROOT);
             String identity = (el.text + " " + el.contentDesc + " " + el.viewId).toLowerCase(Locale.ROOT);
-            boolean cardLike = cls.contains("imageview") || cls.contains("card") || cls.contains("viewgroup");
+            // Flow's project gallery exposes media cards as plain clickable
+            // android.view.View nodes (not always Card/ViewGroup/ImageView).
+            // Accept a generic View only when its accessibility identity explicitly
+            // says it is a video item/clip; this excludes the adjacent image card.
+            boolean genericView = cls.equals("view") || cls.endsWith(".view");
+            boolean cardLike = cls.contains("imageview") || cls.contains("card")
+                || cls.contains("viewgroup") || genericView;
             boolean videoLabel = identity.contains("video") || identity.contains("play");
-            if (!cardLike || !videoLabel) continue;
+            boolean explicitVideoItem = identity.contains("video")
+                && (identity.contains("item") || identity.contains("clip"));
+            if (!cardLike || !videoLabel || (genericView && !explicitVideoItem)) continue;
             if (match != null) return null;
             match = el;
         }

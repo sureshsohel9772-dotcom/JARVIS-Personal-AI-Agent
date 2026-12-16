@@ -184,6 +184,17 @@ public class ChatGptStepAutomation {
             imagePrompts,
             sceneIndex
         );
+        int jsonRepairAttempts = existingArtifacts != null
+            ? existingArtifacts.optInt(rawResponseKey + "JsonRepairAttempts", 0)
+            : 0;
+        if (jsonRepairAttempts > 0) {
+            promptText += "\n\nIMPORTANT JSON REPAIR RETRY: Your previous response was invalid. "
+                + "Return ONLY one syntactically valid JSON object with exactly one prompts item, "
+                + "scene_number=" + sceneNumber + ", and a non-empty prompt string. "
+                + "Escape all quotes and line breaks inside the prompt string. "
+                + "Do not use Markdown fences or add commentary.";
+        }
+
         if (promptText.isEmpty() || isStatusPlaceholder(promptText) || isGenericConversationalReply(promptText)) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Scene " + sceneNumber + " का prompt template तैयार नहीं है।",
@@ -407,14 +418,24 @@ public class ChatGptStepAutomation {
             !imagePrompts
         );
         if (extractedPrompt.isEmpty()) {
+            final String repairCounterKey = rawResponseKey + "JsonRepairAttempts";
+            final int previousRepairAttempts = existingArtifacts != null
+                ? existingArtifacts.optInt(repairCounterKey, 0)
+                : 0;
+            if (previousRepairAttempts < 2) {
+                projectRepository.updateWorkflowArtifacts(projectId, artifacts ->
+                    artifacts.put(repairCounterKey, previousRepairAttempts + 1)
+                );
+                return StepOutcome.retryableError(
+                    stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था। "
+                        + "JARVIS ChatGPT से स्वतः सुधार का प्रयास "
+                        + (previousRepairAttempts + 1) + "/2 करेगा।"
+                );
+            }
             return StepOutcome.waitingUser(
-                stepLabel + ": ChatGPT का जवाब Scene " + sceneNumber
-                    + " के लिए ठीक एक valid prompt JSON item नहीं था।",
+                stepLabel + ": Scene " + sceneNumber + " का JSON दो स्वतः सुधार प्रयासों के बाद भी अमान्य है।",
                 "SCENE_PROMPT_JSON_INVALID",
-                "Scene " + sceneNumber + " के लिए केवल इस schema में valid JSON दें: "
-                    + "{\"prompts\":[{\"scene_number\":" + sceneNumber
-                    + ",\"duration_seconds\":4,\"prompt\":\"...\"}]}. "
-                    + "Animation duration केवल 4, 6 या 8 हो। अगला Scene अभी नहीं बनाया जाएगा।"
+                "ChatGPT की सीमा/त्रुटि जाँचें; JARVIS ने दो बार JSON सुधारने का प्रयास किया।"
             );
         }
 
@@ -580,6 +601,7 @@ public class ChatGptStepAutomation {
                 arr.toString().getBytes(StandardCharsets.UTF_8)
             ));
             artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
+            artifacts.remove(rawResponseKey + "JsonRepairAttempts");
         });
 
         if (!saved || !appended[0]) {

@@ -466,16 +466,36 @@ public class GoogleFlowStepAutomation {
                     "Flow का media panel foreground में verify नहीं हुआ।",
                     "Flow के media panel पर लौटकर Resume करें।");
             }
-            UiElementInfo uploadAction = UiCheckHelper.findExactAction(mediaScreen.elements, "Upload");
-            if (uploadAction != null) {
-                ActionOutcome uploadClicked = driver.click(
-                    uploadAction.viewId, uploadAction.contentDesc,
-                    uploadAction.text, "google_flow"
+            // Flow may show either the media-source sheet (Capture / Images / Library)
+            // or the Library page (Upload). Prefer Images so Android opens its picker;
+            // never browse or import an image manually from the user's gallery.
+            UiElementInfo imagesAction = UiCheckHelper.findExactAction(mediaScreen.elements, "Images");
+            if (imagesAction != null) {
+                ActionOutcome imagesClicked = driver.click(
+                    imagesAction.viewId, imagesAction.contentDesc,
+                    imagesAction.text, "google_flow"
                 );
-                if (!uploadClicked.ok) {
-                    return flowWait("FLOW_UPLOAD_ACTION_FAILED",
-                        "Flow का Upload action दबाया नहीं जा सका।",
-                        "Media panel में Upload दबाकर फिर Resume करें।");
+                if (!imagesClicked.ok) {
+                    return flowWait("FLOW_IMAGES_SOURCE_FAILED",
+                        "Flow का Images source नहीं खुला।",
+                        "Flow media source sheet पर लौटकर Resume करें।");
+                }
+            } else {
+                UiElementInfo uploadAction = UiCheckHelper.findExactAction(mediaScreen.elements, "Upload");
+                if (uploadAction != null) {
+                    ActionOutcome uploadClicked = driver.click(
+                        uploadAction.viewId, uploadAction.contentDesc,
+                        uploadAction.text, "google_flow"
+                    );
+                    if (!uploadClicked.ok) {
+                        return flowWait("FLOW_UPLOAD_ACTION_FAILED",
+                            "Flow का Upload action दबाया नहीं जा सका।",
+                            "Flow Library के Upload विकल्प पर लौटकर Resume करें।");
+                    }
+                } else {
+                    return flowWait("FLOW_MEDIA_SOURCE_NOT_FOUND",
+                        "Flow में Images या Upload का unique विकल्प नहीं मिला।",
+                        "Flow के media source panel पर लौटकर Resume करें।");
                 }
             }
 

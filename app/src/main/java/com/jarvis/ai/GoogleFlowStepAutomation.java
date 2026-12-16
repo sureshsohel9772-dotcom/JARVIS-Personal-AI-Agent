@@ -232,8 +232,31 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        // Navigate from Flow Projects / empty-project screens into the video composer.
-        // Observed Create screen: Video radio, prompt field, Add media, Generate.
+        // Flow Projects home exposes "New" (not "Create"). New opens an empty
+        // project; that project then exposes its own "Create" action. Handle both
+        // observed navigation layers, re-inspecting and verifying the native package
+        // after every tap. If New opens the composer directly, skip the second tap.
+        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
+            UiElementInfo newAction = UiCheckHelper.findExactAction(fg.elements, "New");
+            if (newAction != null) {
+                ActionOutcome newClicked = driver.click(
+                    newAction.viewId, newAction.contentDesc, newAction.text, "google_flow"
+                );
+                if (!newClicked.ok) {
+                    return flowWait("FLOW_NEW_PROJECT_OPEN_FAILED",
+                        "Google Flow का New project action नहीं खुला।",
+                        "Projects screen पर New दबाकर Resume करें।");
+                }
+                fg = driver.inspectScreen("google_flow");
+                if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                    return flowWait("FLOW_NEW_PROJECT_SCREEN_UNVERIFIED",
+                        "New के बाद Flow की अगली screen verify नहीं हुई।",
+                        "Flow के नए project screen पर लौटकर Resume करें।");
+                }
+            }
+        }
+
+        // Empty project screen exposes "Create"; this opens the actual composer.
         if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
             UiElementInfo createAction = UiCheckHelper.findExactAction(fg.elements, "Create");
             if (createAction != null) {
@@ -242,12 +265,14 @@ public class GoogleFlowStepAutomation {
                 );
                 if (!createClicked.ok) {
                     return flowWait("FLOW_CREATE_OPEN_FAILED",
-                        "Google Flow का Create screen नहीं खुला।", "Flow Projects screen पर Create दबाकर Resume करें।");
+                        "Google Flow का Create screen नहीं खुला।",
+                        "Empty project screen पर Create दबाकर Resume करें।");
                 }
                 fg = driver.inspectScreen("google_flow");
                 if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
                     return flowWait("FLOW_CREATE_SCREEN_UNVERIFIED",
-                        "Create के बाद Flow की अगली screen verify नहीं हुई।", "Flow में Video creation screen खोलकर Resume करें।");
+                        "Create के बाद Flow की अगली screen verify नहीं हुई।",
+                        "Flow में Video creation screen खोलकर Resume करें।");
                 }
             }
         }

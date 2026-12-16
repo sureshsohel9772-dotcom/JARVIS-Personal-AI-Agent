@@ -37,7 +37,7 @@ public class Phase2AutomationExecutorsTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
-    public void chatGptAutomationGeneratesOneSceneAtATimeAndVerifiesAfterAllScenes() throws Exception {
+    public void chatGptAutomationContinuesScenesAutomaticallyAndVerifiesAfterAllScenes() throws Exception {
         ProjectRepository repo = createProjectWithScriptAndAudio("proj_chatgpt");
         seedScenes(repo, "proj_chatgpt");
 
@@ -74,8 +74,7 @@ public class Phase2AutomationExecutorsTest {
 
         ChatGptStepAutomation automation = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L);
         StepOutcome firstScene = automation.execute("proj_chatgpt", true);
-        assertEquals(StepOutcome.Type.WAITING_USER, firstScene.type);
-        assertEquals("NEXT_SCENE_READY", firstScene.waitingReason);
+        assertEquals(StepOutcome.Type.CONTINUE, firstScene.type);
         assertEquals(1, driver.setTextValues.size());
         assertTrue(driver.setTextValues.get(0).contains("Scene 1 ONLY"));
         assertFalse(driver.setTextValues.get(0).contains("SCENE 2 —"));
@@ -140,8 +139,7 @@ public class Phase2AutomationExecutorsTest {
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
             .execute("proj_compose_hint", true);
 
-        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
-        assertEquals("NEXT_SCENE_READY", outcome.waitingReason);
+        assertEquals(StepOutcome.Type.CONTINUE, outcome.type);
         assertEquals("Message ChatGPT", driver.lastSetTextSelectorText);
         assertTrue(driver.setTextValues.get(0).contains("Scene 1 ONLY"));
     }
@@ -237,8 +235,7 @@ public class Phase2AutomationExecutorsTest {
         StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
             .execute("proj_compose_capture", true);
 
-        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
-        assertEquals("NEXT_SCENE_READY", outcome.waitingReason);
+        assertEquals(StepOutcome.Type.CONTINUE, outcome.type);
         assertEquals(1, driver.clickCalls); // Send only; no batch prompt or extra scroll.
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_compose_capture");
         JSONArray prompts = artifacts.optJSONArray("chatgptImagePrompts");
@@ -369,8 +366,7 @@ public class Phase2AutomationExecutorsTest {
 
         StepOutcome recovered = new ChatGptStepAutomation(repo2, recoveryDriver, 50L, 500L, 0L)
             .execute("proj_recover_hindi", true);
-        assertEquals(StepOutcome.Type.WAITING_USER, recovered.type);
-        assertEquals("NEXT_SCENE_READY", recovered.waitingReason);
+        assertEquals(StepOutcome.Type.CONTINUE, recovered.type);
         JSONObject art = repo2.loadWorkflowArtifacts("proj_recover_hindi");
         assertFalse(art.optBoolean("chatgptImagePromptsVerified", false));
         assertEquals(1, art.optJSONArray("chatgptImagePrompts").length());

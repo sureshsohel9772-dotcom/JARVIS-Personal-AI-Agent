@@ -411,7 +411,10 @@ public class ChatGptStepAutomation {
         }
         if (confirmedField == null || sendButton == null) {
             return StepOutcome.waitingUser(
-                stepLabel + ": सक्षम Send बटन या input फ़ील्ड की पुष्टि नहीं हुई; Send क्लिक नहीं किया गया।",
+                stepLabel + ": Send क्लिक नहीं किया गया। Input field="
+                    + (confirmedField != null ? "FOUND" : "NOT_FOUND")
+                    + ", Send=" + (sendButton != null ? "FOUND" : "NOT_FOUND")
+                    + ", visible elements=" + postTypeInspect.elements.size() + ".",
                 "SEND_BUTTON_NOT_CONFIRMED",
                 "ChatGPT में भरा गया prompt जांचें, Send दबाएँ और जवाब पूरा होने पर JARVIS में सेव करें।"
             );

@@ -36,6 +36,34 @@ public class ChatGptSendControllerTest {
             button("Send", true, 850, 1410)).elements));
     }
 
+    @Test public void expandedComposerSendOutsideTextViewportIsAccepted() {
+        UiElementInfo clippedEditor = new UiElementInfo("input", "EditText",
+            "Prompt", "", "", true, true, false, true, 60, 710, 160, 850);
+        UiElementInfo send = button("Send Message", true, 940, 1334);
+        assertSame(send, ChatGptSendController.findSend(Arrays.asList(clippedEditor, send,
+            button("Dictation", true, 830, 1334))));
+    }
+
+    @Test public void nestedSendLabelAndClickableParentAreOneControl() {
+        UiElementInfo icon = new UiElementInfo("", "View", "Send message", "", "",
+            false, false, false, true, 955, 1445, 990, 1480);
+        UiElementInfo parent = button("Send message", true, 940, 1430);
+        assertSame(parent, ChatGptSendController.findSend(screen(PKG, icon, parent).elements));
+    }
+
+    @Test public void repeatedLabelUsesFreshComposerBoundsNotGlobalSelector() {
+        FakeDriver driver = new FakeDriver();
+        ActionOutcome before = screen(PKG, button("Send", true, 940, 200),
+            button("Send", true, 940, 1430));
+        driver.fresh = screen(PKG, button("Send", true, 940, 200),
+            button("Send", true, 940, 1450));
+        assertTrue(ChatGptSendController.clickWithFallback(driver, before,
+            ChatGptSendController.findSend(before.elements)).ok);
+        assertNull(driver.clickedDesc);
+        assertEquals(1, driver.taps);
+        assertEquals(1490f, driver.y, 0f);
+    }
+
     @Test public void failedClickUsesFreshBoundsAndPreciseLabel() {
         FakeDriver driver = new FakeDriver();
         ActionOutcome before = screen(PKG, button("Send prompt", true, 850, 1410));

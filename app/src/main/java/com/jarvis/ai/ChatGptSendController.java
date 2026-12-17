@@ -21,17 +21,17 @@ final class ChatGptSendController {
                 && !isSendId(el.viewId)) continue;
             if (hasBounds(composer) && hasBounds(el)) {
                 int height = el.bottom - el.top;
-                int width = el.right - el.left;
-                if (width > (composer.right - composer.left) / 2
-                    || height > Math.max(200, (composer.right - composer.left) / 3)) continue;
-                // Allow the row immediately below a tall composer (including a visible keyboard).
-                if (el.bottom < composer.top || el.top > composer.bottom + 2 * height
-                    || el.right < (composer.left + composer.right) / 2) continue;
+                // The EditText is the text viewport, not the composer card. In the
+                // expanded Android composer the Send row is outside that viewport;
+                // its distance and width are not proportional to the EditText.
+                // Reject historical controls above the editor, not the genuine
+                // explicitly labelled Send action below it.
+                if (el.bottom < composer.top - height) continue;
             }
             if (result != null) {
                 // Ancestor/child nodes can expose the same button. Never choose between
                 // distinct labelled controls, even if both claim to be Send.
-                if (!sameBounds(result, el)) return null;
+                if (!sameControl(result, el)) return null;
                 if (el.clickable && !result.clickable) result = el;
             } else {
                 result = el;
@@ -43,7 +43,8 @@ final class ChatGptSendController {
     private static boolean isSendLabel(String value) {
         String s = value.trim().toLowerCase(Locale.ROOT);
         return s.equals("send") || s.equals("send prompt") || s.equals("send message")
-            || s.equals("send button") || s.equals("submit message") || s.equals("भेजें")
+            || s.equals("send button") || s.equals("send message button")
+            || s.equals("send prompt button") || s.equals("submit message") || s.equals("भेजें")
             || s.equals("संदेश भेजें");
     }
 
@@ -65,6 +66,28 @@ final class ChatGptSendController {
             && a.right == b.right && a.bottom == b.bottom;
     }
 
+    private static boolean sameControl(UiElementInfo a, UiElementInfo b) {
+        if (sameBounds(a, b)) return true;
+        if (!hasBounds(a) || !hasBounds(b)) return false;
+        // Compose may expose a labelled icon plus its clickable parent, with
+        // slightly different bounds. They must substantially overlap.
+        long overlap = (long) Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+            * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        long smaller = Math.min((long)(a.right - a.left) * (a.bottom - a.top),
+            (long)(b.right - b.left) * (b.bottom - b.top));
+        return smaller > 0 && overlap * 5 >= smaller * 4;
+    }
+
+    // A repeated label in chat history makes global selector clicking unsafe.
+    static boolean hasOtherSendControl(List<UiElementInfo> elements, UiElementInfo send) {
+        for (UiElementInfo el : elements) {
+            if (el == null || el == send || !el.enabled || el.editable) continue;
+            if ((isSendLabel(el.contentDesc) || isSendLabel(el.text) || isSendId(el.viewId))
+                && !sameControl(send, el)) return true;
+        }
+        return false;
+    }
+
     static ActionOutcome clickWithFallback(AutomationDriver driver, ActionOutcome inspected,
                                             UiElementInfo send) {
         if (Thread.currentThread().isInterrupted()) {
@@ -72,6 +95,26 @@ final class ChatGptSendController {
         }
         // Compose often exposes generic resource IDs on multiple nodes. Prefer the
         // precise accessibility label; fall back to the ID only when no label exists.
+        if (send == null) {
+            return ActionOutcome.error("SEND_BUTTON_NOT_CONFIRMED", "No verified Send action.", inspected.targetPackage);
+        }
+        // If the same label exists elsewhere, use only fresh bounds of the
+        // composer-associated action; do not click the first matching label.
+        if (hasOtherSendControl(inspected.elements, send)) {
+            ActionOutcome fresh = driver.inspectScreen("chatgpt");
+            if (!fresh.ok || !inspected.targetPackage.equals(fresh.targetPackage)
+                || UiCheckHelper.containsLoginOrCaptcha(fresh.elements)
+                || !UiCheckHelper.detectBlockingErrorText(fresh.elements).isEmpty()
+                || UiCheckHelper.isGenerationStillInProgress(fresh.elements)) {
+                return ActionOutcome.error("SEND_BUTTON_NOT_CONFIRMED", "Send screen changed.", inspected.targetPackage);
+            }
+            UiElementInfo current = findSend(fresh.elements);
+            if (!hasBounds(current) || Thread.currentThread().isInterrupted()) {
+                return ActionOutcome.error("SEND_BUTTON_NOT_CONFIRMED", "Fresh Send bounds unavailable.", inspected.targetPackage);
+            }
+            return driver.tapAt((current.left + current.right) / 2.0f,
+                (current.top + current.bottom) / 2.0f, "chatgpt");
+        }
         ActionOutcome clicked = driver.click(
             isSendLabel(send.contentDesc) || isSendLabel(send.text) ? "" : send.viewId,
             isSendLabel(send.contentDesc) ? send.contentDesc : "",

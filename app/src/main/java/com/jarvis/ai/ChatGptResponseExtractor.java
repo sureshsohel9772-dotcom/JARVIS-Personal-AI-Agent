@@ -1067,14 +1067,18 @@ public final class ChatGptResponseExtractor {
 
     private static boolean isAssistantActionSignal(String lower) {
         String clean = stripTrailingChromePunctuation(lower);
-        return ASSISTANT_ACTION_BAR_LABELS.contains(clean)
-            || clean.contains("more actions")
-            || clean.contains("more options")
-            || clean.equals("read aloud")
-            || clean.equals("copy message")
-            || clean.equals("copy response")
+        // "Copy" and generic overflow/share controls are also present on user messages
+        // in the ChatGPT Android UI. They must never establish assistant ownership.
+        // Use controls specific to assistant responses as the ownership signal.
+        return clean.equals("read aloud")
             || clean.equals("good response")
-            || clean.equals("bad response");
+            || clean.equals("bad response")
+            || clean.equals("thumbs up")
+            || clean.equals("thumbs down")
+            || clean.equals("regenerate")
+            || clean.equals("try again")
+            || clean.equals("switch response")
+            || clean.equals("share response");
     }
 
     private static boolean isShortActionControl(String lower) {

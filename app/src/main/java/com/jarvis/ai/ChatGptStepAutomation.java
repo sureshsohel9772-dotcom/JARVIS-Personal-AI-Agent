@@ -408,10 +408,11 @@ public class ChatGptStepAutomation {
                 "SEND_BUTTON_NOT_CONFIRMED", "ChatGPT की स्थिति जांचकर Resume करें।");
         }
         UiElementInfo confirmedField = UiCheckHelper.findPromptInputField(postTypeInspect.elements);
-        UiElementInfo sendButton = UiCheckHelper.findChatGptSendButton(postTypeInspect.elements);
+        UiElementInfo sendButton = UiCheckHelper.findChatGptSendButtonForComposer(postTypeInspect.elements, confirmedField);
         if (confirmedField == null || sendButton == null) {
             return StepOutcome.waitingUser(
-                stepLabel + ": सक्षम Send बटन या input फ़ील्ड की पुष्टि नहीं हुई; Send क्लिक नहीं किया गया।",
+                stepLabel + ": Send की पुष्टि नहीं हुई (input=" + (confirmedField != null ? "found" : "missing")
+                    + ", send=" + (sendButton != null ? "found" : "missing") + "); कोई असुरक्षित क्लिक नहीं किया गया।",
                 "SEND_BUTTON_NOT_CONFIRMED",
                 "ChatGPT में भरा गया prompt जांचें, Send दबाएँ और जवाब पूरा होने पर JARVIS में सेव करें।"
             );
@@ -425,12 +426,7 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ActionOutcome clickRes = driver.click(
-            sendButton.viewId,
-            sendButton.contentDesc,
-            sendButton.text,
-            "chatgpt"
-        );
+        ActionOutcome clickRes = driver.clickVerifiedChatGptSend(sendButton, promptText);
         if (!clickRes.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Send बटन पर क्लिक विफल रहा (" + clickRes.detail + ")।",
@@ -794,8 +790,9 @@ public class ChatGptStepAutomation {
             if (current.ok) {
                 if (UiCheckHelper.containsLoginOrCaptcha(current.elements)
                     || !UiCheckHelper.detectBlockingErrorText(current.elements).isEmpty()) return current;
-                if (UiCheckHelper.findPromptInputField(current.elements) != null
-                    && (!requireSend || UiCheckHelper.findChatGptSendButton(current.elements) != null)) return current;
+                UiElementInfo composer = UiCheckHelper.findPromptInputField(current.elements);
+                if (composer != null && (!requireSend
+                    || UiCheckHelper.findChatGptSendButtonForComposer(current.elements, composer) != null)) return current;
             } else if ("SERVICE_DISABLED".equals(current.code) || "SERVICE_DISCONNECTED".equals(current.code)) return current;
             if (i + 1 >= MAX_COMPOSER_INSPECT_ATTEMPTS) break;
             if (pollIntervalMs > 0) {

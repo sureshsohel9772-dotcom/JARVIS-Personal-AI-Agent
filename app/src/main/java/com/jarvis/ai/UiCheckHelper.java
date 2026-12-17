@@ -718,29 +718,107 @@ public final class UiCheckHelper {
         return firstEditable;
     }
 
-    /** Match the actual ChatGPT Send action rather than prose mentioning send. */
+    /** Match ChatGPT's real Send action, including an accessibility label on its child. */
     public static UiElementInfo findChatGptSendButton(List<UiElementInfo> elements) {
         if (elements == null) return null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable || el.editable) continue;
-            String desc = el.contentDesc.trim().toLowerCase(Locale.ROOT);
-            String text = el.text.trim().toLowerCase(Locale.ROOT);
-            String id = el.viewId.trim().toLowerCase(Locale.ROOT);
-            if (isChatGptSendLabel(desc) || isChatGptSendLabel(text)
-                || id.equals("send") || id.endsWith("/send") || id.endsWith("/send_button")
-                || id.endsWith("/send_btn") || id.endsWith("/btn_send")
-                || id.endsWith("/send_message")) {
-                if (!desc.contains("stop") && !desc.contains("voice")
-                    && !desc.contains("microphone") && !desc.contains("record")) return el;
-            }
+            if (el == null || !el.enabled || el.editable || !isExplicitChatGptSendButton(el)) continue;
+            // A Compose icon can expose the label on a non-clickable child;
+            // the verified accessibility click can climb to its clickable parent.
+            if (el.clickable || el.className.toLowerCase(Locale.ROOT).contains("button")
+                || !el.contentDesc.trim().isEmpty() || isChatGptSendId(el.viewId)) return el;
         }
         return null;
     }
 
+    public static boolean isExplicitChatGptSendButton(UiElementInfo el) {
+        if (el == null || !el.enabled || el.editable) return false;
+        String desc = el.contentDesc.trim().toLowerCase(Locale.ROOT);
+        String text = el.text.trim().toLowerCase(Locale.ROOT);
+        if (desc.contains("stop") || desc.contains("voice") || desc.contains("microphone")
+            || desc.contains("record") || desc.contains("dictat")) return false;
+        return isChatGptSendLabel(desc) || isChatGptSendLabel(text) || isChatGptSendId(el.viewId);
+    }
+
+    private static boolean isChatGptSendId(String value) {
+        String id = value.trim().toLowerCase(Locale.ROOT);
+        if (id.contains("/")) id = id.substring(id.lastIndexOf('/') + 1);
+        return id.equals("send") || id.equals("send_button") || id.equals("send_btn")
+            || id.equals("btn_send") || id.equals("send_message") || id.equals("send_message_button")
+            || id.equals("sendmessagebutton") || id.equals("sendbutton");
+    }
+
     private static boolean isChatGptSendLabel(String value) {
-        return value.equals("send") || value.equals("send prompt")
-            || value.equals("send message") || value.equals("submit prompt")
-            || value.equals("send your message") || value.equals("भेजें") || value.equals("संदेश भेजें");
+        String label = value.trim().toLowerCase(Locale.ROOT).replaceAll("[.!:]+$", "").trim();
+        return label.equals("send") || label.equals("send prompt") || label.equals("send message")
+            || label.equals("send button") || label.equals("send message button")
+            || label.equals("submit prompt") || label.equals("send your message")
+            || label.equals("भेजें") || label.equals("संदेश भेजें");
+    }
+
+    /**
+     * ChatGPT Android sometimes exposes its blue upward arrow as an unlabeled Compose node.
+     * Use only a unique small, enabled clickable control at the far-right edge of the verified
+     * composer, within its bottom action row. Never guess a fixed screen coordinate.
+     */
+    public static UiElementInfo findChatGptSendButtonForComposer(List<UiElementInfo> elements, UiElementInfo composer) {
+        UiElementInfo labeled = findChatGptSendButton(elements);
+        if (labeled != null) {
+            // Exact accessibility labels remain usable on older builds without bounds.
+            if (composer == null || composer.right <= composer.left || composer.bottom <= composer.top
+                || labeled.right <= labeled.left || labeled.bottom <= labeled.top) return labeled;
+            float w = labeled.right - labeled.left, h = labeled.bottom - labeled.top;
+            float cx = (labeled.left + labeled.right) / 2.0f, cy = (labeled.top + labeled.bottom) / 2.0f;
+            if (cx >= composer.right - Math.max(w * 2, (composer.right - composer.left) * 0.22f)
+                && cy >= composer.bottom - Math.max(h * 2, 40)
+                && cy <= composer.bottom + Math.max(h * 3, 100)) return labeled;
+            // A stale Send label in another message is not proof of the composer button.
+        }
+        if (elements == null || composer == null || !composer.editable || !composer.enabled
+            || composer.right <= composer.left || composer.bottom <= composer.top) return null;
+
+        int maxRight = composer.right;
+        for (UiElementInfo el : elements) {
+            if (el != null) maxRight = Math.max(maxRight, el.right);
+        }
+        float screenWidth = maxRight;
+        if (screenWidth <= 0 || composer.right - composer.left < screenWidth * 0.45f
+            || composer.right < screenWidth * 0.70f) return null;
+
+        UiElementInfo match = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable
+                || el.right <= el.left || el.bottom <= el.top) continue;
+            // Labeled voice, attach, expand, stop, and any unrelated controls are excluded.
+            if (!el.contentDesc.trim().isEmpty() || !el.text.trim().isEmpty()
+                || !el.hintText.trim().isEmpty()) continue;
+            String id = el.viewId.toLowerCase(Locale.ROOT);
+            if (id.contains("mic") || id.contains("voice") || id.contains("record") || id.contains("stop")
+                || id.contains("attach") || id.contains("expand") || id.contains("menu")
+                || id.contains("camera") || id.contains("dictat") || id.contains("model")) continue;
+            String cls = el.className.toLowerCase(Locale.ROOT);
+            if (!(cls.contains("button") || cls.contains("imageview") || cls.endsWith(".view"))) continue;
+
+            float w = el.right - el.left, ht = el.bottom - el.top;
+            if (w < screenWidth * 0.025f || ht < screenWidth * 0.025f
+                || w > screenWidth * 0.17f || ht > screenWidth * 0.17f
+                || w / ht < 0.65f || w / ht > 1.55f) continue;
+            float cx = (el.left + el.right) / 2.0f, cy = (el.top + el.bottom) / 2.0f;
+            if (cx < screenWidth * 0.84f || cx < composer.right - w * 1.3f
+                || cx > composer.right + w * 1.4f
+                || cy < composer.bottom - ht * 1.4f || cy > composer.bottom + ht * 2.0f) continue;
+            if (match == null) {
+                match = el;
+            } else {
+                // Distinct candidates in the same region are ambiguous; overlapping duplicate
+                // accessibility wrappers for the same control can be safely coalesced.
+                float oldX = (match.left + match.right) / 2.0f;
+                float oldY = (match.top + match.bottom) / 2.0f;
+                if (Math.abs(cx - oldX) > w * 0.30f || Math.abs(cy - oldY) > ht * 0.30f) return null;
+                if (w * ht < (match.right - match.left) * (match.bottom - match.top)) match = el;
+            }
+        }
+        return match;
     }
 
     public static UiElementInfo findEnabledSendButton(List<UiElementInfo> elements) {

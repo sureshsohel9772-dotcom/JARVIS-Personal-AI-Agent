@@ -281,6 +281,28 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome clickVerifiedChatGptSend(UiElementInfo send, String expectedPrompt) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("chatgpt");
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.clickVerifiedChatGptSend(appContext, send, expectedPrompt, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        ActionOutcome verified = convertResult(ref.get(), false);
+        if (!verified.ok && "ACTION_FAILED".equals(verified.code)
+            && verified.detail.equals("Element was found but click action failed.")
+            && send != null && send.right > send.left && send.bottom > send.top
+            && !Thread.currentThread().isInterrupted()) {
+            // The service has re-confirmed this exact control and draft; the node's native
+            // ACTION_CLICK was explicitly rejected, so one guarded tap is appropriate.
+            return tapAt((send.left + send.right) / 2.0f, (send.top + send.bottom) / 2.0f, "chatgpt");
+        }
+        return verified;
+    }
+
+    @Override
     public ActionOutcome tapAt(float x, float y, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);

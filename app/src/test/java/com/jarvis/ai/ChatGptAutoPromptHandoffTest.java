@@ -312,6 +312,49 @@ public class ChatGptAutoPromptHandoffTest {
         assertFalse(repo.loadWorkflowArtifacts("proj_pending_resume").has("chatgptImagePromptsRawPendingScene"));
     }
 
+    @Test
+    public void unlabeledBlueSendArrowAtComposerEdgeAutomaticallySubmits() throws Exception {
+        ProjectRepository repo = createProject("proj_unlabeled_send", 1);
+        RecordingDriver driver = new RecordingDriver();
+        List<UiElementInfo> expanded = Arrays.asList(
+            new UiElementInfo("", "android.view.View", "", "", "", false, false, false, true, 0, 0, 1080, 1460),
+            new UiElementInfo("", "android.widget.EditText", "", "", "Message", true, true, false, true, 70, 695, 1010, 1290),
+            new UiElementInfo("", "android.widget.ImageButton", "Dictate", "", "", true, false, false, true, 820, 1334, 900, 1414),
+            new UiElementInfo("", "android.view.View", "", "", "", true, false, false, true, 940, 1334, 1020, 1414),
+            new UiElementInfo("", "android.widget.ImageButton", "Expand", "", "", true, false, false, true, 704, 1334, 784, 1414)
+        );
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", expanded));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        String answer = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Send arrow response captured.\"}]}";
+        for (int i = 0; i < 2; i++) {
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.doneScreen()));
+            driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", answer));
+        }
+        StepOutcome result = new ChatGptStepAutomation(repo, driver, 50L, 1000L, 0L)
+            .execute("proj_unlabeled_send", true);
+        assertEquals(StepOutcome.Type.COMPLETED, result.type);
+        assertEquals(1, driver.tapCalls);
+        assertEquals(980f, driver.lastTapX, 0.1f);
+        assertEquals(1374f, driver.lastTapY, 0.1f);
+        assertEquals(0, driver.clickCalls);
+    }
+
+    @Test
+    public void geometryNeverSelectsDictationOrAmbiguousControls() {
+        UiElementInfo composer = new UiElementInfo("", "android.widget.EditText", "", "", "Message", true, true, false, true, 70, 695, 1010, 1290);
+        UiElementInfo mic = new UiElementInfo("", "android.widget.ImageButton", "Microphone", "", "", true, false, false, true, 940, 1334, 1020, 1414);
+        assertEquals(null, UiCheckHelper.findChatGptSendButtonForComposer(Arrays.asList(composer, mic), composer));
+        UiElementInfo first = new UiElementInfo("", "android.view.View", "", "", "", true, false, false, true, 940, 1334, 1020, 1414);
+        UiElementInfo second = new UiElementInfo("", "android.view.View", "", "", "", true, false, false, true, 940, 1250, 1020, 1330);
+        assertEquals(null, UiCheckHelper.findChatGptSendButtonForComposer(Arrays.asList(composer, first, second), composer));
+    }
+
+    @Test
+    public void nonClickableComposeChildWithSendLabelIsRecognized() {
+        UiElementInfo send = new UiElementInfo("", "android.view.View", "Send message", "", false, false, false, true);
+        assertEquals(send, UiCheckHelper.findChatGptSendButton(Arrays.asList(send)));
+    }
+
     private ProjectRepository createProject(String projectId, int sceneCount) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         StringBuilder script = new StringBuilder();
@@ -393,6 +436,8 @@ public class ChatGptAutoPromptHandoffTest {
         final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
         final List<String> setTextValues = new ArrayList<>();
         int clickCalls = 0;
+        int tapCalls = 0;
+        float lastTapX, lastTapY;
         int launchCalls = 0;
         int maxSuccessfulLaunches = Integer.MAX_VALUE;
         String lastClickedViewId = "";
@@ -476,6 +521,9 @@ public class ChatGptAutoPromptHandoffTest {
 
         @Override
         public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            tapCalls++;
+            lastTapX = x;
+            lastTapY = y;
             return ActionOutcome.success("ok", "com.openai.chatgpt");
         }
 

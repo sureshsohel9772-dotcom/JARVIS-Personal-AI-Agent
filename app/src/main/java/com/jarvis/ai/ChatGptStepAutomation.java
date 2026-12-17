@@ -23,7 +23,7 @@ import org.json.JSONObject;
 public class ChatGptStepAutomation {
 
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
-    private static final long RESPONSE_TIMEOUT_MS = 60000L;
+    private static final long RESPONSE_TIMEOUT_MS = 180000L;
     private static final long POLL_INTERVAL_MS = 1200L;
     private static final int MAX_TRANSIENT_INSPECT_MISSES = 3;
 
@@ -358,24 +358,46 @@ public class ChatGptStepAutomation {
             return StepOutcome.retryableError(stepLabel + ": Cancelled before checking the Send button.");
         }
 
-        ActionOutcome postTypeInspect = driver.inspectScreen("chatgpt");
-        if (!postTypeInspect.ok) {
-            return StepOutcome.waitingUser(
-                stepLabel + ": Send करने से पहले ChatGPT स्क्रीन की पुनः जाँच विफल रही।",
-                "POST_TYPE_INSPECT_FAILED",
-                "ChatGPT में prompt की जांच करें, स्वयं Send दबाएँ और प्राप्त output सेव करें।"
-            );
+        ActionOutcome postTypeInspect = null;
+        UiElementInfo confirmedField = null;
+        UiElementInfo sendButton = null;
+        // Compose can recompose asynchronously after ACTION_SET_TEXT. Wait for the
+        // enabled Send control, not a fixed one-shot snapshot.
+        for (int attempt = 0; attempt < 8; attempt++) {
+            if (Thread.currentThread().isInterrupted()) {
+                return StepOutcome.retryableError("Interrupted before ChatGPT Send.");
+            }
+            postTypeInspect = driver.inspectScreen("chatgpt");
+            if (postTypeInspect.ok) {
+                if (UiCheckHelper.containsLoginOrCaptcha(postTypeInspect.elements)) {
+                    return StepOutcome.waitingUser(
+                        stepLabel + ": Login / CAPTCHA appeared before Send.",
+                        "LOGIN_OR_CAPTCHA_REQUIRED", "Login/CAPTCHA पूरा करके Resume दबाएँ।");
+                }
+                if (!UiCheckHelper.detectBlockingErrorText(postTypeInspect.elements).isEmpty()
+                    || UiCheckHelper.isGenerationStillInProgress(postTypeInspect.elements)) {
+                    return StepOutcome.waitingUser(
+                        stepLabel + ": ChatGPT is busy or displaying an error; Send not pressed.",
+                        "CHATGPT_NOT_READY", "ChatGPT जवाब पूरा होने पर Resume दबाएँ।");
+                }
+                confirmedField = UiCheckHelper.findPromptInputField(postTypeInspect.elements);
+                sendButton = ChatGptSendController.findSend(postTypeInspect.elements);
+                if (confirmedField != null && sendButton != null) break;
+            }
+            if (attempt < 7 && pollIntervalMs > 0) {
+                try {
+                    Thread.sleep(Math.min(500L, pollIntervalMs));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.retryableError("Interrupted while locating ChatGPT Send.");
+                }
+            }
         }
-        if (UiCheckHelper.containsLoginOrCaptcha(postTypeInspect.elements)) {
+        if (postTypeInspect == null || !postTypeInspect.ok) {
             return StepOutcome.waitingUser(
-                stepLabel + ": Prompt दर्ज करने के बाद Login / CAPTCHA दिखाई दिया।",
-                "LOGIN_OR_CAPTCHA_REQUIRED",
-                "Login/CAPTCHA पूरा करके Confirm Step दबाएँ।"
-            );
+                stepLabel + ": ChatGPT screen could not be verified before Send.",
+                "POST_TYPE_INSPECT_FAILED", "ChatGPT खोलकर Resume दबाएँ।");
         }
-
-        UiElementInfo confirmedField = UiCheckHelper.findPromptInputField(postTypeInspect.elements);
-        UiElementInfo sendButton = UiCheckHelper.findEnabledSendButton(postTypeInspect.elements);
         if (confirmedField == null || sendButton == null) {
             return StepOutcome.waitingUser(
                 stepLabel + ": सक्षम Send बटन या input फ़ील्ड की पुष्टि नहीं हुई; Send क्लिक नहीं किया गया।",
@@ -392,11 +414,8 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ActionOutcome clickRes = driver.click(
-            sendButton.viewId,
-            sendButton.contentDesc,
-            sendButton.text,
-            "chatgpt"
+        ActionOutcome clickRes = ChatGptSendController.clickWithFallback(
+            driver, postTypeInspect, sendButton
         );
         if (!clickRes.ok) {
             return StepOutcome.waitingUser(
@@ -848,6 +867,11 @@ public class ChatGptStepAutomation {
             if (pendingOnly) sawStreamingOrPending = true;
             if (userPromptOnly) sawUserPromptOnly = true;
 
+            if (pendingOnly || userPromptOnly) {
+                stablePolls = 0;
+                previousDiff = "";
+                continue;
+            }
             String merged = mergeResponseParts(accumulatedPrefix, diff);
             if (merged.isEmpty()) continue;
 
@@ -970,7 +994,7 @@ public class ChatGptStepAutomation {
             return ResponseWaitResult.success(merged);
         }
 
-        if (!previousDiff.isEmpty()) {
+        if (!previousDiff.isEmpty() && stablePolls >= 2) {
             ActionOutcome finalInspect = driver.inspectScreen("chatgpt");
             if (finalInspect.ok && !UiCheckHelper.isGenerationStillInProgress(finalInspect.elements)) {
                 ChatGptResponseVerification.JsonState state =

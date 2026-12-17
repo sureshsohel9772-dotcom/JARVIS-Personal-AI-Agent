@@ -238,6 +238,44 @@ public class ChatGptAutoPromptHandoffTest {
         assertEquals("Duration: 4 seconds.\nAnim 3", artifacts.getJSONArray("chatgptAnimationPrompts").getString(2));
     }
 
+    @Test
+    public void failedAccessibilityClickUsesFreshSendBoundsAndContinuesTwoScenes() throws Exception {
+        ProjectRepository repo = createProject("proj_send_fallback", 2);
+        RecordingDriver driver = new RecordingDriver();
+        driver.failSendClicks = true;
+        String first = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"First visual.\"}]}";
+        String second = "{\"prompts\":[{\"scene_number\":2,\"prompt\":\"Second visual.\"}]}";
+        List<UiElementInfo> fresh = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "", "", true, true,
+                false, true, 40, 1200, 950, 1450),
+            new UiElementInfo("generic", "Button", "Send prompt", "", "", true, false,
+                false, true, 900, 1430, 1000, 1530));
+        for (String response : Arrays.asList(first, first + "\n" + second)) {
+            driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt",
+                response.equals(first) ? "" : first));
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt",
+                RecordingDriver.readyScreen())); // first detection
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt",
+                fresh)); // fresh bounds after failed ACTION_CLICK
+            for (int i = 0; i < 2; i++) {
+                driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt",
+                    RecordingDriver.doneScreen()));
+                driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", response));
+            }
+        }
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_send_fallback", true);
+        assertEquals(outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.clickCalls);
+        assertEquals(2, driver.tapCalls);
+        assertEquals(950f, driver.lastTapX, 0f);
+        assertEquals(1480f, driver.lastTapY, 0f);
+        assertEquals(2, driver.setTextValues.size());
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_send_fallback");
+        assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified"));
+        assertEquals("First visual.", artifacts.getJSONArray("chatgptImagePrompts").getString(0));
+        assertEquals("Second visual.", artifacts.getJSONArray("chatgptImagePrompts").getString(1));
+    }
+
     private ProjectRepository createProject(String projectId, int sceneCount) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         StringBuilder script = new StringBuilder();
@@ -319,6 +357,9 @@ public class ChatGptAutoPromptHandoffTest {
         final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
         final List<String> setTextValues = new ArrayList<>();
         int clickCalls = 0;
+        boolean failSendClicks;
+        int tapCalls;
+        float lastTapX, lastTapY;
 
         static List<UiElementInfo> readyScreen() {
             return Arrays.asList(
@@ -377,6 +418,7 @@ public class ChatGptAutoPromptHandoffTest {
         @Override
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
             clickCalls++;
+            if (failSendClicks) return ActionOutcome.error("ACTION_FAILED", "click failed", "com.openai.chatgpt");
             return ActionOutcome.success("ok", "com.openai.chatgpt");
         }
 
@@ -397,6 +439,9 @@ public class ChatGptAutoPromptHandoffTest {
 
         @Override
         public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            tapCalls++;
+            lastTapX = x;
+            lastTapY = y;
             return ActionOutcome.success("ok", "com.openai.chatgpt");
         }
 

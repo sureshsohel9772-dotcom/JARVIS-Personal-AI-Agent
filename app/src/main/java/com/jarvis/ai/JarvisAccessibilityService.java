@@ -68,6 +68,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static final String PREFS_VERIFIED_TARGETS = "jarvis_a11y_verified_targets";
     private static final String KEY_VERIFIED_META_AI = "verified_pkg_meta_ai";
     private static final String KEY_VERIFIED_VN_EDITOR = "verified_pkg_vn_editor";
+    private static final String PREFS_CHATGPT_CAPTURE_CONTEXT = "jarvis_chatgpt_capture_context";
+    private static final String KEY_LAST_SUBMITTED_CHATGPT_PROMPT = "last_submitted_prompt";
 
     public static final String STATUS_CONNECTED = "CONNECTED";
     public static final String STATUS_CONNECTING = "CONNECTING";
@@ -1561,11 +1563,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
             safeRecycle(root);
         }
 
+        // The dashboard's manual Capture Response action must use the exact prompt
+        // JARVIS last submitted. Without this context a user bubble can be mistaken
+        // for an assistant answer when both share a Compose/LazyColumn container.
+        String submittedPrompt = "";
+        if (PKG_CHATGPT.equals(pkg)) {
+            submittedPrompt = getSharedPreferences(
+                PREFS_CHATGPT_CAPTURE_CONTEXT,
+                Context.MODE_PRIVATE
+            ).getString(KEY_LAST_SUBMITTED_CHATGPT_PROMPT, "");
+        }
         ChatGptResponseExtractor.ExtractionResult extracted =
             ChatGptResponseExtractor.extractAssistantResponse(
                 state.segments,
                 "",
-                "",
+                submittedPrompt,
                 screenWidth,
                 screenHeight,
                 state.composerTopY
@@ -2167,6 +2179,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 TAG,
                 "SetText verified matchedBy=" + lookup.matchedBy + " mode=" + verification.matchType
             );
+            // Save only the prompt actually verified in ChatGPT's composer. The
+            // standalone dashboard capture button reads this value to exclude the
+            // outgoing user turn and capture only the assistant's subsequent reply.
+            if (PKG_CHATGPT.equals(pkg)) {
+                getSharedPreferences(
+                    PREFS_CHATGPT_CAPTURE_CONTEXT,
+                    Context.MODE_PRIVATE
+                ).edit().putString(KEY_LAST_SUBMITTED_CHATGPT_PROMPT, inputText).apply();
+            }
             return ActionResult.success(
                 "Text entered and verified (" + verification.matchType + ").",
                 pkg,

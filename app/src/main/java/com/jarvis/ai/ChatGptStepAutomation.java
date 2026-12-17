@@ -188,11 +188,18 @@ public class ChatGptStepAutomation {
             ? existingArtifacts.optInt(rawResponseKey + "JsonRepairAttempts", 0)
             : 0;
         if (jsonRepairAttempts > 0) {
-            promptText += "\n\nIMPORTANT JSON REPAIR RETRY: Your previous response was invalid. "
-                + "Return ONLY one syntactically valid JSON object with exactly one prompts item, "
-                + "scene_number=" + sceneNumber + ", and a non-empty prompt string. "
+            String diagnosticKey = rawResponseKey + "JsonRepairDiagnostic";
+            String previousDiagnostic = existingArtifacts != null
+                ? existingArtifacts.optString(diagnosticKey, "")
+                : "";
+            promptText += "\n\nCORRECTION REQUIRED: Your previous Scene " + sceneNumber
+                + " response failed validation"
+                + (previousDiagnostic.isEmpty() ? "." : ": " + previousDiagnostic + ".")
+                + " Generate the same scene again; do not change or invent script facts. "
+                + "Return ONLY valid JSON with exactly one prompts item, scene_number="
+                + sceneNumber + ", and a non-empty prompt string. "
                 + "Escape all quotes and line breaks inside the prompt string. "
-                + "Do not use Markdown fences or add commentary.";
+                + "Do not use Markdown fences or commentary.";
         }
 
         if (promptText.isEmpty() || isStatusPlaceholder(promptText) || isGenericConversationalReply(promptText)) {
@@ -412,30 +419,36 @@ public class ChatGptStepAutomation {
             );
         }
 
-        String extractedPrompt = parseSingleScenePrompt(
-            waited.responseText,
-            sceneNumber,
-            !imagePrompts
-        );
+        ChatGptPromptNormalizer.NormalizationResult normalized =
+            ChatGptPromptNormalizer.normalizeSingleScene(
+                waited.responseText,
+                sceneNumber,
+                !imagePrompts
+            );
+        String extractedPrompt = normalized.ok ? normalized.stepPromptValue : "";
         if (extractedPrompt.isEmpty()) {
             final String repairCounterKey = rawResponseKey + "JsonRepairAttempts";
+            final String repairDiagnosticKey = rawResponseKey + "JsonRepairDiagnostic";
             final int previousRepairAttempts = existingArtifacts != null
                 ? existingArtifacts.optInt(repairCounterKey, 0)
                 : 0;
+            final String diagnostic = normalized.failureCode.name() + ": " + normalized.diagnostic;
             if (previousRepairAttempts < 2) {
-                projectRepository.updateWorkflowArtifacts(projectId, artifacts ->
-                    artifacts.put(repairCounterKey, previousRepairAttempts + 1)
-                );
+                projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+                    artifacts.put(repairCounterKey, previousRepairAttempts + 1);
+                    artifacts.put(repairDiagnosticKey, diagnostic);
+                });
                 return StepOutcome.retryableError(
-                    stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था। "
-                        + "JARVIS ChatGPT से स्वतः सुधार का प्रयास "
+                    stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था ("
+                        + diagnostic + ")। JARVIS ChatGPT से स्वतः सुधार का प्रयास "
                         + (previousRepairAttempts + 1) + "/2 करेगा।"
                 );
             }
             return StepOutcome.waitingUser(
-                stepLabel + ": Scene " + sceneNumber + " का JSON दो स्वतः सुधार प्रयासों के बाद भी अमान्य है।",
+                stepLabel + ": Scene " + sceneNumber + " का JSON दो स्वतः सुधार प्रयासों के बाद भी अमान्य है ("
+                    + diagnostic + ")।",
                 "SCENE_PROMPT_JSON_INVALID",
-                "ChatGPT की सीमा/त्रुटि जाँचें; JARVIS ने दो बार JSON सुधारने का प्रयास किया।"
+                "ChatGPT की सीमा/त्रुटि जाँचें; JARVIS ने दो स्वतः सुधार प्रयास किए।"
             );
         }
 
@@ -602,6 +615,7 @@ public class ChatGptStepAutomation {
             ));
             artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
             artifacts.remove(rawResponseKey + "JsonRepairAttempts");
+            artifacts.remove(rawResponseKey + "JsonRepairDiagnostic");
         });
 
         if (!saved || !appended[0]) {

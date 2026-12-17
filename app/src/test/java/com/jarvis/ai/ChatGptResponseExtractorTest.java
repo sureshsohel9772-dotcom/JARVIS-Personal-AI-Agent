@@ -133,6 +133,39 @@ public class ChatGptResponseExtractorTest {
     }
 
     @Test
+    public void excludesExactJarvisJsonRepairPromptAndCapturesOnlyAssistantJson() {
+        String submittedPrompt =
+            "IMPORTANT JSON REPAIR RETRY: Your previous response was invalid. "
+                + "Return ONLY one syntactically valid JSON object.";
+        String assistantJson =
+            "{\\"prompts\\":[{\\"scene_number\\":1,\\"prompt\\":\\"Clean 16:9 Hindi infographic visual.\\"}]}";
+        List<ResponseSegment> segments = Arrays.asList(
+            new ResponseSegment(
+                submittedPrompt, "", "TextView", 320, 300, 1020, 430,
+                false, true, 7, 0, 260, 1080, 520, false, true
+            ),
+            new ResponseSegment(
+                assistantJson, "", "TextView", 56, 560, 1020, 900,
+                false, true, 8, 0, 540, 1080, 980, false, false
+            ),
+            new ResponseSegment(
+                "Read aloud", "", "Button", 60, 920, 200, 980,
+                true, true, 8, 0, 540, 1080, 1000, true, false
+            )
+        );
+
+        ExtractionResult result = ChatGptResponseExtractor.extractAssistantResponse(
+            segments, "", submittedPrompt, 1080, 2100, 1880
+        );
+
+        assertFalse(result.pendingOnly);
+        assertFalse(result.userPromptOnly);
+        assertTrue(result.assistantText.contains("\\"scene_number\\":1"));
+        assertTrue(result.assistantText.contains("Clean 16:9 Hindi infographic visual."));
+        assertFalse(result.assistantText.contains("IMPORTANT JSON REPAIR RETRY"));
+    }
+
+    @Test
     public void detectsPendingThinkingAndUserPromptOnlyEmptyScreens() {
         ExtractionResult thinkingRes = ChatGptResponseExtractor.extractAssistantResponse(
             Arrays.asList(

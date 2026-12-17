@@ -249,6 +249,11 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual recognition unavailable.", "com.openai.chatgpt");
     }
 
+    /** Bounded foreground recovery for the same ChatGPT conversation after focus loss. */
+    default ActionOutcome recoverChatGptForeground(long timeoutMs) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Foreground recovery unavailable.", "");
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

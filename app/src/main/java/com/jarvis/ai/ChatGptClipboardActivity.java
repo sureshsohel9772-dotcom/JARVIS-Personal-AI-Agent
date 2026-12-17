@@ -61,7 +61,7 @@ public final class ChatGptClipboardActivity extends Activity {
         }
         if (request == null || request.started != getIntent().getLongExtra("started", -1)) {
             request = null;
-            finish();
+            finishAndRemoveTask();
             return;
         }
         TextView message = new TextView(this);
@@ -75,7 +75,7 @@ public final class ChatGptClipboardActivity extends Activity {
     private final Runnable read = new Runnable() {
         @Override public void run() {
             synchronized (ChatGptClipboardActivity.class) {
-                if (request == null || pending != request) { finish(); return; }
+                if (request == null || pending != request) { finishAndRemoveTask(); return; }
             }
             if (hasWindowFocus()) {
                 try {
@@ -88,13 +88,13 @@ public final class ChatGptClipboardActivity extends Activity {
                         CharSequence value = data.getItemAt(0).getText();
                         if (value != null && value.length() > 0 && value.length() <= 262144) {
                             request.text = value.toString();
-                            finish();
+                            finishAndRemoveTask();
                             return;
                         }
                     }
                 } catch (RuntimeException ignored) { /* Fail closed, never log clipboard text. */ }
             }
-            if (SystemClock.elapsedRealtime() >= deadline) finish();
+            if (SystemClock.elapsedRealtime() >= deadline) finishAndRemoveTask();
             else handler.postDelayed(this, 100);
         }
     };

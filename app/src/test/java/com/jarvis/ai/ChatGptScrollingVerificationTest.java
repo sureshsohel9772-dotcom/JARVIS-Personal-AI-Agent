@@ -194,6 +194,41 @@ public class ChatGptScrollingVerificationTest {
         assertEquals(1, ChatGptResponseVerification.countCapturedScenes(truncated));
     }
 
+    @Test
+    public void resumedVerifiedSendRecoversLostTargetAndSavesWithoutSendingAgain() throws Exception {
+        String id = "proj_focus_resume";
+        ProjectRepository repo = createSingleSceneProject(id);
+        JSONObject artifacts = repo.loadWorkflowArtifacts(id);
+        String excerpt = artifacts.getJSONArray("scenes").getJSONObject(0).getString("scriptExcerpt").trim();
+        String prompt = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            artifacts.optString("title", "My YouTube Project"), 1, excerpt);
+        String previous = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Old baseline, never save this.\"}]}";
+        String answer = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Complete fresh Hindi infographic prompt.\"}]}";
+        assertTrue(repo.updateWorkflowArtifacts(id, a -> {
+            JSONObject pending = new JSONObject();
+            pending.put("scene", 1);
+            pending.put("promptHash", ProjectRepository.computeSha256Hex(prompt.getBytes(StandardCharsets.UTF_8)));
+            pending.put("baseline", previous);
+            a.put("chatgptImagePromptsRawPendingSubmission", pending);
+        }));
+
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        driver.adaptive = true;
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", Collections.emptyList());
+        driver.staticInspect = ActionOutcome.error("TARGET_APP_UNAVAILABLE", "Active window unavailable", "");
+        driver.baselineCapture = ActionOutcome.capture(ChatGptClipboardCapture.SOURCE, "com.openai.chatgpt", previous);
+        driver.staticCapture = ActionOutcome.capture(ChatGptClipboardCapture.SOURCE, "com.openai.chatgpt", answer);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L).execute(id, true);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.recoveryCalls);
+        assertEquals(0, driver.typeCalls);
+        assertEquals(0, driver.clickCalls);
+        JSONObject saved = repo.loadWorkflowArtifacts(id);
+        assertEquals("Complete fresh Hindi infographic prompt.", saved.getJSONArray("chatgptImagePrompts").getString(0));
+        assertFalse(saved.has("chatgptImagePromptsRawPendingSubmission"));
+    }
+
     private ProjectRepository createSingleSceneProject(String projectId) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         byte[] audio = "voice-over-bytes".getBytes(StandardCharsets.UTF_8);
@@ -244,6 +279,18 @@ public class ChatGptScrollingVerificationTest {
         ActionOutcome staticCapture;
         boolean scrollForwardShouldFail = false;
 
+        boolean adaptive = false;
+        int recoveryCalls = 0;
+        int typeCalls = 0;
+        int clickCalls = 0;
+
+        @Override public boolean supportsAdaptiveUiActions() { return adaptive; }
+        @Override public ActionOutcome recoverChatGptForeground(long timeoutMs) {
+            recoveryCalls++;
+            staticInspect = waitForegroundResult;
+            return waitForegroundResult;
+        }
+
         int pageIndex = 0;
         int captureCursor = 0;
         boolean baselineConsumed = false;
@@ -293,11 +340,13 @@ public class ChatGptScrollingVerificationTest {
 
         @Override
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+            typeCalls++;
             return ActionOutcome.success("ok", targetAlias);
         }
 
         @Override
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+            clickCalls++;
             return ActionOutcome.success("ok", targetAlias);
         }
 

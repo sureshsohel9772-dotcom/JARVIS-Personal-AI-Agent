@@ -155,7 +155,13 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             try {
                 Intent launch = pm.getLaunchIntentForPackage(pkg);
                 if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    // ChatGPT must retain its existing conversation when resuming a response.
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if ("chatgpt".equals(key)) {
+                        launch.setFlags(launch.getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    } else {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    }
                     appContext.startActivity(launch);
                     return true;
                 }
@@ -255,6 +261,21 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             "Target app '" + targetAlias + "' did not reach foreground in time (" + last.detail + ").",
             last.targetPackage
         );
+    }
+
+    @Override
+    public ActionOutcome recoverChatGptForeground(long timeoutMs) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("chatgpt");
+        ActionOutcome settled = waitForForeground("chatgpt", Math.min(1600L, timeoutMs));
+        if (settled.ok || !isAccessibilityConnected()) return settled;
+        ActionOutcome current = inspectScreen("chatgpt");
+        if (current.ok) return current;
+        // Do not interrupt another identifiable app or bypass login/safety checks.
+        String active = current.targetPackage;
+        if (!"TARGET_APP_UNAVAILABLE".equals(current.code)
+            || (!active.isEmpty() && !active.equals(appContext.getPackageName()))) return current;
+        if (!launchApp("chatgpt")) return current;
+        return waitForForeground("chatgpt", timeoutMs);
     }
 
     @Override

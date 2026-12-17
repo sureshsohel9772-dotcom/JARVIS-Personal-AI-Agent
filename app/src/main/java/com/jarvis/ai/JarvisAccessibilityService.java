@@ -1544,6 +1544,28 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null && "chatgpt".equalsIgnoreCase(requestedTarget)
+            && Build.VERSION.SDK_INT >= 21) {
+            // A transient accessibility/clipboard window can leave active-root null.
+            // Recover only the active application window of the approved target,
+            // never inspect a background ChatGPT window.
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) for (AccessibilityWindowInfo w : windows) {
+                try {
+                    if (root == null && w.isActive() && w.isFocused()
+                        && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        AccessibilityNodeInfo candidate = w.getRoot();
+                        if (candidate != null && PKG_CHATGPT.equals(safeString(candidate.getPackageName()))) {
+                            root = candidate;
+                        } else {
+                            safeRecycle(candidate);
+                        }
+                    }
+                } finally {
+                    w.recycle();
+                }
+            }
+        }
         if (root == null) {
             return WindowValidation.fail(
                 null,

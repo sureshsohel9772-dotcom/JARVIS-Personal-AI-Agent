@@ -273,6 +273,18 @@ public class ChatGptStepAutomation {
             return StepOutcome.retryableError(stepLabel + ": Cancelled before inspecting existing ChatGPT response.");
         }
 
+        final String pendingKey = rawResponseKey + "PendingSubmission";
+        final String promptHash = ProjectRepository.computeSha256Hex(promptText.getBytes(StandardCharsets.UTF_8));
+        JSONObject pending = existingArtifacts == null ? null : existingArtifacts.optJSONObject(pendingKey);
+        boolean resumePending = driver.supportsAdaptiveUiActions() && pending != null
+            && pending.optInt("scene", -1) == sceneNumber
+            && promptHash.equals(pending.optString("promptHash", ""));
+        String baselineText;
+        if (resumePending) {
+            // A previous verified Send already happened. Never retype or resubmit
+            // merely because the clipboard window temporarily stole focus.
+            baselineText = pending.optString("baseline", "");
+        } else {
         // Collect previously captured raw responses for earlier scenes so Resume never
         // re-accepts old chat history and can detect if THIS scene's response is already ready.
         String previousRawBaseline = buildPreviousSavedRawBaseline(existingArtifacts, rawResponseKey);
@@ -287,19 +299,16 @@ public class ChatGptStepAutomation {
             }
         }
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
-        String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
+        baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
+        // Capture may temporarily focus JARVIS even when clipboard reading fails.
+        // First try to consume a complete visible response, then restore foreground
+        // before using any previously discovered input-field selector.
         // If we can see a completed old action row but could not copy its content,
         // do not send another scene without a trustworthy pre-send baseline.
         if (!baselineCapture.ok && ChatGptClipboardCapture.latestCopy(fg.elements) != null) {
             return StepOutcome.waitingUser(stepLabel + ": पुराने ChatGPT जवाब की पहचान नहीं हो सकी।",
                 "CHATGPT_BASELINE_UNVERIFIED", "ChatGPT के आखिरी जवाब पर Capture Response चलाएँ या नया chat खोलें, फिर Resume करें।");
         }
-        if (ChatGptClipboardCapture.isCopied(baselineCapture.detail)) {
-            fg = driver.waitForForeground("chatgpt", foregroundTimeoutMs);
-            if (!fg.ok) return StepOutcome.waitingUser(stepLabel + ": ChatGPT में वापस नहीं आ सके।",
-                "TARGET_APP_LOST", "ChatGPT खोलकर Resume करें।");
-        }
-
         // On Pause->Resume or WAITING_USER->Resume, inspect if ChatGPT ALREADY displays a
         // completed, valid response for the current unfinished scene. Read and validate it
         // instead of typing/submitting a new prompt or status string.
@@ -322,6 +331,22 @@ public class ChatGptStepAutomation {
         );
         if (alreadyReadyOutcome != null) {
             return alreadyReadyOutcome;
+        }
+
+        if (driver.supportsAdaptiveUiActions()) {
+            fg = driver.recoverChatGptForeground(foregroundTimeoutMs);
+            if (!fg.ok) return StepOutcome.waitingUser(stepLabel + ": ChatGPT में वापस नहीं आ सके।",
+                "TARGET_APP_LOST", "ChatGPT खोलकर Resume करें।");
+            if (UiCheckHelper.containsLoginOrCaptcha(fg.elements)
+                || !UiCheckHelper.detectBlockingErrorText(fg.elements).isEmpty()
+                || UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
+                return StepOutcome.waitingUser(stepLabel + ": ChatGPT अभी तैयार नहीं है।",
+                    "CHATGPT_NOT_READY", "जवाब पूरा होने पर Resume करें।");
+            }
+        } else if (ChatGptClipboardCapture.isCopied(baselineCapture.detail)) {
+            fg = driver.waitForForeground("chatgpt", foregroundTimeoutMs);
+            if (!fg.ok) return StepOutcome.waitingUser(stepLabel + ": ChatGPT में वापस नहीं आ सके।",
+                "TARGET_APP_LOST", "ChatGPT खोलकर Resume करें।");
         }
 
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
@@ -439,6 +464,21 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (driver.supportsAdaptiveUiActions()) {
+            final String savedBaseline = baselineText;
+            boolean recorded = projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+                JSONObject submission = new JSONObject();
+                submission.put("scene", sceneNumber);
+                submission.put("promptHash", promptHash);
+                submission.put("baseline", savedBaseline);
+                artifacts.put(pendingKey, submission);
+            });
+            if (!recorded) return StepOutcome.waitingUser(
+                stepLabel + ": Send हुआ लेकिन उसकी स्थिति सेव नहीं हो सकी।",
+                "SUBMISSION_STATE_SAVE_FAILED", "ChatGPT का जवाब सुरक्षित करके JARVIS में Save करें।");
+        }
+        } // new submission; an existing verified submission skips input and Send
+
         if (Thread.currentThread().isInterrupted()) {
             return StepOutcome.retryableError(stepLabel + ": Cancelled after Send; response capture stopped.");
         }
@@ -490,6 +530,7 @@ public class ChatGptStepAutomation {
             final String diagnostic = normalized.failureCode.name() + ": " + normalized.diagnostic;
             if (previousRepairAttempts < 2) {
                 projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+                    artifacts.remove(pendingKey);
                     artifacts.put(repairCounterKey, previousRepairAttempts + 1);
                     artifacts.put(repairDiagnosticKey, diagnostic);
                 });
@@ -706,6 +747,7 @@ public class ChatGptStepAutomation {
                 arr.toString().getBytes(StandardCharsets.UTF_8)
             ));
             artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
+            artifacts.remove(rawResponseKey + "PendingSubmission");
             artifacts.remove(rawResponseKey + "JsonRepairAttempts");
             artifacts.remove(rawResponseKey + "JsonRepairDiagnostic");
         });
@@ -785,6 +827,7 @@ public class ChatGptStepAutomation {
         String pendingScrollSignature = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
+        int foregroundRecoveries = 0;
         int scrollForwardAttempts = 0;
         int unchangedAfterSwipe = 0;
         boolean scrollButtonClicked = false;
@@ -824,6 +867,18 @@ public class ChatGptStepAutomation {
                     );
                 }
                 consecutiveInspectMisses++;
+                if (consecutiveInspectMisses >= MAX_TRANSIENT_INSPECT_MISSES
+                    && foregroundRecoveries < 2
+                    && "TARGET_APP_UNAVAILABLE".equals(inspect.code)
+                    && driver.supportsAdaptiveUiActions()) {
+                    foregroundRecoveries++;
+                    ActionOutcome recovered = driver.recoverChatGptForeground(foregroundTimeoutMs);
+                    if (recovered.ok) {
+                        consecutiveInspectMisses = 0;
+                        // Do not clear the submitted prompt, baseline, or accumulated response.
+                        continue;
+                    }
+                }
                 if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
                     return ResponseWaitResult.fail(
                         "TARGET_APP_LOST",

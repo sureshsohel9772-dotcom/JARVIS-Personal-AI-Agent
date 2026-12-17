@@ -1006,67 +1006,16 @@ public class ChatGptStepAutomation {
         int expectedSceneNumber,
         boolean animation
     ) {
-        if (responseText == null || responseText.trim().isEmpty()) return "";
-        if (isStatusPlaceholder(responseText) || isGenericConversationalReply(responseText)) {
-            return "";
-        }
-        String normalizedInput = responseText.replace("\uFEFF", "").replace("\r\n", "\n").trim();
-        String candidate = extractJsonCandidate(normalizedInput);
-        if (!candidate.isEmpty()) {
-            // ChatGPT sometimes places literal line breaks/tabs inside the prompt string.
-            // Escape control characters only inside quoted JSON strings before strict validation.
-            candidate = escapeControlCharactersInsideJsonStrings(candidate);
-            try {
-                JSONObject root = new JSONObject(candidate);
-                JSONArray items = root.optJSONArray("prompts");
-                if (items == null) items = root.optJSONArray("image_prompts");
-                if (items == null) items = root.optJSONArray("animation_prompts");
-                if (items == null) items = root.optJSONArray("items");
-                if (items == null) items = root.optJSONArray("scenes");
-                if (items == null || items.length() != 1) return "";
-                JSONObject item = items.optJSONObject(0);
-                int responseSceneNumber = item != null
-                    ? item.optInt("scene_number", item.optInt("scene", -1))
-                    : -1;
-                if (item == null || responseSceneNumber != expectedSceneNumber) {
-                    return "";
-                }
-                String prompt = item.optString("prompt", "").trim();
-                if (prompt.isEmpty()) prompt = item.optString(
-                    animation ? "animation_prompt" : "image_prompt", ""
-                ).trim();
-                if (prompt.isEmpty()
-                    || isStatusPlaceholder(prompt)
-                    || isGenericConversationalReply(prompt)) {
-                    return "";
-                }
-                if (animation) {
-                    int duration = item.optInt("duration_seconds", 0);
-                    if (duration != 4 && duration != 6 && duration != 8) return "";
-                    return "Duration: " + duration + " seconds.\n" + prompt;
-                }
-                return prompt;
-            } catch (JSONException ignored) {
-                // Permit a plain-text response only when it unambiguously matches the requested scene.
-            }
-        }
-        if (animation) {
-            // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
-            return "";
-        }
-        Pattern expectedHeading = Pattern.compile(
-            "(?im)^\\s*(?:#{1,6}\\s*)?(?:scene|image\\s+prompt)\\s*" + expectedSceneNumber + "\\b"
-        );
-        if (!expectedHeading.matcher(normalizedInput).find()) {
-            return "";
-        }
-        List<String> fallback = parsePromptList(normalizedInput);
-        if (fallback.size() != 1
-            || isStatusPlaceholder(fallback.get(0))
-            || isGenericConversationalReply(fallback.get(0))) {
-            return "";
-        }
-        return fallback.get(0);
+        // Keep one authoritative parser for both production handoff and JVM tests.
+        // This accepts fenced JSON, repairs safe formatting issues, validates the
+        // requested scene, and defaults omitted animation duration to 4 seconds.
+        ChatGptPromptNormalizer.NormalizationResult result =
+            ChatGptPromptNormalizer.normalizeSingleScene(
+                responseText,
+                expectedSceneNumber,
+                animation
+            );
+        return result.ok ? result.stepPromptValue : "";
     }
 
     private static String escapeControlCharactersInsideJsonStrings(String json) {

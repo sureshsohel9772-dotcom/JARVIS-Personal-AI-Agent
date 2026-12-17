@@ -11,9 +11,16 @@ final class ChatGptClipboardCapture {
     static AutomationDriver.UiElementInfo latestCopy(List<AutomationDriver.UiElementInfo> elements) {
         if (elements == null || UiCheckHelper.isGenerationStillInProgress(elements)
             || UiCheckHelper.findScrollToBottomButton(elements) != null) return null;
+        int composerTop = Integer.MAX_VALUE;
+        for (AutomationDriver.UiElementInfo e : elements) {
+            if (e != null && e.editable && e.enabled && e.top > 0 && e.bottom > e.top) {
+                composerTop = Math.min(composerTop, e.top);
+            }
+        }
         AutomationDriver.UiElementInfo best = null;
         for (AutomationDriver.UiElementInfo copy : elements) {
-            if (copy == null || !copy.enabled || copy.editable || copy.bottom <= copy.top) continue;
+            if (copy == null || !copy.enabled || copy.editable || copy.bottom <= copy.top
+                || copy.bottom > composerTop) continue;
             String label = label(copy);
             if (!label.equals("copy") && !label.equals("copy response") && !label.equals("copy message")) continue;
             // The observed ChatGPT Compose UI puts Read aloud and Share beside Copy.
@@ -22,7 +29,7 @@ final class ChatGptClipboardCapture {
             int center = copy.top + (copy.bottom - copy.top) / 2;
             for (AutomationDriver.UiElementInfo peer : elements) {
                 if (peer == null || !peer.enabled || peer.bottom <= peer.top
-                    || center < peer.top || center > peer.bottom) continue;
+                    || center < peer.top || center > peer.bottom || peer.bottom > composerTop) continue;
                 read |= label(peer).equals("read aloud");
                 share |= label(peer).equals("share");
             }

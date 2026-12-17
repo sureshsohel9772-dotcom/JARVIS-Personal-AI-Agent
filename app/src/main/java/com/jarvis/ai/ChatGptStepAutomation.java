@@ -836,6 +836,13 @@ public class ChatGptStepAutomation {
         boolean sawUserPromptOnly = false;
         boolean sawCaptureAttempt = false;
         final int maxScrollForwardAttempts = 12;
+        int adaptiveScrollAttempts = 0;
+        int adaptiveIdlePolls = 0;
+        int adaptiveStuckScrolls = 0;
+        String adaptiveLastScrollViewport = "";
+        String adaptiveStableJson = "";
+        int adaptiveStableJsonPolls = 0;
+        boolean adaptiveBottomButtonTried = false;
 
         while (System.currentTimeMillis() <= deadline) {
             if (Thread.currentThread().isInterrupted()) {
@@ -868,7 +875,7 @@ public class ChatGptStepAutomation {
                 }
                 consecutiveInspectMisses++;
                 if (consecutiveInspectMisses >= MAX_TRANSIENT_INSPECT_MISSES
-                    && foregroundRecoveries < 2
+                    && foregroundRecoveries < 4
                     && "TARGET_APP_UNAVAILABLE".equals(inspect.code)
                     && driver.supportsAdaptiveUiActions()) {
                     foregroundRecoveries++;
@@ -915,7 +922,8 @@ public class ChatGptStepAutomation {
 
             // Copy yields the complete original message, not a viewport fragment. Do not
             // strip/merge its JSON or mistake the old pre-send answer for a new one.
-            if (captured.ok && ChatGptClipboardCapture.isCopied(captured.detail)) {
+            boolean copiedTransport = captured.ok && ChatGptClipboardCapture.isCopied(captured.detail);
+            if (copiedTransport) {
                 String copied = captured.capturedText.trim();
                 if (!streaming && !copied.isEmpty() && !copied.equals(baselineText.trim())
                     && !copied.equals(submittedPrompt.trim())) {
@@ -923,13 +931,15 @@ public class ChatGptStepAutomation {
                     // not the viewport completeness heuristic, validates its JSON.
                     return ResponseWaitResult.successCopied(copied);
                 }
-                continue;
+                // A previous response's Copy row can be visible above the current
+                // response. Do not keep clicking it; the adaptive path seeks the bottom.
+                if (!driver.supportsAdaptiveUiActions()) continue;
             }
 
             boolean pendingOnly = captured.pendingOnly;
-            boolean userPromptOnly = captured.userPromptOnly;
+            boolean userPromptOnly = captured.userPromptOnly || copiedTransport;
             String diff = "";
-            if (!captured.segments.isEmpty()) {
+            if (!copiedTransport && !captured.segments.isEmpty()) {
                 ChatGptResponseExtractor.ExtractionResult extracted =
                     ChatGptResponseExtractor.extractAssistantResponse(
                         captured.segments,
@@ -942,7 +952,7 @@ public class ChatGptStepAutomation {
                 pendingOnly = pendingOnly || extracted.pendingOnly;
                 userPromptOnly = userPromptOnly || extracted.userPromptOnly;
                 diff = extracted.assistantText;
-            } else if (captured.ok) {
+            } else if (captured.ok && !copiedTransport) {
                 diff = extractNewResponseDelta(
                     captured.capturedText,
                     baselineText,
@@ -957,6 +967,72 @@ public class ChatGptStepAutomation {
             }
             if (pendingOnly) sawStreamingOrPending = true;
             if (userPromptOnly) sawUserPromptOnly = true;
+
+            if (driver.supportsAdaptiveUiActions()) {
+                // The response viewport may expose no scrollable Accessibility node,
+                // only the user's bubble, or a clipped assistant row. Do not treat
+                // any of these as the end of an answer.
+                if (streaming) {
+                    adaptiveIdlePolls = 0;
+                    adaptiveStableJsonPolls = 0;
+                    continue;
+                }
+                String candidate = (!pendingOnly && !userPromptOnly) ? diff.trim() : "";
+                if (!candidate.isEmpty()
+                    && ChatGptResponseVerification.inspectJsonCompleteness(candidate)
+                        == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
+                    if (candidate.equals(adaptiveStableJson)) adaptiveStableJsonPolls++;
+                    else {
+                        adaptiveStableJson = candidate;
+                        adaptiveStableJsonPolls = 1;
+                    }
+                    if (adaptiveStableJsonPolls >= 2) return ResponseWaitResult.success(candidate);
+                    continue;
+                }
+                // No synthesized/concatenated viewport fragments are committed on
+                // the adaptive path. Obtain the full node or full-message Copy instead.
+                adaptiveStableJsonPolls = 0;
+                adaptiveStableJson = "";
+                if (++adaptiveIdlePolls < 2) continue;
+                adaptiveIdlePolls = 0;
+
+                String viewport = ChatGptResponseVerification.buildViewportSignature(
+                    candidate, captured, inspect.elements);
+                if (viewport.equals(adaptiveLastScrollViewport)) adaptiveStuckScrolls++;
+                else adaptiveStuckScrolls = 0;
+                if (adaptiveScrollAttempts >= 16 || adaptiveStuckScrolls >= 3) {
+                    // Continue waiting for the model to complete or for a fresh
+                    // viewport. Never ask the model to regenerate a merely clipped answer.
+                    continue;
+                }
+                UiElementInfo jump = UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                if (jump != null && !adaptiveBottomButtonTried) {
+                    adaptiveBottomButtonTried = true;
+                    ActionOutcome jumped = driver.click(jump.viewId, jump.contentDesc, jump.text, "chatgpt");
+                    if (jumped.ok) {
+                        adaptiveLastScrollViewport = viewport;
+                        adaptiveScrollAttempts++;
+                        continue;
+                    }
+                }
+                // A gesture in the actual chat content is reliable even when
+                // Compose exposes no ACTION_SCROLL_FORWARD node.
+                ActionOutcome swiped = adaptiveStuckScrolls == 1
+                    && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)
+                    ? driver.scroll("forward", "chatgpt")
+                    : driver.swipe("up", "chatgpt");
+                if (swiped.ok) {
+                    adaptiveScrollAttempts++;
+                    adaptiveLastScrollViewport = viewport;
+                } else if ("TARGET_APP_UNAVAILABLE".equals(swiped.code)) {
+                    // Allow the next inspection to restore the foreground.
+                    adaptiveLastScrollViewport = "";
+                } else {
+                    adaptiveScrollAttempts++;
+                    adaptiveLastScrollViewport = viewport;
+                }
+                continue;
+            }
 
             if (pendingOnly || userPromptOnly) {
                 stablePolls = 0;
@@ -1106,6 +1182,11 @@ public class ChatGptStepAutomation {
                 }
                 return scrollBottomNotReached(previousDiff, expectedSceneCount);
             }
+        }
+
+        if (driver.supportsAdaptiveUiActions() && adaptiveScrollAttempts > 0) {
+            return ResponseWaitResult.fail("SCROLL_BOTTOM_NOT_REACHED",
+                "ChatGPT का पूरा जवाब/Copy अभी सत्यापित नहीं हुआ। अधूरा जवाब सेव नहीं किया गया; Resume उसी भेजे गए Scene की प्रतीक्षा करेगा।");
         }
 
         if (sawUserPromptOnly || (sawCaptureAttempt && !sawStreamingOrPending)) {

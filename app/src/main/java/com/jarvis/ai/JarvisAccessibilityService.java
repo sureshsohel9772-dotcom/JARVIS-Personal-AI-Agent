@@ -1308,6 +1308,31 @@ public class JarvisAccessibilityService extends AccessibilityService {
             Rect bounds = new Rect();
             window.root.getBoundsInScreen(bounds);
             final String activePkg = window.packageName;
+            if (PKG_CHATGPT.equals(activePkg) && "up".equalsIgnoreCase(direction)
+                && startX == null && startY == null && endX == null && endY == null
+                && bounds.width() > 0 && bounds.height() > 0) {
+                // Adapt to the live composer (including IME) rather than swiping the
+                // root's bottom navigation, keyboard, or text input.
+                NodeLookupResult composer = service.findPrimaryEditableNode(window.root);
+                Rect edit = new Rect();
+                if (composer.node != null) {
+                    composer.node.getBoundsInScreen(edit);
+                    if (composer.node != window.root) safeRecycle(composer.node);
+                }
+                int top = bounds.top + Math.round(bounds.height() * 0.12f);
+                int bottom = !edit.isEmpty() && edit.top > top
+                    ? Math.min(edit.top - 24, bounds.bottom - 24)
+                    : bounds.top + Math.round(bounds.height() * 0.68f);
+                if (bottom - top >= Math.max(100, bounds.height() / 6)) {
+                    bounds.set(bounds.left + bounds.width() / 8, top,
+                        bounds.right - bounds.width() / 8, bottom);
+                } else {
+                    safeRecycle(window.root);
+                    deliverResult(callback, ActionResult.error(ResultCode.ACTION_FAILED,
+                        "Chat response viewport too small for safe swipe.", activePkg));
+                    return;
+                }
+            }
             safeRecycle(window.root);
 
             if (bounds.width() <= 0 || bounds.height() <= 0) {
@@ -1477,6 +1502,32 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static ExecutorService getWorkerExecutor() {
         synchronized (EXECUTOR_LOCK) {
             return workerExecutor;
+        }
+    }
+
+    /** Bring only the authorized ChatGPT app forward using the connected service. */
+    static boolean restoreChatGptTask(Context context) {
+        if (Thread.currentThread().isInterrupted()) return false;
+        ServiceAvailability availability = checkServiceReady(context);
+        if (!availability.ready) return false;
+        JarvisAccessibilityService service = availability.service;
+        WindowValidation window = service.validateActiveTargetWindow("chatgpt");
+        try {
+            if (window.ok) return true;
+            String active = window.root == null ? "" : safeString(window.root.getPackageName());
+            if (!active.isEmpty() && !active.equals(service.getPackageName())) return false;
+        } finally {
+            safeRecycle(window.root);
+        }
+        try {
+            Intent launch = service.getPackageManager().getLaunchIntentForPackage(PKG_CHATGPT);
+            if (launch == null) return false;
+            launch.setFlags((launch.getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                | Intent.FLAG_ACTIVITY_NEW_TASK);
+            service.startActivity(launch);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

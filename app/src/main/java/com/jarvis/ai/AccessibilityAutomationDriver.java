@@ -274,7 +274,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String active = current.targetPackage;
         if (!"TARGET_APP_UNAVAILABLE".equals(current.code)
             || (!active.isEmpty() && !active.equals(appContext.getPackageName()))) return current;
-        if (!launchApp("chatgpt")) return current;
+        if (!JarvisAccessibilityService.restoreChatGptTask(appContext)) return current;
         return waitForForeground("chatgpt", timeoutMs);
     }
 

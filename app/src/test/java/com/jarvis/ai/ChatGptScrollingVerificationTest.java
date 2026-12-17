@@ -229,6 +229,41 @@ public class ChatGptScrollingVerificationTest {
         assertFalse(saved.has("chatgptImagePromptsRawPendingSubmission"));
     }
 
+    @Test
+    public void adaptiveCaptureSwipesEvenWithoutScrollableNodeAndVerifiesCompleteResponse() throws Exception {
+        String id = "proj_adaptive_hidden_copy";
+        ProjectRepository repo = createSingleSceneProject(id);
+        JSONObject a = repo.loadWorkflowArtifacts(id);
+        String prompt = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            a.optString("title", "My YouTube Project"), 1,
+            a.getJSONArray("scenes").getJSONObject(0).getString("scriptExcerpt").trim());
+        assertTrue(repo.updateWorkflowArtifacts(id, value -> {
+            JSONObject pending = new JSONObject();
+            pending.put("scene", 1);
+            pending.put("promptHash", ProjectRepository.computeSha256Hex(prompt.getBytes(StandardCharsets.UTF_8)));
+            pending.put("baseline", "");
+            value.put("chatgptImagePromptsRawPendingSubmission", pending);
+        }));
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        driver.adaptive = true;
+        List<UiElementInfo> noScrollNode = Collections.singletonList(
+            new UiElementInfo("input", "EditText", "Ask ChatGPT", "", true, true, false, true));
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", noScrollNode);
+        driver.inspectPages = Arrays.asList(driver.waitForegroundResult, driver.waitForegroundResult);
+        driver.capturePages = Arrays.asList(
+            ActionOutcome.capture("visible clipped", "com.openai.chatgpt",
+                "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Long infographic"),
+            ActionOutcome.capture(ChatGptClipboardCapture.SOURCE, "com.openai.chatgpt",
+                "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Long infographic prompt fully copied.\"}]}"));
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L).execute(id, true);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.swipeCalls);
+        assertEquals(0, driver.typeCalls);
+        assertEquals(0, driver.clickCalls);
+        assertEquals("Long infographic prompt fully copied.",
+            repo.loadWorkflowArtifacts(id).getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
     private ProjectRepository createSingleSceneProject(String projectId) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         byte[] audio = "voice-over-bytes".getBytes(StandardCharsets.UTF_8);

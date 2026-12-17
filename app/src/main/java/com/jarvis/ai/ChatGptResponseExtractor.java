@@ -1020,12 +1020,14 @@ public final class ChatGptResponseExtractor {
     static boolean isLikelyUserBubble(ResponseSegment seg, int screenWidth, ContainerMeta meta) {
         if (seg == null
             || seg.clickable
-            || seg.insideClickableControl
             || !seg.insideScrollable
             || seg.text.length() < 4
             || screenWidth <= 0) {
             return false;
         }
+        // ChatGPT may expose a user message body inside a clickable/long-press
+        // wrapper (for example, to show Copy). The wrapper must not hide the
+        // right-aligned geometry that identifies the message as a user turn.
         if (meta != null) {
             if (meta.hasAssistantActionBar) {
                 return false;

@@ -775,7 +775,7 @@ public final class ChatGptResponseExtractor {
                 continue;
             }
 
-            for (String rawLine : seg.text.replace("\\r\\n", "\\n").split("\\n+")) {
+            for (String rawLine : seg.text.replace("\r\n", "\n").split("\\n+")) {
                 String line = rawLine.trim();
                 if (line.isEmpty() || isUiChromeText(line, false) || isPendingPlaceholder(line)) {
                     continue;

@@ -86,6 +86,30 @@ public class ChatGptResponseExtractorTest {
     }
 
     @Test
+    public void copyOnlyActionBarMustNotMisclassifyUserMessageAsAssistantResponse() {
+        List<ResponseSegment> segments = Arrays.asList(
+            new ResponseSegment(
+                "IMPORTANT JSON REPAIR RETRY: Your previous response was invalid. Return ONLY one syntactically valid JSON object.",
+                "", "TextView", 320, 300, 1020, 430, false, true,
+                7, 0, 260, 1080, 520, false, false
+            ),
+            // ChatGPT also exposes Copy on user messages. Copy alone is not proof of an assistant turn.
+            new ResponseSegment(
+                "Copy", "", "Button", 330, 440, 430, 490, true, true,
+                7, 0, 260, 1080, 520, true, true
+            )
+        );
+
+        ExtractionResult result = ChatGptResponseExtractor.extractAssistantResponse(
+            segments, "", "", 1080, 2100, 1880
+        );
+
+        assertTrue(result.assistantText.isEmpty());
+        assertTrue(result.userPromptOnly);
+        assertFalse(result.pendingOnly);
+    }
+
+    @Test
     public void detectsPendingThinkingAndUserPromptOnlyEmptyScreens() {
         ExtractionResult thinkingRes = ChatGptResponseExtractor.extractAssistantResponse(
             Arrays.asList(

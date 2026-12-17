@@ -468,7 +468,9 @@ public class ChatGptStepAutomation {
                 "STALE_RESPONSE", "ChatGPT का नया जवाब पूरा होने पर Resume करें।");
         }
 
-        ChatGptPromptNormalizer.NormalizationResult normalized = waited.malformedAtBottom
+        ChatGptPromptNormalizer.NormalizationResult normalized = waited.copied
+            ? ChatGptPromptNormalizer.normalizeCopiedScene(waited.responseText, sceneNumber, !imagePrompts)
+            : waited.malformedAtBottom
             ? ChatGptPromptNormalizer.NormalizationResult.failure(
                 ChatGptPromptNormalizer.FailureCode.MALFORMED_JSON,
                 "Completed assistant response contained incomplete or malformed JSON."
@@ -862,10 +864,9 @@ public class ChatGptStepAutomation {
                 String copied = captured.capturedText.trim();
                 if (!streaming && !copied.isEmpty() && !copied.equals(baselineText.trim())
                     && !copied.equals(submittedPrompt.trim())) {
-                    return ChatGptResponseVerification.inspectJsonCompleteness(copied)
-                        == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
-                        ? ResponseWaitResult.malformedAtBottom(copied)
-                        : ResponseWaitResult.success(copied);
+                    // Copy is a complete message transport; the scene-aware decoder,
+                    // not the viewport completeness heuristic, validates its JSON.
+                    return ResponseWaitResult.successCopied(copied);
                 }
                 continue;
             }
@@ -1465,31 +1466,38 @@ public class ChatGptStepAutomation {
         final String detail;
         final String responseText;
         final boolean malformedAtBottom;
+        final boolean copied;
 
         private ResponseWaitResult(
             boolean ok,
             String waitingReason,
             String detail,
             String responseText,
-            boolean malformedAtBottom
+            boolean malformedAtBottom,
+            boolean copied
         ) {
             this.ok = ok;
             this.waitingReason = waitingReason;
             this.detail = detail;
             this.responseText = responseText;
             this.malformedAtBottom = malformedAtBottom;
+            this.copied = copied;
         }
 
         static ResponseWaitResult success(String responseText) {
-            return new ResponseWaitResult(true, "", "", responseText, false);
+            return new ResponseWaitResult(true, "", "", responseText, false, false);
+        }
+
+        static ResponseWaitResult successCopied(String responseText) {
+            return new ResponseWaitResult(true, "", "", responseText, false, true);
         }
 
         static ResponseWaitResult malformedAtBottom(String responseText) {
-            return new ResponseWaitResult(true, "", "", responseText, true);
+            return new ResponseWaitResult(true, "", "", responseText, true, false);
         }
 
         static ResponseWaitResult fail(String reason, String detail) {
-            return new ResponseWaitResult(false, reason, detail, "", false);
+            return new ResponseWaitResult(false, reason, detail, "", false, false);
         }
     }
 }

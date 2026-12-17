@@ -131,7 +131,7 @@ public final class ChatGptResponseVerification {
         if (text == null || text.trim().isEmpty()) {
             return JsonState.NOT_JSON;
         }
-        String candidate = extractCandidateJsonRegion(text);
+        String candidate = extractCandidateJsonRegion(ChatGptPromptNormalizer.normalizeCopiedTransport(text));
         if (candidate.isEmpty()) {
             return JsonState.NOT_JSON;
         }
@@ -294,7 +294,7 @@ public final class ChatGptResponseVerification {
 
     static List<String> extractPromptsFromCompleteJson(String responseText) {
         List<String> prompts = new ArrayList<>();
-        String candidate = extractCandidateJsonRegion(responseText);
+        String candidate = extractCandidateJsonRegion(ChatGptPromptNormalizer.normalizeCopiedTransport(responseText));
         int closeIdx = findBalancedRootEnd(candidate);
         if (closeIdx < 0) {
             return prompts;

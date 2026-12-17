@@ -111,6 +111,115 @@ public final class ChatGptPromptNormalizer {
             + "}]}";
     }
 
+    /**
+     * ChatGPT's Copy action may export Markdown rather than literal text, e.g.
+     * {"prompts":\[{...}\]} and doubled backslashes before embedded quotes.
+     * Only undo a transport layer if the whole result parses as a prompts envelope.
+     * Never invent missing delimiters or alter an already-valid JSON message.
+     */
+    static String normalizeCopiedTransport(String response) {
+        String original = response == null ? "" : response.trim();
+        String candidate = original;
+        if (candidate.startsWith("\uFEFF")) candidate = candidate.substring(1).trim();
+        if (candidate.startsWith("<escape>") && candidate.endsWith("</escape>")) {
+            candidate = candidate.substring(8, candidate.length() - 9).trim();
+        }
+        if (candidate.startsWith("```json") && candidate.endsWith("```")) {
+            candidate = candidate.substring(7, candidate.length() - 3).trim();
+        } else if (candidate.startsWith("```") && candidate.endsWith("```") && candidate.length() >= 6) {
+            candidate = candidate.substring(3, candidate.length() - 3).trim();
+        }
+        if (parseCompleteEnvelope(candidate) != null) return candidate;
+
+        // Require evidence that the envelope itself was Markdown-escaped, not
+        // merely that the prompt string contains backslashes or literal brackets.
+        int field = candidate.indexOf("\"prompts\"");
+        int colon = field < 0 ? -1 : candidate.indexOf(':', field + 9);
+        boolean markdownEnvelope = candidate.startsWith("\\{")
+            || (colon >= 0 && candidate.substring(colon + 1).trim().startsWith("\\["));
+        if (!markdownEnvelope) return original;
+
+        String structuralOnly = decodeMarkdown(candidate, false);
+        if (parseCompleteEnvelope(structuralOnly) != null) return structuralOnly;
+
+        // Some ChatGPT builds also double the JSON escape before embedded quotes.
+        // Decode exactly one Markdown escape layer, not repeated unescaping.
+        String oneLayer = decodeMarkdown(candidate, true);
+        if (parseCompleteEnvelope(oneLayer) != null) return oneLayer;
+        return original;
+    }
+
+    private static String decodeMarkdown(String text, boolean fullLayer) {
+        StringBuilder out = new StringBuilder(text.length());
+        boolean inString = false, escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\' && !escaped && i + 1 < text.length()) {
+                char next = text.charAt(i + 1);
+                boolean punctuation = (next >= 33 && next <= 47) || (next >= 58 && next <= 64)
+                    || (next >= 91 && next <= 96) || (next >= 123 && next <= 126);
+                boolean delimiter = next == '{' || next == '}' || next == '[' || next == ']';
+                if ((fullLayer && punctuation) || (!inString && delimiter)) {
+                    out.append(next);
+                    i++;
+                    if (next == '"' && !fullLayer) inString = !inString;
+                    continue;
+                }
+            }
+            out.append(c);
+            if (escaped) escaped = false;
+            else if (c == '\\' && inString) escaped = true;
+            else if (c == '"') inString = !inString;
+        }
+        return out.toString();
+    }
+
+    private static JSONObject parseCompleteEnvelope(String candidate) {
+        if (candidate == null || candidate.isEmpty() || candidate.charAt(0) != '{'
+            || findBalancedEnd(candidate, 0) != candidate.length() - 1) return null;
+        try {
+            JSONObject root = new JSONObject(candidate);
+            return root.optJSONArray("prompts") != null ? root : null;
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    /** A full clipboard message must contain exactly one requested scene, not a nested fragment. */
+    static NormalizationResult normalizeCopiedScene(String response, int scene, boolean animation) {
+        String candidate = normalizeCopiedTransport(response);
+        JSONObject root = parseCompleteEnvelope(candidate);
+        if (root == null) {
+            return NormalizationResult.failure(FailureCode.MALFORMED_JSON,
+                "Copied message is not a complete prompts JSON envelope ("
+                    + (response == null ? 0 : response.length()) + " characters).");
+        }
+        JSONArray items = root.optJSONArray("prompts");
+        if (items.length() != 1) {
+            return NormalizationResult.failure(FailureCode.MULTIPLE_PROMPT_ITEMS,
+                "Expected one copied prompt item; received " + items.length() + ".");
+        }
+        JSONObject item = items.optJSONObject(0);
+        if (item == null) return NormalizationResult.failure(FailureCode.MALFORMED_JSON,
+            "Copied prompts item is not an object.");
+        Object number = item.opt("scene_number");
+        if (!(number instanceof Number) || ((Number) number).doubleValue() != scene) {
+            return NormalizationResult.failure(FailureCode.SCENE_NUMBER_MISMATCH,
+                "Copied response is not for expected Scene " + scene + ".");
+        }
+        Object prompt = item.opt("prompt");
+        if (!(prompt instanceof String) || ((String) prompt).trim().isEmpty()
+            || ChatGptStepAutomation.isStatusPlaceholder((String) prompt)
+            || ChatGptStepAutomation.isGenericConversationalReply((String) prompt)) {
+            return NormalizationResult.failure(FailureCode.MISSING_PROMPT_TEXT,
+                "Copied prompt is missing or not a non-empty string.");
+        }
+        DurationParseResult duration = parseOrDefaultDuration(item);
+        if (!duration.valid) return NormalizationResult.failure(FailureCode.INVALID_DURATION_SECONDS,
+            duration.diagnostic);
+        return NormalizationResult.success(scene, duration.durationSeconds, (String) prompt, animation);
+    }
+
     public static NormalizationResult normalizeSingleScene(
         String responseText,
         int expectedSceneNumber,
@@ -136,7 +245,7 @@ public final class ChatGptPromptNormalizer {
             );
         }
 
-        String normalizedInput = responseText
+        String normalizedInput = normalizeCopiedTransport(responseText)
             .replace("\uFEFF", "")
             .replace("\r\n", "\n")
             .trim();

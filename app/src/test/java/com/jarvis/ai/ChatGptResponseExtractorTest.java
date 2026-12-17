@@ -138,7 +138,7 @@ public class ChatGptResponseExtractorTest {
             "IMPORTANT JSON REPAIR RETRY: Your previous response was invalid. "
                 + "Return ONLY one syntactically valid JSON object.";
         String assistantJson =
-            "{\\"prompts\\":[{\\"scene_number\\":1,\\"prompt\\":\\"Clean 16:9 Hindi infographic visual.\\"}]}";
+            "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Clean 16:9 Hindi infographic visual.\"}]}";
         List<ResponseSegment> segments = Arrays.asList(
             new ResponseSegment(
                 submittedPrompt, "", "TextView", 320, 300, 1020, 430,
@@ -160,7 +160,7 @@ public class ChatGptResponseExtractorTest {
 
         assertFalse(result.pendingOnly);
         assertFalse(result.userPromptOnly);
-        assertTrue(result.assistantText.contains("\\"scene_number\\":1"));
+        assertTrue(result.assistantText.contains("\"scene_number\":1"));
         assertTrue(result.assistantText.contains("Clean 16:9 Hindi infographic visual."));
         assertFalse(result.assistantText.contains("IMPORTANT JSON REPAIR RETRY"));
     }

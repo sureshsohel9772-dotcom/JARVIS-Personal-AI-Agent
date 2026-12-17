@@ -1604,6 +1604,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
             } else {
                 emptyDetail = "केवल UI chrome / action buttons / banners मिले; ChatGPT का वास्तविक assistant जवाब नहीं मिला।";
             }
+            if (PKG_CHATGPT.equals(pkg) && !extracted.pendingOnly && !extracted.limitOrErrorBannerOnly) {
+                ActionResult copied = tryCopyLatestChatGptResponse();
+                if (copied != null) return copied;
+            }
             return ActionResult.errorWithCaptureMeta(
                 ResultCode.EMPTY_RESPONSE,
                 emptyDetail,
@@ -1617,6 +1621,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
             );
         }
 
+        if (PKG_CHATGPT.equals(pkg) && !extracted.pendingOnly && !extracted.limitOrErrorBannerOnly
+            && ChatGptResponseVerification.inspectJsonCompleteness(cleanAssistantText)
+                == ChatGptResponseVerification.JsonState.TRUNCATED_JSON) {
+            ActionResult copied = tryCopyLatestChatGptResponse();
+            if (copied != null && copied.ok) return copied;
+        }
         return ActionResult.successWithCapturedResponse(
             "Captured " + extracted.keptSegments + " assistant response lines from "
                 + state.segments.size() + " visible nodes.",
@@ -1629,6 +1639,65 @@ public class JarvisAccessibilityService extends AccessibilityService {
             extracted.pendingOnly,
             extracted.userPromptOnly
         );
+    }
+
+    /** Only the full assistant action row is eligible; never read arbitrary clipboard contents. */
+    private ActionResult tryCopyLatestChatGptResponse() {
+        if (Build.VERSION.SDK_INT < 26 || isAutomationOperationCancelled()) return null;
+        ActionResult inspection = performInspectVisibleElements("chatgpt");
+        if (!inspection.ok) return null;
+        AutomationDriver.UiElementInfo copy = ChatGptClipboardCapture.latestCopy(
+            AccessibilityAutomationDriver.toElementsList(inspection.elements));
+        if (copy == null) return null;
+
+        WindowValidation window = validateActiveTargetWindow("chatgpt");
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return null;
+        }
+        long started = System.currentTimeMillis();
+        boolean clicked = false;
+        ArrayDeque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+        nodes.add(window.root);
+        try {
+            while (!nodes.isEmpty() && !isAutomationOperationCancelled()) {
+                AccessibilityNodeInfo node = nodes.poll();
+                try {
+                    if (isSensitiveNode(node) || !node.isVisibleToUser()) continue;
+                    Rect bounds = new Rect();
+                    node.getBoundsInScreen(bounds);
+                    String label = safeString(node.getContentDescription());
+                    if (label.isEmpty()) label = safeString(node.getText());
+                    if (bounds.left == copy.left && bounds.top == copy.top
+                        && bounds.right == copy.right && bounds.bottom == copy.bottom
+                        && label.trim().equalsIgnoreCase(ChatGptClipboardCapture.label(copy))) {
+                        started = System.currentTimeMillis();
+                        clicked = clickNodeOrClickableParent(window.root, node, PKG_CHATGPT,
+                            "latest_assistant_copy").ok;
+                        break;
+                    }
+                    for (int i = 0; i < node.getChildCount(); i++) {
+                        AccessibilityNodeInfo child = node.getChild(i);
+                        if (child != null) nodes.add(child);
+                    }
+                } finally {
+                    if (node != window.root) safeRecycle(node);
+                }
+            }
+        } finally {
+            while (!nodes.isEmpty()) safeRecycle(nodes.poll());
+            safeRecycle(window.root);
+        }
+        if (!clicked || isAutomationOperationCancelled()) return null;
+        String copied = ChatGptClipboardActivity.readAfterCopy(this, started).trim();
+        if (isAutomationOperationCancelled()) return automationCancelledResult(PKG_CHATGPT);
+        if (copied.isEmpty() || ChatGptResponseExtractor.isOnlyUiChrome(copied)) {
+            return ActionResult.error(ResultCode.EMPTY_RESPONSE,
+                "ChatGPT Copy was clicked but no fresh clipboard text was available. Keep ChatGPT open and retry.",
+                PKG_CHATGPT);
+        }
+        return ActionResult.successWithCapturedText(
+            ChatGptClipboardCapture.SOURCE + " captured complete copied message.", PKG_CHATGPT, copied);
     }
 
     private static final class TraversalCaptureResult {
@@ -3038,3 +3107,4 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 }
+

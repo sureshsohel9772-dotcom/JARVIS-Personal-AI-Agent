@@ -288,6 +288,17 @@ public class ChatGptStepAutomation {
         }
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
         String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
+        // If we can see a completed old action row but could not copy its content,
+        // do not send another scene without a trustworthy pre-send baseline.
+        if (!baselineCapture.ok && ChatGptClipboardCapture.latestCopy(fg.elements) != null) {
+            return StepOutcome.waitingUser(stepLabel + ": पुराने ChatGPT जवाब की पहचान नहीं हो सकी।",
+                "CHATGPT_BASELINE_UNVERIFIED", "ChatGPT के आखिरी जवाब पर Capture Response चलाएँ या नया chat खोलें, फिर Resume करें।");
+        }
+        if (ChatGptClipboardCapture.isCopied(baselineCapture.detail)) {
+            fg = driver.waitForForeground("chatgpt", foregroundTimeoutMs);
+            if (!fg.ok) return StepOutcome.waitingUser(stepLabel + ": ChatGPT में वापस नहीं आ सके।",
+                "TARGET_APP_LOST", "ChatGPT खोलकर Resume करें।");
+        }
 
         // On Pause->Resume or WAITING_USER->Resume, inspect if ChatGPT ALREADY displays a
         // completed, valid response for the current unfinished scene. Read and validate it
@@ -448,6 +459,12 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (isPreviouslySavedRaw(existingArtifacts, rawResponseKey, waited.responseText)
+            || (!imagePrompts && isPreviouslySavedRaw(existingArtifacts, "chatgptImagePromptsRaw", waited.responseText))) {
+            return StepOutcome.waitingUser(stepLabel + ": पुराने जवाब को दोबारा स्वीकार नहीं किया गया।",
+                "STALE_RESPONSE", "ChatGPT का नया जवाब पूरा होने पर Resume करें।");
+        }
+
         ChatGptPromptNormalizer.NormalizationResult normalized = waited.malformedAtBottom
             ? ChatGptPromptNormalizer.NormalizationResult.failure(
                 ChatGptPromptNormalizer.FailureCode.MALFORMED_JSON,
@@ -524,6 +541,7 @@ public class ChatGptStepAutomation {
         ActionOutcome baselineCapture
     ) {
         if (baselineCapture == null || fg == null) return null;
+        if (ChatGptClipboardCapture.isCopied(baselineCapture.detail)) return null;
         if (UiCheckHelper.isGenerationStillInProgress(fg.elements)) return null;
         if (baselineCapture.pendingOnly || baselineCapture.userPromptOnly) return null;
 
@@ -835,6 +853,20 @@ public class ChatGptStepAutomation {
             if (!captured.ok && !emptyOutcome) continue;
             sawCaptureAttempt = true;
 
+            // Copy yields the complete original message, not a viewport fragment. Do not
+            // strip/merge its JSON or mistake the old pre-send answer for a new one.
+            if (captured.ok && ChatGptClipboardCapture.isCopied(captured.detail)) {
+                String copied = captured.capturedText.trim();
+                if (!streaming && !copied.isEmpty() && !copied.equals(baselineText.trim())
+                    && !copied.equals(submittedPrompt.trim())) {
+                    return ChatGptResponseVerification.inspectJsonCompleteness(copied)
+                        == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
+                        ? ResponseWaitResult.malformedAtBottom(copied)
+                        : ResponseWaitResult.success(copied);
+                }
+                continue;
+            }
+
             boolean pendingOnly = captured.pendingOnly;
             boolean userPromptOnly = captured.userPromptOnly;
             String diff = "";
@@ -873,7 +905,14 @@ public class ChatGptStepAutomation {
                 continue;
             }
             String merged = mergeResponseParts(accumulatedPrefix, diff);
-            if (merged.isEmpty()) continue;
+            if (merged.isEmpty()) {
+                UiElementInfo bottom = UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                if (!streaming && bottom != null && !scrollButtonClicked) {
+                    scrollButtonClicked = true;
+                    driver.click(bottom.viewId, bottom.contentDesc, bottom.text, "chatgpt");
+                }
+                continue;
+            }
 
             String viewportSignature = ChatGptResponseVerification.buildViewportSignature(
                 merged, captured, inspect.elements
@@ -1451,3 +1490,4 @@ public class ChatGptStepAutomation {
         }
     }
 }
+

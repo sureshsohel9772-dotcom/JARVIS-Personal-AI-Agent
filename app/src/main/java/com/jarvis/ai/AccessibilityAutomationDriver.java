@@ -22,7 +22,7 @@ import org.json.JSONObject;
  */
 public class AccessibilityAutomationDriver implements AutomationDriver {
 
-    private static final long IPC_TIMEOUT_MS = 4500L;
+    private static final long IPC_TIMEOUT_MS = 6500L;
     private static final long POLL_INTERVAL_MS = 350L;
 
     private final Context appContext;
@@ -522,3 +522,4 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         return list;
     }
 }
+

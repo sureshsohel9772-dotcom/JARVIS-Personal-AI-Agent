@@ -47,6 +47,12 @@
 
         </activity>
 
+        <activity
+            android:name=".ChatGptClipboardActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.jarvis.ai.clipboard_capture" />
+
         <service
             android:name=".JarvisAccessibilityService"
             android:label="@string/app_name"

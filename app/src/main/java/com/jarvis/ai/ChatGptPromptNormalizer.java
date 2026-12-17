@@ -649,7 +649,9 @@ public final class ChatGptPromptNormalizer {
             }
             Object val = item.opt(key);
             if (val instanceof Number) {
-                return ((Number) val).intValue();
+                Number number = (Number) val;
+                int scene = number.intValue();
+                return number.doubleValue() == scene ? scene : -1;
             }
             if (val instanceof String) {
                 String trimmed = ((String) val).trim();
@@ -679,7 +681,9 @@ public final class ChatGptPromptNormalizer {
             if (!item.has(key) || item.isNull(key)) {
                 continue;
             }
-            String val = item.optString(key, "").trim();
+            Object rawValue = item.opt(key);
+            if (!(rawValue instanceof String)) continue;
+            String val = ((String) rawValue).trim();
             if (!val.isEmpty()) {
                 return val;
             }
@@ -789,3 +793,4 @@ public final class ChatGptPromptNormalizer {
         }
     }
 }
+

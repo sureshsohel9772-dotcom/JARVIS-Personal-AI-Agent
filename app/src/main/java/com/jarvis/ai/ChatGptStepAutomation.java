@@ -188,11 +188,18 @@ public class ChatGptStepAutomation {
             ? existingArtifacts.optInt(rawResponseKey + "JsonRepairAttempts", 0)
             : 0;
         if (jsonRepairAttempts > 0) {
-            promptText += "\n\nIMPORTANT JSON REPAIR RETRY: Your previous response was invalid. "
-                + "Return ONLY one syntactically valid JSON object with exactly one prompts item, "
-                + "scene_number=" + sceneNumber + ", and a non-empty prompt string. "
+            String diagnosticKey = rawResponseKey + "JsonRepairDiagnostic";
+            String previousDiagnostic = existingArtifacts != null
+                ? existingArtifacts.optString(diagnosticKey, "")
+                : "";
+            promptText += "\n\nCORRECTION REQUIRED: Your previous Scene " + sceneNumber
+                + " response failed validation"
+                + (previousDiagnostic.isEmpty() ? "." : ": " + previousDiagnostic + ".")
+                + " Generate the same scene again; do not change or invent script facts. "
+                + "Return ONLY valid JSON with exactly one prompts item, scene_number="
+                + sceneNumber + ", and a non-empty prompt string. "
                 + "Escape all quotes and line breaks inside the prompt string. "
-                + "Do not use Markdown fences or add commentary.";
+                + "Do not use Markdown fences or commentary.";
         }
 
         if (promptText.isEmpty() || isStatusPlaceholder(promptText) || isGenericConversationalReply(promptText)) {
@@ -269,6 +276,16 @@ public class ChatGptStepAutomation {
         // Collect previously captured raw responses for earlier scenes so Resume never
         // re-accepts old chat history and can detect if THIS scene's response is already ready.
         String previousRawBaseline = buildPreviousSavedRawBaseline(existingArtifacts, rawResponseKey);
+        if (!imagePrompts) {
+            // Image and animation steps may share a ChatGPT conversation. Exclude the
+            // already saved image history before looking for a resumed animation response.
+            String imageBaseline = buildPreviousSavedRawBaseline(existingArtifacts, "chatgptImagePromptsRaw");
+            if (!imageBaseline.isEmpty()) {
+                previousRawBaseline = previousRawBaseline.isEmpty()
+                    ? imageBaseline
+                    : imageBaseline + "\n" + previousRawBaseline;
+            }
+        }
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
         String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
 
@@ -412,33 +429,48 @@ public class ChatGptStepAutomation {
             );
         }
 
-        String extractedPrompt = parseSingleScenePrompt(
-            waited.responseText,
-            sceneNumber,
-            !imagePrompts
-        );
+        ChatGptPromptNormalizer.NormalizationResult normalized = waited.malformedAtBottom
+            ? ChatGptPromptNormalizer.NormalizationResult.failure(
+                ChatGptPromptNormalizer.FailureCode.MALFORMED_JSON,
+                "Completed assistant response contained incomplete or malformed JSON."
+            )
+            : ChatGptPromptNormalizer.normalizeSingleScene(
+                waited.responseText,
+                sceneNumber,
+                !imagePrompts
+            );
+        String extractedPrompt = normalized.ok ? normalized.stepPromptValue : "";
         if (extractedPrompt.isEmpty()) {
             final String repairCounterKey = rawResponseKey + "JsonRepairAttempts";
+            final String repairDiagnosticKey = rawResponseKey + "JsonRepairDiagnostic";
             final int previousRepairAttempts = existingArtifacts != null
                 ? existingArtifacts.optInt(repairCounterKey, 0)
                 : 0;
+            final String diagnostic = normalized.failureCode.name() + ": " + normalized.diagnostic;
             if (previousRepairAttempts < 2) {
-                projectRepository.updateWorkflowArtifacts(projectId, artifacts ->
-                    artifacts.put(repairCounterKey, previousRepairAttempts + 1)
-                );
+                projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+                    artifacts.put(repairCounterKey, previousRepairAttempts + 1);
+                    artifacts.put(repairDiagnosticKey, diagnostic);
+                });
                 return StepOutcome.retryableError(
-                    stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था। "
-                        + "JARVIS ChatGPT से स्वतः सुधार का प्रयास "
+                    stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था ("
+                        + diagnostic + ")। JARVIS ChatGPT से स्वतः सुधार का प्रयास "
                         + (previousRepairAttempts + 1) + "/2 करेगा।"
                 );
             }
             return StepOutcome.waitingUser(
-                stepLabel + ": Scene " + sceneNumber + " का JSON दो स्वतः सुधार प्रयासों के बाद भी अमान्य है।",
+                stepLabel + ": Scene " + sceneNumber + " का JSON दो स्वतः सुधार प्रयासों के बाद भी अमान्य है ("
+                    + diagnostic + ")।",
                 "SCENE_PROMPT_JSON_INVALID",
-                "ChatGPT की सीमा/त्रुटि जाँचें; JARVIS ने दो बार JSON सुधारने का प्रयास किया।"
+                "ChatGPT की सीमा/त्रुटि जाँचें; JARVIS ने दो स्वतः सुधार प्रयास किए।"
             );
         }
 
+        String normalizedJson = ChatGptPromptNormalizer.buildCanonicalJson(
+            normalized.sceneNumber,
+            normalized.durationSeconds,
+            normalized.promptText
+        );
         return persistExtractedSceneAndFinish(
             projectId,
             stepLabel,
@@ -450,6 +482,7 @@ public class ChatGptStepAutomation {
             shaKey,
             verifiedFlagKey,
             extractedPrompt,
+            normalizedJson,
             waited.responseText
         );
     }
@@ -502,7 +535,9 @@ public class ChatGptStepAutomation {
             || ChatGptResponseExtractor.isOnlyUiChrome(existingCandidate)
             || isStatusPlaceholder(existingCandidate)
             || isGenericConversationalReply(existingCandidate)
-            || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, existingCandidate)) {
+            || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, existingCandidate)
+            || (!imagePrompts && isPreviouslySavedRaw(
+                existingArtifacts, "chatgptImagePromptsRaw", existingCandidate))) {
             return null;
         }
 
@@ -537,6 +572,7 @@ public class ChatGptStepAutomation {
                     || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, scrolledReady.responseText)) {
                     return null;
                 }
+                if (scrolledReady.malformedAtBottom) return null;
                 preExtracted = parseSingleScenePrompt(
                     scrolledReady.responseText,
                     sceneNumber,
@@ -550,6 +586,23 @@ public class ChatGptStepAutomation {
             return null;
         }
 
+        ChatGptPromptNormalizer.NormalizationResult readyNormalization =
+            ChatGptPromptNormalizer.normalizeSingleScene(
+                rawToSave,
+                sceneNumber,
+                !imagePrompts
+            );
+        if (!readyNormalization.ok) return null;
+        if (!imagePrompts && existingArtifacts != null) {
+            // A clipped viewport may show only one previous image JSON block, so the
+            // complete-history prefix is not always enough to identify an old response.
+            JSONArray previousImages = existingArtifacts.optJSONArray("chatgptImagePrompts");
+            if (previousImages != null && readyNormalization.promptText.equals(
+                previousImages.optString(sceneIndex, ""))) {
+                return null;
+            }
+        }
+        String normalizedJson = readyNormalization.normalizedJson;
         return persistExtractedSceneAndFinish(
             projectId,
             stepLabel,
@@ -561,6 +614,7 @@ public class ChatGptStepAutomation {
             shaKey,
             verifiedFlagKey,
             preExtracted,
+            normalizedJson,
             rawToSave
         );
     }
@@ -576,6 +630,7 @@ public class ChatGptStepAutomation {
         String shaKey,
         String verifiedFlagKey,
         String promptToSave,
+        String normalizedJson,
         String rawResponse
     ) {
         final boolean[] appended = {false};
@@ -592,6 +647,14 @@ public class ChatGptStepAutomation {
             if (!appended[0]) return;
 
             artifacts.put(promptsArrayKey, arr);
+            String normalizedArrayKey = promptsArrayKey + "Normalized";
+            JSONArray normalizedArray = artifacts.optJSONArray(normalizedArrayKey);
+            if (normalizedArray == null) normalizedArray = new JSONArray();
+            if (!normalizedJson.isEmpty()) {
+                // Use the same JSON-object schema as JarvisBridge, not a quoted JSON string.
+                normalizedArray.put(sceneIndex, new JSONObject(normalizedJson));
+                artifacts.put(normalizedArrayKey, normalizedArray);
+            }
             artifacts.put(rawResponseKey, rawResponse);
             JSONArray rawByScene = artifacts.optJSONArray(rawResponseKey + "ByScene");
             if (rawByScene == null) rawByScene = new JSONArray();
@@ -602,6 +665,7 @@ public class ChatGptStepAutomation {
             ));
             artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
             artifacts.remove(rawResponseKey + "JsonRepairAttempts");
+            artifacts.remove(rawResponseKey + "JsonRepairDiagnostic");
         });
 
         if (!saved || !appended[0]) {
@@ -843,7 +907,14 @@ public class ChatGptStepAutomation {
             }
 
             if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
-                && (!hasScrollableContainer || bottomActionBar)) {
+                && bottomActionBar && scrollBottomButton == null) {
+                // Stable malformed response with a visible assistant action bar: ask
+                // ChatGPT to regenerate it. Never persist a partial JSON container.
+                return ResponseWaitResult.malformedAtBottom(merged);
+            }
+
+            if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
+                && !hasScrollableContainer && scrollBottomButton == null) {
                 return scrollBottomNotReached(merged, expectedSceneCount);
             }
 
@@ -1006,67 +1077,16 @@ public class ChatGptStepAutomation {
         int expectedSceneNumber,
         boolean animation
     ) {
-        if (responseText == null || responseText.trim().isEmpty()) return "";
-        if (isStatusPlaceholder(responseText) || isGenericConversationalReply(responseText)) {
-            return "";
-        }
-        String normalizedInput = responseText.replace("\uFEFF", "").replace("\r\n", "\n").trim();
-        String candidate = extractJsonCandidate(normalizedInput);
-        if (!candidate.isEmpty()) {
-            // ChatGPT sometimes places literal line breaks/tabs inside the prompt string.
-            // Escape control characters only inside quoted JSON strings before strict validation.
-            candidate = escapeControlCharactersInsideJsonStrings(candidate);
-            try {
-                JSONObject root = new JSONObject(candidate);
-                JSONArray items = root.optJSONArray("prompts");
-                if (items == null) items = root.optJSONArray("image_prompts");
-                if (items == null) items = root.optJSONArray("animation_prompts");
-                if (items == null) items = root.optJSONArray("items");
-                if (items == null) items = root.optJSONArray("scenes");
-                if (items == null || items.length() != 1) return "";
-                JSONObject item = items.optJSONObject(0);
-                int responseSceneNumber = item != null
-                    ? item.optInt("scene_number", item.optInt("scene", -1))
-                    : -1;
-                if (item == null || responseSceneNumber != expectedSceneNumber) {
-                    return "";
-                }
-                String prompt = item.optString("prompt", "").trim();
-                if (prompt.isEmpty()) prompt = item.optString(
-                    animation ? "animation_prompt" : "image_prompt", ""
-                ).trim();
-                if (prompt.isEmpty()
-                    || isStatusPlaceholder(prompt)
-                    || isGenericConversationalReply(prompt)) {
-                    return "";
-                }
-                if (animation) {
-                    int duration = item.optInt("duration_seconds", 0);
-                    if (duration != 4 && duration != 6 && duration != 8) return "";
-                    return "Duration: " + duration + " seconds.\n" + prompt;
-                }
-                return prompt;
-            } catch (JSONException ignored) {
-                // Permit a plain-text response only when it unambiguously matches the requested scene.
-            }
-        }
-        if (animation) {
-            // Animation duration is mandatory and must be machine-verifiable (4, 6, or 8 seconds).
-            return "";
-        }
-        Pattern expectedHeading = Pattern.compile(
-            "(?im)^\\s*(?:#{1,6}\\s*)?(?:scene|image\\s+prompt)\\s*" + expectedSceneNumber + "\\b"
-        );
-        if (!expectedHeading.matcher(normalizedInput).find()) {
-            return "";
-        }
-        List<String> fallback = parsePromptList(normalizedInput);
-        if (fallback.size() != 1
-            || isStatusPlaceholder(fallback.get(0))
-            || isGenericConversationalReply(fallback.get(0))) {
-            return "";
-        }
-        return fallback.get(0);
+        // Keep one authoritative parser for both production handoff and JVM tests.
+        // This accepts fenced JSON, repairs safe formatting issues, validates the
+        // requested scene, and defaults omitted animation duration to 4 seconds.
+        ChatGptPromptNormalizer.NormalizationResult result =
+            ChatGptPromptNormalizer.normalizeSingleScene(
+                responseText,
+                expectedSceneNumber,
+                animation
+            );
+        return result.ok ? result.stepPromptValue : "";
     }
 
     private static String escapeControlCharactersInsideJsonStrings(String json) {
@@ -1378,25 +1398,32 @@ public class ChatGptStepAutomation {
         final String waitingReason;
         final String detail;
         final String responseText;
+        final boolean malformedAtBottom;
 
         private ResponseWaitResult(
             boolean ok,
             String waitingReason,
             String detail,
-            String responseText
+            String responseText,
+            boolean malformedAtBottom
         ) {
             this.ok = ok;
             this.waitingReason = waitingReason;
             this.detail = detail;
             this.responseText = responseText;
+            this.malformedAtBottom = malformedAtBottom;
         }
 
         static ResponseWaitResult success(String responseText) {
-            return new ResponseWaitResult(true, "", "", responseText);
+            return new ResponseWaitResult(true, "", "", responseText, false);
+        }
+
+        static ResponseWaitResult malformedAtBottom(String responseText) {
+            return new ResponseWaitResult(true, "", "", responseText, true);
         }
 
         static ResponseWaitResult fail(String reason, String detail) {
-            return new ResponseWaitResult(false, reason, detail, "");
+            return new ResponseWaitResult(false, reason, detail, "", false);
         }
     }
 }

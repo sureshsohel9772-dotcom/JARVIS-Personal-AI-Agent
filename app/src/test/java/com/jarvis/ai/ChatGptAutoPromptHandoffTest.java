@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import org.json.JSONArray;
@@ -59,10 +58,9 @@ public class ChatGptAutoPromptHandoffTest {
         enqueueSceneSubmission(driver, "", s1Fenced);
         enqueueSceneSubmission(driver, s1Fenced, s1Fenced + "\n" + s2Fenced);
 
-        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
-            .execute("proj_fenced_anim", false);
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_fenced_anim", false);
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals("Unexpected handoff outcome: " + outcome.type + " / " + outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
         assertFalse(driver.setTextValues.get(0).contains("duration_seconds"));
         assertFalse(driver.setTextValues.get(1).contains("duration_seconds"));
@@ -99,14 +97,13 @@ public class ChatGptAutoPromptHandoffTest {
         // Immediate re-capture retry -> still broken JSON
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", broken));
         // Automatic corrective re-prompt -> repaired valid JSON
-        enqueueCorrectionSubmission(driver, broken + "\n" + repaired);
+        enqueueCorrectionSubmission(driver, broken, broken + "\n" + repaired);
 
-        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
-            .execute("proj_malformed_recover", true);
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_malformed_recover", true);
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(1).contains("Correction required"));
+        assertTrue(driver.setTextValues.get(1).toLowerCase(java.util.Locale.ROOT).contains("correction required"));
         assertTrue(driver.setTextValues.get(1).contains("Scene 1"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_malformed_recover");
@@ -126,14 +123,13 @@ public class ChatGptAutoPromptHandoffTest {
 
         enqueueSceneSubmission(driver, "", multiItem);
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", multiItem));
-        enqueueCorrectionSubmission(driver, multiItem + "\n" + fixedSingle);
+        enqueueCorrectionSubmission(driver, multiItem, multiItem + "\n" + fixedSingle);
 
-        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
-            .execute("proj_multi_recover", true);
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_multi_recover", true);
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(1).contains("multiple prompt items"));
+        assertTrue(driver.setTextValues.get(1).toLowerCase(java.util.Locale.ROOT).contains("multiple_prompt_items"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_multi_recover");
         assertEquals(1, artifacts.getJSONArray("chatgptImagePrompts").length());
@@ -154,14 +150,13 @@ public class ChatGptAutoPromptHandoffTest {
         // Scene 2 first gets scene_number=1 -> re-capture still wrong -> auto-corrective re-prompt -> scene_number=2
         enqueueSceneSubmission(driver, scene1Ok, scene1Ok + "\n" + wrongScene2);
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1Ok + "\n" + wrongScene2));
-        enqueueCorrectionSubmission(driver, scene1Ok + "\n" + wrongScene2 + "\n" + fixedScene2);
+        enqueueCorrectionSubmission(driver, scene1Ok + "\n" + wrongScene2, scene1Ok + "\n" + wrongScene2 + "\n" + fixedScene2);
 
-        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
-            .execute("proj_mismatch_recover", true);
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_mismatch_recover", true);
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(3, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(2).contains("wrong scene_number instead of 2"));
+        assertTrue(driver.setTextValues.get(2).toLowerCase(java.util.Locale.ROOT).contains("scene_number_mismatch"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_mismatch_recover");
         assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
@@ -182,15 +177,14 @@ public class ChatGptAutoPromptHandoffTest {
 
         enqueueSceneSubmission(driver, "", bad1);
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", bad1));
-        enqueueCorrectionSubmission(driver, bad1 + "\n" + bad2);
-        enqueueCorrectionSubmission(driver, bad1 + "\n" + bad2 + "\n" + bad3);
+        enqueueCorrectionSubmission(driver, bad1, bad1 + "\n" + bad2);
+        enqueueCorrectionSubmission(driver, bad1 + "\n" + bad2, bad1 + "\n" + bad2 + "\n" + bad3);
 
-        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
-            .execute("proj_unrecoverable", true);
+        StepOutcome outcome = executeUntilFinished(repo, driver, "proj_unrecoverable", true);
 
-        assertEquals(StepOutcome.Type.RETRYABLE_ERROR, outcome.type);
-        assertFalse("SCENE_PROMPT_JSON_INVALID".equals(outcome.waitingReason));
-        assertFalse(outcome.detail.contains("SCENE_PROMPT_JSON_INVALID"));
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("SCENE_PROMPT_JSON_INVALID", outcome.waitingReason);
+        assertTrue(outcome.detail.contains("SCENE_NUMBER_MISMATCH"));
         assertFalse(outcome.waitingActionHint.contains("Confirm Step"));
         assertEquals(3, driver.setTextValues.size()); // 1 initial + 2 corrective retries
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_unrecoverable");
@@ -214,9 +208,8 @@ public class ChatGptAutoPromptHandoffTest {
         enqueueSceneSubmission(imageDriver, i1, i1 + "\n" + i2);
         enqueueSceneSubmission(imageDriver, i1 + "\n" + i2, i1 + "\n" + i2 + "\n" + i3);
 
-        StepOutcome imageOutcome = new ChatGptStepAutomation(repo, imageDriver, 50L, 500L, 0L)
-            .execute("proj_preserve_all", true);
-        assertEquals(StepOutcome.Type.COMPLETED, imageOutcome.type);
+        StepOutcome imageOutcome = executeUntilFinished(repo, imageDriver, "proj_preserve_all", true);
+        assertEquals("Image handoff failed: " + imageOutcome.type + " / " + imageOutcome.waitingReason + " / " + imageOutcome.detail, StepOutcome.Type.COMPLETED, imageOutcome.type);
 
         RecordingDriver animDriver = new RecordingDriver();
         String a1 = "```json\n{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Anim 1\"}]}\n```";
@@ -226,9 +219,10 @@ public class ChatGptAutoPromptHandoffTest {
         enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2);
         enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2 + "\n" + a3);
 
-        StepOutcome animOutcome = new ChatGptStepAutomation(repo, animDriver, 50L, 500L, 0L)
-            .execute("proj_preserve_all", false);
-        assertEquals(StepOutcome.Type.COMPLETED, animOutcome.type);
+        StepOutcome animOutcome = executeUntilFinished(repo, animDriver, "proj_preserve_all", false);
+        assertEquals("Animation handoff failed: " + animOutcome.type + " / " + animOutcome.waitingReason + " / " + animOutcome.detail, StepOutcome.Type.COMPLETED, animOutcome.type);
+        assertEquals("Each animation scene must be submitted, not reused from image history",
+            3, animDriver.setTextValues.size());
 
         ProjectResult after = repo.loadProject("proj_preserve_all");
         assertEquals(originalScript, after.project.originalScript);
@@ -287,16 +281,37 @@ public class ChatGptAutoPromptHandoffTest {
 
     private static void enqueueCorrectionSubmission(
         RecordingDriver driver,
+        String baselineVisibleText,
         String fullVisibleResponseText
     ) {
         List<UiElementInfo> ready = RecordingDriver.readyScreen();
         List<UiElementInfo> done = RecordingDriver.doneScreen();
-        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // inspectNow before correction submit
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // foreground/ready check
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type check
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
         driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", baselineVisibleText));
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
         driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
+    }
+
+    private static StepOutcome executeUntilFinished(
+        ProjectRepository repo,
+        RecordingDriver driver,
+        String projectId,
+        boolean imagePrompts
+    ) {
+        StepOutcome outcome = null;
+        for (int attempt = 0; attempt < 12; attempt++) {
+            outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+                .execute(projectId, imagePrompts);
+            if (outcome.type != StepOutcome.Type.CONTINUE
+                && outcome.type != StepOutcome.Type.RETRYABLE_ERROR) {
+                return outcome;
+            }
+        }
+        throw new AssertionError("ChatGPT handoff did not reach a terminal outcome after 12 executions: "
+            + (outcome != null ? outcome.detail : "no outcome"));
     }
 
     private static final class RecordingDriver implements AutomationDriver {
@@ -313,8 +328,11 @@ public class ChatGptAutoPromptHandoffTest {
         }
 
         static List<UiElementInfo> doneScreen() {
-            return Collections.singletonList(
-                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true)
+            // A completed response exposes its action bar even if the model's JSON
+            // is malformed. A clipped scroll viewport must not be treated as complete.
+            return Arrays.asList(
+                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+                new UiElementInfo("copy", "Button", "Copy response", "", true, false, false, true)
             );
         }
 

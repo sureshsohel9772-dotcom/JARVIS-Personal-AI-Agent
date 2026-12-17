@@ -34,6 +34,52 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         this.appContext = context.getApplicationContext();
     }
 
+    @Override public boolean supportsAdaptiveUiActions() { return true; }
+
+    @Override public String readVerifiedControl(String targetPackage, String action) {
+        return appContext.getSharedPreferences("jarvis_verified_ui_actions", Context.MODE_PRIVATE)
+            .getString(targetPackage + ":" + action, "");
+    }
+
+    @Override public void rememberVerifiedControl(String targetPackage, String action, UiElementInfo control) {
+        String encoded = UiActionMemory.encode(control);
+        if (!encoded.isEmpty()) appContext.getSharedPreferences("jarvis_verified_ui_actions", Context.MODE_PRIVATE)
+            .edit().putString(targetPackage + ":" + action, encoded).apply();
+    }
+
+    @Override public String chatGptDraftState(String expected) {
+        if (Thread.currentThread().isInterrupted()) return "UNKNOWN";
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.inspectChatGptDraft(appContext, expected, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch) || ref.get() == null || !ref.get().ok) return "UNKNOWN";
+        return ref.get().detail;
+    }
+
+    @Override public ActionOutcome dismissChatGptKeyboard(String expected) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("chatgpt");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.dismissChatGptKeyboard(appContext, expected, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override public ActionOutcome findChatGptVisualSend(String expected) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("chatgpt");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.findChatGptVisualSend(appContext, expected, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
     @Override
     public void cancelPendingOperations() {
         JarvisAccessibilityService.cancelPendingAutomationOperations();

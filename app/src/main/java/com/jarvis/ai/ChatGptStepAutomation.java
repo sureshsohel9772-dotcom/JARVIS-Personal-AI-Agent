@@ -409,7 +409,7 @@ public class ChatGptStepAutomation {
                 stepLabel + ": ChatGPT screen could not be verified before Send.",
                 "POST_TYPE_INSPECT_FAILED", "ChatGPT खोलकर Resume दबाएँ।");
         }
-        if (confirmedField == null || sendButton == null) {
+        if (!driver.supportsAdaptiveUiActions() && (confirmedField == null || sendButton == null)) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Send क्लिक नहीं किया गया। Input field="
                     + (confirmedField != null ? "FOUND" : "NOT_FOUND")
@@ -428,9 +428,9 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ActionOutcome clickRes = ChatGptSendController.clickWithFallback(
-            driver, postTypeInspect, sendButton
-        );
+        ActionOutcome clickRes = driver.supportsAdaptiveUiActions()
+            ? AdaptiveChatGptSend.send(driver, postTypeInspect, promptText, pollIntervalMs)
+            : ChatGptSendController.clickWithFallback(driver, postTypeInspect, sendButton);
         if (!clickRes.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Send बटन पर क्लिक विफल रहा (" + clickRes.detail + ")।",

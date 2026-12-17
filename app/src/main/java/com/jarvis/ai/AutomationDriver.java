@@ -237,6 +237,18 @@ public interface AutomationDriver {
     default void cancelPendingOperations() {
     }
 
+    /** Reusable action memory and optional device-side recovery capabilities. */
+    default boolean supportsAdaptiveUiActions() { return false; }
+    default String readVerifiedControl(String targetPackage, String action) { return ""; }
+    default void rememberVerifiedControl(String targetPackage, String action, UiElementInfo control) {}
+    default String chatGptDraftState(String expected) { return "UNKNOWN"; }
+    default ActionOutcome dismissChatGptKeyboard(String expected) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Keyboard recovery unavailable.", "com.openai.chatgpt");
+    }
+    default ActionOutcome findChatGptVisualSend(String expected) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual recognition unavailable.", "com.openai.chatgpt");
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

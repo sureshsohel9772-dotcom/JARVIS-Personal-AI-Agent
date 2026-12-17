@@ -1,0 +1,68 @@
+package com.jarvis.ai;
+
+/** Pure visual fallback for the observed cyan circle/white upward arrow.
+ * Searches only the fresh composer toolbar region. No fixed taps, no image storage. */
+final class ChatGptSendIconDetector {
+    interface Pixels { int color(int x, int y); }
+    static final class Bounds {
+        final int left, top, right, bottom;
+        Bounds(int l, int t, int r, int b) { left=l; top=t; right=r; bottom=b; }
+    }
+    private ChatGptSendIconDetector() {}
+    private static boolean cyan(int c) {
+        int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
+        return r<100 && g>110 && b>175 && b>g && g>r+65;
+    }
+    private static boolean white(int c) {
+        return ((c>>16)&255)>220 && ((c>>8)&255)>220 && (c&255)>220;
+    }
+    private static boolean nearWhite(Pixels pixels, int x, int y, int tolerance) {
+        for (int dx=-tolerance; dx<=tolerance; dx++)
+            for (int dy=-tolerance; dy<=tolerance; dy++)
+                if (white(pixels.color(x+dx,y+dy))) return true;
+        return false;
+    }
+    static Bounds find(Pixels p, int width, int height, int left, int top, int right, int bottom) {
+        left=Math.max(0,left); top=Math.max(0,top); right=Math.min(width,right); bottom=Math.min(height,bottom);
+        if (right-left<20 || bottom-top<20) return null;
+        final int step=2;
+        int cols=(right-left)/step, rows=(bottom-top)/step;
+        if ((long)cols*rows>250000) return null;
+        boolean[] seen=new boolean[cols*rows];
+        int[] queue=new int[seen.length];
+        Bounds found=null;
+        for (int y=0;y<rows;y++) for(int x=0;x<cols;x++) {
+            int index=y*cols+x;
+            if(seen[index] || !cyan(p.color(left+x*step,top+y*step))) continue;
+            int head=0,tail=0,minX=x,maxX=x,minY=y,maxY=y;
+            queue[tail++]=index; seen[index]=true;
+            while(head<tail) {
+                int a=queue[head++], ax=a%cols, ay=a/cols;
+                minX=Math.min(minX,ax); maxX=Math.max(maxX,ax);
+                minY=Math.min(minY,ay); maxY=Math.max(maxY,ay);
+                for(int d=0;d<4;d++) {
+                    int nx=ax+(d==0?1:d==1?-1:0), ny=ay+(d==2?1:d==3?-1:0);
+                    if(nx<0||ny<0||nx>=cols||ny>=rows) continue;
+                    int ni=ny*cols+nx;
+                    if(!seen[ni]&&cyan(p.color(left+nx*step,top+ny*step))) {
+                        seen[ni]=true; queue[tail++]=ni;
+                    }
+                }
+            }
+            int w=(maxX-minX+1)*step,h=(maxY-minY+1)*step;
+            if(w<Math.max(22,width/35)||w>width/6||h<w*0.75||h>w*1.25
+                ||tail<0.45*(w/step)*(h/step)||tail>0.90*(w/step)*(h/step)) continue;
+            // Reject cut-off shapes at search boundaries. Check upward arrow: tip,
+            // two sloping arms, and vertical stem. A cyan circle alone is not Send.
+            if(minX==0||minY==0||maxX==cols-1||maxY==rows-1) continue;
+            int cx=left+(minX+maxX)*step/2,cy=top+(minY+maxY)*step/2;
+            int tol=Math.max(2,w/14);
+            if(!nearWhite(p,cx,cy-h/5,tol)||!nearWhite(p,cx-w/5,cy-h/20,tol)
+                ||!nearWhite(p,cx+w/5,cy-h/20,tol)||!nearWhite(p,cx,cy+h/6,tol)) continue;
+            Bounds b=new Bounds(left+minX*step,top+minY*step,left+(maxX+1)*step,top+(maxY+1)*step);
+            if(found!=null) return null;
+            found=b;
+        }
+        return found;
+    }
+}

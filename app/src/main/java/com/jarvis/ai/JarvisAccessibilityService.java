@@ -11,6 +11,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Path;
+import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
+import android.view.Display;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -43,6 +47,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -1076,6 +1083,167 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return;
         }
         runWorkerTask(context, callback, service -> service.performScroll(dir, targetApp));
+    }
+
+    public static void inspectChatGptDraft(Context context, String expected, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performChatGptDraftState(expected));
+    }
+
+    public static void dismissChatGptKeyboard(Context context, String expected, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performDismissChatGptKeyboard(expected));
+    }
+
+    public static void findChatGptVisualSend(Context context, String expected, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindChatGptVisualSend(expected));
+    }
+
+    /** Return only match/empty/other; never expose editable content in inspection or logs. */
+    private ActionResult performChatGptDraftState(String expected) {
+        WindowValidation window = validateActiveTargetWindow("chatgpt");
+        if (!window.ok) { safeRecycle(window.root); return window.errorResult; }
+        NodeLookupResult lookup = null;
+        try {
+            lookup = findPrimaryEditableNode(window.root);
+            AccessibilityNodeInfo node = lookup.node;
+            if (node == null || lookup.securityRejected || isSensitiveNode(node) || !node.isEditable())
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Draft unavailable.",PKG_CHATGPT);
+            boolean hint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText();
+            CharSequence raw = node.getText();
+            String state = verifyEnteredText("",raw,hint).verified ? "EMPTY"
+                : expected != null && !expected.isEmpty() && verifyEnteredText(expected,raw,hint).verified
+                    ? "MATCH" : "OTHER";
+            return ActionResult.success(state,PKG_CHATGPT,"draft_state");
+        } finally {
+            if (lookup != null && lookup.node != window.root) safeRecycle(lookup.node);
+            safeRecycle(window.root);
+        }
+    }
+
+    private ActionResult performDismissChatGptKeyboard(String expected) {
+        ActionResult before = performChatGptDraftState(expected);
+        if (!before.ok || !"MATCH".equals(before.detail))
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Draft no longer matches.",PKG_CHATGPT);
+        boolean ime = false;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null) for (AccessibilityWindowInfo w : windows) {
+            if (w == null) continue;
+            try {
+                Rect bounds = new Rect();
+                w.getBoundsInScreen(bounds);
+                if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !bounds.isEmpty()) ime = true;
+            } finally { w.recycle(); }
+        }
+        if (!ime || isAutomationOperationCancelled()) return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+            "No visible Android keyboard; Back not performed.",PKG_CHATGPT);
+        ActionResult check=performChatGptDraftState(expected);
+        if (!check.ok || !"MATCH".equals(check.detail) || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Draft changed before hiding keyboard.",PKG_CHATGPT);
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+            ? ActionResult.success("Visible keyboard dismissed.",PKG_CHATGPT,"ime_back")
+            : ActionResult.error(ResultCode.ACTION_FAILED,"Keyboard was not dismissed.",PKG_CHATGPT);
+    }
+
+    private ActionResult performFindChatGptVisualSend(String expected) {
+        if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+            "Visual Send recognition requires Android 11+.",PKG_CHATGPT);
+        ActionResult before=performChatGptDraftState(expected);
+        if (!before.ok || !"MATCH".equals(before.detail)) return ActionResult.error(ResultCode.ACTION_FAILED,
+            "Cannot visually search without a matching draft.",PKG_CHATGPT);
+        ActionResult inspection=performInspectVisibleElements("chatgpt");
+        if (!inspection.ok) return inspection;
+        List<AutomationDriver.UiElementInfo> elements=AccessibilityAutomationDriver.toElementsList(inspection.elements);
+        if (UiCheckHelper.isGenerationStillInProgress(elements) || UiCheckHelper.containsLoginOrCaptcha(elements)
+            || !UiCheckHelper.detectBlockingErrorText(elements).isEmpty())
+            return ActionResult.error(ResultCode.ACTION_FAILED,"ChatGPT is busy or blocked.",PKG_CHATGPT);
+        AutomationDriver.UiElementInfo composer=UiCheckHelper.findPromptInputField(elements);
+        if (!ChatGptSendController.hasBounds(composer)) return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+            "Current composer bounds unavailable.",PKG_CHATGPT);
+        AutomationDriver.UiElementInfo mic=null;
+        for (AutomationDriver.UiElementInfo node:elements) {
+            if (!ChatGptSendController.hasBounds(node) || !node.enabled || node.editable
+                || node.bottom<composer.top) continue;
+            String label=node.contentDesc.trim().toLowerCase(Locale.ROOT);
+            if (label.isEmpty()) label=node.text.trim().toLowerCase(Locale.ROOT);
+            if (label.equals("dictation") || label.equals("microphone") || label.equals("voice input")) {
+                if (mic==null || node.top>mic.top) mic=node;
+            }
+        }
+        Bitmap bitmap=captureEphemeralScreen();
+        if (bitmap==null) return ActionResult.error(ResultCode.ACTION_FAILED,
+            "Android screenshot unavailable; no visual tap attempted.",PKG_CHATGPT);
+        ChatGptSendIconDetector.Bounds hit;
+        try {
+            int width=bitmap.getWidth(),height=bitmap.getHeight();
+            int left,top,right=width,bottom;
+            if (mic!=null) {
+                int cy=(mic.top+mic.bottom)/2;
+                int radius=Math.max(width/10,mic.bottom-mic.top);
+                left=Math.max(width*3/5,(mic.left+mic.right)/2);
+                top=cy-radius; bottom=cy+radius;
+            } else {
+                // No microphone label: search a tightly bounded zone around the
+                // lower right of the verified editor, not the entire screen.
+                left=width*3/4; top=composer.bottom-width/5; bottom=composer.bottom+width/4;
+            }
+            hit=ChatGptSendIconDetector.find(bitmap::getPixel,width,height,left,top,right,bottom);
+        } finally { bitmap.recycle(); }
+        ActionResult after=performChatGptDraftState(expected);
+        if (hit==null || !after.ok || !"MATCH".equals(after.detail) || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                "No unique cyan upward Send icon in the current composer toolbar.",PKG_CHATGPT);
+        try {
+            JSONArray out=new JSONArray();
+            JSONObject item=new JSONObject();
+            item.put("className","VisualSendIcon");
+            item.put("contentDesc","Verified visual Send");
+            item.put("enabled",true);
+            item.put("clickable",true);
+            item.put("left",hit.left); item.put("top",hit.top);
+            item.put("right",hit.right); item.put("bottom",hit.bottom);
+            out.put(item);
+            return ActionResult.successWithElements("Unique visual Send icon.",PKG_CHATGPT,out);
+        } catch (JSONException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Visual bounds unavailable.",PKG_CHATGPT);
+        }
+    }
+
+    @TargetApi(30)
+    private Bitmap captureEphemeralScreen() {
+        // Never save/transmit screenshots: process in memory, release the hardware buffer.
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicReference<Bitmap> bitmap=new AtomicReference<>();
+        AtomicBoolean expired=new AtomicBoolean(false);
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback() {
+                @Override public void onSuccess(ScreenshotResult result) {
+                    HardwareBuffer buffer=result.getHardwareBuffer();
+                    Bitmap hardware=null;
+                    try {
+                        hardware=Bitmap.wrapHardwareBuffer(buffer,result.getColorSpace());
+                        Bitmap copy=hardware==null?null:hardware.copy(Bitmap.Config.ARGB_8888,false);
+                        if (copy!=null) {
+                            bitmap.set(copy);
+                            if (expired.get()) {
+                                Bitmap stale=bitmap.getAndSet(null);
+                                if(stale!=null) stale.recycle();
+                            }
+                        }
+                    } catch(RuntimeException ignored) {}
+                    finally {
+                        if(hardware!=null) hardware.recycle();
+                        buffer.close(); latch.countDown();
+                    }
+                }
+                @Override public void onFailure(int errorCode) { latch.countDown(); }
+            });
+            if(latch.await(1800,TimeUnit.MILLISECONDS)) return bitmap.getAndSet(null);
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch(RuntimeException ignored) {}
+        expired.set(true);
+        Bitmap stale=bitmap.getAndSet(null);
+        if(stale!=null) stale.recycle();
+        return null;
     }
 
     public static void goBack(

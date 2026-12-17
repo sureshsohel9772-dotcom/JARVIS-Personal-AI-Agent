@@ -66,7 +66,7 @@ final class ChatGptSendController {
             && a.right == b.right && a.bottom == b.bottom;
     }
 
-    private static boolean sameControl(UiElementInfo a, UiElementInfo b) {
+    static boolean sameControl(UiElementInfo a, UiElementInfo b) {
         if (sameBounds(a, b)) return true;
         if (!hasBounds(a) || !hasBounds(b)) return false;
         // Compose may expose a labelled icon plus its clickable parent, with

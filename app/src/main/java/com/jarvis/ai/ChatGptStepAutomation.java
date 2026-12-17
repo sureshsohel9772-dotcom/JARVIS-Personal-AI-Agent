@@ -452,6 +452,11 @@ public class ChatGptStepAutomation {
             );
         }
 
+        String normalizedJson = ChatGptPromptNormalizer.buildCanonicalJson(
+            normalized.sceneNumber,
+            normalized.durationSeconds,
+            normalized.promptText
+        );
         return persistExtractedSceneAndFinish(
             projectId,
             stepLabel,
@@ -463,6 +468,7 @@ public class ChatGptStepAutomation {
             shaKey,
             verifiedFlagKey,
             extractedPrompt,
+            normalizedJson,
             waited.responseText
         );
     }
@@ -563,6 +569,19 @@ public class ChatGptStepAutomation {
             return null;
         }
 
+        ChatGptPromptNormalizer.NormalizationResult readyNormalization =
+            ChatGptPromptNormalizer.normalizeSingleScene(
+                rawToSave,
+                sceneNumber,
+                !imagePrompts
+            );
+        String normalizedJson = readyNormalization.ok
+            ? ChatGptPromptNormalizer.buildCanonicalJson(
+                readyNormalization.sceneNumber,
+                readyNormalization.durationSeconds,
+                readyNormalization.promptText
+            )
+            : "";
         return persistExtractedSceneAndFinish(
             projectId,
             stepLabel,
@@ -574,6 +593,7 @@ public class ChatGptStepAutomation {
             shaKey,
             verifiedFlagKey,
             preExtracted,
+            normalizedJson,
             rawToSave
         );
     }
@@ -589,6 +609,7 @@ public class ChatGptStepAutomation {
         String shaKey,
         String verifiedFlagKey,
         String promptToSave,
+        String normalizedJson,
         String rawResponse
     ) {
         final boolean[] appended = {false};
@@ -605,6 +626,17 @@ public class ChatGptStepAutomation {
             if (!appended[0]) return;
 
             artifacts.put(promptsArrayKey, arr);
+            String normalizedArrayKey = promptsArrayKey + "Normalized";
+            JSONArray normalizedArray = artifacts.optJSONArray(normalizedArrayKey);
+            if (normalizedArray == null) normalizedArray = new JSONArray();
+            if (!normalizedJson.isEmpty()) {
+                if (normalizedArray.length() == sceneIndex) {
+                    normalizedArray.put(normalizedJson);
+                } else if (normalizedArray.length() == sceneIndex + 1) {
+                    normalizedArray.put(sceneIndex, normalizedJson);
+                }
+                artifacts.put(normalizedArrayKey, normalizedArray);
+            }
             artifacts.put(rawResponseKey, rawResponse);
             JSONArray rawByScene = artifacts.optJSONArray(rawResponseKey + "ByScene");
             if (rawByScene == null) rawByScene = new JSONArray();

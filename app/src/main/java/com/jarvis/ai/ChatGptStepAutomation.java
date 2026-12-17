@@ -276,6 +276,16 @@ public class ChatGptStepAutomation {
         // Collect previously captured raw responses for earlier scenes so Resume never
         // re-accepts old chat history and can detect if THIS scene's response is already ready.
         String previousRawBaseline = buildPreviousSavedRawBaseline(existingArtifacts, rawResponseKey);
+        if (!imagePrompts) {
+            // Image and animation steps may share a ChatGPT conversation. Exclude the
+            // already saved image history before looking for a resumed animation response.
+            String imageBaseline = buildPreviousSavedRawBaseline(existingArtifacts, "chatgptImagePromptsRaw");
+            if (!imageBaseline.isEmpty()) {
+                previousRawBaseline = previousRawBaseline.isEmpty()
+                    ? imageBaseline
+                    : imageBaseline + "\n" + previousRawBaseline;
+            }
+        }
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
         String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
 
@@ -419,8 +429,12 @@ public class ChatGptStepAutomation {
             );
         }
 
-        ChatGptPromptNormalizer.NormalizationResult normalized =
-            ChatGptPromptNormalizer.normalizeSingleScene(
+        ChatGptPromptNormalizer.NormalizationResult normalized = waited.malformedAtBottom
+            ? ChatGptPromptNormalizer.NormalizationResult.failure(
+                ChatGptPromptNormalizer.FailureCode.MALFORMED_JSON,
+                "Completed assistant response contained incomplete or malformed JSON."
+            )
+            : ChatGptPromptNormalizer.normalizeSingleScene(
                 waited.responseText,
                 sceneNumber,
                 !imagePrompts
@@ -521,7 +535,9 @@ public class ChatGptStepAutomation {
             || ChatGptResponseExtractor.isOnlyUiChrome(existingCandidate)
             || isStatusPlaceholder(existingCandidate)
             || isGenericConversationalReply(existingCandidate)
-            || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, existingCandidate)) {
+            || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, existingCandidate)
+            || (!imagePrompts && isPreviouslySavedRaw(
+                existingArtifacts, "chatgptImagePromptsRaw", existingCandidate))) {
             return null;
         }
 
@@ -556,6 +572,7 @@ public class ChatGptStepAutomation {
                     || isPreviouslySavedRaw(existingArtifacts, rawResponseKey, scrolledReady.responseText)) {
                     return null;
                 }
+                if (scrolledReady.malformedAtBottom) return null;
                 preExtracted = parseSingleScenePrompt(
                     scrolledReady.responseText,
                     sceneNumber,
@@ -575,13 +592,17 @@ public class ChatGptStepAutomation {
                 sceneNumber,
                 !imagePrompts
             );
-        String normalizedJson = readyNormalization.ok
-            ? ChatGptPromptNormalizer.buildCanonicalJson(
-                readyNormalization.sceneNumber,
-                readyNormalization.durationSeconds,
-                readyNormalization.promptText
-            )
-            : "";
+        if (!readyNormalization.ok) return null;
+        if (!imagePrompts && existingArtifacts != null) {
+            // A clipped viewport may show only one previous image JSON block, so the
+            // complete-history prefix is not always enough to identify an old response.
+            JSONArray previousImages = existingArtifacts.optJSONArray("chatgptImagePrompts");
+            if (previousImages != null && readyNormalization.promptText.equals(
+                previousImages.optString(sceneIndex, ""))) {
+                return null;
+            }
+        }
+        String normalizedJson = readyNormalization.normalizedJson;
         return persistExtractedSceneAndFinish(
             projectId,
             stepLabel,
@@ -630,11 +651,8 @@ public class ChatGptStepAutomation {
             JSONArray normalizedArray = artifacts.optJSONArray(normalizedArrayKey);
             if (normalizedArray == null) normalizedArray = new JSONArray();
             if (!normalizedJson.isEmpty()) {
-                if (normalizedArray.length() == sceneIndex) {
-                    normalizedArray.put(normalizedJson);
-                } else if (normalizedArray.length() == sceneIndex + 1) {
-                    normalizedArray.put(sceneIndex, normalizedJson);
-                }
+                // Use the same JSON-object schema as JarvisBridge, not a quoted JSON string.
+                normalizedArray.put(sceneIndex, new JSONObject(normalizedJson));
                 artifacts.put(normalizedArrayKey, normalizedArray);
             }
             artifacts.put(rawResponseKey, rawResponse);
@@ -889,7 +907,14 @@ public class ChatGptStepAutomation {
             }
 
             if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
-                && (!hasScrollableContainer || bottomActionBar)) {
+                && bottomActionBar && scrollBottomButton == null) {
+                // Stable malformed response with a visible assistant action bar: ask
+                // ChatGPT to regenerate it. Never persist a partial JSON container.
+                return ResponseWaitResult.malformedAtBottom(merged);
+            }
+
+            if (jsonState == ChatGptResponseVerification.JsonState.TRUNCATED_JSON
+                && !hasScrollableContainer && scrollBottomButton == null) {
                 return scrollBottomNotReached(merged, expectedSceneCount);
             }
 
@@ -1373,25 +1398,32 @@ public class ChatGptStepAutomation {
         final String waitingReason;
         final String detail;
         final String responseText;
+        final boolean malformedAtBottom;
 
         private ResponseWaitResult(
             boolean ok,
             String waitingReason,
             String detail,
-            String responseText
+            String responseText,
+            boolean malformedAtBottom
         ) {
             this.ok = ok;
             this.waitingReason = waitingReason;
             this.detail = detail;
             this.responseText = responseText;
+            this.malformedAtBottom = malformedAtBottom;
         }
 
         static ResponseWaitResult success(String responseText) {
-            return new ResponseWaitResult(true, "", "", responseText);
+            return new ResponseWaitResult(true, "", "", responseText, false);
+        }
+
+        static ResponseWaitResult malformedAtBottom(String responseText) {
+            return new ResponseWaitResult(true, "", "", responseText, true);
         }
 
         static ResponseWaitResult fail(String reason, String detail) {
-            return new ResponseWaitResult(false, reason, detail, "");
+            return new ResponseWaitResult(false, reason, detail, "", false);
         }
     }
 }

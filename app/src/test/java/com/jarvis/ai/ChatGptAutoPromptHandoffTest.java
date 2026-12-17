@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import org.json.JSONArray;
@@ -222,6 +221,8 @@ public class ChatGptAutoPromptHandoffTest {
 
         StepOutcome animOutcome = executeUntilFinished(repo, animDriver, "proj_preserve_all", false);
         assertEquals("Animation handoff failed: " + animOutcome.type + " / " + animOutcome.waitingReason + " / " + animOutcome.detail, StepOutcome.Type.COMPLETED, animOutcome.type);
+        assertEquals("Each animation scene must be submitted, not reused from image history",
+            3, animDriver.setTextValues.size());
 
         ProjectResult after = repo.loadProject("proj_preserve_all");
         assertEquals(originalScript, after.project.originalScript);
@@ -327,8 +328,11 @@ public class ChatGptAutoPromptHandoffTest {
         }
 
         static List<UiElementInfo> doneScreen() {
-            return Collections.singletonList(
-                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true)
+            // A completed response exposes its action bar even if the model's JSON
+            // is malformed. A clipped scroll viewport must not be treated as complete.
+            return Arrays.asList(
+                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+                new UiElementInfo("copy", "Button", "Copy response", "", true, false, false, true)
             );
         }
 

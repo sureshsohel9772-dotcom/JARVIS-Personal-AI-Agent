@@ -1463,6 +1463,9 @@ public class JarvisBridge {
         final boolean isImage = "image".equals(promptKind);
         final String promptsKey = isImage ? "chatgptImagePrompts" : "chatgptAnimationPrompts";
         final String rawKey = isImage ? "chatgptImagePromptsRaw" : "chatgptAnimationPromptsRaw";
+        final String normalizedKey = isImage
+            ? "chatgptImagePromptsNormalized"
+            : "chatgptAnimationPromptsNormalized";
         final String shaKey = isImage ? "chatgptImagePromptsSha256" : "chatgptAnimationPromptsSha256";
         final String verifiedKey = isImage ? "chatgptImagePromptsVerified" : "chatgptAnimationPromptsVerified";
 
@@ -1483,21 +1486,21 @@ public class JarvisBridge {
             }
 
             int expectedSceneNumber = nextIndex + 1;
-            String prompt = ChatGptStepAutomation.parseSingleScenePrompt(
-                rawText, expectedSceneNumber, !isImage
-            );
-            if (prompt.isEmpty()) {
+            ChatGptPromptNormalizer.NormalizationResult normalized =
+                ChatGptPromptNormalizer.normalizeSingleScene(rawText, expectedSceneNumber, !isImage);
+            if (!normalized.ok) {
                 deliverResponse(replyProxy, buildErrorPayload(
-                    requestId, action, "SCENE_PROMPT_JSON_INVALID",
-                    "एक बार में केवल Scene " + expectedSceneNumber
-                        + " का एक prompt दें। JSON में ठीक एक item और scene_number "
-                        + expectedSceneNumber + " होना चाहिए।"
+                    requestId,
+                    action,
+                    normalized.failureCode.name(),
+                    "Scene " + expectedSceneNumber + " prompt normalization failed: " + normalized.diagnostic
                 ));
                 return;
             }
 
             final boolean[] appended = {false};
-            final String promptToSave = prompt;
+            final String promptToSave = normalized.stepPromptValue;
+            final String normalizedJson = normalized.normalizedJson;
             final String rawToSave = rawText;
             boolean saved = repo.updateWorkflowArtifacts(projectId, art -> {
                 JSONArray arr = art.optJSONArray(promptsKey);
@@ -1512,11 +1515,17 @@ public class JarvisBridge {
                 if (!appended[0]) return;
 
                 art.put(promptsKey, arr);
-                art.put(rawKey, rawToSave);
+                art.put(rawKey, normalizedJson);
                 JSONArray rawByScene = art.optJSONArray(rawKey + "ByScene");
                 if (rawByScene == null) rawByScene = new JSONArray();
                 if (rawByScene.length() == nextIndex) rawByScene.put(rawToSave);
                 art.put(rawKey + "ByScene", rawByScene);
+                JSONArray normArr = art.optJSONArray(normalizedKey);
+                if (normArr == null) normArr = new JSONArray();
+                if (normArr.length() == nextIndex) {
+                    normArr.put(new JSONObject(normalizedJson));
+                }
+                art.put(normalizedKey, normArr);
                 art.put(shaKey, ProjectRepository.computeSha256Hex(
                     arr.toString().getBytes(StandardCharsets.UTF_8)
                 ));
@@ -1545,7 +1554,7 @@ public class JarvisBridge {
                 && cur != null
                 && ((isImage && TaskModels.ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.name().equals(cur.stepKey))
                     || (!isImage && TaskModels.ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.name().equals(cur.stepKey)))) {
-                engine.recheckWaitingStep("Scene " + expectedSceneNumber + " prompt saved by user.");
+                engine.recheckWaitingStep("Scene " + expectedSceneNumber + " prompt normalized and saved.");
             }
 
             JSONArray savedArray = updatedArtifacts.optJSONArray(promptsKey);
@@ -1554,7 +1563,7 @@ public class JarvisBridge {
                 + " का एक " + (isImage ? "image" : "animation")
                 + " prompt सेव और SHA-256 verified है।"
                 + (savedCount < sceneCount
-                    ? " अगला Scene अलग से generate होगा।"
+                    ? " अगला Scene आगे बढ़ाया जा रहा है।"
                     : " सभी scenes पूरे हो गए।");
             JSONObject payload = buildTaskControlPayload(
                 requestId,
@@ -1566,6 +1575,7 @@ public class JarvisBridge {
             );
             try {
                 payload.put("workflowArtifacts", updatedArtifacts);
+                payload.put("normalizedPromptJson", normalizedJson);
                 payload.put("sceneNumber", expectedSceneNumber);
                 payload.put("savedSceneCount", savedCount);
                 payload.put("sceneCount", sceneCount);

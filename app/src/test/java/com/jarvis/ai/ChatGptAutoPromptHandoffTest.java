@@ -1,0 +1,397 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.ProjectRepository.ProjectResult;
+import com.jarvis.ai.TaskModels.ProductionStepType;
+import com.jarvis.ai.TaskModels.StepOutcome;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * JVM unit tests verifying automatic ChatGPT JSON parsing, normalization, corrective retries,
+ * multi-scene continuation without user copy/paste or Confirm Step, and preservation of original
+ * script, voice-over audio, and Google Flow duration-selector exclusion.
+ */
+public class ChatGptAutoPromptHandoffTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void promptGenerationWorkflowStepsDoNotRequireManualConfirmation() {
+        assertFalse(
+            "Step 4 should not pause for manual Confirm Step",
+            ProductionStepType.CHATGPT_IMAGE_PROMPT_GENERATION.requiresUserConfirmation
+        );
+        assertFalse(
+            "Step 5 should not pause for manual Confirm Step",
+            ProductionStepType.CHATGPT_ANIMATION_PROMPT_GENERATION.requiresUserConfirmation
+        );
+    }
+
+    @Test
+    public void fencedJsonAndMissingDurationCompleteStep5AutomaticallyWithoutDurationSelector() throws Exception {
+        ProjectRepository repo = createProject("proj_fenced_anim", 2);
+        RecordingDriver driver = new RecordingDriver();
+
+        String s1Fenced = "Here is Scene 1:\n```json\n"
+            + "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Slow zoom on glowing golden sun core.\"}]}\n"
+            + "```";
+        String s2Fenced = "```json\n"
+            + "{\"prompts\":[{\"scene_number\":2,\"duration_seconds\":null,\"prompt\":\"Gentle orbit pan around Earth magnetic field.\"}]}\n"
+            + "```";
+
+        enqueueSceneSubmission(driver, "", s1Fenced);
+        enqueueSceneSubmission(driver, s1Fenced, s1Fenced + "\n" + s2Fenced);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_fenced_anim", false);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.setTextValues.size());
+        assertFalse(driver.setTextValues.get(0).contains("duration_seconds"));
+        assertFalse(driver.setTextValues.get(1).contains("duration_seconds"));
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_fenced_anim");
+        assertTrue(artifacts.optBoolean("chatgptAnimationPromptsVerified", false));
+        JSONArray prompts = artifacts.optJSONArray("chatgptAnimationPrompts");
+        assertEquals(2, prompts.length());
+        assertEquals(
+            "Duration: 4 seconds.\nSlow zoom on glowing golden sun core.",
+            prompts.getString(0)
+        );
+        assertEquals(
+            "Duration: 4 seconds.\nGentle orbit pan around Earth magnetic field.",
+            prompts.getString(1)
+        );
+
+        JSONArray normalizedArr = artifacts.optJSONArray("chatgptAnimationPromptsNormalized");
+        assertEquals(2, normalizedArr.length());
+        assertEquals(4, normalizedArr.getJSONObject(0).getJSONArray("prompts").getJSONObject(0).getInt("duration_seconds"));
+        assertEquals(4, normalizedArr.getJSONObject(1).getJSONArray("prompts").getJSONObject(0).getInt("duration_seconds"));
+    }
+
+    @Test
+    public void malformedJsonTriggersAutomaticCorrectiveRepromptAndRecoversCleanly() throws Exception {
+        ProjectRepository repo = createProject("proj_malformed_recover", 1);
+        RecordingDriver driver = new RecordingDriver();
+
+        String broken = "```json\n{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Broken truncated";
+        String repaired = "{\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,\"prompt\":\"Clean 16:9 sunrise diagram.\"}]}";
+
+        // Initial submission -> broken JSON
+        enqueueSceneSubmission(driver, "", broken);
+        // Immediate re-capture retry -> still broken JSON
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", broken));
+        // Automatic corrective re-prompt -> repaired valid JSON
+        enqueueCorrectionSubmission(driver, broken + "\n" + repaired);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_malformed_recover", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(1).contains("Correction required"));
+        assertTrue(driver.setTextValues.get(1).contains("Scene 1"));
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_malformed_recover");
+        assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+        assertEquals("Clean 16:9 sunrise diagram.", artifacts.getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
+    @Test
+    public void multiplePromptItemsTriggerAutomaticCorrectiveRepromptAndRecover() throws Exception {
+        ProjectRepository repo = createProject("proj_multi_recover", 1);
+        RecordingDriver driver = new RecordingDriver();
+
+        String multiItem = "{\"prompts\":["
+            + "{\"scene_number\":1,\"prompt\":\"First item.\"},"
+            + "{\"scene_number\":2,\"prompt\":\"Second item.\"}]}";
+        String fixedSingle = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Single verified Scene 1 visual.\"}]}";
+
+        enqueueSceneSubmission(driver, "", multiItem);
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", multiItem));
+        enqueueCorrectionSubmission(driver, multiItem + "\n" + fixedSingle);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_multi_recover", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(2, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(1).contains("multiple prompt items"));
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_multi_recover");
+        assertEquals(1, artifacts.getJSONArray("chatgptImagePrompts").length());
+        assertEquals("Single verified Scene 1 visual.", artifacts.getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
+    @Test
+    public void sceneNumberMismatchTriggersAutomaticCorrectiveRepromptAndRecover() throws Exception {
+        ProjectRepository repo = createProject("proj_mismatch_recover", 2);
+        RecordingDriver driver = new RecordingDriver();
+
+        String scene1Ok = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Scene 1 clean diagram.\"}]}";
+        String wrongScene2 = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Wrong scene number repeated.\"}]}";
+        String fixedScene2 = "{\"prompts\":[{\"scene_number\":2,\"duration_seconds\":4,\"prompt\":\"Scene 2 correct visual.\"}]}";
+
+        // Scene 1 succeeds directly
+        enqueueSceneSubmission(driver, "", scene1Ok);
+        // Scene 2 first gets scene_number=1 -> re-capture still wrong -> auto-corrective re-prompt -> scene_number=2
+        enqueueSceneSubmission(driver, scene1Ok, scene1Ok + "\n" + wrongScene2);
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", scene1Ok + "\n" + wrongScene2));
+        enqueueCorrectionSubmission(driver, scene1Ok + "\n" + wrongScene2 + "\n" + fixedScene2);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_mismatch_recover", true);
+
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(3, driver.setTextValues.size());
+        assertTrue(driver.setTextValues.get(2).contains("wrong scene_number instead of 2"));
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_mismatch_recover");
+        assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+        JSONArray prompts = artifacts.getJSONArray("chatgptImagePrompts");
+        assertEquals(2, prompts.length());
+        assertEquals("Scene 1 clean diagram.", prompts.getString(0));
+        assertEquals("Scene 2 correct visual.", prompts.getString(1));
+    }
+
+    @Test
+    public void unrecoverableInvalidJsonFailsWithoutScenePromptJsonInvalidOrManualCopyPaste() throws Exception {
+        ProjectRepository repo = createProject("proj_unrecoverable", 1);
+        RecordingDriver driver = new RecordingDriver();
+
+        String bad1 = "{\"prompts\":[{\"scene_number\":99,\"prompt\":\"Wrong\"}]}";
+        String bad2 = "{\"prompts\":[{\"scene_number\":88,\"prompt\":\"Still wrong\"}]}";
+        String bad3 = "{\"prompts\":[{\"scene_number\":77,\"prompt\":\"Still mismatched\"}]}";
+
+        enqueueSceneSubmission(driver, "", bad1);
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", bad1));
+        enqueueCorrectionSubmission(driver, bad1 + "\n" + bad2);
+        enqueueCorrectionSubmission(driver, bad1 + "\n" + bad2 + "\n" + bad3);
+
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 500L, 0L)
+            .execute("proj_unrecoverable", true);
+
+        assertEquals(StepOutcome.Type.RETRYABLE_ERROR, outcome.type);
+        assertFalse("SCENE_PROMPT_JSON_INVALID".equals(outcome.waitingReason));
+        assertFalse(outcome.detail.contains("SCENE_PROMPT_JSON_INVALID"));
+        assertFalse(outcome.waitingActionHint.contains("Confirm Step"));
+        assertEquals(3, driver.setTextValues.size()); // 1 initial + 2 corrective retries
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_unrecoverable");
+        JSONArray savedPrompts = artifacts.optJSONArray("chatgptImagePrompts");
+        assertTrue(savedPrompts == null || savedPrompts.length() == 0);
+        assertFalse(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+    }
+
+    @Test
+    public void multiSceneImageAndAnimationHandoffPreservesOriginalScriptAndVoiceOverAudio() throws Exception {
+        ProjectRepository repo = createProject("proj_preserve_all", 3);
+        ProjectResult before = repo.loadProject("proj_preserve_all");
+        String originalScript = before.project.originalScript;
+        String originalAudioSha = before.project.voiceOverSha256;
+
+        RecordingDriver imageDriver = new RecordingDriver();
+        String i1 = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Image 1\"}]}";
+        String i2 = "{\"prompts\":[{\"scene_number\":2,\"prompt\":\"Image 2\"}]}";
+        String i3 = "{\"prompts\":[{\"scene_number\":3,\"prompt\":\"Image 3\"}]}";
+        enqueueSceneSubmission(imageDriver, "", i1);
+        enqueueSceneSubmission(imageDriver, i1, i1 + "\n" + i2);
+        enqueueSceneSubmission(imageDriver, i1 + "\n" + i2, i1 + "\n" + i2 + "\n" + i3);
+
+        StepOutcome imageOutcome = new ChatGptStepAutomation(repo, imageDriver, 50L, 500L, 0L)
+            .execute("proj_preserve_all", true);
+        assertEquals(StepOutcome.Type.COMPLETED, imageOutcome.type);
+
+        RecordingDriver animDriver = new RecordingDriver();
+        String a1 = "```json\n{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Anim 1\"}]}\n```";
+        String a2 = "```json\n{\"prompts\":[{\"scene_number\":2,\"duration_seconds\":6,\"prompt\":\"Anim 2\"}]}\n```";
+        String a3 = "```json\n{\"prompts\":[{\"scene_number\":3,\"prompt\":\"Anim 3\"}]}\n```";
+        enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1);
+        enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2);
+        enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2 + "\n" + a3);
+
+        StepOutcome animOutcome = new ChatGptStepAutomation(repo, animDriver, 50L, 500L, 0L)
+            .execute("proj_preserve_all", false);
+        assertEquals(StepOutcome.Type.COMPLETED, animOutcome.type);
+
+        ProjectResult after = repo.loadProject("proj_preserve_all");
+        assertEquals(originalScript, after.project.originalScript);
+        assertEquals(originalAudioSha, after.project.voiceOverSha256);
+
+        JSONObject artifacts = repo.loadWorkflowArtifacts("proj_preserve_all");
+        assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
+        assertTrue(artifacts.optBoolean("chatgptAnimationPromptsVerified", false));
+        assertEquals(3, artifacts.getJSONArray("chatgptImagePrompts").length());
+        assertEquals(3, artifacts.getJSONArray("chatgptAnimationPrompts").length());
+        assertEquals("Duration: 4 seconds.\nAnim 1", artifacts.getJSONArray("chatgptAnimationPrompts").getString(0));
+        assertEquals("Duration: 6 seconds.\nAnim 2", artifacts.getJSONArray("chatgptAnimationPrompts").getString(1));
+        assertEquals("Duration: 4 seconds.\nAnim 3", artifacts.getJSONArray("chatgptAnimationPrompts").getString(2));
+    }
+
+    private ProjectRepository createProject(String projectId, int sceneCount) {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        StringBuilder script = new StringBuilder();
+        List<String> scenes = new ArrayList<>();
+        for (int i = 1; i <= sceneCount; i++) {
+            String line = "सीन " + i + ": सूर्य ऊर्जा और विज्ञान का दृश्य।";
+            scenes.add(line);
+            if (script.length() > 0) script.append("\n\n");
+            script.append(line);
+        }
+        ProjectResult saved = repo.saveProject(
+            projectId,
+            "Auto Prompt Test",
+            script.toString(),
+            "voiceover.mp3",
+            "audio/mpeg",
+            "hindi-voiceover-audio-bytes".getBytes(StandardCharsets.UTF_8)
+        );
+        assertTrue(saved.ok);
+        repo.saveWorkflowArtifacts(
+            projectId,
+            YouTubeWorkflowPlanner.buildWorkflowArtifactsJson(repo.loadProject(projectId).project, scenes)
+        );
+        return repo;
+    }
+
+    private static void enqueueSceneSubmission(
+        RecordingDriver driver,
+        String baselineVisibleText,
+        String fullVisibleResponseText
+    ) {
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", baselineVisibleText));
+        List<UiElementInfo> ready = RecordingDriver.readyScreen();
+        List<UiElementInfo> done = RecordingDriver.doneScreen();
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
+    }
+
+    private static void enqueueCorrectionSubmission(
+        RecordingDriver driver,
+        String fullVisibleResponseText
+    ) {
+        List<UiElementInfo> ready = RecordingDriver.readyScreen();
+        List<UiElementInfo> done = RecordingDriver.doneScreen();
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // inspectNow before correction submit
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", ready)); // post-type check
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", done));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", fullVisibleResponseText));
+    }
+
+    private static final class RecordingDriver implements AutomationDriver {
+        final Queue<ActionOutcome> inspectQueue = new ArrayDeque<>();
+        final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
+        final List<String> setTextValues = new ArrayList<>();
+        int clickCalls = 0;
+
+        static List<UiElementInfo> readyScreen() {
+            return Arrays.asList(
+                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+                new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+            );
+        }
+
+        static List<UiElementInfo> doneScreen() {
+            return Collections.singletonList(
+                new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true)
+            );
+        }
+
+        @Override
+        public boolean isAccessibilityRegistered() {
+            return true;
+        }
+
+        @Override
+        public boolean isAccessibilityConnected() {
+            return true;
+        }
+
+        @Override
+        public boolean launchApp(String targetAlias) {
+            return true;
+        }
+
+        @Override
+        public boolean launchUrl(String url, String targetAlias) {
+            return true;
+        }
+
+        @Override
+        public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+            return ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen());
+        }
+
+        @Override
+        public ActionOutcome inspectScreen(String targetAlias) {
+            return inspectQueue.isEmpty()
+                ? ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen())
+                : inspectQueue.poll();
+        }
+
+        @Override
+        public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+            setTextValues.add(inputText != null ? inputText : "");
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+            clickCalls++;
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome scroll(String direction, String targetAlias) {
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome swipe(String direction, String targetAlias) {
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome goBack(String targetAlias) {
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            return ActionOutcome.success("ok", "com.openai.chatgpt");
+        }
+
+        @Override
+        public ActionOutcome captureVisibleResponse(String targetAlias) {
+            return captureQueue.isEmpty()
+                ? ActionOutcome.capture("ok", "com.openai.chatgpt", "")
+                : captureQueue.poll();
+        }
+
+        @Override
+        public String getVerifiedPackage(String targetAlias) {
+            return "com.openai.chatgpt";
+        }
+    }
+}

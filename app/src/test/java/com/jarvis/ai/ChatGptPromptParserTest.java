@@ -124,4 +124,79 @@ public class ChatGptPromptParserTest {
             .startsWith("Duration: 8 seconds."));
     }
 
+    @Test
+    public void normalizesMarkdownFencedJsonAndAssignsDefaultDurationWhenMissing() throws Exception {
+        String fenced = "Sure, here is the prompt:\n"
+            + "```json\n"
+            + "{\n"
+            + "  \"prompts\": [\n"
+            + "    {\n"
+            + "      \"scene_number\": 1,\n"
+            + "      \"prompt\": \"Clean 16:9 infographic with glowing neural nodes.\"\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n"
+            + "```\n"
+            + "Hope this helps!";
+
+        ChatGptPromptNormalizer.NormalizationResult imageRes =
+            ChatGptPromptNormalizer.normalizeSingleScene(fenced, 1, false);
+        assertTrue(imageRes.ok);
+        assertEquals(1, imageRes.sceneNumber);
+        assertEquals(4, imageRes.durationSeconds);
+        assertEquals("Clean 16:9 infographic with glowing neural nodes.", imageRes.stepPromptValue);
+        assertEquals(
+            "{\"prompts\":[{\"scene_number\":1,\"duration_seconds\":4,"
+                + "\"prompt\":\"Clean 16:9 infographic with glowing neural nodes.\"}]}",
+            imageRes.normalizedJson
+        );
+
+        ChatGptPromptNormalizer.NormalizationResult animRes =
+            ChatGptPromptNormalizer.normalizeSingleScene(fenced, 1, true);
+        assertTrue(animRes.ok);
+        assertEquals(4, animRes.durationSeconds);
+        assertEquals(
+            "Duration: 4 seconds.\nClean 16:9 infographic with glowing neural nodes.",
+            animRes.stepPromptValue
+        );
+        assertEquals(imageRes.normalizedJson, animRes.normalizedJson);
+    }
+
+    @Test
+    public void repairsTrailingCommasAndSmartQuotesButRejectsBrokenJson() {
+        String repairable = "```JSON\n"
+            + "{\"prompts\":[{\"scene_number\":2,\"prompt\":\u201CCinematic dark gradient horizon.\u201D,},],}\n"
+            + "```";
+        ChatGptPromptNormalizer.NormalizationResult repaired =
+            ChatGptPromptNormalizer.normalizeSingleScene(repairable, 2, true);
+        assertTrue(repaired.ok);
+        assertEquals(2, repaired.sceneNumber);
+        assertEquals(4, repaired.durationSeconds);
+        assertTrue(repaired.stepPromptValue.startsWith("Duration: 4 seconds.\nCinematic dark gradient horizon."));
+
+        String brokenJson = "```json\n"
+            + "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Cut off mid sentence\n"
+            + "```";
+        ChatGptPromptNormalizer.NormalizationResult broken =
+            ChatGptPromptNormalizer.normalizeSingleScene(brokenJson, 1, false);
+        assertEquals(false, broken.ok);
+        assertEquals(ChatGptPromptNormalizer.FailureCode.MALFORMED_JSON, broken.failureCode);
+    }
+
+    @Test
+    public void reportsExplicitFailureCodesForMultipleItemsAndSceneMismatch() {
+        String multiple = "{\"prompts\":["
+            + "{\"scene_number\":1,\"prompt\":\"Prompt one.\"},"
+            + "{\"scene_number\":2,\"prompt\":\"Prompt two.\"}]}";
+        ChatGptPromptNormalizer.NormalizationResult multiRes =
+            ChatGptPromptNormalizer.normalizeSingleScene(multiple, 1, false);
+        assertEquals(false, multiRes.ok);
+        assertEquals(ChatGptPromptNormalizer.FailureCode.MULTIPLE_PROMPT_ITEMS, multiRes.failureCode);
+
+        String mismatch = "{\"prompts\":[{\"scene_number\":3,\"duration_seconds\":4,\"prompt\":\"Wrong scene.\"}]}";
+        ChatGptPromptNormalizer.NormalizationResult mismatchRes =
+            ChatGptPromptNormalizer.normalizeSingleScene(mismatch, 2, true);
+        assertEquals(false, mismatchRes.ok);
+        assertEquals(ChatGptPromptNormalizer.FailureCode.SCENE_NUMBER_MISMATCH, mismatchRes.failureCode);
+    }
 }

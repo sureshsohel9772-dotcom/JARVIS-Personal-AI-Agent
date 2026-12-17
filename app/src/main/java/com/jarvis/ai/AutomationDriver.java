@@ -264,6 +264,15 @@ public interface AutomationDriver {
         String targetAlias
     );
 
+    /** The real driver revalidates the drafted prompt and current target before pressing Send. */
+    default ActionOutcome clickVerifiedChatGptSend(UiElementInfo send, String expectedPrompt) {
+        if (send == null) return ActionOutcome.error("ELEMENT_NOT_FOUND", "Send not confirmed", "chatgpt");
+        if (UiCheckHelper.isExplicitChatGptSendButton(send)) {
+            return click(send.viewId, send.contentDesc, send.text, "chatgpt");
+        }
+        return tapAt((send.left + send.right) / 2.0f, (send.top + send.bottom) / 2.0f, "chatgpt");
+    }
+
     ActionOutcome scroll(String direction, String targetAlias);
 
     ActionOutcome swipe(String direction, String targetAlias);

@@ -29,6 +29,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -818,6 +819,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 pkgs.add(verifiedVn.trim());
             }
             info.packageNames = pkgs.toArray(new String[0]);
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             setServiceInfo(info);
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to sync AccessibilityService packageNames: " + e.getClass().getSimpleName());
@@ -1076,6 +1078,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return;
         }
         runWorkerTask(context, callback, service -> service.performScroll(dir, targetApp));
+    }
+
+    public static void clickVerifiedChatGptSend(
+        Context context, AutomationDriver.UiElementInfo selected, String expectedPrompt,
+        ActionCallback callback
+    ) {
+        runWorkerTask(context, callback, service -> service.performVerifiedChatGptSend(selected, expectedPrompt));
     }
 
     public static void goBack(
@@ -1376,6 +1385,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
+        // During transient keyboard / window focus changes, only accept a focused or
+        // active application window belonging to the explicitly requested ChatGPT app.
+        if (root == null && "chatgpt".equalsIgnoreCase(requestedTarget)) {
+            root = findFocusedChatGptRoot();
+        }
         if (root == null) {
             return WindowValidation.fail(
                 null,
@@ -1420,6 +1434,34 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         return WindowValidation.ok(root, pkg);
+    }
+
+    private AccessibilityNodeInfo findFocusedChatGptRoot() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityNodeInfo matched = null;
+        if (windows == null) return null;
+        try {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                    || (!window.isActive() && !window.isFocused())) continue;
+                AccessibilityNodeInfo candidate = window.getRoot();
+                if (candidate == null) continue;
+                if (!PKG_CHATGPT.equals(safeString(candidate.getPackageName())) || matched != null) {
+                    safeRecycle(candidate);
+                    safeRecycle(matched);
+                    return null;
+                }
+                matched = candidate;
+            }
+            return matched;
+        } catch (RuntimeException e) {
+            safeRecycle(matched);
+            return null;
+        } finally {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window != null) window.recycle();
+            }
+        }
     }
 
     private ActionResult performInspectVisibleElements(String targetApp) {
@@ -1974,6 +2016,99 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (lookup != null && lookup.node != null && lookup.node != root) {
                 safeRecycle(lookup.node);
             }
+            safeRecycle(root);
+        }
+    }
+
+    /**
+     * Re-read the approved ChatGPT window immediately before Send. The expected draft
+     * must still be present verbatim in the non-sensitive composer; an unlabeled icon
+     * must still be the same enabled, clickable element at the inspected bounds.
+     */
+    private ActionResult performVerifiedChatGptSend(
+        AutomationDriver.UiElementInfo selected, String expectedPrompt
+    ) {
+        if (selected == null || expectedPrompt == null || expectedPrompt.trim().isEmpty()) {
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT, "Missing verified prompt or Send control.", PKG_CHATGPT);
+        }
+        WindowValidation window = validateActiveTargetWindow("chatgpt");
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        AccessibilityNodeInfo root = window.root;
+        AccessibilityNodeInfo composer = null;
+        AccessibilityNodeInfo matched = null;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        try {
+            NodeLookupResult lookup = findPrimaryEditableNode(root);
+            composer = lookup.node;
+            if (lookup.securityRejected || composer == null || isSensitiveNode(composer)
+                || !composer.isVisibleToUser() || !composer.isEditable() || !composer.isEnabled()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Could not re-confirm ChatGPT composer.", PKG_CHATGPT);
+            }
+            boolean showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && composer.isShowingHintText();
+            if (!verifyEnteredText(expectedPrompt, composer.getText(), showingHint).verified) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "ChatGPT draft changed before Send; nothing was clicked.", PKG_CHATGPT);
+            }
+            boolean explicit = UiCheckHelper.isExplicitChatGptSendButton(selected);
+            Rect expectedBounds = new Rect(selected.left, selected.top, selected.right, selected.bottom);
+            if (expectedBounds.isEmpty() && !explicit) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Send icon bounds were unavailable.", PKG_CHATGPT);
+            }
+            queue.add(root);
+            while (!queue.isEmpty()) {
+                if (isAutomationOperationCancelled()) return automationCancelledResult(PKG_CHATGPT);
+                AccessibilityNodeInfo node = queue.poll();
+                if (node == null) continue;
+                boolean keep = false;
+                try {
+                    if (node.isVisibleToUser() && !isSensitiveNode(node)) {
+                        Rect bounds = new Rect();
+                        node.getBoundsInScreen(bounds);
+                        if (node.isEnabled() && !node.isEditable()
+                            && (expectedBounds.isEmpty() || bounds.equals(expectedBounds))) {
+                            String desc = sanitizePreview(node.getContentDescription());
+                            String txt = sanitizePreview(node.getText());
+                            String id = safeString(node.getViewIdResourceName());
+                            String cls = safeString(node.getClassName());
+                            AutomationDriver.UiElementInfo actual = new AutomationDriver.UiElementInfo(
+                                id, cls, desc, txt, node.isClickable(), false, node.isScrollable(), true);
+                            boolean matches = explicit
+                                ? UiCheckHelper.isExplicitChatGptSendButton(actual)
+                                : node.isClickable() && cls.equals(selected.className)
+                                    && id.equals(selected.viewId) && desc.isEmpty() && txt.isEmpty();
+                            if (matches) {
+                                // Prefer a clickable node over its labeled non-clickable descendant.
+                                if (matched == null || (!matched.isClickable() && node.isClickable())) {
+                                    if (matched != null && matched != root && matched != composer) safeRecycle(matched);
+                                    matched = node;
+                                    keep = true;
+                                }
+                            }
+                        }
+                        for (int i = 0; i < node.getChildCount(); i++) {
+                            AccessibilityNodeInfo child = node.getChild(i);
+                            if (child != null) queue.add(child);
+                        }
+                    }
+                } finally {
+                    if (!keep && node != root && node != composer) safeRecycle(node);
+                }
+            }
+            if (matched == null) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "ChatGPT Send changed after inspection; no click was performed.", PKG_CHATGPT);
+            }
+            if (isAutomationOperationCancelled()) return automationCancelledResult(PKG_CHATGPT);
+            return clickNodeOrClickableParent(root, matched, PKG_CHATGPT,
+                explicit ? "verified_chatgpt_send_label" : "verified_chatgpt_composer_send_bounds");
+        } finally {
+            while (!queue.isEmpty()) {
+                AccessibilityNodeInfo node = queue.poll();
+                if (node != root && node != composer && node != matched) safeRecycle(node);
+            }
+            if (matched != null && matched != root && matched != composer) safeRecycle(matched);
+            if (composer != null && composer != root) safeRecycle(composer);
             safeRecycle(root);
         }
     }

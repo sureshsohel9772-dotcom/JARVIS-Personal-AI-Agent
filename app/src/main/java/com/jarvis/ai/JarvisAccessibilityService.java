@@ -29,6 +29,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -818,6 +819,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 pkgs.add(verifiedVn.trim());
             }
             info.packageNames = pkgs.toArray(new String[0]);
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             setServiceInfo(info);
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to sync AccessibilityService packageNames: " + e.getClass().getSimpleName());
@@ -1376,6 +1378,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
+        // During transient keyboard / window focus changes, only accept a focused or
+        // active application window belonging to the explicitly requested ChatGPT app.
+        if (root == null && "chatgpt".equalsIgnoreCase(requestedTarget)) {
+            root = findFocusedChatGptRoot();
+        }
         if (root == null) {
             return WindowValidation.fail(
                 null,
@@ -1420,6 +1427,34 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         return WindowValidation.ok(root, pkg);
+    }
+
+    private AccessibilityNodeInfo findFocusedChatGptRoot() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityNodeInfo matched = null;
+        if (windows == null) return null;
+        try {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                    || (!window.isActive() && !window.isFocused())) continue;
+                AccessibilityNodeInfo candidate = window.getRoot();
+                if (candidate == null) continue;
+                if (!PKG_CHATGPT.equals(safeString(candidate.getPackageName())) || matched != null) {
+                    safeRecycle(candidate);
+                    safeRecycle(matched);
+                    return null;
+                }
+                matched = candidate;
+            }
+            return matched;
+        } catch (RuntimeException e) {
+            safeRecycle(matched);
+            return null;
+        } finally {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window != null) window.recycle();
+            }
+        }
     }
 
     private ActionResult performInspectVisibleElements(String targetApp) {

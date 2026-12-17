@@ -718,6 +718,31 @@ public final class UiCheckHelper {
         return firstEditable;
     }
 
+    /** Match the actual ChatGPT Send action rather than prose mentioning send. */
+    public static UiElementInfo findChatGptSendButton(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable) continue;
+            String desc = el.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String text = el.text.trim().toLowerCase(Locale.ROOT);
+            String id = el.viewId.trim().toLowerCase(Locale.ROOT);
+            if (isChatGptSendLabel(desc) || isChatGptSendLabel(text)
+                || id.equals("send") || id.endsWith("/send") || id.endsWith("/send_button")
+                || id.endsWith("/send_btn") || id.endsWith("/btn_send")
+                || id.endsWith("/send_message")) {
+                if (!desc.contains("stop") && !desc.contains("voice")
+                    && !desc.contains("microphone") && !desc.contains("record")) return el;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isChatGptSendLabel(String value) {
+        return value.equals("send") || value.equals("send prompt")
+            || value.equals("send message") || value.equals("submit prompt")
+            || value.equals("send your message") || value.equals("भेजें") || value.equals("संदेश भेजें");
+    }
+
     public static UiElementInfo findEnabledSendButton(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;

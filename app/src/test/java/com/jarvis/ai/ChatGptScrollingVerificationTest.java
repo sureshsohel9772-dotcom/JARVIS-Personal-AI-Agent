@@ -92,6 +92,40 @@ public class ChatGptScrollingVerificationTest {
     }
 
     @Test
+    public void emptyFirstViewportScrollsForwardBeforeReportingEmptyResponse() throws Exception {
+        ProjectRepository repo = createSingleSceneProject("proj_empty_scroll");
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        List<UiElementInfo> ready = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Message ChatGPT", true, true, false, true),
+            new UiElementInfo("send", "Button", "Send prompt", "Send", true, false, false, true)
+        );
+        List<UiElementInfo> offscreen = Arrays.asList(
+            new UiElementInfo("list", "RecyclerView", "", "", "", false, false, true, true, true)
+        );
+        List<UiElementInfo> done = Arrays.asList(
+            new UiElementInfo("copy", "Button", "Copy response", "", true, false, false, true)
+        );
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", ready);
+        driver.inspectQueue.add(driver.waitForegroundResult);
+        driver.baselineCapture = ActionOutcome.capture("ok", "com.openai.chatgpt", "");
+        driver.inspectPages = Arrays.asList(
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", offscreen),
+            ActionOutcome.inspection("ok", "com.openai.chatgpt", done)
+        );
+        driver.capturePages = Arrays.asList(
+            ActionOutcome.capture("ok", "com.openai.chatgpt", ""),
+            ActionOutcome.capture("ok", "com.openai.chatgpt",
+                "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Full response after scroll.\"}]}")
+        );
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 1000L, 0L)
+            .execute("proj_empty_scroll", true);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.scrollForwardCalls);
+        assertEquals("Full response after scroll.", repo.loadWorkflowArtifacts("proj_empty_scroll")
+            .getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
+    @Test
     public void usesGestureFallbackWhenAccessibilityScrollFailsOrDoesNotMoveViewport() throws Exception {
         ProjectRepository repo = createSingleSceneProject("proj_gesture_fallback");
 

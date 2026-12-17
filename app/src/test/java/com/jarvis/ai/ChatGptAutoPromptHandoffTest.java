@@ -238,6 +238,80 @@ public class ChatGptAutoPromptHandoffTest {
         assertEquals("Duration: 4 seconds.\nAnim 3", artifacts.getJSONArray("chatgptAnimationPrompts").getString(2));
     }
 
+    @Test
+    public void recoversLostTargetWithoutSendingTheSceneTwice() throws Exception {
+        ProjectRepository repo = createProject("proj_target_recover", 1);
+        RecordingDriver driver = new RecordingDriver();
+        String answer = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Verified recovered infographic.\"}]}";
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.readyScreen()));
+        for (int i = 0; i < 4; i++) {
+            driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "active window unavailable", ""));
+        }
+        for (int i = 0; i < 2; i++) {
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.doneScreen()));
+            driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", answer));
+        }
+        StepOutcome result = new ChatGptStepAutomation(repo, driver, 50L, 1000L, 0L)
+            .execute("proj_target_recover", true);
+        assertEquals(StepOutcome.Type.COMPLETED, result.type);
+        assertEquals(2, driver.launchCalls);
+        assertEquals(1, driver.setTextValues.size());
+        assertEquals(1, driver.clickCalls);
+        assertEquals("Verified recovered infographic.", repo.loadWorkflowArtifacts("proj_target_recover")
+            .getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
+    @Test
+    public void waitsForComposerAndSendControlWithoutClickingBodyText() throws Exception {
+        ProjectRepository repo = createProject("proj_composer_ready", 1);
+        RecordingDriver driver = new RecordingDriver();
+        driver.foregroundOverride = ActionOutcome.inspection("loading", "com.openai.chatgpt",
+            new ArrayList<UiElementInfo>());
+        List<UiElementInfo> noSend = Arrays.asList(
+            new UiElementInfo("input", "EditText", "Prompt", "Ask anything", true, true, false, true),
+            new UiElementInfo("message", "TextView", "", "Please send a prompt", true, false, false, true)
+        );
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", noSend));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", noSend));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.readyScreen()));
+        String answer = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Correctly captured visual.\"}]}";
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        for (int i = 0; i < 2; i++) {
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.doneScreen()));
+            driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", answer));
+        }
+        StepOutcome result = new ChatGptStepAutomation(repo, driver, 50L, 1000L, 0L)
+            .execute("proj_composer_ready", true);
+        assertEquals(StepOutcome.Type.COMPLETED, result.type);
+        assertEquals(1, driver.clickCalls);
+        assertEquals("send", driver.lastClickedViewId);
+    }
+
+    @Test
+    public void resumeAfterTargetLossReadsPendingSceneInsteadOfResending() throws Exception {
+        ProjectRepository repo = createProject("proj_pending_resume", 1);
+        RecordingDriver driver = new RecordingDriver();
+        driver.maxSuccessfulLaunches = 1;
+        driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", ""));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.openai.chatgpt", RecordingDriver.readyScreen()));
+        for (int i = 0; i < 4; i++) {
+            driver.inspectQueue.add(ActionOutcome.error("TARGET_APP_UNAVAILABLE", "active window missing", ""));
+        }
+        ChatGptStepAutomation automation = new ChatGptStepAutomation(repo, driver, 50L, 1000L, 0L);
+        StepOutcome first = automation.execute("proj_pending_resume", true);
+        assertEquals("TARGET_APP_LOST", first.waitingReason);
+        assertEquals(1, repo.loadWorkflowArtifacts("proj_pending_resume").optInt("chatgptImagePromptsRawPendingScene"));
+        driver.maxSuccessfulLaunches = Integer.MAX_VALUE;
+        String answer = "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Recovered original submission.\"}]}";
+        for (int i = 0; i < 3; i++) driver.captureQueue.add(ActionOutcome.capture("ok", "com.openai.chatgpt", answer));
+        StepOutcome resumed = automation.execute("proj_pending_resume", true);
+        assertEquals(StepOutcome.Type.COMPLETED, resumed.type);
+        assertEquals(1, driver.setTextValues.size());
+        assertEquals(1, driver.clickCalls);
+        assertFalse(repo.loadWorkflowArtifacts("proj_pending_resume").has("chatgptImagePromptsRawPendingScene"));
+    }
+
     private ProjectRepository createProject(String projectId, int sceneCount) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         StringBuilder script = new StringBuilder();
@@ -319,6 +393,10 @@ public class ChatGptAutoPromptHandoffTest {
         final Queue<ActionOutcome> captureQueue = new ArrayDeque<>();
         final List<String> setTextValues = new ArrayList<>();
         int clickCalls = 0;
+        int launchCalls = 0;
+        int maxSuccessfulLaunches = Integer.MAX_VALUE;
+        String lastClickedViewId = "";
+        ActionOutcome foregroundOverride;
 
         static List<UiElementInfo> readyScreen() {
             return Arrays.asList(
@@ -348,7 +426,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         @Override
         public boolean launchApp(String targetAlias) {
-            return true;
+            return ++launchCalls <= maxSuccessfulLaunches;
         }
 
         @Override
@@ -358,7 +436,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         @Override
         public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
-            return ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen());
+            return foregroundOverride != null ? foregroundOverride : ActionOutcome.inspection("ok", "com.openai.chatgpt", readyScreen());
         }
 
         @Override
@@ -377,6 +455,7 @@ public class ChatGptAutoPromptHandoffTest {
         @Override
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
             clickCalls++;
+            lastClickedViewId = viewId;
             return ActionOutcome.success("ok", "com.openai.chatgpt");
         }
 

@@ -109,7 +109,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             try {
                 Intent launch = pm.getLaunchIntentForPackage(pkg);
                 if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    // Preserve ChatGPT's existing conversation on foreground recovery.
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if ("chatgpt".equals(key)) {
+                        launch.setFlags(launch.getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    } else launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
                     appContext.startActivity(launch);
                     return true;
                 }

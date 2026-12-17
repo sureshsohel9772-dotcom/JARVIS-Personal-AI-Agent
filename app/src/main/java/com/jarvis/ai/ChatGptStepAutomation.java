@@ -26,6 +26,9 @@ public class ChatGptStepAutomation {
     private static final long RESPONSE_TIMEOUT_MS = 60000L;
     private static final long POLL_INTERVAL_MS = 1200L;
     private static final int MAX_TRANSIENT_INSPECT_MISSES = 3;
+    private static final int MAX_COMPOSER_INSPECT_ATTEMPTS = 6;
+    private static final int MAX_FOREGROUND_RECOVERIES = 2;
+    private static final int MAX_EMPTY_CAPTURE_SCROLLS = 4;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -289,6 +292,18 @@ public class ChatGptStepAutomation {
         ActionOutcome baselineCapture = driver.captureVisibleResponse("chatgpt");
         String baselineText = baselineCapture.ok ? baselineCapture.capturedText : "";
 
+        // Resume an already submitted scene by reading the response, never by sending twice.
+        String promptSha = ProjectRepository.computeSha256Hex(promptText.getBytes(StandardCharsets.UTF_8));
+        if (existingArtifacts != null
+            && existingArtifacts.optInt(rawResponseKey + "PendingScene", -1) == sceneNumber
+            && promptSha.equals(existingArtifacts.optString(rawResponseKey + "PendingPromptSha", ""))) {
+            ResponseWaitResult resumed = waitForCompletedResponse(
+                existingArtifacts.optString(rawResponseKey + "PendingBaseline", ""), promptText, expectedSceneCount);
+            return finishCapturedResponse(projectId, stepLabel, imagePrompts, expectedSceneCount,
+                sceneIndex, sceneNumber, promptsArrayKey, rawResponseKey, shaKey, verifiedFlagKey,
+                existingArtifacts, resumed);
+        }
+
         // On Pause->Resume or WAITING_USER->Resume, inspect if ChatGPT ALREADY displays a
         // completed, valid response for the current unfinished scene. Read and validate it
         // instead of typing/submitting a new prompt or status string.
@@ -313,7 +328,20 @@ public class ChatGptStepAutomation {
             return alreadyReadyOutcome;
         }
 
-        UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
+        fg = awaitComposer(fg, false);
+        if (fg.ok && UiCheckHelper.containsLoginOrCaptcha(fg.elements)) {
+            return StepOutcome.waitingUser(stepLabel + ": ChatGPT में Login/CAPTCHA आवश्यक है।",
+                "LOGIN_OR_CAPTCHA_REQUIRED", "Login/CAPTCHA पूरा करें, फिर Resume दबाएँ।");
+        }
+        if (fg.ok && !UiCheckHelper.detectBlockingErrorText(fg.elements).isEmpty()) {
+            return StepOutcome.waitingUser(stepLabel + ": ChatGPT में त्रुटि दिखाई दी।",
+                "CHATGPT_ERROR_DETECTED", "ChatGPT की त्रुटि ठीक करके Resume करें।");
+        }
+        if (fg.ok && UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
+            return StepOutcome.waitingUser(stepLabel + ": ChatGPT अभी एक जवाब बना रहा है।",
+                "CHATGPT_RESPONSE_IN_PROGRESS", "जवाब पूरा होने पर Resume करें; नया prompt नहीं भेजा गया।");
+        }
+        UiElementInfo inputField = fg.ok ? UiCheckHelper.findPromptInputField(fg.elements) : null;
         if (inputField == null) {
             return StepOutcome.waitingUser(
                 stepLabel + ": ChatGPT में editable prompt input फ़ील्ड नहीं मिला।",
@@ -358,7 +386,7 @@ public class ChatGptStepAutomation {
             return StepOutcome.retryableError(stepLabel + ": Cancelled before checking the Send button.");
         }
 
-        ActionOutcome postTypeInspect = driver.inspectScreen("chatgpt");
+        ActionOutcome postTypeInspect = awaitComposer(driver.inspectScreen("chatgpt"), true);
         if (!postTypeInspect.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": Send करने से पहले ChatGPT स्क्रीन की पुनः जाँच विफल रही।",
@@ -374,8 +402,13 @@ public class ChatGptStepAutomation {
             );
         }
 
+        if (UiCheckHelper.isGenerationStillInProgress(postTypeInspect.elements)
+            || !UiCheckHelper.detectBlockingErrorText(postTypeInspect.elements).isEmpty()) {
+            return StepOutcome.waitingUser(stepLabel + ": ChatGPT अभी Send के लिए तैयार नहीं है।",
+                "SEND_BUTTON_NOT_CONFIRMED", "ChatGPT की स्थिति जांचकर Resume करें।");
+        }
         UiElementInfo confirmedField = UiCheckHelper.findPromptInputField(postTypeInspect.elements);
-        UiElementInfo sendButton = UiCheckHelper.findEnabledSendButton(postTypeInspect.elements);
+        UiElementInfo sendButton = UiCheckHelper.findChatGptSendButton(postTypeInspect.elements);
         if (confirmedField == null || sendButton == null) {
             return StepOutcome.waitingUser(
                 stepLabel + ": सक्षम Send बटन या input फ़ील्ड की पुष्टि नहीं हुई; Send क्लिक नहीं किया गया।",
@@ -406,16 +439,31 @@ public class ChatGptStepAutomation {
             );
         }
 
+        projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
+            artifacts.put(rawResponseKey + "PendingScene", sceneNumber);
+            artifacts.put(rawResponseKey + "PendingPromptSha", promptSha);
+            artifacts.put(rawResponseKey + "PendingBaseline", baselineText);
+        });
         if (Thread.currentThread().isInterrupted()) {
             return StepOutcome.retryableError(stepLabel + ": Cancelled after Send; response capture stopped.");
         }
 
         ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount);
+        return finishCapturedResponse(projectId, stepLabel, imagePrompts, expectedSceneCount,
+            sceneIndex, sceneNumber, promptsArrayKey, rawResponseKey, shaKey, verifiedFlagKey,
+            existingArtifacts, waited);
+    }
+
+    private StepOutcome finishCapturedResponse(
+        String projectId, String stepLabel, boolean imagePrompts, int expectedSceneCount,
+        int sceneIndex, int sceneNumber, String promptsArrayKey, String rawResponseKey,
+        String shaKey, String verifiedFlagKey, JSONObject existingArtifacts, ResponseWaitResult waited
+    ) {
         if (!waited.ok) {
             return StepOutcome.waitingUser(
                 stepLabel + ": " + waited.detail,
                 waited.waitingReason,
-                "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।"
+                "JARVIS को Resume करें; यह उसी भेजे हुए prompt का जवाब स्वतः capture करने की कोशिश करेगा।"
             );
         }
 
@@ -451,6 +499,7 @@ public class ChatGptStepAutomation {
                 projectRepository.updateWorkflowArtifacts(projectId, artifacts -> {
                     artifacts.put(repairCounterKey, previousRepairAttempts + 1);
                     artifacts.put(repairDiagnosticKey, diagnostic);
+                    clearPendingSubmission(artifacts, rawResponseKey);
                 });
                 return StepOutcome.retryableError(
                     stepLabel + ": Scene " + sceneNumber + " का JSON अमान्य था ("
@@ -666,6 +715,7 @@ public class ChatGptStepAutomation {
             artifacts.put(verifiedFlagKey, arr.length() == expectedSceneCount);
             artifacts.remove(rawResponseKey + "JsonRepairAttempts");
             artifacts.remove(rawResponseKey + "JsonRepairDiagnostic");
+            clearPendingSubmission(artifacts, rawResponseKey);
         });
 
         if (!saved || !appended[0]) {
@@ -732,6 +782,31 @@ public class ChatGptStepAutomation {
         return false;
     }
 
+    private static void clearPendingSubmission(JSONObject artifacts, String rawResponseKey) {
+        artifacts.remove(rawResponseKey + "PendingScene");
+        artifacts.remove(rawResponseKey + "PendingPromptSha");
+        artifacts.remove(rawResponseKey + "PendingBaseline");
+    }
+
+    private ActionOutcome awaitComposer(ActionOutcome current, boolean requireSend) {
+        for (int i = 0; i < MAX_COMPOSER_INSPECT_ATTEMPTS; i++) {
+            if (Thread.currentThread().isInterrupted()) return current;
+            if (current.ok) {
+                if (UiCheckHelper.containsLoginOrCaptcha(current.elements)
+                    || !UiCheckHelper.detectBlockingErrorText(current.elements).isEmpty()) return current;
+                if (UiCheckHelper.findPromptInputField(current.elements) != null
+                    && (!requireSend || UiCheckHelper.findChatGptSendButton(current.elements) != null)) return current;
+            } else if ("SERVICE_DISABLED".equals(current.code) || "SERVICE_DISCONNECTED".equals(current.code)) return current;
+            if (i + 1 >= MAX_COMPOSER_INSPECT_ATTEMPTS) break;
+            if (pollIntervalMs > 0) {
+                try { Thread.sleep(Math.min(450L, pollIntervalMs)); }
+                catch (InterruptedException ex) { Thread.currentThread().interrupt(); return current; }
+            }
+            current = driver.inspectScreen("chatgpt");
+        }
+        return current;
+    }
+
     private ResponseWaitResult waitForCompletedResponse(
         String baselineText,
         String submittedPrompt,
@@ -743,6 +818,9 @@ public class ChatGptStepAutomation {
         String pendingScrollSignature = "";
         int stablePolls = 0;
         int consecutiveInspectMisses = 0;
+        int foregroundRecoveries = 0;
+        int emptyCapturePolls = 0;
+        int emptyCaptureScrolls = 0;
         int scrollForwardAttempts = 0;
         int unchangedAfterSwipe = 0;
         boolean scrollButtonClicked = false;
@@ -783,6 +861,15 @@ public class ChatGptStepAutomation {
                 }
                 consecutiveInspectMisses++;
                 if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
+                    if (foregroundRecoveries < MAX_FOREGROUND_RECOVERIES
+                        && !Thread.currentThread().isInterrupted() && driver.isAccessibilityConnected()) {
+                        foregroundRecoveries++;
+                        if (driver.launchApp("chatgpt") && driver.waitForForeground("chatgpt", foregroundTimeoutMs).ok) {
+                            consecutiveInspectMisses = 0;
+                            stablePolls = 0;
+                            continue;
+                        }
+                    }
                     return ResponseWaitResult.fail(
                         "TARGET_APP_LOST",
                         "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
@@ -849,7 +936,25 @@ public class ChatGptStepAutomation {
             if (userPromptOnly) sawUserPromptOnly = true;
 
             String merged = mergeResponseParts(accumulatedPrefix, diff);
-            if (merged.isEmpty()) continue;
+            if (merged.isEmpty()) {
+                if (!streaming && !pendingOnly) {
+                    emptyCapturePolls++;
+                    if (emptyCapturePolls >= 2 && emptyCaptureScrolls < MAX_EMPTY_CAPTURE_SCROLLS) {
+                        UiElementInfo bottom = UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                        if (UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements) || bottom != null) {
+                            emptyCaptureScrolls++;
+                            emptyCapturePolls = 0;
+                            ActionOutcome moved = driver.scroll("forward", "chatgpt");
+                            if (!moved.ok || emptyCaptureScrolls > 1) {
+                                if (bottom != null) driver.click(bottom.viewId, bottom.contentDesc, bottom.text, "chatgpt");
+                                else driver.swipe("up", "chatgpt");
+                            }
+                        }
+                    }
+                } else emptyCapturePolls = 0;
+                continue;
+            }
+            emptyCapturePolls = 0;
 
             String viewportSignature = ChatGptResponseVerification.buildViewportSignature(
                 merged, captured, inspect.elements
@@ -1021,43 +1126,7 @@ public class ChatGptStepAutomation {
     }
 
     static String mergeResponseParts(String earlierText, String latestText) {
-        String earlier = earlierText != null ? earlierText.trim() : "";
-        String latest = latestText != null ? latestText.trim() : "";
-        if (earlier.isEmpty()) {
-            return latest;
-        }
-        if (latest.isEmpty()) {
-            return earlier;
-        }
-        if (latest.contains(earlier)) {
-            return latest;
-        }
-        if (earlier.contains(latest)) {
-            return earlier;
-        }
-        String[] earlierLines = earlier.replace("\r\n", "\n").split("\\n+");
-        String[] latestLines = latest.replace("\r\n", "\n").split("\\n+");
-        java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
-        for (String l : earlierLines) {
-            String t = l.trim();
-            if (!t.isEmpty()) {
-                merged.add(t);
-            }
-        }
-        for (String l : latestLines) {
-            String t = l.trim();
-            if (!t.isEmpty()) {
-                merged.add(t);
-            }
-        }
-        StringBuilder sb = new StringBuilder();
-        for (String line : merged) {
-            if (sb.length() > 0) {
-                sb.append('\n');
-            }
-            sb.append(line);
-        }
-        return sb.toString();
+        return ChatGptResponseVerification.mergeResponseParts(earlierText, latestText);
     }
 
     static String extractNewResponseDelta(

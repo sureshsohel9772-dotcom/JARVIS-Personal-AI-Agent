@@ -61,7 +61,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         StepOutcome outcome = executeUntilFinished(repo, driver, "proj_fenced_anim", false);
 
-        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals("Unexpected handoff outcome: " + outcome.type + " / " + outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
         assertFalse(driver.setTextValues.get(0).contains("duration_seconds"));
         assertFalse(driver.setTextValues.get(1).contains("duration_seconds"));
@@ -104,7 +104,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(1).contains("Correction required"));
+        assertTrue(driver.setTextValues.get(1).toLowerCase(java.util.Locale.ROOT).contains("correction required"));
         assertTrue(driver.setTextValues.get(1).contains("Scene 1"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_malformed_recover");
@@ -130,7 +130,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(2, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(1).contains("multiple prompt items"));
+        assertTrue(driver.setTextValues.get(1).toLowerCase(java.util.Locale.ROOT).contains("multiple_prompt_items"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_multi_recover");
         assertEquals(1, artifacts.getJSONArray("chatgptImagePrompts").length());
@@ -157,7 +157,7 @@ public class ChatGptAutoPromptHandoffTest {
 
         assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
         assertEquals(3, driver.setTextValues.size());
-        assertTrue(driver.setTextValues.get(2).contains("wrong scene_number instead of 2"));
+        assertTrue(driver.setTextValues.get(2).toLowerCase(java.util.Locale.ROOT).contains("scene_number_mismatch"));
 
         JSONObject artifacts = repo.loadWorkflowArtifacts("proj_mismatch_recover");
         assertTrue(artifacts.optBoolean("chatgptImagePromptsVerified", false));
@@ -210,7 +210,7 @@ public class ChatGptAutoPromptHandoffTest {
         enqueueSceneSubmission(imageDriver, i1 + "\n" + i2, i1 + "\n" + i2 + "\n" + i3);
 
         StepOutcome imageOutcome = executeUntilFinished(repo, imageDriver, "proj_preserve_all", true);
-        assertEquals(StepOutcome.Type.COMPLETED, imageOutcome.type);
+        assertEquals("Image handoff failed: " + imageOutcome.type + " / " + imageOutcome.waitingReason + " / " + imageOutcome.detail, StepOutcome.Type.COMPLETED, imageOutcome.type);
 
         RecordingDriver animDriver = new RecordingDriver();
         String a1 = "```json\n{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Anim 1\"}]}\n```";
@@ -221,7 +221,7 @@ public class ChatGptAutoPromptHandoffTest {
         enqueueSceneSubmission(animDriver, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2, i1 + "\n" + i2 + "\n" + i3 + "\n" + a1 + "\n" + a2 + "\n" + a3);
 
         StepOutcome animOutcome = executeUntilFinished(repo, animDriver, "proj_preserve_all", false);
-        assertEquals(StepOutcome.Type.COMPLETED, animOutcome.type);
+        assertEquals("Animation handoff failed: " + animOutcome.type + " / " + animOutcome.waitingReason + " / " + animOutcome.detail, StepOutcome.Type.COMPLETED, animOutcome.type);
 
         ProjectResult after = repo.loadProject("proj_preserve_all");
         assertEquals(originalScript, after.project.originalScript);

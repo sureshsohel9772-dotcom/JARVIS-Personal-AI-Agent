@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
     private String pendingBackupProjectId = ProjectRepository.DEFAULT_PROJECT_ID;
     private String pendingBackupRequestId = "";
     private TaskEngine.TaskListener taskStateListener;
+    private boolean mediaPermissionRequestInFlight;
 
     private OnBackInvokedCallback backInvokedCallback;
     private boolean backCallbackRegistered = false;
@@ -373,6 +374,14 @@ public class MainActivity extends Activity {
             jarvisBridge.notifyTaskStateChanged(
                 JarvisAgentRuntime.getInstance(this).getTaskEngine().getSnapshot()
             );
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !isFinishing() && !isDestroyed()) {
+            JarvisAgentRuntime.getInstance(this).onMediaPermissionUiReady(this);
         }
     }
 
@@ -779,7 +788,18 @@ public class MainActivity extends Activity {
         if (current == MediaPermissionHelper.PermissionStatus.FULL_GRANTED && videoGranted) {
             return false;
         }
-        runOnUiThread(() -> MediaPermissionHelper.requestMediaPermission(MainActivity.this, REQUEST_MEDIA_IMAGES));
+        runOnUiThread(() -> {
+            if (mediaPermissionRequestInFlight || isFinishing() || isDestroyed()) return;
+            mediaPermissionRequestInFlight = true;
+            try {
+                if (!MediaPermissionHelper.requestMediaPermission(MainActivity.this, REQUEST_MEDIA_IMAGES)) {
+                    mediaPermissionRequestInFlight = false;
+                }
+            } catch (RuntimeException e) {
+                mediaPermissionRequestInFlight = false;
+                Log.w("JARVIS", "Media permission dialog unavailable.");
+            }
+        });
         return true;
     }
 
@@ -888,6 +908,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQUEST_MEDIA_IMAGES) {
+            mediaPermissionRequestInFlight = false;
             JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(this);
             boolean resumed = runtime.onMediaPermissionUpdated();
             if (!resumed && jarvisBridge != null) {

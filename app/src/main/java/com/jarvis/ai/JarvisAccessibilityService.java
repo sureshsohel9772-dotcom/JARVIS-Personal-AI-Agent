@@ -1655,6 +1655,31 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    /** Open only our own permission Dashboard while an authorized workflow app is visible. */
+    static boolean openWorkflowPermissionDashboard(Context context) {
+        ServiceAvailability availability = checkServiceReady(context);
+        if (!availability.ready) return false;
+        JarvisAccessibilityService service = availability.service;
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        try {
+            if (root == null) return false;
+            String active = safeString(root.getPackageName());
+            if (service.getPackageName().equals(active)) return true;
+            String meta = getVerifiedTargetPackage(context, "meta_ai");
+            if (!PKG_CHATGPT.equals(active) && !PKG_GOOGLE_FLOW.equals(active)
+                && !PKG_CHROME.equals(active) && (isBlank(meta) || !meta.equals(active))) return false;
+            Intent intent = new Intent(service, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            service.startActivity(intent);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
+    }
+
     private static ServiceAvailability checkServiceReady(Context context) {
         boolean enabled = context != null && isServiceEnabledInSettings(context);
         JarvisAccessibilityService current = instance;

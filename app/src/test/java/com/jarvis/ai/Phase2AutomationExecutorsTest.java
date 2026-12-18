@@ -492,7 +492,7 @@ public class Phase2AutomationExecutorsTest {
 
         driver.waitForegroundResult = ActionOutcome.inspection(
             "ok",
-            "com.android.chrome",
+            "com.facebook.stella",
             Arrays.asList(
                 new UiElementInfo("input", "EditText", "Ask Meta AI anything", "", true, true, false, true),
                 new UiElementInfo("gen", "Button", "Generate", "Send", true, false, false, true)
@@ -501,7 +501,7 @@ public class Phase2AutomationExecutorsTest {
         driver.inspectQueue.add(driver.waitForegroundResult);
         driver.inspectQueue.add(ActionOutcome.inspection(
             "ok",
-            "com.android.chrome",
+            "com.facebook.stella",
             Collections.singletonList(
                 new UiElementInfo("dl", "Button", "Download image", "Download", true, false, false, true)
             )
@@ -510,7 +510,8 @@ public class Phase2AutomationExecutorsTest {
         StepOutcome waitingImport = metaAi.execute("proj_meta");
         assertEquals(StepOutcome.Type.WAITING_USER, waitingImport.type);
         assertEquals("MEDIASTORE_NEW_IMAGE_NOT_FOUND", waitingImport.waitingReason);
-        assertEquals(Collections.singletonList(MetaAiStepAutomation.META_AI_URL), driver.launchedUrls);
+        assertEquals(Collections.singletonList("meta_ai"), driver.launchedApps);
+        assertTrue(driver.launchedUrls.isEmpty());
 
         // Save verified image file on disk + metadata
         File imgDir = new File(tempFolder.getRoot(), "proj_meta/artifacts/images");

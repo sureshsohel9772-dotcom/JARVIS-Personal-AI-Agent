@@ -871,6 +871,10 @@ public class ChatGptStepAutomation {
         String adaptiveStableJson = "";
         int adaptiveStableJsonPolls = 0;
         boolean adaptiveBottomButtonTried = false;
+        int adaptiveVisualBottomAttempts = 0;
+        int streamingJumpPolls = 0;
+        String malformedCopied = "";
+        int malformedCopiedPolls = 0;
 
         while (System.currentTimeMillis() <= deadline) {
             if (Thread.currentThread().isInterrupted()) {
@@ -947,11 +951,33 @@ public class ChatGptStepAutomation {
             boolean streaming = UiCheckHelper.isGenerationStillInProgress(inspect.elements);
             if (streaming) sawStreamingOrPending = true;
 
+            // Jump to the latest message before trying Copy. The native Compose
+            // arrow can be visible during generation and while the response is clipped.
+            if (driver.supportsAdaptiveUiActions() && !adaptiveBottomButtonTried) {
+                UiElementInfo jump = UiCheckHelper.findScrollToBottomButton(inspect.elements);
+                if (jump != null) {
+                    adaptiveBottomButtonTried = true;
+                    ActionOutcome jumped = driver.click(jump.viewId, jump.contentDesc, jump.text, "chatgpt");
+                    if (!jumped.ok && ChatGptSendController.hasBounds(jump)) {
+                        jumped = driver.tapAt((jump.left+jump.right)/2f, (jump.top+jump.bottom)/2f, "chatgpt");
+                    }
+                    if (jumped.ok) {
+                        adaptiveScrollAttempts++;
+                        adaptiveStuckScrolls = 0;
+                        continue;
+                    }
+                }
+            }
+
             ActionOutcome captured = driver.captureVisibleResponse("chatgpt");
             boolean emptyOutcome = !captured.ok
                 && ("EMPTY_RESPONSE".equals(captured.code)
                     || "RESPONSE_NOT_FOUND".equals(captured.code));
-            if (!captured.ok && !emptyOutcome) continue;
+            if (!captured.ok && !emptyOutcome
+                && (!driver.supportsAdaptiveUiActions()
+                    || "TARGET_APP_UNAVAILABLE".equals(captured.code)
+                    || "SERVICE_DISABLED".equals(captured.code)
+                    || "SERVICE_DISCONNECTED".equals(captured.code))) continue;
             sawCaptureAttempt = true;
 
             // Copy yields the complete original message, not a viewport fragment. Do not
@@ -963,7 +989,20 @@ public class ChatGptStepAutomation {
                     && !copied.equals(submittedPrompt.trim())) {
                     // Copy is a complete message transport; the scene-aware decoder,
                     // not the viewport completeness heuristic, validates its JSON.
-                    return ResponseWaitResult.successCopied(copied);
+                    if (!driver.supportsAdaptiveUiActions()
+                        || ChatGptResponseVerification.inspectJsonCompleteness(copied)
+                            == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
+                        return ResponseWaitResult.successCopied(copied);
+                    }
+                    if (copied.equals(malformedCopied)) malformedCopiedPolls++;
+                    else { malformedCopied = copied; malformedCopiedPolls = 1; }
+                    // A fresh clipboard timestamp alone doesn't prove that a clipped
+                    // viewport supplied the full assistant response.
+                    if (malformedCopiedPolls >= 2
+                        && ChatGptClipboardCapture.latestCopy(inspect.elements) != null
+                        && UiCheckHelper.findScrollToBottomButton(inspect.elements) == null) {
+                        return ResponseWaitResult.successCopied(copied);
+                    }
                 }
                 // A previous response's Copy row can be visible above the current
                 // response. Do not keep clicking it; the adaptive path seeks the bottom.
@@ -1009,6 +1048,11 @@ public class ChatGptStepAutomation {
                 if (streaming) {
                     adaptiveIdlePolls = 0;
                     adaptiveStableJsonPolls = 0;
+                    if (++streamingJumpPolls >= 3 && adaptiveVisualBottomAttempts < 4) {
+                        streamingJumpPolls = 0;
+                        adaptiveVisualBottomAttempts++;
+                        if (tapVerifiedVisualBottom(driver)) adaptiveScrollAttempts++;
+                    }
                     continue;
                 }
                 String candidate = (!pendingOnly && !userPromptOnly) ? diff.trim() : "";
@@ -1034,6 +1078,15 @@ public class ChatGptStepAutomation {
                     candidate, captured, inspect.elements);
                 if (viewport.equals(adaptiveLastScrollViewport)) adaptiveStuckScrolls++;
                 else adaptiveStuckScrolls = 0;
+                if (adaptiveVisualBottomAttempts < 4) {
+                    adaptiveVisualBottomAttempts++;
+                    if (tapVerifiedVisualBottom(driver)) {
+                        adaptiveLastScrollViewport = viewport;
+                        adaptiveScrollAttempts++;
+                        adaptiveStuckScrolls = 0;
+                        continue;
+                    }
+                }
                 if (adaptiveScrollAttempts >= 16 || adaptiveStuckScrolls >= 3) {
                     // Continue waiting for the model to complete or for a fresh
                     // viewport. Never ask the model to regenerate a merely clipped answer.
@@ -1234,6 +1287,15 @@ public class ChatGptStepAutomation {
             "ChatGPT का पूरा जवाब समय सीमा (" + (responseTimeoutMs / 1000)
                 + "s) में सत्यापित नहीं हुआ।"
         );
+    }
+
+    private static boolean tapVerifiedVisualBottom(AutomationDriver driver) {
+        if (Thread.currentThread().isInterrupted()) return false;
+        ActionOutcome visual = driver.findChatGptVisualBottom();
+        if (!visual.ok || visual.elements.size()!=1) return false;
+        UiElementInfo icon=visual.elements.get(0);
+        if (!ChatGptSendController.hasBounds(icon)) return false;
+        return driver.tapAt((icon.left+icon.right)/2f, (icon.top+icon.bottom)/2f, "chatgpt").ok;
     }
 
     static boolean isVerifiedEmptyWelcome(List<UiElementInfo> elements) {

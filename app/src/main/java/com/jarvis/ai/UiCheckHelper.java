@@ -173,11 +173,15 @@ public final class UiCheckHelper {
             return null;
         }
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable) {
-                continue;
-            }
-            String combined = combinedLower(el);
-            if (combined.contains("scroll to bottom") || combined.contains("scroll_to_bottom")) {
+            if (el == null || !el.enabled || el.editable) continue;
+            String id = el.viewId.toLowerCase(Locale.ROOT);
+            String label = (!el.contentDesc.isEmpty() ? el.contentDesc : el.text).trim()
+                .toLowerCase(Locale.ROOT);
+            if (id.contains("scroll_to_bottom") || id.contains("jump_to_bottom")
+                || label.equals("scroll to bottom") || label.equals("jump to bottom")
+                || label.equals("go to bottom") || label.equals("scroll down")
+                || label.equals("jump to latest message") || label.equals("go to latest message")
+                || label.equals("scroll to latest") || label.equals("jump to latest")) {
                 return el;
             }
         }

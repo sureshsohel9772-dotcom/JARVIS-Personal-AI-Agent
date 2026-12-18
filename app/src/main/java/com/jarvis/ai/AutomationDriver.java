@@ -254,6 +254,10 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Foreground recovery unavailable.", "");
     }
 
+    default ActionOutcome findChatGptVisualBottom() {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual bottom recognition unavailable.", "com.openai.chatgpt");
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

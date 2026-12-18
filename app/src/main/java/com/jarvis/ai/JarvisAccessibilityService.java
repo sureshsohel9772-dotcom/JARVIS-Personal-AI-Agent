@@ -1097,6 +1097,49 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performFindChatGptVisualSend(expected));
     }
 
+    public static void findChatGptVisualBottom(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindChatGptVisualBottom());
+    }
+
+    private ActionResult performFindChatGptVisualBottom() {
+        if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+            "Visual bottom recognition requires Android 11+.", PKG_CHATGPT);
+        ActionResult inspect=performInspectVisibleElements("chatgpt");
+        if (!inspect.ok) return inspect;
+        List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(inspect.elements);
+        if (UiCheckHelper.containsLoginOrCaptcha(nodes) || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty())
+            return ActionResult.error(ResultCode.ACTION_FAILED,"ChatGPT is blocked.",PKG_CHATGPT);
+        AutomationDriver.UiElementInfo composer=UiCheckHelper.findPromptInputField(nodes);
+        if (!ChatGptSendController.hasBounds(composer)) return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+            "Composer bounds unavailable.", PKG_CHATGPT);
+        Bitmap bitmap=captureEphemeralScreen();
+        if (bitmap==null) return ActionResult.error(ResultCode.ACTION_FAILED,"Screenshot unavailable.",PKG_CHATGPT);
+        ChatGptSendIconDetector.Bounds hit;
+        try {
+            hit=ChatGptBottomIconDetector.find(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),composer.top);
+        } finally { bitmap.recycle(); }
+        if (hit==null || isAutomationOperationCancelled()) return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+            "No unique floating down arrow.",PKG_CHATGPT);
+        ActionResult after=performInspectVisibleElements("chatgpt");
+        if (!after.ok) return after;
+        List<AutomationDriver.UiElementInfo> afterNodes=AccessibilityAutomationDriver.toElementsList(after.elements);
+        AutomationDriver.UiElementInfo afterComposer=UiCheckHelper.findPromptInputField(afterNodes);
+        if (!ChatGptSendController.hasBounds(afterComposer) || Math.abs(composer.top-afterComposer.top)>12
+            || UiCheckHelper.containsLoginOrCaptcha(afterNodes) || !UiCheckHelper.detectBlockingErrorText(afterNodes).isEmpty()
+            || isAutomationOperationCancelled()) return ActionResult.error(ResultCode.ACTION_FAILED,"Viewport changed.",PKG_CHATGPT);
+        try {
+            JSONArray items=new JSONArray();
+            JSONObject item=new JSONObject();
+            item.put("className","VisualBottomIcon");item.put("contentDesc","Verified visual jump to bottom");
+            item.put("enabled",true);item.put("clickable",true);
+            item.put("left",hit.left);item.put("top",hit.top);item.put("right",hit.right);item.put("bottom",hit.bottom);
+            items.put(item);
+            return ActionResult.successWithElements("Unique visible down arrow.",PKG_CHATGPT,items);
+        } catch (JSONException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Visual bounds unavailable.",PKG_CHATGPT);
+        }
+    }
+
     /** Return only match/empty/other; never expose editable content in inspection or logs. */
     private ActionResult performChatGptDraftState(String expected) {
         WindowValidation window = validateActiveTargetWindow("chatgpt");

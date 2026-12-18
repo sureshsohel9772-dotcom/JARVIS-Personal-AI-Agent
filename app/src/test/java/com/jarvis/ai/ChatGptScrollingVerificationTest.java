@@ -275,6 +275,45 @@ public class ChatGptScrollingVerificationTest {
         assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(existingChat));
     }
 
+    @Test public void recognizesNonClickableJumpLabelAndNotLongResponseText() {
+        UiElementInfo label = new UiElementInfo("", "View", "Jump to bottom", "", false, false, false, true);
+        assertEquals(label, UiCheckHelper.findScrollToBottomButton(Collections.singletonList(label)));
+        UiElementInfo prose = new UiElementInfo("", "TextView", "", "Finally scroll to bottom of the infographic", false, false, false, true);
+        assertEquals(null, UiCheckHelper.findScrollToBottomButton(Collections.singletonList(prose)));
+    }
+
+    @Test public void visualDownArrowMovesToCompleteResponseWithoutManualSwipe() throws Exception {
+        String id = "proj_visual_down";
+        ProjectRepository repo = createSingleSceneProject(id);
+        JSONObject a = repo.loadWorkflowArtifacts(id);
+        String prompt = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            a.optString("title", "My YouTube Project"), 1,
+            a.getJSONArray("scenes").getJSONObject(0).getString("scriptExcerpt").trim());
+        assertTrue(repo.updateWorkflowArtifacts(id, value -> {
+            JSONObject pending = new JSONObject();
+            pending.put("scene", 1);
+            pending.put("promptHash", ProjectRepository.computeSha256Hex(prompt.getBytes(StandardCharsets.UTF_8)));
+            pending.put("baseline", "");
+            value.put("chatgptImagePromptsRawPendingSubmission", pending);
+        }));
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        driver.adaptive = true;
+        driver.visualBottom = true;
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", Collections.emptyList());
+        driver.inspectPages = Arrays.asList(driver.waitForegroundResult, driver.waitForegroundResult);
+        driver.capturePages = Arrays.asList(
+            ActionOutcome.capture("visible clipped", "com.openai.chatgpt", "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Long"),
+            ActionOutcome.capture(ChatGptClipboardCapture.SOURCE, "com.openai.chatgpt",
+                "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Complete visual jump response.\"}]}"));
+        StepOutcome outcome = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L).execute(id, true);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.visualTaps);
+        assertEquals(0, driver.swipeCalls);
+        assertEquals(0, driver.typeCalls);
+        assertEquals("Complete visual jump response.", repo.loadWorkflowArtifacts(id)
+            .getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
     private ProjectRepository createSingleSceneProject(String projectId) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         byte[] audio = "voice-over-bytes".getBytes(StandardCharsets.UTF_8);
@@ -326,6 +365,14 @@ public class ChatGptScrollingVerificationTest {
         boolean scrollForwardShouldFail = false;
 
         boolean adaptive = false;
+        boolean visualBottom = false;
+        int visualTaps = 0;
+        @Override public ActionOutcome findChatGptVisualBottom() {
+            if (!visualBottom) return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "not available", "com.openai.chatgpt");
+            UiElementInfo arrow = new UiElementInfo("", "VisualBottomIcon", "Verified visual jump to bottom", "",
+                "", true, false, false, true, 520, 1860, 560, 1900);
+            return ActionOutcome.inspection("verified arrow", "com.openai.chatgpt", Collections.singletonList(arrow));
+        }
         int recoveryCalls = 0;
         int typeCalls = 0;
         int clickCalls = 0;
@@ -398,6 +445,10 @@ public class ChatGptScrollingVerificationTest {
 
         @Override
         public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            if (visualBottom) {
+                visualTaps++;
+                pageIndex = Math.min(pageIndex + 1, inspectPages.size() - 1);
+            }
             return ActionOutcome.success("Tapped", targetAlias);
         }
 

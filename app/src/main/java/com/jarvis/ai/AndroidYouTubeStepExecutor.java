@@ -121,6 +121,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         this.vnEditorAutomation = new VnEditorStepAutomation(projectRepository, automationDriver);
     }
 
+    public interface DiagnosticsSink {
+        void onDiagnosticsUpdated(String projectId, TaskModels.LiveDiagnostics diagnostics);
+    }
+
+    private volatile DiagnosticsSink diagnosticsSink;
+
+    public void setDiagnosticsSink(DiagnosticsSink sink) {
+        this.diagnosticsSink = sink;
+    }
+
     @Override
     public void cancelCurrentStep() {
         automationDriver.cancelPendingOperations();
@@ -138,6 +148,26 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             return StepOutcome.fatalError("Unknown workflow step: " + step.stepKey);
         }
 
+        if (stepType.targetApp != null && !stepType.targetApp.isEmpty()) {
+            automationDriver.beginSession(stepType.targetApp);
+        } else {
+            automationDriver.cancelPendingOperations();
+        }
+
+        DiagnosticsSink sink = this.diagnosticsSink;
+        if (sink != null) {
+            TaskModels.LiveDiagnostics initial = task.liveDiagnostics != null
+                ? task.liveDiagnostics.copy()
+                : new TaskModels.LiveDiagnostics();
+            initial.expectedTargetApp = stepType.targetApp != null ? stepType.targetApp : "";
+            initial.actualForegroundApp = automationDriver.getObservedForegroundPackage();
+            initial.currentAction = "RUNNING_" + stepType.name();
+            initial.retryCount = Math.max(task.retryCount, step.attempts);
+            initial.nextAction = stepType.displayName;
+            initial.updatedAtMs = System.currentTimeMillis();
+            sink.onDiagnosticsUpdated(task.projectId, initial);
+        }
+
         switch (stepType) {
             case ORIGINAL_SCRIPT_LOAD:
                 return executeOriginalScriptLoad(task.projectId);
@@ -150,7 +180,13 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             case CHATGPT_ANIMATION_PROMPT_GENERATION:
                 return chatGptAutomation.execute(task.projectId, false);
             case META_AI_IMAGE_GENERATION:
-                return metaAiAutomation.execute(task.projectId);
+                return metaAiAutomation.execute(
+                    task.projectId,
+                    Math.max(task.retryCount, step.attempts),
+                    sink != null
+                        ? diag -> sink.onDiagnosticsUpdated(task.projectId, diag)
+                        : null
+                );
             case GOOGLE_FLOW_VIDEO_GENERATION:
                 return googleFlowAutomation.execute(task.projectId);
             case VN_EDITOR_HANDOFF:

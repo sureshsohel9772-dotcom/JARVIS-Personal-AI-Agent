@@ -853,6 +853,38 @@ public final class UiCheckHelper {
         return "";
     }
 
+    /** Finds safe controls on Meta AI screens that return to or open the prompt composer. */
+    public static UiElementInfo findMetaAiComposerRecoveryAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return null;
+        }
+        String[] candidates = {
+            "New chat", "New thread", "New conversation", "Ask Meta AI", "Imagine", "Dismiss", "Close"
+        };
+        for (String label : candidates) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) {
+                return found;
+            }
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable) {
+                continue;
+            }
+            String combined = combinedLower(el);
+            if (combined.contains("share") || combined.contains("upload")
+                || combined.contains("delete") || combined.contains("sign out")
+                || combined.contains("log out")) {
+                continue;
+            }
+            if (combined.contains("new_chat") || combined.contains("new chat")
+                || combined.contains("compose_prompt") || combined.contains("navigate up")) {
+                return el;
+            }
+        }
+        return null;
+    }
+
     private static String combinedLower(UiElementInfo el) {
         return (el.text + " " + el.hintText + " " + el.contentDesc + " " + el.viewId)
             .toLowerCase(Locale.ROOT);

@@ -1300,6 +1300,7 @@ function getYoutubeMemory() {
   </div>
   <h3>LIVE Activity</h3>
   <div id="taskLog">JARVIS is ready.</div>
+  <div id="taskLiveDiagnostics" style="display:none;margin:8px 0;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #334155;text-align:left;font-size:12px;color:#cbd5e1;line-height:1.5;"></div>
   <div id="taskStepsList" style="margin:12px 0;text-align:left;font-size:13px;"></div>
   <div id="taskHistoryList" style="margin-top:10px;text-align:left;font-size:12px;color:#94a3b8;max-height:140px;overflow-y:auto;"></div>
   <div id="a11yDashboardPanel" style="margin-top:14px;padding-top:12px;border-top:1px solid #334155;">
@@ -1384,6 +1385,7 @@ function renderTaskEngineSnapshot(snapshot) {
   const waitingBannerEl = document.getElementById("taskWaitingBanner");
   const confirmBtnEl = document.getElementById("confirmTaskStepBtn");
   const taskLogEl = document.getElementById("taskLog");
+  const liveDiagEl = document.getElementById("taskLiveDiagnostics");
   const stepsListEl = document.getElementById("taskStepsList");
   const historyListEl = document.getElementById("taskHistoryList");
 
@@ -1409,6 +1411,10 @@ function renderTaskEngineSnapshot(snapshot) {
     if (progressTextEl) progressTextEl.innerText = "Progress: 0%";
     if (waitingBannerEl) waitingBannerEl.style.display = "none";
     if (confirmBtnEl) confirmBtnEl.style.display = "none";
+    if (liveDiagEl) {
+      liveDiagEl.style.display = "none";
+      liveDiagEl.innerHTML = "";
+    }
     if (stepsListEl) stepsListEl.innerHTML = "";
     return;
   }
@@ -1426,6 +1432,50 @@ function renderTaskEngineSnapshot(snapshot) {
   if (taskLogEl) {
     const errText = shownTask.lastError ? (" | Error: " + shownTask.lastError) : "";
     taskLogEl.innerText = (shownTask.statusMessage || "Running...") + errText;
+  }
+  if (liveDiagEl) {
+    const d = shownTask.liveDiagnostics;
+    if (d && (d.currentAction || d.expectedTargetApp || d.imageGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+      const diagLines = [];
+      if (d.totalScenes && d.totalScenes > 0) {
+        diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
+      }
+      if (d.expectedTargetApp) {
+        diagLines.push("<strong>Expected Target App:</strong> " + escapeHtmlSafe(d.expectedTargetApp));
+      }
+      if (d.actualForegroundApp) {
+        diagLines.push("<strong>Actual Foreground App:</strong> " + escapeHtmlSafe(d.actualForegroundApp));
+      }
+      if (d.currentAction) {
+        diagLines.push("<strong>Current Action:</strong> " + escapeHtmlSafe(d.currentAction));
+      }
+      if (d.imageGenerationStatus) {
+        diagLines.push("<strong>Image Generation Status:</strong> " + escapeHtmlSafe(d.imageGenerationStatus));
+      }
+      if (d.downloadDetectionStatus) {
+        diagLines.push("<strong>Download Detection Status:</strong> " + escapeHtmlSafe(d.downloadDetectionStatus));
+      }
+      if (d.sceneCheckpoint) {
+        diagLines.push("<strong>Scene Checkpoint:</strong> " + escapeHtmlSafe(d.sceneCheckpoint));
+      }
+      if (typeof d.retryCount === "number" && d.retryCount > 0) {
+        diagLines.push("<strong>Retry Count:</strong> " + escapeHtmlSafe(String(d.retryCount)));
+      }
+      if (typeof d.verifiedImageCount === "number" && (d.totalScenes > 0 || d.verifiedImageCount > 0)) {
+        diagLines.push("<strong>Verified Images:</strong> " + escapeHtmlSafe(String(d.verifiedImageCount) + (d.totalScenes > 0 ? ("/" + d.totalScenes) : "")));
+      }
+      if (d.lastError) {
+        diagLines.push("<strong style='color:#fca5a5;'>Last Error:</strong> <span style='color:#fca5a5;'>" + escapeHtmlSafe(d.lastError) + "</span>");
+      }
+      if (d.nextAction) {
+        diagLines.push("<strong style='color:#86efac;'>Next Action:</strong> " + escapeHtmlSafe(d.nextAction));
+      }
+      liveDiagEl.innerHTML = diagLines.join("<br>");
+      liveDiagEl.style.display = diagLines.length > 0 ? "block" : "none";
+    } else {
+      liveDiagEl.style.display = "none";
+      liveDiagEl.innerHTML = "";
+    }
   }
 
   const grantMediaBtnEl = document.getElementById("grantMediaPermissionBtn");

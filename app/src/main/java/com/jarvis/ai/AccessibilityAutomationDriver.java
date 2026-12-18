@@ -136,6 +136,16 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public void beginSession(String targetAlias) {
+        JarvisAccessibilityService.beginAutomationSession(targetAlias);
+    }
+
+    @Override
+    public String getObservedForegroundPackage() {
+        return JarvisAccessibilityService.getObservedForegroundPackage();
+    }
+
+    @Override
     public boolean isAccessibilityRegistered() {
         return JarvisBridge.isAccessibilityServiceRegistered(appContext);
     }
@@ -547,7 +557,19 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public String getVerifiedPackage(String targetAlias) {
-        return JarvisAccessibilityService.getVerifiedTargetPackage(appContext, targetAlias);
+        String existing = JarvisAccessibilityService.getVerifiedTargetPackage(appContext, targetAlias);
+        if (!existing.isEmpty()) {
+            return existing;
+        }
+        String key = targetAlias == null ? "" : targetAlias.trim().toLowerCase(Locale.ROOT);
+        if ("meta_ai".equals(key) || "metaai".equals(key)) {
+            String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
+            if (!resolved.isEmpty()) {
+                JarvisAccessibilityService.confirmVerifiedTargetPackage(appContext, "meta_ai", resolved);
+                return resolved;
+            }
+        }
+        return "";
     }
 
     private String resolveLaunchPackage(String key) {

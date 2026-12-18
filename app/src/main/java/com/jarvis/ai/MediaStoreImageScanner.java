@@ -37,6 +37,48 @@ public final class MediaStoreImageScanner {
                 ? Collections.unmodifiableSet(new HashSet<>(existingMediaIds))
                 : Collections.emptySet();
         }
+
+        public org.json.JSONObject toJson() {
+            org.json.JSONObject json = new org.json.JSONObject();
+            try {
+                json.put("timestampMs", timestampMs);
+                json.put("timestampSeconds", timestampSeconds);
+                org.json.JSONArray ids = new org.json.JSONArray();
+                for (Long id : existingMediaIds) {
+                    if (id != null && id > 0L) {
+                        ids.put(id.longValue());
+                    }
+                }
+                json.put("existingMediaIds", ids);
+            } catch (org.json.JSONException ignored) {
+            }
+            return json;
+        }
+
+        public static MediaBaseline fromJson(org.json.JSONObject json) {
+            if (json == null) {
+                return null;
+            }
+            long tsMs = json.optLong("timestampMs", 0L);
+            if (tsMs <= 0L) {
+                long tsSec = json.optLong("timestampSeconds", 0L);
+                if (tsSec <= 0L) {
+                    return null;
+                }
+                tsMs = tsSec * 1000L;
+            }
+            Set<Long> ids = new HashSet<>();
+            org.json.JSONArray arr = json.optJSONArray("existingMediaIds");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    long val = arr.optLong(i, -1L);
+                    if (val > 0L) {
+                        ids.add(val);
+                    }
+                }
+            }
+            return new MediaBaseline(tsMs, ids);
+        }
     }
 
     public static final class DiscoveredImage {

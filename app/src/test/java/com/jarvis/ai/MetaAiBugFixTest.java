@@ -1,0 +1,735 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.ArtifactVerifier.ImageProbeResult;
+import com.jarvis.ai.ArtifactVerifier.MediaProbe;
+import com.jarvis.ai.ArtifactVerifier.VideoProbeResult;
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
+import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
+import com.jarvis.ai.MediaStoreImageScanner.DiscoveredImage;
+import com.jarvis.ai.MediaStoreImageScanner.MediaBaseline;
+import com.jarvis.ai.MediaStoreImageScanner.MediaScanner;
+import com.jarvis.ai.TaskEngine.StepExecutor;
+import com.jarvis.ai.TaskModels.LiveDiagnostics;
+import com.jarvis.ai.TaskModels.ProductionStepType;
+import com.jarvis.ai.TaskModels.StepOutcome;
+import com.jarvis.ai.TaskModels.StepStatus;
+import com.jarvis.ai.TaskModels.TaskRecord;
+import com.jarvis.ai.TaskModels.TaskSnapshot;
+import com.jarvis.ai.TaskModels.TaskState;
+import com.jarvis.ai.TaskModels.TaskStepRecord;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Regression suite for JARVIS Meta AI Automation bug fixes:
+ * - Resume from 1/4 verified without repeating Scene 1 or overwriting prior artifacts
+ * - Session/epoch isolation between ChatGPT and Meta AI + foreground target guards
+ * - Scene 2..4 composer recovery ("New chat" / goBack) & post-submit resume
+ * - Delayed "Generating..." / preview tap / overflow menu / viewer Share-neighbor download discovery
+ * - Persisted pending download baseline recovery on restart without regenerating
+ * - Live telemetry updates in TaskEngine snapshot & JSON
+ */
+public class MetaAiBugFixTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void resumeFromOneOfFourVerifiedContinuesAtScene2Then3And4PreservingAllArtifacts() throws Exception {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        byte[] voiceAudio = "real-voice-over-mp3-bytes".getBytes(StandardCharsets.UTF_8);
+        String originalScript = "सीन 1: सूर्योदय।\n\nसीन 2: जंगल की पगडंडी।\n\nसीन 3: झरना।\n\nसीन 4: ध्यान।";
+        repo.saveProject("proj_resume_meta", "4-Scene Story", originalScript, "voice.mp3", "audio/mpeg", voiceAudio);
+
+        JSONArray imagePrompts = new JSONArray()
+            .put("Golden sunrise over Himalayan temple 16:9 photorealistic")
+            .put("Misty emerald forest trail with warm sunlight rays 16:9")
+            .put("Crystal clear mountain waterfall with glowing mist 16:9")
+            .put("Peaceful yogi meditating beside calm lotus lake at dusk 16:9");
+        JSONArray animPrompts = new JSONArray()
+            .put("Slow aerial zoom in over misty golden temple")
+            .put("Gentle parallax drift forward along forest path")
+            .put("Soft water cascade motion with subtle camera tilt up")
+            .put("Calm water ripples with slow dolly back");
+        repo.updateWorkflowArtifacts("proj_resume_meta", art -> {
+            art.put("sceneSegments", new JSONArray()
+                .put("सीन 1: सूर्योदय।")
+                .put("सीन 2: जंगल की पगडंडी।")
+                .put("सीन 3: झरना।")
+                .put("सीन 4: ध्यान।"));
+            art.put("chatgptImagePrompts", imagePrompts);
+            art.put("chatgptImagePromptsVerified", true);
+            art.put("chatgptAnimationPrompts", animPrompts);
+            art.put("chatgptAnimationPromptsVerified", true);
+        });
+
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        // Pre-seed Scene 1 already verified (1/4 Verified, matching 55% progress before Scene 2).
+        byte[] scene1Bytes = "verified-scene-1-png".getBytes(StandardCharsets.UTF_8);
+        importer.importAndVerifyImages("proj_resume_meta", Collections.singletonList(
+            new ImageArtifactImporter.ImageImportCandidate(
+                null, "scene_1.png", ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE, 101L, 1_700_000_001L,
+                () -> new ByteArrayInputStream(scene1Bytes)
+            )
+        ));
+        repo.updateWorkflowArtifacts("proj_resume_meta", art -> art.put("metaAiNextPromptIndex", 1));
+
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        List<UiElementInfo> composer = Arrays.asList(
+            new UiElementInfo("composer_input", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true, 40, 1700, 900, 1820),
+            new UiElementInfo("composer_send", "ImageButton", "Send", "", "", true, false, false, true, 920, 1700, 1040, 1820)
+        );
+        List<UiElementInfo> scene1Viewer = Arrays.asList(
+            new UiElementInfo("viewer_img", "ImageView", "Generated image", "", "", true, false, false, true, 40, 220, 1040, 1220),
+            new UiElementInfo("new_chat_btn", "Button", "New chat", "New chat", "", true, false, false, true, 40, 100, 280, 180)
+        );
+        List<UiElementInfo> downloadReady = Arrays.asList(
+            new UiElementInfo("gen_img", "ImageView", "Generated image", "", "", true, false, false, true, 40, 220, 1040, 1220),
+            new UiElementInfo("dl_btn", "ImageButton", "Download image", "Download", "", true, false, false, true, 760, 120, 860, 220)
+        );
+
+        // First attempt at Scene 2 stops on DOWNLOAD_UI_NOT_FOUND so user must tap Resume.
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", scene1Viewer);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // after clicking New chat
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // send button check
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", Collections.singletonList(
+            new UiElementInfo("gen_only", "ImageView", "Generated image", "", "", false, false, false, true, 0, 0, 0, 0)
+        )));
+
+        // After Resume: Scene 2 -> Scene 3 -> Scene 4 succeed in sequence.
+        AtomicInteger mediaIdCounter = new AtomicInteger(200);
+        AtomicInteger sceneSeqCounter = new AtomicInteger(2);
+        MediaScanner multiSceneScanner = new MediaScanner() {
+            @Override
+            public MediaBaseline captureBaseline() {
+                long sec = 2_000_000_000L + mediaIdCounter.get();
+                return new MediaBaseline(sec * 1000L, Collections.singleton(101L));
+            }
+
+            @Override
+            public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                int id = mediaIdCounter.incrementAndGet();
+                int sc = sceneSeqCounter.getAndIncrement();
+                byte[] bytes = ("verified-scene-" + sc + "-png").getBytes(StandardCharsets.UTF_8);
+                long sec = baseline.timestampSeconds + 2L;
+                return Collections.singletonList(
+                    new DiscoveredImage(id, null, "meta_ai_scene_" + sc + ".png", "image/png", bytes.length,
+                        sec, sec, sec * 1000L, false, () -> new ByteArrayInputStream(bytes))
+                );
+            }
+        };
+
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(), multiSceneScanner, importer, 40L, 40L, 40L, 0L
+        );
+
+        File storeDir = tempFolder.newFolder("task_store_resume");
+        TaskStateStore store = new TaskStateStore(storeDir);
+        CountDownLatch waitingAtScene2 = new CountDownLatch(1);
+        CountDownLatch reachedGoogleFlow = new CountDownLatch(1);
+
+        StepExecutor executor = new StepExecutor() {
+            @Override
+            public StepOutcome execute(TaskRecord task, TaskStepRecord step) {
+                ProductionStepType type = ProductionStepType.valueOf(step.stepKey);
+                driver.beginSession(type.targetApp);
+                switch (type) {
+                    case ORIGINAL_SCRIPT_LOAD:
+                    case VOICE_OVER_VERIFY:
+                    case SCRIPT_SCENE_SEGMENTATION:
+                    case CHATGPT_IMAGE_PROMPT_GENERATION:
+                    case CHATGPT_ANIMATION_PROMPT_GENERATION:
+                        return StepOutcome.completed("Verified");
+                    case META_AI_IMAGE_GENERATION:
+                        return metaAi.execute(task.projectId, Math.max(task.retryCount, step.attempts),
+                            diag -> {});
+                    case GOOGLE_FLOW_VIDEO_GENERATION:
+                        reachedGoogleFlow.countDown();
+                        return StepOutcome.waitingUser("Reached Flow after 4/4 Meta AI", "READY_FOR_FLOW", "Run Flow");
+                    default:
+                        return StepOutcome.completed("Done");
+                }
+            }
+
+            @Override
+            public void cancelCurrentStep() {
+                driver.cancelPendingOperations();
+            }
+        };
+
+        TaskEngine engine = new TaskEngine(store, executor, 5L);
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask == null) {
+                return;
+            }
+            TaskStepRecord step = snapshot.currentTask.getCurrentStep();
+            if (step != null && ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey)
+                && snapshot.currentTask.state == TaskState.WAITING_USER
+                && "DOWNLOAD_UI_NOT_FOUND".equals(snapshot.currentTask.waitingReason)) {
+                waitingAtScene2.countDown();
+            }
+        });
+
+        try {
+            engine.enqueueYouTubeProductionTask("proj_resume_meta");
+            assertTrue("Expected Scene 2 pause at DOWNLOAD_UI_NOT_FOUND", waitingAtScene2.await(5, TimeUnit.SECONDS));
+
+            // Queue inspections for Scene 2 resume (composer -> send -> download), Scene 3, Scene 4.
+            driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", scene1Viewer);
+            for (int s = 2; s <= 4; s++) {
+                if (s == 2) {
+                    // Resumed Scene 2 had prompt submitted earlier, returns directly when download button appears
+                    driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady);
+                }
+                // After Scene 2 completes, prepare queue for Scene 3 and Scene 4
+            }
+            // Drive deterministic queue cleanly per inspect call:
+            driver.inspectQueue.clear();
+            driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady);
+            // Scene 3: waitForForeground sees viewer -> click New chat -> inspect composer -> send -> downloadReady
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // Scene 3 after New chat
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // Scene 3 send check
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady)); // Scene 3 download
+            // Scene 4: waitForForeground checks foreground -> let's override foreground sequence dynamically:
+            driver.foregroundQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady)); // Scene 2 resume
+            driver.foregroundQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", scene1Viewer));  // Scene 3 entry
+            driver.foregroundQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", scene1Viewer));  // Scene 4 entry
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // Scene 4 after New chat
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // Scene 4 send check
+            driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady)); // Scene 4 download
+
+            assertTrue(engine.resume());
+            assertTrue("Expected automatic transition to Google Flow after 4/4 verified",
+                reachedGoogleFlow.await(6, TimeUnit.SECONDS));
+
+            // Scene 1 prompt must NOT be re-submitted; Scene 2 (before pause), 3, 4 prompts submitted cleanly.
+            assertFalse(driver.setTextValues.contains(imagePrompts.getString(0)));
+            assertTrue(driver.setTextValues.contains(imagePrompts.getString(1)));
+            assertTrue(driver.setTextValues.contains(imagePrompts.getString(2)));
+            assertTrue(driver.setTextValues.contains(imagePrompts.getString(3)));
+
+            // Verify zero data loss on original script, voice-over audio, image prompts, animation prompts, and 4/4 images!
+            ProjectRepository.ProjectResult loaded = repo.loadProject("proj_resume_meta");
+            assertTrue(loaded.ok);
+            assertEquals(originalScript, loaded.project.originalScript);
+            assertTrue(repo.verifyProjectAudio("proj_resume_meta").verified);
+
+            JSONObject finalArtifacts = repo.loadWorkflowArtifacts("proj_resume_meta");
+            assertEquals(4, finalArtifacts.getJSONArray("chatgptImagePrompts").length());
+            assertEquals(4, finalArtifacts.getJSONArray("chatgptAnimationPrompts").length());
+            assertEquals(4, finalArtifacts.getJSONArray("generatedImages").length());
+            assertEquals(4, finalArtifacts.getInt("metaAiNextPromptIndex"));
+            assertEquals(ProjectRepository.computeSha256Hex(scene1Bytes),
+                finalArtifacts.getJSONArray("generatedImages").getJSONObject(0).getString("sha256"));
+        } finally {
+            engine.shutdown();
+        }
+    }
+
+    @Test
+    public void chatGptToMetaAiTransitionIsolatesSessionsAndBlocksStaleEpochsAndWrongApps() {
+        long chatGptEpoch = JarvisAccessibilityService.beginAutomationSession("chatgpt");
+        long metaAiEpoch = JarvisAccessibilityService.beginAutomationSession("meta_ai");
+        assertTrue(metaAiEpoch > chatGptEpoch);
+
+        // Stale ChatGPT epoch must NEVER execute during Meta AI session
+        assertFalse(JarvisAccessibilityService.shouldAllowAutomationOperation(
+            chatGptEpoch, metaAiEpoch, "com.openai.chatgpt", "chatgpt", "com.facebook.stella", ""
+        ));
+        assertFalse(JarvisAccessibilityService.shouldAllowAutomationOperation(
+            chatGptEpoch, metaAiEpoch, "com.facebook.stella", "meta_ai", "com.facebook.stella", ""
+        ));
+
+        // Current Meta AI epoch must reject ChatGPT foreground app
+        assertFalse(JarvisAccessibilityService.shouldAllowAutomationOperation(
+            metaAiEpoch, metaAiEpoch, "com.openai.chatgpt", "meta_ai", "com.facebook.stella", ""
+        ));
+
+        // Current Meta AI epoch allows verified Meta AI package only
+        assertTrue(JarvisAccessibilityService.shouldAllowAutomationOperation(
+            metaAiEpoch, metaAiEpoch, "com.facebook.stella", "meta_ai", "com.facebook.stella", ""
+        ));
+
+        // Cancelling invalidates Meta AI epoch immediately
+        JarvisAccessibilityService.cancelPendingAutomationOperations();
+        assertFalse(JarvisAccessibilityService.shouldAllowAutomationOperation(
+            metaAiEpoch, metaAiEpoch + 1L, "com.facebook.stella", "meta_ai", "com.facebook.stella", ""
+        ));
+    }
+
+    @Test
+    public void composerRecoveryHandlesPostScene1ViewerViaNewChatAndGoBackSafely() throws Exception {
+        ProjectRepository repo = setupTwoSceneProject("proj_composer_recovery", 1);
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        List<UiElementInfo> viewerWithoutButton = Collections.singletonList(
+            new UiElementInfo("viewer_img", "ImageView", "Generated image", "", "", true, false, false, true, 40, 200, 1040, 1200)
+        );
+        List<UiElementInfo> composer = Arrays.asList(
+            new UiElementInfo("composer_input", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true, 40, 1700, 900, 1820),
+            new UiElementInfo("composer_send", "ImageButton", "Send", "", "", true, false, false, true, 920, 1700, 1040, 1820)
+        );
+        List<UiElementInfo> downloadReady = Collections.singletonList(
+            new UiElementInfo("dl_btn", "ImageButton", "Download image", "Download", "", true, false, false, true, 760, 120, 860, 220)
+        );
+
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", viewerWithoutButton);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // after goBack
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer)); // send check
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", downloadReady));
+
+        byte[] scene2Bytes = "recovered-scene-2-png".getBytes(StandardCharsets.UTF_8);
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(301L, "scene2.png", scene2Bytes),
+            importer, 40L, 40L, 40L, 0L
+        );
+
+        StepOutcome outcome = metaAi.execute("proj_composer_recovery");
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.goBackCount);
+        assertEquals(Collections.singletonList("Scene 2 misty forest sunset 16:9"), driver.setTextValues);
+        assertEquals(2, repo.loadWorkflowArtifacts("proj_composer_recovery").getJSONArray("generatedImages").length());
+    }
+
+    @Test
+    public void metaAiWaitsDuringGeneratingIndicatorsAndDetectsDelayedDownloadUiViaPreviewTap() throws Exception {
+        ProjectRepository repo = setupTwoSceneProject("proj_delayed_dl", 0);
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        List<UiElementInfo> composer = Arrays.asList(
+            new UiElementInfo("composer_input", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true, 40, 1700, 900, 1820),
+            new UiElementInfo("composer_send", "ImageButton", "Send", "", "", true, false, false, true, 920, 1700, 1040, 1820)
+        );
+        List<UiElementInfo> generating1 = Collections.singletonList(
+            new UiElementInfo("status", "TextView", "", "Generating...", "", false, false, false, true, 40, 400, 600, 480)
+        );
+        List<UiElementInfo> generating2 = Collections.singletonList(
+            new UiElementInfo("status", "TextView", "", "Creating image...", "", false, false, false, true, 40, 400, 600, 480)
+        );
+        List<UiElementInfo> previewCard = Collections.singletonList(
+            new UiElementInfo("result_card", "ImageView", "Generated result", "", "", true, false, false, true, 80, 300, 980, 1200)
+        );
+        List<UiElementInfo> viewerWithDownload = Arrays.asList(
+            new UiElementInfo("viewer_img", "ImageView", "Generated result", "", "", true, false, false, true, 40, 200, 1040, 1200),
+            new UiElementInfo("dl_btn", "ImageButton", "Download image", "Download", "", true, false, false, true, 760, 120, 860, 220)
+        );
+
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", composer);
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", generating1));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", generating2));
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", previewCard)); // triggers preview tap
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", viewerWithDownload)); // revealed after tap
+
+        byte[] scene1Bytes = "delayed-preview-scene-1-png".getBytes(StandardCharsets.UTF_8);
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(401L, "scene1.png", scene1Bytes),
+            importer, 40L, 400L, 40L, 0L
+        );
+
+        StepOutcome outcome = metaAi.execute("proj_delayed_dl");
+        assertEquals(StepOutcome.Type.CONTINUE, outcome.type);
+        assertFalse("Expected tapAt preview card center to reveal viewer Download UI", driver.tapCoordinates.isEmpty());
+        assertEquals(530.0f, driver.tapCoordinates.get(0)[0], 1.0f);
+        assertEquals(750.0f, driver.tapCoordinates.get(0)[1], 1.0f);
+        assertEquals(1, repo.loadWorkflowArtifacts("proj_delayed_dl").getJSONArray("generatedImages").length());
+    }
+
+    @Test
+    public void metaAiDetectsOverflowMenuAndViewerShareNeighborFallbackWithoutClickingShare() throws Exception {
+        // Case A: Overflow "More options" reveals "Save"
+        ProjectRepository repoA = setupTwoSceneProject("proj_overflow_dl", 0);
+        RecordingMetaDriver driverA = new RecordingMetaDriver("com.facebook.stella");
+        List<UiElementInfo> composer = Arrays.asList(
+            new UiElementInfo("composer_input", "EditText", "Ask Meta AI", "", "Ask Meta AI", true, true, false, true, 40, 1700, 900, 1820),
+            new UiElementInfo("composer_send", "ImageButton", "Send", "", "", true, false, false, true, 920, 1700, 1040, 1820)
+        );
+        List<UiElementInfo> viewerOverflow = Arrays.asList(
+            new UiElementInfo("viewer_img", "ImageView", "Generated image", "", "", true, false, false, true, 40, 220, 1040, 1220),
+            new UiElementInfo("more_btn", "ImageButton", "More options", "", "", true, false, false, true, 940, 110, 1040, 210)
+        );
+        List<UiElementInfo> overflowMenuOpen = Arrays.asList(
+            new UiElementInfo("menu_save", "TextView", "", "Save image", "", true, false, false, true, 640, 220, 1020, 320),
+            new UiElementInfo("menu_share", "TextView", "", "Share", "", true, false, false, true, 640, 320, 1020, 420)
+        );
+
+        driverA.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", composer);
+        driverA.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer));
+        driverA.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", viewerOverflow));
+        driverA.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", overflowMenuOpen));
+
+        byte[] bytesA = "overflow-save-png".getBytes(StandardCharsets.UTF_8);
+        MetaAiStepAutomation metaAiA = new MetaAiStepAutomation(
+            repoA, driverA, validImageVerifier(), grantedController(),
+            singleFreshScanner(501L, "overflow.png", bytesA),
+            new ImageArtifactImporter(null, repoA, validImageVerifier()), 40L, 200L, 40L, 0L
+        );
+        assertEquals(StepOutcome.Type.CONTINUE, metaAiA.execute("proj_overflow_dl").type);
+        assertTrue(driverA.clickedLabels.contains("More options"));
+        assertFalse("Must never click Share", driverA.clickedLabels.contains("Share"));
+
+        // Case B: Unlabeled viewer Download icon immediately left of Share button
+        ProjectRepository repoB = setupTwoSceneProject("proj_share_neighbor", 0);
+        RecordingMetaDriver driverB = new RecordingMetaDriver("com.facebook.stella");
+        List<UiElementInfo> viewerShareOnly = Arrays.asList(
+            new UiElementInfo("viewer_img", "ImageView", "Generated image", "", "", true, false, false, true, 40, 220, 1040, 1220),
+            new UiElementInfo("share_btn", "ImageButton", "Share", "", "", true, false, false, true, 840, 120, 940, 220),
+            new UiElementInfo("back_btn", "ImageButton", "Navigate up", "", "", true, false, false, true, 24, 120, 120, 220)
+        );
+        driverB.waitForegroundResult = ActionOutcome.inspection("ok", "com.facebook.stella", composer);
+        driverB.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", composer));
+        driverB.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", viewerShareOnly));
+        driverB.inspectQueue.add(ActionOutcome.inspection("ok", "com.facebook.stella", viewerShareOnly));
+
+        byte[] bytesB = "share-neighbor-png".getBytes(StandardCharsets.UTF_8);
+        MetaAiStepAutomation metaAiB = new MetaAiStepAutomation(
+            repoB, driverB, validImageVerifier(), grantedController(),
+            singleFreshScanner(502L, "neighbor.png", bytesB),
+            new ImageArtifactImporter(null, repoB, validImageVerifier()), 40L, 200L, 40L, 0L
+        );
+        assertEquals(StepOutcome.Type.CONTINUE, metaAiB.execute("proj_share_neighbor").type);
+        assertFalse("Must never click Share anchor itself", driverB.clickedLabels.contains("Share"));
+        assertFalse(driverB.tapCoordinates.isEmpty());
+        float[] lastTap = driverB.tapCoordinates.get(driverB.tapCoordinates.size() - 1);
+        assertTrue("Tap must land strictly left of Share button", lastTap[0] < 840.0f);
+        assertEquals(170.0f, lastTap[1], 1.0f);
+    }
+
+    @Test
+    public void persistedPendingDownloadRecoversAlreadySavedImageOnRestartWithoutRegenerating() throws Exception {
+        ProjectRepository repo = setupTwoSceneProject("proj_pending_recover", 1);
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        MediaBaseline baseline = new MediaBaseline(2_100_000_000_000L, Collections.singleton(101L));
+        repo.updateWorkflowArtifacts("proj_pending_recover", art -> {
+            JSONObject pending = new JSONObject();
+            pending.put("sceneNumber", 2);
+            pending.put("baseline", baseline.toJson());
+            pending.put("createdAtMs", System.currentTimeMillis());
+            art.put("metaAiPendingDownload", pending);
+            art.put("metaAiScenes", new JSONArray().put(new JSONObject()
+                .put("sceneNumber", 2)
+                .put("checkpoint", MetaAiStepAutomation.CHECKPOINT_DOWNLOAD_IN_PROGRESS)));
+        });
+
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        byte[] scene2Bytes = "already-downloaded-before-crash".getBytes(StandardCharsets.UTF_8);
+        MediaScanner recoveredScanner = singleFreshScanner(602L, "recovered_scene2.png", scene2Bytes);
+
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(), recoveredScanner, importer, 40L, 40L, 40L, 0L
+        );
+
+        StepOutcome outcome = metaAi.execute("proj_pending_recover");
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue("Recovery must NOT relaunch Meta AI or resubmit prompt",
+            driver.launchedApps.isEmpty() && driver.setTextValues.isEmpty());
+        JSONObject savedArt = repo.loadWorkflowArtifacts("proj_pending_recover");
+        assertEquals(2, savedArt.getJSONArray("generatedImages").length());
+        assertFalse(savedArt.has("metaAiPendingDownload"));
+    }
+
+    @Test
+    public void wrongForegroundAppPreventsTypingClickAndTap() throws Exception {
+        ProjectRepository repo = setupTwoSceneProject("proj_wrong_fg", 0);
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.openai.chatgpt",
+            Collections.singletonList(new UiElementInfo("input", "EditText", "Message ChatGPT", "", "Message ChatGPT", true, true, false, true))
+        );
+
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, validImageVerifier(), grantedController(),
+            emptyScanner(), new ImageArtifactImporter(null, repo, validImageVerifier()),
+            40L, 40L, 40L, 0L
+        );
+        List<LiveDiagnostics> capturedDiags = new ArrayList<>();
+        StepOutcome outcome = metaAi.execute("proj_wrong_fg", 1, d -> capturedDiags.add(d.copy()));
+
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("WRONG_FOREGROUND_APP_ACTIVE", outcome.waitingReason);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertTrue(driver.tapCoordinates.isEmpty());
+        assertFalse(capturedDiags.isEmpty());
+        assertEquals("com.openai.chatgpt", capturedDiags.get(capturedDiags.size() - 1).actualForegroundApp);
+    }
+
+    @Test
+    public void liveDiagnosticsEmittedToTaskEngineSnapshotAndJson() throws Exception {
+        ProjectRepository repo = setupTwoSceneProject("proj_live_diag", 0);
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella");
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "ok",
+            "com.openai.chatgpt",
+            Collections.emptyList()
+        );
+
+        MetaAiStepAutomation metaAi = new MetaAiStepAutomation(
+            repo, driver, validImageVerifier(), grantedController(),
+            emptyScanner(), new ImageArtifactImporter(null, repo, validImageVerifier()),
+            40L, 40L, 40L, 0L
+        );
+
+        File storeDir = tempFolder.newFolder("diag_store");
+        TaskStateStore store = new TaskStateStore(storeDir);
+        CountDownLatch waiting = new CountDownLatch(1);
+        final TaskEngine[] holder = new TaskEngine[1];
+        TaskEngine engine = new TaskEngine(store, (task, step) -> {
+            if (ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey)) {
+                return metaAi.execute(task.projectId, 2,
+                    diag -> holder[0].updateActiveTaskDiagnostics(task.projectId, diag));
+            }
+            return StepOutcome.completed("ok");
+        }, 5L);
+        holder[0] = engine;
+        engine.addListener(snapshot -> {
+            if (snapshot.currentTask != null && snapshot.currentTask.state == TaskState.WAITING_USER) {
+                waiting.countDown();
+            }
+        });
+
+        try {
+            engine.enqueueYouTubeProductionTask("proj_live_diag");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+
+            TaskSnapshot snap = engine.getSnapshot();
+            assertNotNull(snap.currentTask);
+            assertNotNull(snap.currentTask.liveDiagnostics);
+            assertEquals(1, snap.currentTask.liveDiagnostics.currentScene);
+            assertEquals(2, snap.currentTask.liveDiagnostics.totalScenes);
+            assertEquals("meta_ai", snap.currentTask.liveDiagnostics.expectedTargetApp);
+            assertEquals("com.openai.chatgpt", snap.currentTask.liveDiagnostics.actualForegroundApp);
+            assertEquals("FOREGROUND_GUARD_BLOCKED", snap.currentTask.liveDiagnostics.currentAction);
+            assertEquals(2, snap.currentTask.liveDiagnostics.retryCount);
+
+            JSONObject json = snap.currentTask.toJson();
+            assertTrue(json.has("liveDiagnostics"));
+            assertEquals("FOREGROUND_GUARD_BLOCKED",
+                json.getJSONObject("liveDiagnostics").getString("currentAction"));
+        } finally {
+            engine.shutdown();
+        }
+    }
+
+    private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        repo.saveProject(
+            projectId,
+            "Test",
+            "सीन 1: सूरज।\n\nसीन 2: जंगल।",
+            "voice.mp3",
+            "audio/mpeg",
+            "audio".getBytes(StandardCharsets.UTF_8)
+        );
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("chatgptImagePrompts", new JSONArray()
+                .put("Scene 1 golden sunrise 16:9")
+                .put("Scene 2 misty forest sunset 16:9"));
+            art.put("chatgptImagePromptsVerified", true);
+            art.put("chatgptAnimationPrompts", new JSONArray().put("Zoom 1").put("Zoom 2"));
+            art.put("chatgptAnimationPromptsVerified", true);
+        });
+        if (existingVerifiedCount > 0) {
+            ArtifactVerifier verifier = validImageVerifier();
+            ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+            byte[] scene1 = "existing-scene-1-png".getBytes(StandardCharsets.UTF_8);
+            importer.importAndVerifyImages(projectId, Collections.singletonList(
+                new ImageArtifactImporter.ImageImportCandidate(
+                    null, "scene_1.png", ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE, 101L, 1_700_000_001L,
+                    () -> new ByteArrayInputStream(scene1)
+                )
+            ));
+            repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiNextPromptIndex", existingVerifiedCount));
+        }
+        return repo;
+    }
+
+    private static ArtifactVerifier validImageVerifier() {
+        return new ArtifactVerifier(new MediaProbe() {
+            @Override
+            public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(true, 1024, 1024, "image/png", "ok");
+            }
+
+            @Override
+            public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(false, false, false, 0L, 0, 0, "", "");
+            }
+        });
+    }
+
+    private static MediaPermissionController grantedController() {
+        return new MediaPermissionController() {
+            @Override
+            public PermissionStatus checkStatus() {
+                return PermissionStatus.FULL_GRANTED;
+            }
+
+            @Override
+            public boolean requestPermission() {
+                return true;
+            }
+        };
+    }
+
+    private static MediaScanner emptyScanner() {
+        return new MediaScanner() {
+            @Override
+            public MediaBaseline captureBaseline() {
+                return new MediaBaseline(2_100_000_000_000L, Collections.emptySet());
+            }
+
+            @Override
+            public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                return Collections.emptyList();
+            }
+        };
+    }
+
+    private static MediaScanner singleFreshScanner(long mediaId, String name, byte[] bytes) {
+        return new MediaScanner() {
+            @Override
+            public MediaBaseline captureBaseline() {
+                return new MediaBaseline(2_100_000_000_000L, Collections.singleton(101L));
+            }
+
+            @Override
+            public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                long sec = baseline.timestampSeconds + 3L;
+                return Collections.singletonList(
+                    new DiscoveredImage(mediaId, null, name, "image/png", bytes.length, sec, sec,
+                        sec * 1000L, false, () -> new ByteArrayInputStream(bytes))
+                );
+            }
+        };
+    }
+
+    private static final class RecordingMetaDriver implements AutomationDriver {
+        final String verifiedMetaPkg;
+        final List<String> launchedApps = new ArrayList<>();
+        final List<String> setTextValues = new ArrayList<>();
+        final List<String> clickedLabels = new ArrayList<>();
+        final List<float[]> tapCoordinates = new ArrayList<>();
+        final Queue<ActionOutcome> foregroundQueue = new ArrayDeque<>();
+        final Queue<ActionOutcome> inspectQueue = new ArrayDeque<>();
+        ActionOutcome waitForegroundResult = ActionOutcome.error("TIMEOUT", "timeout", "");
+        int goBackCount = 0;
+
+        RecordingMetaDriver(String verifiedMetaPkg) {
+            this.verifiedMetaPkg = verifiedMetaPkg;
+        }
+
+        @Override
+        public boolean isAccessibilityRegistered() {
+            return true;
+        }
+
+        @Override
+        public boolean isAccessibilityConnected() {
+            return true;
+        }
+
+        @Override
+        public boolean launchApp(String targetAlias) {
+            launchedApps.add(targetAlias);
+            return true;
+        }
+
+        @Override
+        public boolean launchUrl(String url, String targetAlias) {
+            return true;
+        }
+
+        @Override
+        public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) {
+            return foregroundQueue.isEmpty() ? waitForegroundResult : foregroundQueue.poll();
+        }
+
+        @Override
+        public ActionOutcome inspectScreen(String targetAlias) {
+            return inspectQueue.isEmpty() ? waitForegroundResult : inspectQueue.poll();
+        }
+
+        @Override
+        public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+            setTextValues.add(inputText);
+            return ActionOutcome.success("ok", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+            clickedLabels.add(!contentDesc.isEmpty() ? contentDesc : (!text.isEmpty() ? text : viewId));
+            return ActionOutcome.success("ok", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome scroll(String direction, String targetAlias) {
+            return ActionOutcome.success("ok", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome swipe(String direction, String targetAlias) {
+            return ActionOutcome.success("ok", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome goBack(String targetAlias) {
+            goBackCount++;
+            return ActionOutcome.success("back", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            tapCoordinates.add(new float[]{x, y});
+            return ActionOutcome.success("tap", verifiedMetaPkg);
+        }
+
+        @Override
+        public ActionOutcome captureVisibleResponse(String targetAlias) {
+            return ActionOutcome.capture("ok", verifiedMetaPkg, "");
+        }
+
+        @Override
+        public String getVerifiedPackage(String targetAlias) {
+            return "meta_ai".equals(targetAlias) ? verifiedMetaPkg : "";
+        }
+
+        @Override
+        public String getObservedForegroundPackage() {
+            return waitForegroundResult != null ? waitForegroundResult.targetPackage : "";
+        }
+    }
+}

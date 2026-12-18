@@ -325,6 +325,9 @@ public class TaskEngine {
                 changed = true;
             }
         }
+        if (changed) {
+            stepExecutor.cancelCurrentStep();
+        }
         if (snapshotToEmit != null) {
             // Publish restored state before the worker can launch an external app.
             emitSnapshot(snapshotToEmit);
@@ -478,6 +481,9 @@ public class TaskEngine {
             changed = true;
         }
 
+        if (changed) {
+            stepExecutor.cancelCurrentStep();
+        }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
         }
@@ -528,6 +534,9 @@ public class TaskEngine {
             changed = true;
         }
 
+        if (changed) {
+            stepExecutor.cancelCurrentStep();
+        }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
         }
@@ -651,6 +660,9 @@ public class TaskEngine {
             }
         }
 
+        if (changed) {
+            stepExecutor.cancelCurrentStep();
+        }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
         }
@@ -658,6 +670,32 @@ public class TaskEngine {
             scheduleWorkerAfterSnapshot();
         }
         return changed;
+    }
+
+    /** Updates live workflow telemetry on the active task and notifies listeners without resetting durable step progress. */
+    public void updateActiveTaskDiagnostics(String projectId, TaskModels.LiveDiagnostics diagnostics) {
+        if (diagnostics == null) {
+            return;
+        }
+        TaskSnapshot snapshotToEmit = null;
+        synchronized (stateLock) {
+            if (shutdownRequested || activeTask == null) {
+                return;
+            }
+            if (projectId != null && !projectId.isEmpty() && !projectId.equals(activeTask.projectId)) {
+                return;
+            }
+            TaskModels.LiveDiagnostics updated = diagnostics.copy();
+            if (updated.updatedAtMs <= 0L) {
+                updated.updatedAtMs = System.currentTimeMillis();
+            }
+            activeTask.liveDiagnostics = updated;
+            activeTask.updatedAtMs = Math.max(activeTask.updatedAtMs, updated.updatedAtMs);
+            snapshotToEmit = createSnapshotLocked();
+        }
+        if (snapshotToEmit != null) {
+            emitSnapshot(snapshotToEmit);
+        }
     }
 
     public TaskSnapshot getSnapshot() {
@@ -671,6 +709,7 @@ public class TaskEngine {
             shutdownRequested = true;
             stateLock.notifyAll();
         }
+        stepExecutor.cancelCurrentStep();
         workerExecutor.shutdownNow();
     }
 
@@ -962,6 +1001,8 @@ public class TaskEngine {
                 }
             }
 
+            stepExecutor.cancelCurrentStep();
+
             if (snapshotAfterStep != null) {
                 emitSnapshot(snapshotAfterStep);
             }
@@ -1117,7 +1158,8 @@ public class TaskEngine {
             stepCopies,
             source.history,
             source.createdAtMs,
-            source.updatedAtMs
+            source.updatedAtMs,
+            source.liveDiagnostics
         );
     }
 

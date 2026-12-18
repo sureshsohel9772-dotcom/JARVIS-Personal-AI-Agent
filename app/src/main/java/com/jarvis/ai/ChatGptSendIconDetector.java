@@ -13,6 +13,11 @@ final class ChatGptSendIconDetector {
         int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
         return r<100 && g>110 && b>175 && b>g && g>r+65;
     }
+    private static boolean sendColor(int c, boolean meta) {
+        if (!meta) return cyan(c);
+        int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
+        return r<110 && g>30 && g<155 && b>165 && b>g+50 && b>r+65;
+    }
     private static boolean white(int c) {
         return ((c>>16)&255)>220 && ((c>>8)&255)>220 && (c&255)>220;
     }
@@ -23,6 +28,12 @@ final class ChatGptSendIconDetector {
         return false;
     }
     static Bounds find(Pixels p, int width, int height, int left, int top, int right, int bottom) {
+        return find(p,width,height,left,top,right,bottom,false);
+    }
+    static Bounds findMeta(Pixels p, int width, int height, int left, int top, int right, int bottom) {
+        return find(p,width,height,left,top,right,bottom,true);
+    }
+    private static Bounds find(Pixels p, int width, int height, int left, int top, int right, int bottom, boolean meta) {
         left=Math.max(0,left); top=Math.max(0,top); right=Math.min(width,right); bottom=Math.min(height,bottom);
         if (right-left<20 || bottom-top<20) return null;
         final int step=2;
@@ -33,7 +44,7 @@ final class ChatGptSendIconDetector {
         Bounds found=null;
         for (int y=0;y<rows;y++) for(int x=0;x<cols;x++) {
             int index=y*cols+x;
-            if(seen[index] || !cyan(p.color(left+x*step,top+y*step))) continue;
+            if(seen[index] || !sendColor(p.color(left+x*step,top+y*step),meta)) continue;
             int head=0,tail=0,minX=x,maxX=x,minY=y,maxY=y;
             queue[tail++]=index; seen[index]=true;
             while(head<tail) {
@@ -44,7 +55,7 @@ final class ChatGptSendIconDetector {
                     int nx=ax+(d==0?1:d==1?-1:0), ny=ay+(d==2?1:d==3?-1:0);
                     if(nx<0||ny<0||nx>=cols||ny>=rows) continue;
                     int ni=ny*cols+nx;
-                    if(!seen[ni]&&cyan(p.color(left+nx*step,top+ny*step))) {
+                    if(!seen[ni]&&sendColor(p.color(left+nx*step,top+ny*step),meta)) {
                         seen[ni]=true; queue[tail++]=ni;
                     }
                 }

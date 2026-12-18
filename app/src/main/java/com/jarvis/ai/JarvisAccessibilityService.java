@@ -1112,6 +1112,65 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performFindChatGptVisualBottom());
     }
 
+    public static void findMetaAiVisualSend(Context context, String expected, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualSend(expected));
+    }
+
+    private static AutomationDriver.UiElementInfo matchingMetaAiDraft(
+        List<AutomationDriver.UiElementInfo> nodes, String expected) {
+        if (expected == null || expected.trim().isEmpty() || MetaAiViewerControls.isViewer(nodes)
+            || UiCheckHelper.containsLoginOrCaptcha(nodes) || UiCheckHelper.isGenerationStillInProgress(nodes)
+            || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty()) return null;
+        AutomationDriver.UiElementInfo matched = null;
+        for (AutomationDriver.UiElementInfo node : nodes) {
+            if (!MetaAiViewerControls.hasBounds(node) || !node.editable || !node.enabled
+                || !verifyEnteredText(expected, node.text, false).verified) continue;
+            if (matched != null) return null;
+            matched = node;
+        }
+        return matched;
+    }
+
+    private ActionResult performFindMetaAiVisualSend(String expected) {
+        String pkg = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
+        if (Build.VERSION.SDK_INT < 30 || isBlank(pkg))
+            return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Meta AI visual Send unavailable.", "");
+        ActionResult before = performInspectVisibleElements(pkg);
+        if (!before.ok) return before;
+        AutomationDriver.UiElementInfo composer = matchingMetaAiDraft(
+            AccessibilityAutomationDriver.toElementsList(before.elements), expected);
+        if (composer == null)
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI current draft not verified.", pkg);
+        Bitmap bitmap = captureEphemeralScreen();
+        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
+        ChatGptSendIconDetector.Bounds hit;
+        try {
+            int w = bitmap.getWidth(), h = bitmap.getHeight();
+            hit = ChatGptSendIconDetector.findMeta(bitmap::getPixel, w, h,
+                Math.max(w*3/4, composer.right-w/4), Math.max(composer.top, composer.bottom-w/5),
+                Math.min(w, composer.right+w/5), composer.bottom+w/4);
+        } finally { bitmap.recycle(); }
+        if (hit == null || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique blue upward Send arrow.", pkg);
+        ActionResult after = performInspectVisibleElements(pkg);
+        if (!after.ok) return after;
+        AutomationDriver.UiElementInfo current = matchingMetaAiDraft(
+            AccessibilityAutomationDriver.toElementsList(after.elements), expected);
+        if (current == null || Math.abs(current.bottom-composer.bottom)>12
+            || Math.abs(current.right-composer.right)>12 || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI draft/toolbar changed.", pkg);
+        try {
+            JSONArray out = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("className","MetaAiVisualSend"); item.put("enabled",true); item.put("clickable",true);
+            item.put("left",hit.left); item.put("top",hit.top); item.put("right",hit.right); item.put("bottom",hit.bottom);
+            out.put(item);
+            return ActionResult.successWithElements("Verified blue Meta AI Send arrow.",pkg,out);
+        } catch (JSONException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Send bounds unavailable.",pkg);
+        }
+    }
+
     public static void findMetaAiVisualImage(Context context, String expected, ActionCallback callback) {
         runWorkerTask(context, callback, service -> service.performFindMetaAiVisualImage(expected));
     }

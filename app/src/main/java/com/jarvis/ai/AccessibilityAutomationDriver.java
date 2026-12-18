@@ -95,6 +95,18 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome findMetaAiVisualSend(String expectedPrompt) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.findMetaAiVisualSend(appContext, expectedPrompt, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome findMetaAiVisualImage(String expectedPrompt) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
         CountDownLatch latch = new CountDownLatch(1);

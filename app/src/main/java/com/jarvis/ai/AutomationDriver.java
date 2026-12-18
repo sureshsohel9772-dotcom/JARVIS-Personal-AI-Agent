@@ -258,6 +258,10 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual bottom recognition unavailable.", "com.openai.chatgpt");
     }
 
+    default ActionOutcome findMetaAiVisualSend(String expectedPrompt) {
+        return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual Meta AI Send recognition unavailable.", "");
+    }
+
     default ActionOutcome findMetaAiVisualImage(String expectedPrompt) {
         return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual image recognition unavailable.", "");
     }

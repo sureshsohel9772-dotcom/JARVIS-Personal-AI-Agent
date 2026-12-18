@@ -384,7 +384,9 @@ public class MetaAiStepAutomation {
                 firstPrompt,
                 "meta_ai"
             );
-            if (!typed.ok) {
+            ActionOutcome recoveredSend = !typed.ok && driver.supportsAdaptiveUiActions()
+                ? driver.findMetaAiVisualSend(firstPrompt) : null;
+            if (!typed.ok && (recoveredSend == null || !recoveredSend.ok || recoveredSend.elements.size() != 1)) {
                 return StepOutcome.waitingUser(
                     "Meta AI में पूरा image prompt दर्ज होने की पुष्टि नहीं हुई (" + typed.detail + ")।",
                     "META_AI_PROMPT_INPUT_FAILED",
@@ -395,9 +397,10 @@ public class MetaAiStepAutomation {
             // Meta AI may show its own 'Generating/Creating a response' placeholder
             // in the composer. That text is NOT proof that our prompt was submitted.
             // Wait for the actual Send/Generate control to become accessible.
-            UiElementInfo submitBtn = null;
-            long sendDeadline = System.currentTimeMillis() + 6000L;
-            while (System.currentTimeMillis() < sendDeadline
+            UiElementInfo submitBtn = recoveredSend != null && recoveredSend.ok && recoveredSend.elements.size() == 1
+                ? recoveredSend.elements.get(0) : null;
+            long sendDeadline = System.currentTimeMillis() + 12000L;
+            while (submitBtn == null && System.currentTimeMillis() < sendDeadline
                 && !Thread.currentThread().isInterrupted()) {
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
                 if (postType.ok) {
@@ -409,10 +412,25 @@ public class MetaAiStepAutomation {
                             "Meta AI खोलकर Resume दबाएँ; गलत ऐप पर Send क्लिक नहीं किया गया।"
                         );
                     }
-                    submitBtn = UiCheckHelper.findEnabledSendButtonForComposer(
-                        postType.elements,
-                        inputField
-                    );
+                    UiElementInfo liveComposer = UiCheckHelper.findPromptInputField(postType.elements);
+                    if (driver.supportsAdaptiveUiActions()) {
+                        // Prefer the semantic Send label; never guess at an unlabeled mic or mode button.
+                        UiElementInfo labelled = UiCheckHelper.findEnabledSendButton(postType.elements);
+                        if (labelled != null) {
+                            String id = MetaAiViewerControls.label(labelled);
+                            if (id.contains("send") || id.contains("submit")) submitBtn = labelled;
+                        }
+                        if (submitBtn == null) {
+                            ActionOutcome visual = driver.findMetaAiVisualSend(currentPrompt);
+                            if (visual.ok && visual.elements.size() == 1
+                                && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
+                                submitBtn = visual.elements.get(0);
+                            }
+                        }
+                    } else {
+                        submitBtn = UiCheckHelper.findEnabledSendButtonForComposer(
+                            postType.elements, liveComposer != null ? liveComposer : inputField);
+                    }
                     if (submitBtn != null) {
                         break;
                     }
@@ -460,6 +478,18 @@ public class MetaAiStepAutomation {
                     (submitBtn.top + submitBtn.bottom) / 2.0f,
                     "meta_ai"
                 );
+            }
+            if (!clicked.ok && driver.supportsAdaptiveUiActions()
+                && !"MetaAiVisualSend".equals(submitBtn.className)) {
+                // Re-detect only if the full expected draft is still present: no duplicate send.
+                ActionOutcome visual = driver.findMetaAiVisualSend(currentPrompt);
+                if (visual.ok && visual.elements.size() == 1) {
+                    UiElementInfo hit = visual.elements.get(0);
+                    if (MetaAiViewerControls.hasBounds(hit)) {
+                        clicked = driver.tapAt((hit.left + hit.right) / 2f,
+                            (hit.top + hit.bottom) / 2f, "meta_ai");
+                    }
+                }
             }
             if (!clicked.ok) {
                 return StepOutcome.waitingUser(

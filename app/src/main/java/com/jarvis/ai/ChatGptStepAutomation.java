@@ -1309,7 +1309,10 @@ public class ChatGptStepAutomation {
             for (String label : new String[] {e.text, e.contentDesc}) {
                 String text = label.trim().toLowerCase(java.util.Locale.ROOT).replace('\u2019', '\'');
                 if (text.equals("what's on your mind today?") || text.equals("what's on your mind tonight?")
-                    || text.equals("what's on your mind?") || text.equals("what can i help with?")) return true;
+                    || text.equals("what's on your mind?") || text.equals("what's on your mind this morning?")
+                    || text.equals("what can i help with?") || text.equals("what can i do for you?")
+                    || text.equals("what can i do for you today?") || text.equals("how can i help you?")
+                    || text.equals("how can i help you today?")) return true;
             }
         }
         return false;

@@ -1152,6 +1152,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Draft unavailable.",PKG_CHATGPT);
             boolean hint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText();
             CharSequence raw = node.getText();
+            CharSequence declaredHint = Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null;
+            // Some Compose versions expose the placeholder as text without isShowingHintText.
+            // Do not infer an empty draft from arbitrary text: require the node's actual hint.
+            if (!hint && raw != null && declaredHint != null
+                && raw.toString().equals(declaredHint.toString())
+                && ("Ask ChatGPT".contentEquals(declaredHint) || "Message ChatGPT".contentEquals(declaredHint))) {
+                hint = true;
+            }
             String state = verifyEnteredText("",raw,hint).verified ? "EMPTY"
                 : expected != null && !expected.isEmpty() && verifyEnteredText(expected,raw,hint).verified
                     ? "MATCH" : "OTHER";

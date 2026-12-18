@@ -269,10 +269,50 @@ public class ChatGptScrollingVerificationTest {
             new UiElementInfo("welcome", "TextView", "", "What's on your mind today?", false, false, false, true),
             new UiElementInfo("input", "EditText", "Ask ChatGPT", "", true, true, false, true));
         assertTrue(ChatGptStepAutomation.isVerifiedEmptyWelcome(home));
+        List<UiElementInfo> newHome = Arrays.asList(
+            new UiElementInfo("greeting", "TextView", "Hi there", "", false, false, false, true),
+            new UiElementInfo("welcome", "TextView", "What can I do for you?", "", false, false, false, true),
+            home.get(1));
+        assertTrue(ChatGptStepAutomation.isVerifiedEmptyWelcome(newHome));
+        List<UiElementInfo> newHomeWithHistory = new ArrayList<>(newHome);
+        newHomeWithHistory.add(new UiElementInfo("copy", "Button", "Copy", "", true, false, false, true));
+        assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(newHomeWithHistory));
+        List<UiElementInfo> newHomeWithScroll = new ArrayList<>(newHome);
+        newHomeWithScroll.add(new UiElementInfo("history", "View", "", "", false, false, true, true));
+        assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(newHomeWithScroll));
         assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(Collections.singletonList(home.get(1))));
         List<UiElementInfo> existingChat = new ArrayList<>(home);
         existingChat.add(new UiElementInfo("copy", "Button", "Copy", "", true, false, false, true));
         assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(existingChat));
+    }
+
+    @Test public void resumePendingOnNewWelcomeReentersOnlyUnfinishedPrompt() throws Exception {
+        String id = "proj_resume_new_welcome";
+        ProjectRepository repo = createSingleSceneProject(id);
+        JSONObject a = repo.loadWorkflowArtifacts(id);
+        String prompt = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            a.optString("title", "My YouTube Project"), 1,
+            a.getJSONArray("scenes").getJSONObject(0).getString("scriptExcerpt").trim());
+        assertTrue(repo.updateWorkflowArtifacts(id, value -> {
+            JSONObject pending = new JSONObject();
+            pending.put("scene", 1);
+            pending.put("promptHash", ProjectRepository.computeSha256Hex(prompt.getBytes(StandardCharsets.UTF_8)));
+            pending.put("baseline", "");
+            value.put("chatgptImagePromptsRawPendingSubmission", pending);
+        }));
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        driver.adaptive = true;
+        driver.draftState = "EMPTY";
+        driver.failTextEntry = true;
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", Arrays.asList(
+            new UiElementInfo("welcome", "TextView", "What can I do for you?", "", false, false, false, true),
+            new UiElementInfo("input", "EditText", "Ask ChatGPT", "", true, true, false, true)));
+        StepOutcome result = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L).execute(id, true);
+        // Stop after entry so this test isolates the resume recovery branch.
+        assertEquals(StepOutcome.Type.WAITING_USER, result.type);
+        assertEquals(1, driver.typeCalls);
+        assertEquals(prompt, driver.lastEnteredText);
+        assertEquals(0, driver.clickCalls);
     }
 
     @Test public void recognizesNonClickableJumpLabelAndNotLongResponseText() {
@@ -365,6 +405,10 @@ public class ChatGptScrollingVerificationTest {
         boolean scrollForwardShouldFail = false;
 
         boolean adaptive = false;
+        String draftState = "OTHER";
+        boolean failTextEntry = false;
+        String lastEnteredText = "";
+        @Override public String chatGptDraftState(String expected) { return draftState; }
         boolean visualBottom = false;
         int visualTaps = 0;
         @Override public ActionOutcome findChatGptVisualBottom() {
@@ -434,6 +478,8 @@ public class ChatGptScrollingVerificationTest {
         @Override
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
             typeCalls++;
+            lastEnteredText = inputText;
+            if (failTextEntry) return ActionOutcome.error("ACTION_FAILED", "test stops after entry", targetAlias);
             return ActionOutcome.success("ok", targetAlias);
         }
 

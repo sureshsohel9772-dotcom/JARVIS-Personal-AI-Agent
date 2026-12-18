@@ -264,6 +264,33 @@ public class ChatGptScrollingVerificationTest {
             repo.loadWorkflowArtifacts(id).getJSONArray("chatgptImagePrompts").getString(0));
     }
 
+    @Test public void resumedReadyFullCopyIsSavedWithoutTypingAgain() throws Exception {
+        String id = "proj_already_copied";
+        ProjectRepository repo = createSingleSceneProject(id);
+        JSONObject a = repo.loadWorkflowArtifacts(id);
+        String prompt = YouTubeWorkflowPlanner.buildChatGptImagePromptForScene(
+            a.optString("title", "My YouTube Project"), 1,
+            a.getJSONArray("scenes").getJSONObject(0).getString("scriptExcerpt").trim());
+        assertTrue(repo.updateWorkflowArtifacts(id, value -> {
+            JSONObject pending = new JSONObject();
+            pending.put("scene", 1);
+            pending.put("promptHash", ProjectRepository.computeSha256Hex(prompt.getBytes(StandardCharsets.UTF_8)));
+            pending.put("baseline", "");
+            value.put("chatgptImagePromptsRawPendingSubmission", pending);
+        }));
+        ScriptedScrollDriver driver = new ScriptedScrollDriver();
+        driver.adaptive = true;
+        driver.waitForegroundResult = ActionOutcome.inspection("ok", "com.openai.chatgpt", Collections.emptyList());
+        driver.staticCapture = ActionOutcome.capture(ChatGptClipboardCapture.SOURCE, "com.openai.chatgpt",
+            "{\"prompts\":[{\"scene_number\":1,\"prompt\":\"Already completed current scene.\"}]}");
+        StepOutcome result = new ChatGptStepAutomation(repo, driver, 50L, 2000L, 0L).execute(id, true);
+        assertEquals(StepOutcome.Type.COMPLETED, result.type);
+        assertEquals(0, driver.typeCalls);
+        assertEquals(0, driver.clickCalls);
+        assertEquals("Already completed current scene.",
+            repo.loadWorkflowArtifacts(id).getJSONArray("chatgptImagePrompts").getString(0));
+    }
+
     @Test public void blankWelcomeRequiresExplicitHomeTextAndNoResponseControls() {
         List<UiElementInfo> home = Arrays.asList(
             new UiElementInfo("welcome", "TextView", "", "What's on your mind today?", false, false, false, true),

@@ -42,6 +42,14 @@ final class ChatGptClipboardCapture {
         return (e.contentDesc.isEmpty() ? e.text : e.contentDesc).trim().toLowerCase(Locale.ROOT);
     }
 
+    static boolean shouldTryFullCopy(String visibleAssistantText) {
+        // At the bottom of a long response the opening brace may be entirely
+        // off-screen. A tail-only viewport is NONE rather than TRUNCATED_JSON.
+        // latestCopy still requires the complete assistant action row.
+        return ChatGptResponseVerification.inspectJsonCompleteness(visibleAssistantText)
+            != ChatGptResponseVerification.JsonState.COMPLETE_JSON;
+    }
+
     static boolean fresh(long timestamp, long clickStarted, long now) {
         return timestamp >= clickStarted && timestamp <= now && clickStarted > 0;
     }

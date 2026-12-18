@@ -1796,8 +1796,8 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       }
       const lines = [
         "• Scenes: " + (artifacts.sceneCount || 0) +
-          " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : "⏳ 0") +
-          " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : "⏳ 0"),
+          " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : ("⏳ " + imgPrompts + "/" + (artifacts.sceneCount || 0) + " saved")) +
+          " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : ("⏳ " + animPrompts + "/" + (artifacts.sceneCount || 0) + " saved")),
         "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
           " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
         "• Final MP4: " + finalLine

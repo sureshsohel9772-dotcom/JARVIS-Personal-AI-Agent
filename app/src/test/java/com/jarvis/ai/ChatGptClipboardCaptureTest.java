@@ -28,6 +28,13 @@ public class ChatGptClipboardCaptureTest {
             element("Read aloud", 100), element("Share", 100), element("Scroll to bottom", 200))));
     }
 
+    @Test public void tailOnlyViewportStillRequestsFullMessageCopy() {
+        assertTrue(ChatGptClipboardCapture.shouldTryFullCopy("Add subtle sound effects and clear the page.\"}]}"));
+        assertTrue(ChatGptClipboardCapture.shouldTryFullCopy("{\"prompts\":[{"));
+        assertFalse(ChatGptClipboardCapture.shouldTryFullCopy(
+            "{\"prompts\":[{\"scene_number\":3,\"prompt\":\"Animate the original scene.\"}]}"));
+    }
+
     @Test public void acceptsOnlyFreshTimestamp() {
         assertFalse(ChatGptClipboardCapture.fresh(999, 1000, 1200));
         assertFalse(ChatGptClipboardCapture.fresh(1201, 1000, 1200));

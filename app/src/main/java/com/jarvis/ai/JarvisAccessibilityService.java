@@ -1987,8 +1987,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         if (PKG_CHATGPT.equals(pkg) && !extracted.pendingOnly && !extracted.limitOrErrorBannerOnly
-            && ChatGptResponseVerification.inspectJsonCompleteness(cleanAssistantText)
-                == ChatGptResponseVerification.JsonState.TRUNCATED_JSON) {
+            && ChatGptClipboardCapture.shouldTryFullCopy(cleanAssistantText)) {
             ActionResult copied = tryCopyLatestChatGptResponse();
             if (copied != null && copied.ok) return copied;
         }

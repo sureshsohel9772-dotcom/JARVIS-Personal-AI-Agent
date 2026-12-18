@@ -164,6 +164,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
         }
 
+        if ("chatgpt".equals(key)) {
+            // Consecutive scenes normally share the same conversation. Invoking
+            // the launcher when ChatGPT is already visible can open a new chat.
+            ActionOutcome already = inspectScreen("chatgpt");
+            if (already.ok) return true;
+            if (ChatGptClipboardActivity.hasClipboardFocusLease()) {
+                return recoverChatGptForeground(8000L).ok;
+            }
+        }
         String pkg = resolveLaunchPackage(key);
         if (pkg != null && !pkg.isEmpty()) {
             try {
@@ -290,9 +299,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             || (!active.isEmpty() && !active.equals(appContext.getPackageName()))) return current;
         // Only the app's own focused clipboard handoff can authorize a restore.
         // Opening Dashboard/Recents yourself is never a reason to pull you back.
-        if (!ChatGptClipboardActivity.consumeClipboardFocusLease()) return current;
-        if (!JarvisAccessibilityService.restoreChatGptTask(appContext)) return current;
-        return waitForForeground("chatgpt", timeoutMs);
+        if (!ChatGptClipboardActivity.hasClipboardFocusLease()) return current;
+        // Closing the isolated clipboard task restores the previous Android
+        // task. Wait for that transition, never fire the ChatGPT launcher here:
+        // its onNewIntent can replace the conversation with an empty home.
+        return waitForForeground("chatgpt", Math.min(8000L, timeoutMs));
     }
 
     @Override
@@ -464,7 +475,16 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             latch.countDown();
         });
         if (!awaitLatch(latch)) return awaitFailure();
-        return convertResult(ref.get(), true);
+        ActionOutcome result = convertResult(ref.get(), true);
+        if ("chatgpt".equalsIgnoreCase(targetAlias)
+            && ChatGptClipboardActivity.hasClipboardFocusLease()
+            && !Thread.currentThread().isInterrupted()) {
+            // The copied content remains usable even if focus takes time.
+            // Let Android finish the clipboard task and restore the existing
+            // conversation before the next scroll or scene launch.
+            waitForForeground("chatgpt", 5000L);
+        }
+        return result;
     }
 
     @Override

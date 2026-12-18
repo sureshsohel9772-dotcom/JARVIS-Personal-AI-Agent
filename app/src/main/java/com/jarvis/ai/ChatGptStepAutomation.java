@@ -512,7 +512,7 @@ public class ChatGptStepAutomation {
             return StepOutcome.retryableError(stepLabel + ": Cancelled after Send; response capture stopped.");
         }
 
-        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount);
+        ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount, sceneNumber, !imagePrompts);
         if (!waited.ok) {
             String action = "USER_FOREGROUND_PAUSE".equals(waited.waitingReason)
                 ? "Dashboard देखने के बाद Resume दबाएँ। पहले भेजा गया Scene सुरक्षित है; दोबारा नहीं भेजा जाएगा।"
@@ -668,7 +668,7 @@ public class ChatGptStepAutomation {
                 ResponseWaitResult scrolledReady = waitForCompletedResponse(
                     previousRawBaseline,
                     promptText,
-                    expectedSceneCount
+                    expectedSceneCount, sceneNumber, !imagePrompts
                 );
                 if (!scrolledReady.ok) {
                     return StepOutcome.waitingUser(
@@ -847,7 +847,9 @@ public class ChatGptStepAutomation {
     private ResponseWaitResult waitForCompletedResponse(
         String baselineText,
         String submittedPrompt,
-        int expectedSceneCount
+        int expectedSceneCount,
+        int expectedSceneNumber,
+        boolean animation
     ) {
         long deadline = System.currentTimeMillis() + responseTimeoutMs;
         String previousDiff = "";
@@ -875,6 +877,7 @@ public class ChatGptStepAutomation {
         int streamingJumpPolls = 0;
         String malformedCopied = "";
         int malformedCopiedPolls = 0;
+        int visibleCopyRowPolls = 0;
 
         while (System.currentTimeMillis() <= deadline) {
             if (Thread.currentThread().isInterrupted()) {
@@ -948,6 +951,11 @@ public class ChatGptStepAutomation {
                 );
             }
 
+            if (driver.supportsAdaptiveUiActions() && isVerifiedEmptyWelcome(inspect.elements)
+                && "EMPTY".equals(driver.chatGptDraftState(submittedPrompt))) {
+                return ResponseWaitResult.fail("CHATGPT_CONVERSATION_REOPEN_REQUIRED",
+                    "ChatGPT ने नया खाली chat खोला। पिछला Scene भेजा गया है; उसकी बातचीत खोलें, फिर Resume करें।");
+            }
             boolean streaming = UiCheckHelper.isGenerationStillInProgress(inspect.elements);
             if (streaming) sawStreamingOrPending = true;
 
@@ -983,17 +991,26 @@ public class ChatGptStepAutomation {
             // Copy yields the complete original message, not a viewport fragment. Do not
             // strip/merge its JSON or mistake the old pre-send answer for a new one.
             boolean copiedTransport = captured.ok && ChatGptClipboardCapture.isCopied(captured.detail);
+            boolean oldCopyRow = false;
             if (copiedTransport) {
                 String copied = captured.capturedText.trim();
+                oldCopyRow = copied.equals(baselineText.trim()) || copied.equals(submittedPrompt.trim());
                 if (!streaming && !copied.isEmpty() && !copied.equals(baselineText.trim())
                     && !copied.equals(submittedPrompt.trim())) {
                     // Copy is a complete message transport; the scene-aware decoder,
                     // not the viewport completeness heuristic, validates its JSON.
-                    if (!driver.supportsAdaptiveUiActions()
-                        || ChatGptResponseVerification.inspectJsonCompleteness(copied)
-                            == ChatGptResponseVerification.JsonState.COMPLETE_JSON) {
+                    ChatGptPromptNormalizer.NormalizationResult transport =
+                        ChatGptPromptNormalizer.normalizeCopiedScene(copied, expectedSceneNumber, animation);
+                    if (transport.ok || !driver.supportsAdaptiveUiActions()) {
                         return ResponseWaitResult.successCopied(copied);
                     }
+                    // A previous scene's Copy row may briefly be visible. Do
+                    // not turn its valid JSON into a repair of the current scene.
+                    if (transport.failureCode == ChatGptPromptNormalizer.FailureCode.SCENE_NUMBER_MISMATCH) {
+                        oldCopyRow = true;
+                        malformedCopied = "";
+                        malformedCopiedPolls = 0;
+                    } else {
                     if (copied.equals(malformedCopied)) malformedCopiedPolls++;
                     else { malformedCopied = copied; malformedCopiedPolls = 1; }
                     // A fresh clipboard timestamp alone doesn't prove that a clipped
@@ -1002,6 +1019,7 @@ public class ChatGptStepAutomation {
                         && ChatGptClipboardCapture.latestCopy(inspect.elements) != null
                         && UiCheckHelper.findScrollToBottomButton(inspect.elements) == null) {
                         return ResponseWaitResult.successCopied(copied);
+                    }
                     }
                 }
                 // A previous response's Copy row can be visible above the current
@@ -1067,6 +1085,17 @@ public class ChatGptStepAutomation {
                     if (adaptiveStableJsonPolls >= 2) return ResponseWaitResult.success(candidate);
                     continue;
                 }
+                if (!oldCopyRow && ChatGptClipboardCapture.latestCopy(inspect.elements) != null) {
+                    // We are at an assistant action row. Capture already tried
+                    // the full message; do not keep swiping past the Copy row.
+                    if (++visibleCopyRowPolls >= 4) {
+                        return ResponseWaitResult.fail("COPY_RESPONSE_UNVERIFIED",
+                            "Copy row दिखाई दी, लेकिन Scene " + expectedSceneNumber
+                            + " का पूरा सही JSON नहीं मिला। पहले भेजा Scene सुरक्षित है।");
+                    }
+                    continue;
+                }
+                visibleCopyRowPolls = 0;
                 // No synthesized/concatenated viewport fragments are committed on
                 // the adaptive path. Obtain the full node or full-message Copy instead.
                 adaptiveStableJsonPolls = 0;

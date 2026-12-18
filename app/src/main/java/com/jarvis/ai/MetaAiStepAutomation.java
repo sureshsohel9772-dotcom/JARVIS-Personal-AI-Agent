@@ -211,15 +211,14 @@ public class MetaAiStepAutomation {
             );
         }
 
-        String verifiedMetaPkg = driver.getVerifiedPackage("meta_ai");
-        boolean launched = !verifiedMetaPkg.isEmpty()
-            ? driver.launchApp("meta_ai")
-            : driver.launchUrl(META_AI_URL, "meta_ai");
+        // Native package discovery and verification belong to launchApp. A missing
+        // saved package is normal on the first run and must not trigger the disabled web path.
+        boolean launched = driver.launchApp("meta_ai");
         if (!launched) {
             return StepOutcome.waitingUser(
-                "Meta AI (app/Chrome) खोला नहीं जा सका।",
+                "Meta AI का इंस्टॉल किया गया ऐप खोला नहीं जा सका।",
                 "META_AI_LAUNCH_FAILED",
-                "Chrome में " + META_AI_URL + " खोलें, images डाउनलोड कर JARVIS में Import Images दबाएँ।"
+                "Meta AI ऐप इंस्टॉल/सक्षम है या नहीं जाँचें। जरूरत हो तो Verify Apps में सही package ID कन्फर्म करें, फिर Resume दबाएँ।"
             );
         }
 

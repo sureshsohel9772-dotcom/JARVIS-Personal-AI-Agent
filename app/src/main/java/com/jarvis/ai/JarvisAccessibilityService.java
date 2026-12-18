@@ -1655,6 +1655,33 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    /** Launch an explicitly verified native Meta AI app only from JARVIS or an approved workflow app. */
+    static boolean launchVerifiedMetaAi(Context context, Intent launch, String expectedPackage) {
+        if (Thread.currentThread().isInterrupted() || launch == null || isBlank(expectedPackage)
+            || !expectedPackage.equals(getVerifiedTargetPackage(context, "meta_ai"))) return false;
+        String intentPackage = launch.getComponent() != null
+            ? launch.getComponent().getPackageName() : launch.getPackage();
+        if (!expectedPackage.equals(intentPackage)) return false;
+        ServiceAvailability availability = checkServiceReady(context);
+        if (!availability.ready) return false;
+        JarvisAccessibilityService service = availability.service;
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        try {
+            if (root == null) return false;
+            String active = safeString(root.getPackageName());
+            if (expectedPackage.equals(active)) return true;
+            if (!service.getPackageName().equals(active) && !PKG_CHATGPT.equals(active)
+                && !PKG_CHROME.equals(active) && !PKG_GOOGLE_FLOW.equals(active)) return false;
+            service.startActivity(launch);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Native Meta AI launch failed: " + e.getClass().getSimpleName());
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
+    }
+
     /** Open only our own permission Dashboard while an authorized workflow app is visible. */
     static boolean openWorkflowPermissionDashboard(Context context) {
         ServiceAvailability availability = checkServiceReady(context);

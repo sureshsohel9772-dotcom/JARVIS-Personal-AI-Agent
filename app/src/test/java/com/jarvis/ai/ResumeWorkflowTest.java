@@ -436,6 +436,11 @@ public class ResumeWorkflowTest {
         StepOutcome wrongApp = metaAi.execute(projectId);
         assertEquals(StepOutcome.Type.WAITING_USER, wrongApp.type);
         assertEquals("WRONG_FOREGROUND_APP_ACTIVE", wrongApp.waitingReason);
+        // First run does not have a previously verified Meta AI package.
+        // Production launchUrl deliberately rejects Meta AI, so the workflow must use native discovery.
+        assertTrue(driver.verifiedPackages.isEmpty());
+        assertEquals(Collections.singletonList("meta_ai"), driver.launchedApps);
+        assertTrue(driver.launchedUrls.isEmpty());
         assertEquals(0, driver.setTextCalls);
         assertEquals(0, driver.clickCalls);
 

@@ -147,6 +147,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             if (metaPackage.isEmpty()) {
                 return false;
             }
+            // Register the detected native app before inspecting or launching it.
+            // Without this, Accessibility cannot recognize a first-run Meta AI window.
+            JarvisAccessibilityService.ActionResult verified =
+                JarvisAccessibilityService.confirmVerifiedTargetPackage(appContext, "meta_ai", metaPackage);
+            if (!verified.ok) return false;
             Intent metaLaunch = pm.getLaunchIntentForPackage(metaPackage);
             if (metaLaunch == null) {
                 // Some OEM/Android builds hide the package launch intent even though
@@ -156,9 +161,26 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 metaLaunch.setPackage(metaPackage);
             }
             try {
-                metaLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                appContext.startActivity(metaLaunch);
-                return true;
+                // Preserve the existing Meta AI conversation/viewer on Resume.
+                metaLaunch.setFlags((metaLaunch.getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                // Permission/Activity transitions can briefly leave no active root.
+                // Each attempt rechecks the approved foreground before launching.
+                for (int attempt = 0; attempt < 5; attempt++) {
+                    if (JarvisAccessibilityService.launchVerifiedMetaAi(appContext, metaLaunch, metaPackage)) {
+                        return true;
+                    }
+                    if (Thread.currentThread().isInterrupted()) return false;
+                    if (attempt < 4) {
+                        try {
+                            Thread.sleep(350L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        }
+                    }
+                }
+                return false;
             } catch (RuntimeException ignored) {
                 return false;
             }

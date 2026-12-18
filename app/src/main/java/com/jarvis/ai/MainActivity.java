@@ -353,6 +353,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // The dashboard is the user's control surface, not an automation target.
+        // When they return during a ChatGPT stage, pause at its safe boundary.
+        // A transient clipboard helper is the only exception.
+        if (!ChatGptClipboardActivity.hasClipboardFocusLease()) {
+            TaskEngine engine = JarvisAgentRuntime.getInstance(this).getTaskEngine();
+            TaskModels.TaskRecord active = engine.getSnapshot().currentTask;
+            TaskModels.TaskStepRecord step = active == null ? null : active.getCurrentStep();
+            if (active != null && active.state == TaskModels.TaskState.RUNNING
+                && step != null && "chatgpt".equalsIgnoreCase(step.targetApp)) {
+                engine.pause();
+            }
+        }
         refreshAccessibilityStatus();
         if (jarvisBridge != null) {
             jarvisBridge.notifyAccessibilityStatusChanged(

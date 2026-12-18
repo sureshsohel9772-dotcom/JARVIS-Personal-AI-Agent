@@ -274,6 +274,9 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String active = current.targetPackage;
         if (!"TARGET_APP_UNAVAILABLE".equals(current.code)
             || (!active.isEmpty() && !active.equals(appContext.getPackageName()))) return current;
+        // Only the app's own focused clipboard handoff can authorize a restore.
+        // Opening Dashboard/Recents yourself is never a reason to pull you back.
+        if (!ChatGptClipboardActivity.consumeClipboardFocusLease()) return current;
         if (!JarvisAccessibilityService.restoreChatGptTask(appContext)) return current;
         return waitForForeground("chatgpt", timeoutMs);
     }
@@ -288,7 +291,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             latch.countDown();
         });
         if (!awaitLatch(latch)) return awaitFailure();
-        return convertResult(ref.get(), false);
+        ActionOutcome outcome = convertResult(ref.get(), false);
+        if (outcome.ok && "chatgpt".equalsIgnoreCase(targetAlias)) {
+            ChatGptClipboardActivity.clearClipboardFocusLease();
+        }
+        return outcome;
     }
 
     @Override

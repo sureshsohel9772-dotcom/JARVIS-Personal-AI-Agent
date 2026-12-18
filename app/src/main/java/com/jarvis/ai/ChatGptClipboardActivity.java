@@ -18,9 +18,23 @@ import java.util.concurrent.TimeUnit;
 /** A short-lived, non-exported, focused JARVIS window. No background clipboard access. */
 public final class ChatGptClipboardActivity extends Activity {
     private static Request pending;
+    private static final ChatGptClipboardFocusLease focusLease = new ChatGptClipboardFocusLease();
+
+    static boolean hasClipboardFocusLease() {
+        return focusLease.active(SystemClock.elapsedRealtime());
+    }
+
+    static boolean consumeClipboardFocusLease() {
+        return focusLease.consume(SystemClock.elapsedRealtime());
+    }
+
+    static void clearClipboardFocusLease() {
+        focusLease.clear();
+    }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Request request;
     private long deadline;
+    private boolean actuallyFocused;
 
     private static final class Request {
         final long started;
@@ -78,6 +92,10 @@ public final class ChatGptClipboardActivity extends Activity {
                 if (request == null || pending != request) { finishAndRemoveTask(); return; }
             }
             if (hasWindowFocus()) {
+                if (!actuallyFocused) {
+                    actuallyFocused = true;
+                    focusLease.record(SystemClock.elapsedRealtime());
+                }
                 try {
                     ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     ClipData data = cm == null ? null : cm.getPrimaryClip();

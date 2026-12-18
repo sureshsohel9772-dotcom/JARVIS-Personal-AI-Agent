@@ -279,6 +279,34 @@ public class ChatGptStepAutomation {
         boolean resumePending = driver.supportsAdaptiveUiActions() && pending != null
             && pending.optInt("scene", -1) == sceneNumber
             && promptHash.equals(pending.optString("promptHash", ""));
+        int freshChatRetries = resumePending ? pending.optInt("freshChatRetries", 0) : 0;
+        // A verified blank ChatGPT home (not just a temporarily empty tree) means
+        // the previous conversation was not restored. On an explicit workflow resume
+        // permit ONE recovery submission into the blank conversation, preserving
+        // the saved image/animation scenes and never retyping into a live old chat.
+        if (resumePending && isVerifiedEmptyWelcome(fg.elements)
+            && "EMPTY".equals(driver.chatGptDraftState(promptText))) {
+            if (pollIntervalMs > 0L) {
+                try { Thread.sleep(Math.min(1200L, pollIntervalMs)); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return StepOutcome.retryableError(stepLabel + ": Resume interrupted.");
+                }
+            }
+            ActionOutcome second = driver.inspectScreen("chatgpt");
+            if (second.ok && isVerifiedEmptyWelcome(second.elements)
+                && "EMPTY".equals(driver.chatGptDraftState(promptText))) {
+                if (freshChatRetries >= 1) {
+                    return StepOutcome.waitingUser(stepLabel + ": पिछली ChatGPT बातचीत दोबारा नहीं मिली।",
+                        "CHATGPT_CONVERSATION_REOPEN_REQUIRED",
+                        "पहले भेजे गए Scene वाली बातचीत खोलें और Resume करें।");
+                }
+                freshChatRetries++;
+                resumePending = false;
+                fg = second;
+            }
+        }
+        final int recordedFreshChatRetries = freshChatRetries;
         String baselineText;
         if (resumePending) {
             // A previous verified Send already happened. Never retype or resubmit
@@ -471,6 +499,7 @@ public class ChatGptStepAutomation {
                 submission.put("scene", sceneNumber);
                 submission.put("promptHash", promptHash);
                 submission.put("baseline", savedBaseline);
+                submission.put("freshChatRetries", recordedFreshChatRetries);
                 artifacts.put(pendingKey, submission);
             });
             if (!recorded) return StepOutcome.waitingUser(
@@ -485,11 +514,10 @@ public class ChatGptStepAutomation {
 
         ResponseWaitResult waited = waitForCompletedResponse(baselineText, promptText, expectedSceneCount);
         if (!waited.ok) {
-            return StepOutcome.waitingUser(
-                stepLabel + ": " + waited.detail,
-                waited.waitingReason,
-                "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।"
-            );
+            String action = "USER_FOREGROUND_PAUSE".equals(waited.waitingReason)
+                ? "Dashboard देखने के बाद Resume दबाएँ। पहले भेजा गया Scene सुरक्षित है; दोबारा नहीं भेजा जाएगा।"
+                : "ChatGPT में पूरा जवाब आने पर उसे कॉपी कर JARVIS Dashboard में Save करें।";
+            return StepOutcome.waitingUser(stepLabel + ": " + waited.detail, waited.waitingReason, action);
         }
 
         if (ChatGptResponseExtractor.isOnlyUiChrome(waited.responseText)
@@ -887,6 +915,12 @@ public class ChatGptStepAutomation {
                     }
                 }
                 if (consecutiveInspectMisses > MAX_TRANSIENT_INSPECT_MISSES) {
+                    if (driver.supportsAdaptiveUiActions()
+                        && ("com.jarvis.ai".equals(inspect.targetPackage)
+                            || "com.android.systemui".equals(inspect.targetPackage))) {
+                        return ResponseWaitResult.fail("USER_FOREGROUND_PAUSE",
+                            "आप Dashboard/Recent Apps में हैं। JARVIS ने सुरक्षित रूप से रुकना चुना; अगला Resume इसी Scene से होगा।");
+                    }
                     return ResponseWaitResult.fail(
                         "TARGET_APP_LOST",
                         "ChatGPT स्क्रीन से हट गया (" + inspect.detail + ")।"
@@ -1200,6 +1234,23 @@ public class ChatGptStepAutomation {
             "ChatGPT का पूरा जवाब समय सीमा (" + (responseTimeoutMs / 1000)
                 + "s) में सत्यापित नहीं हुआ।"
         );
+    }
+
+    static boolean isVerifiedEmptyWelcome(List<UiElementInfo> elements) {
+        if (UiCheckHelper.findPromptInputField(elements) == null
+            || UiCheckHelper.isGenerationStillInProgress(elements)
+            || UiCheckHelper.hasAssistantBottomActionBar(elements)
+            || hasScrollableContainer(elements)) return false;
+        if (elements == null) return false;
+        for (UiElementInfo e : elements) {
+            if (e == null || e.editable) continue;
+            for (String label : new String[] {e.text, e.contentDesc}) {
+                String text = label.trim().toLowerCase(java.util.Locale.ROOT).replace('\u2019', '\'');
+                if (text.equals("what's on your mind today?") || text.equals("what's on your mind tonight?")
+                    || text.equals("what's on your mind?") || text.equals("what can i help with?")) return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasScrollableContainer(List<UiElementInfo> elements) {

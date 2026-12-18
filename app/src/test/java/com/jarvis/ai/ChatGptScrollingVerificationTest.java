@@ -264,6 +264,17 @@ public class ChatGptScrollingVerificationTest {
             repo.loadWorkflowArtifacts(id).getJSONArray("chatgptImagePrompts").getString(0));
     }
 
+    @Test public void blankWelcomeRequiresExplicitHomeTextAndNoResponseControls() {
+        List<UiElementInfo> home = Arrays.asList(
+            new UiElementInfo("welcome", "TextView", "", "What's on your mind today?", false, false, false, true),
+            new UiElementInfo("input", "EditText", "Ask ChatGPT", "", true, true, false, true));
+        assertTrue(ChatGptStepAutomation.isVerifiedEmptyWelcome(home));
+        assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(Collections.singletonList(home.get(1))));
+        List<UiElementInfo> existingChat = new ArrayList<>(home);
+        existingChat.add(new UiElementInfo("copy", "Button", "Copy", "", true, false, false, true));
+        assertFalse(ChatGptStepAutomation.isVerifiedEmptyWelcome(existingChat));
+    }
+
     private ProjectRepository createSingleSceneProject(String projectId) {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         byte[] audio = "voice-over-bytes".getBytes(StandardCharsets.UTF_8);

@@ -1435,13 +1435,14 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.imageGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.imageGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
       }
       if (d.expectedTargetApp) {
-        diagLines.push("<strong>Expected Target App:</strong> " + escapeHtmlSafe(d.expectedTargetApp));
+        const resolvedSuffix = d.resolvedTargetPackage ? (" (" + d.resolvedTargetPackage + ")") : "";
+        diagLines.push("<strong>Expected Target App:</strong> " + escapeHtmlSafe(d.expectedTargetApp + resolvedSuffix));
       }
       if (d.actualForegroundApp) {
         diagLines.push("<strong>Actual Foreground App:</strong> " + escapeHtmlSafe(d.actualForegroundApp));
@@ -1456,7 +1457,23 @@ function renderTaskEngineSnapshot(snapshot) {
         diagLines.push("<strong>Download Detection Status:</strong> " + escapeHtmlSafe(d.downloadDetectionStatus));
       }
       if (d.sceneCheckpoint) {
-        diagLines.push("<strong>Scene Checkpoint:</strong> " + escapeHtmlSafe(d.sceneCheckpoint));
+        const ageSuffix = (typeof d.checkpointAgeMs === "number" && d.checkpointAgeMs > 0)
+          ? (" (" + Math.round(d.checkpointAgeMs / 1000) + "s)")
+          : "";
+        diagLines.push("<strong>Scene Checkpoint:</strong> " + escapeHtmlSafe(d.sceneCheckpoint + ageSuffix));
+      }
+      if (d.clickedButtonLabel || d.clickedResourceId || d.clickCoordinates) {
+        const clickedParts = [];
+        if (d.clickedButtonLabel) clickedParts.push(d.clickedButtonLabel);
+        if (d.clickedResourceId) clickedParts.push("id=" + d.clickedResourceId);
+        if (d.clickCoordinates) clickedParts.push("@" + d.clickCoordinates);
+        diagLines.push("<strong>Clicked Control:</strong> " + escapeHtmlSafe(clickedParts.join(" | ")));
+      }
+      if (d.downloadConfirmation) {
+        diagLines.push("<strong>Download Confirmation:</strong> " + escapeHtmlSafe(d.downloadConfirmation));
+      }
+      if (d.mediaStoreQuerySummary) {
+        diagLines.push("<strong>MediaStore Scan:</strong> " + escapeHtmlSafe(d.mediaStoreQuerySummary));
       }
       if (typeof d.retryCount === "number" && d.retryCount > 0) {
         diagLines.push("<strong>Retry Count:</strong> " + escapeHtmlSafe(String(d.retryCount)));

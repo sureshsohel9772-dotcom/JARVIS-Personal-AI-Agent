@@ -242,6 +242,23 @@ public interface AutomationDriver {
         cancelPendingOperations();
     }
 
+    final class NotificationSignal {
+        public final String packageName;
+        public final String summary;
+        public final long timestampMs;
+
+        public NotificationSignal(String packageName, String summary, long timestampMs) {
+            this.packageName = packageName != null ? packageName : "";
+            this.summary = summary != null ? summary : "";
+            this.timestampMs = timestampMs;
+        }
+    }
+
+    /** Returns a recent sanitized download/status notification or toast signal for targetAlias if available. */
+    default NotificationSignal getRecentTargetNotification(String targetAlias, long maxAgeMs) {
+        return null;
+    }
+
     /** Returns the most recently observed foreground package name tracked by Accessibility. */
     default String getObservedForegroundPackage() {
         return "";

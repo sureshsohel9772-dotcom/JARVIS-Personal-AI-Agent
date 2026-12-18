@@ -554,6 +554,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
     // Keep only the most recent verified composer node, never its text or a
     // cached success flag. Every reuse requires a refreshed live exact match.
     private AccessibilityNodeInfo lastVerifiedChatGptEditor;
+    private static volatile String lastTargetNotificationPkg = "";
+    private static volatile String lastTargetNotificationSummary = "";
+    private static volatile long lastTargetNotificationTimeMs = 0L;
+
     private synchronized void rememberVerifiedChatGptEditor(AccessibilityNodeInfo editor) {
         safeRecycle(lastVerifiedChatGptEditor);
         lastVerifiedChatGptEditor=editor==null ? null : AccessibilityNodeInfo.obtain(editor);
@@ -584,17 +588,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Collects only window state changes to track active target package status.
-     * Never reads or logs text, notifications, or screen contents from events.
+     * Collects window state changes to track active target package status accurately and
+     * captures only sanitized download confirmation toast/notification flags from approved targets.
      */
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) {
             return;
         }
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkg = event.getPackageName();
-            if (pkg != null) {
+            if (pkg != null && !isBlank(pkg.toString())) {
                 String newPkg = pkg.toString();
                 activeWindowPackage = newPkg;
                 String expectedTarget = activeSessionTargetAlias;
@@ -603,8 +608,50 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     && !matchesRequestedTarget(getApplicationContext(), newPkg, expectedTarget)) {
                     clearClickIndicator();
                 }
+            } else {
+                updateActivePackageFromRoot();
+            }
+        } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            updateActivePackageFromRoot();
+        } else if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            CharSequence pkgCs = event.getPackageName();
+            String pkg = pkgCs != null ? pkgCs.toString() : "";
+            if (!isBlank(pkg) && isApprovedTargetPackage(getApplicationContext(), pkg)) {
+                StringBuilder sb = new StringBuilder();
+                List<CharSequence> texts = event.getText();
+                if (texts != null) {
+                    for (CharSequence part : texts) {
+                        if (part != null && part.length() > 0) {
+                            if (sb.length() > 0) sb.append(' ');
+                            sb.append(part);
+                            if (sb.length() >= 80) break;
+                        }
+                    }
+                }
+                String lower = sb.toString().toLowerCase(Locale.ROOT);
+                String token = extractSafeDownloadNotificationToken(lower);
+                if (!token.isEmpty()) {
+                    lastTargetNotificationPkg = pkg;
+                    lastTargetNotificationSummary = token;
+                    lastTargetNotificationTimeMs = System.currentTimeMillis();
+                }
             }
         }
+    }
+
+    static String extractSafeDownloadNotificationToken(String lowerText) {
+        if (lowerText == null || lowerText.isEmpty()) {
+            return "";
+        }
+        if (lowerText.contains("image saved") || lowerText.contains("photo saved")
+            || lowerText.contains("saved to") || lowerText.contains("downloaded")) {
+            return "DOWNLOAD_SAVED";
+        }
+        if (lowerText.contains("downloading") || lowerText.contains("saving")
+            || lowerText.contains("download") || lowerText.contains("डाउनलोड")) {
+            return "DOWNLOAD_STARTED";
+        }
+        return "";
     }
 
     @Override
@@ -647,15 +694,57 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private void updateActivePackageFromRoot() {
         AccessibilityNodeInfo root = null;
+        String resolvedPkg = "";
         try {
             root = getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
-                activeWindowPackage = root.getPackageName().toString();
+                resolvedPkg = root.getPackageName().toString().trim();
             }
         } catch (RuntimeException ignored) {
         } finally {
             safeRecycle(root);
         }
+
+        if (resolvedPkg.isEmpty() && Build.VERSION.SDK_INT >= 21) {
+            try {
+                List<AccessibilityWindowInfo> windows = getWindows();
+                if (windows != null) {
+                    String fallbackAppPkg = "";
+                    for (AccessibilityWindowInfo w : windows) {
+                        if (w == null) continue;
+                        AccessibilityNodeInfo wRoot = null;
+                        try {
+                            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                                wRoot = w.getRoot();
+                                String candidate = wRoot != null && wRoot.getPackageName() != null
+                                    ? wRoot.getPackageName().toString().trim()
+                                    : "";
+                                if (!candidate.isEmpty()) {
+                                    if (w.isActive() && w.isFocused()) {
+                                        resolvedPkg = candidate;
+                                        break;
+                                    }
+                                    if (w.isActive() && fallbackAppPkg.isEmpty()) {
+                                        fallbackAppPkg = candidate;
+                                    }
+                                }
+                            }
+                        } catch (RuntimeException ignored) {
+                        } finally {
+                            safeRecycle(wRoot);
+                            w.recycle();
+                        }
+                    }
+                    if (resolvedPkg.isEmpty()) {
+                        resolvedPkg = fallbackAppPkg;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        // Always replace stale package telemetry rather than retaining an outdated app such as Chrome.
+        activeWindowPackage = resolvedPkg;
     }
 
     private static void shutdownExecutor() {
@@ -731,6 +820,27 @@ public class JarvisAccessibilityService extends AccessibilityService {
             current.updateActivePackageFromRoot();
         }
         return activeWindowPackage != null ? activeWindowPackage : "";
+    }
+
+    public static AutomationDriver.NotificationSignal getRecentTargetNotification(
+        Context context,
+        String targetAlias,
+        long maxAgeMs
+    ) {
+        long ts = lastTargetNotificationTimeMs;
+        if (ts <= 0L || System.currentTimeMillis() - ts > Math.max(500L, maxAgeMs)) {
+            return null;
+        }
+        String pkg = lastTargetNotificationPkg;
+        String summary = lastTargetNotificationSummary;
+        if (isBlank(pkg) || isBlank(summary)) {
+            return null;
+        }
+        if (!isBlank(targetAlias) && context != null
+            && !matchesRequestedTarget(context, pkg, targetAlias)) {
+            return null;
+        }
+        return new AutomationDriver.NotificationSignal(pkg, summary, ts);
     }
 
     static String determineStatus(boolean enabledInSettings, boolean connected, boolean interrupted) {
@@ -1949,7 +2059,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** Launch an explicitly verified native Meta AI app only from JARVIS or an approved workflow app. */
+    /** Launch an explicitly verified native Meta AI app only from JARVIS, home launcher, or an approved workflow app. */
     static boolean launchVerifiedMetaAi(Context context, Intent launch, String expectedPackage) {
         if (Thread.currentThread().isInterrupted() || launch == null || isBlank(expectedPackage)
             || !expectedPackage.equals(getVerifiedTargetPackage(context, "meta_ai"))) return false;
@@ -1959,13 +2069,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
         ServiceAvailability availability = checkServiceReady(context);
         if (!availability.ready) return false;
         JarvisAccessibilityService service = availability.service;
+        service.updateActivePackageFromRoot();
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
         try {
-            if (root == null) return false;
-            String active = safeString(root.getPackageName());
+            String active = root != null ? safeString(root.getPackageName()) : activeWindowPackage;
+            if (isBlank(active)) {
+                return false;
+            }
             if (expectedPackage.equals(active)) return true;
-            if (!service.getPackageName().equals(active) && !PKG_CHATGPT.equals(active)
-                && !PKG_CHROME.equals(active) && !PKG_GOOGLE_FLOW.equals(active)) return false;
+            String lowerActive = active.toLowerCase(Locale.ROOT);
+            boolean isHomeLauncher = lowerActive.contains("launcher")
+                || lowerActive.contains("miui.home")
+                || lowerActive.contains("trebuchet");
+            if (!service.getPackageName().equals(active)
+                && !PKG_CHATGPT.equals(active)
+                && !PKG_CHROME.equals(active)
+                && !PKG_GOOGLE_FLOW.equals(active)
+                && !isHomeLauncher) {
+                return false;
+            }
             service.startActivity(launch);
             return true;
         } catch (RuntimeException e) {

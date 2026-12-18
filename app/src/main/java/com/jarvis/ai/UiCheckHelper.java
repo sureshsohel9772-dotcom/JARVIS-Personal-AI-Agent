@@ -885,6 +885,103 @@ public final class UiCheckHelper {
         return null;
     }
 
+    /**
+     * Returns true when Meta AI shows an active editable prompt composer with no entered draft
+     * and no generated image card, no Download control, and no active generation indicator.
+     */
+    public static boolean isComposerReadyAndEmpty(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        if (MetaAiViewerControls.isViewer(elements)
+            || MetaAiViewerControls.hasImageEditComposer(elements)
+            || MetaAiViewerControls.shareAnchor(elements) != null
+            || MetaAiViewerControls.imageCard(elements) != null
+            || isGenerationStillInProgress(elements)
+            || MetaAiStepAutomation.findDownloadButton(elements) != null) {
+            return false;
+        }
+        UiElementInfo input = findPromptInputField(elements);
+        if (input == null || !input.enabled || !input.editable) {
+            return false;
+        }
+        String text = input.text == null ? "" : input.text.trim();
+        String hint = input.hintText == null ? "" : input.hintText.trim();
+        if (text.isEmpty() || (!hint.isEmpty() && text.equalsIgnoreCase(hint))) {
+            return true;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.equals("ask meta ai")
+            || lower.equals("ask meta ai anything")
+            || lower.equals("ask anything")
+            || lower.equals("imagine something")
+            || lower.equals("message meta ai");
+    }
+
+    /**
+     * Detects Android's Share Sheet / Chooser / Intent Resolver when an accidental Share tap occurs.
+     */
+    public static boolean isAndroidShareSheetOrChooser(
+        String targetPackage,
+        List<UiElementInfo> elements
+    ) {
+        String pkg = targetPackage == null ? "" : targetPackage.trim().toLowerCase(Locale.ROOT);
+        if ("android".equals(pkg)
+            || "com.android.intentresolver".equals(pkg)
+            || "com.android.chooser".equals(pkg)
+            || pkg.contains("intentresolver")) {
+            return true;
+        }
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        int shareSignals = 0;
+        boolean hasMetaComposerOrViewer = findPromptInputField(elements) != null
+            || MetaAiViewerControls.isViewer(elements);
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String txt = ((el.text == null ? "" : el.text) + " "
+                + (el.contentDesc == null ? "" : el.contentDesc)).toLowerCase(Locale.ROOT).trim();
+            if (vid.contains("resolver_list") || vid.contains("chooser_header")
+                || vid.contains("chooser_row") || vid.contains("sharesheet")) {
+                return true;
+            }
+            if ("copy link".equals(txt) || "nearby share".equals(txt)
+                || "quick share".equals(txt) || txt.startsWith("sharing ")
+                || "share image".equals(txt)) {
+                shareSignals++;
+            }
+        }
+        return !hasMetaComposerOrViewer && shareSignals >= 2;
+    }
+
+    /**
+     * Detects brief on-screen snackbars or toast messages confirming a download started or completed.
+     */
+    public static boolean hasDownloadConfirmationUiFeedback(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable || el.clickable) continue;
+            String combined = combinedLower(el);
+            if (combined.length() > 120) continue;
+            if (combined.contains("image saved")
+                || combined.contains("photo saved")
+                || combined.contains("saved to gallery")
+                || combined.contains("saved to photos")
+                || combined.contains("saved to downloads")
+                || combined.contains("saved to device")
+                || combined.contains("downloading")
+                || combined.contains("downloaded")
+                || combined.contains("saving image")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String combinedLower(UiElementInfo el) {
         return (el.text + " " + el.hintText + " " + el.contentDesc + " " + el.viewId)
             .toLowerCase(Locale.ROOT);

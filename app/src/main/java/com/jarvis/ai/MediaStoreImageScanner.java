@@ -23,8 +23,14 @@ public final class MediaStoreImageScanner {
         public final long timestampMs;
         public final long timestampSeconds;
         public final Set<Long> existingMediaIds;
+        public final boolean snapshotComplete;
 
         public MediaBaseline(long timestampMs, Set<Long> existingMediaIds) {
+            this(timestampMs, existingMediaIds, true);
+        }
+
+        public MediaBaseline(long timestampMs, Set<Long> existingMediaIds, boolean snapshotComplete) {
+            this.snapshotComplete = snapshotComplete;
             this.timestampMs = Math.max(0L, timestampMs);
             this.timestampSeconds = this.timestampMs / 1000L;
             this.existingMediaIds = existingMediaIds != null
@@ -127,14 +133,19 @@ public final class MediaStoreImageScanner {
             if (row.mediaStoreId > 0L && baseline.existingMediaIds.contains(row.mediaStoreId)) {
                 continue;
             }
-            // DATE_ADDED is only second-precision. Treat the baseline second itself
-            // as pre-existing/ambiguous so stale images cannot be imported as fresh output.
-            if (row.dateAddedSec <= baseline.timestampSeconds) {
+            // A complete pre-click ID snapshot distinguishes a new ID saved
+            // in the same second even when the embedded capture date is old.
+            if (row.dateAddedSec < baseline.timestampSeconds
+                || (row.dateAddedSec == baseline.timestampSeconds
+                    && (!baseline.snapshotComplete || row.mediaStoreId <= 0L))) {
                 continue;
             }
-            if (row.dateAddedSec == baseline.timestampSeconds
-                && row.dateTakenMs > 0L
-                && row.dateTakenMs < baseline.timestampMs) {
+            // Do not attribute unrelated images saved long after this download.
+            if (row.dateAddedSec > baseline.timestampSeconds + 120L) {
+                continue;
+            }
+            String name = row.displayName.toLowerCase(java.util.Locale.ROOT);
+            if (name.startsWith("screenshot") || name.startsWith("screen_record")) {
                 continue;
             }
             // DATE_TAKEN is embedded capture metadata, not the time the file
@@ -164,8 +175,12 @@ public final class MediaStoreImageScanner {
         @Override
         public MediaBaseline captureBaseline() {
             long nowMs = System.currentTimeMillis();
-            Set<Long> existingIds = queryExistingImageIds();
-            return new MediaBaseline(nowMs, existingIds);
+            Set<Long> existingIds = new HashSet<>();
+            boolean complete = queryExistingImageIds(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, existingIds);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                complete = queryExistingImageIds(MediaStore.Files.getContentUri("external"), imageFileSelection(), existingIds) && complete;
+            }
+            return new MediaBaseline(nowMs, existingIds, complete);
         }
 
         @Override
@@ -175,7 +190,7 @@ public final class MediaStoreImageScanner {
             }
             long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
             List<DiscoveredImage> found = Collections.emptyList();
-            while (true) {
+            while (!Thread.currentThread().isInterrupted()) {
                 found = filterNewMediaEntries(queryImagesSince(baseline.timestampSeconds), baseline);
                 if (!found.isEmpty()) {
                     // Brief settle pass in case a second image finishes flushing right behind the first
@@ -189,40 +204,55 @@ public final class MediaStoreImageScanner {
                 }
                 sleepQuietly(pollIntervalMs);
             }
+            return Collections.emptyList();
         }
 
-        private Set<Long> queryExistingImageIds() {
-            Set<Long> ids = new HashSet<>();
+        private static String imageFileSelection() {
+            return "(" + MediaStore.Files.FileColumns.MEDIA_TYPE + " = " + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
+                + " OR " + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'image/%')";
+        }
+
+        private boolean queryExistingImageIds(Uri collection, String selection, Set<Long> ids) {
             ContentResolver resolver = appContext.getContentResolver();
             if (resolver == null) {
-                return ids;
+                return false;
             }
             String[] projection = new String[]{MediaStore.Images.Media._ID};
             try (Cursor cursor = resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                collection,
                 projection,
-                null,
+                selection,
                 null,
                 null
             )) {
                 if (cursor != null) {
                     int idCol = cursor.getColumnIndex(MediaStore.Images.Media._ID);
-                    while (cursor.moveToNext() && idCol >= 0) {
+                    if (idCol < 0) return false;
+                    while (cursor.moveToNext()) {
                         long id = cursor.getLong(idCol);
                         if (id > 0L) {
                             ids.add(id);
                         }
                     }
+                    return true;
                 }
             } catch (RuntimeException ignored) {
             }
-            return ids;
+            return false;
         }
 
         private List<DiscoveredImage> queryImagesSince(long timestampSeconds) {
+            List<DiscoveredImage> rows = queryCollection(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, timestampSeconds, false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                rows.addAll(queryCollection(MediaStore.Files.getContentUri("external"), timestampSeconds, true));
+            }
+            return rows;
+        }
+
+        private List<DiscoveredImage> queryCollection(Uri collection, long timestampSeconds, boolean files) {
             ContentResolver resolver = appContext.getContentResolver();
             if (resolver == null) {
-                return Collections.emptyList();
+                return new ArrayList<>();
             }
             List<String> cols = new ArrayList<>();
             cols.add(MediaStore.Images.Media._ID);
@@ -231,13 +261,15 @@ public final class MediaStoreImageScanner {
             cols.add(MediaStore.Images.Media.SIZE);
             cols.add(MediaStore.Images.Media.DATE_ADDED);
             cols.add(MediaStore.Images.Media.DATE_MODIFIED);
-            cols.add(MediaStore.Images.Media.DATE_TAKEN);
+            if (!files) cols.add(MediaStore.Images.Media.DATE_TAKEN);
             boolean hasPendingCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
             if (hasPendingCol) {
+                cols.add(MediaStore.MediaColumns.RELATIVE_PATH);
                 cols.add(MediaStore.MediaColumns.IS_PENDING);
             }
 
             String selection = MediaStore.MediaColumns.DATE_ADDED + " >= ?";
+            if (files) selection += " AND " + imageFileSelection();
             String[] args = new String[]{String.valueOf(timestampSeconds)};
             if (hasPendingCol) {
                 selection = selection + " AND " + MediaStore.MediaColumns.IS_PENDING + " = 0";
@@ -247,7 +279,7 @@ public final class MediaStoreImageScanner {
 
             List<DiscoveredImage> rows = new ArrayList<>();
             try (Cursor cursor = resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                collection,
                 cols.toArray(new String[0]),
                 selection,
                 args,
@@ -267,13 +299,16 @@ public final class MediaStoreImageScanner {
                     ? cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
                     : -1;
 
+                int pathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
                 while (cursor.moveToNext()) {
+                    String path = pathCol >= 0 ? cursor.getString(pathCol) : null;
+                    if (path != null && path.toLowerCase(java.util.Locale.ROOT).contains("screenshots")) continue;
                     long id = idCol >= 0 ? cursor.getLong(idCol) : -1L;
                     if (id <= 0L) {
                         continue;
                     }
                     Uri itemUri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        collection,
                         id
                     );
                     String name = nameCol >= 0 ? cursor.getString(nameCol) : "";

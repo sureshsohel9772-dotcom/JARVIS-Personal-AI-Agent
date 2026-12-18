@@ -34,7 +34,7 @@ public class MetaAiStepAutomation {
     public static final String META_AI_URL = "https://www.meta.ai";
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
     private static final long GENERATION_WAIT_MS = 90000L;
-    private static final long MEDIASTORE_WAIT_MS = 6000L;
+    private static final long MEDIASTORE_WAIT_MS = 45000L;
     private static final long POLL_INTERVAL_MS = 800L;
 
     private final ProjectRepository projectRepository;
@@ -193,6 +193,13 @@ public class MetaAiStepAutomation {
                 "MEDIA_PERMISSION_REQUIRED",
                 "कृपया Photos/Images अनुमति दें — अनुमति मिलते ही प्रक्रिया अपने आप जारी रहेगी, या '🖼 Import Images' से चुनें।"
             );
+        }
+
+        // Resume an acknowledged download before opening Meta AI or sending anything.
+        // Reuse the original pre-click snapshot, not a new baseline that hides the file.
+        MediaBaseline savedDownload = readPendingDownload(artifacts, nextPromptIndex);
+        if (savedDownload != null) {
+            return finishDownloadedImage(projectId, prompts, nextPromptIndex, savedDownload);
         }
 
         if (!driver.isAccessibilityRegistered()) {
@@ -522,8 +529,51 @@ public class MetaAiStepAutomation {
             );
         }
 
+        final int downloadIndex = nextPromptIndex;
+        if (!projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            JSONObject checkpoint = new JSONObject();
+            checkpoint.put("sceneIndex", downloadIndex);
+            checkpoint.put("timestampMs", baseline.timestampMs);
+            checkpoint.put("snapshotComplete", baseline.snapshotComplete);
+            JSONArray ids = new JSONArray();
+            for (Long id : baseline.existingMediaIds) ids.put(id);
+            checkpoint.put("existingIds", ids);
+            current.put("metaAiPendingDownload", checkpoint);
+        })) {
+            return StepOutcome.waitingUser(
+                "Download क्लिक हुआ लेकिन उसका checkpoint सुरक्षित नहीं हुआ।",
+                "META_AI_PROGRESS_SAVE_FAILED", "डाउनलोड हुई image को Import Images से चुनें।");
+        }
+        return finishDownloadedImage(projectId, prompts, nextPromptIndex, baseline);
+    }
+
+    private static MediaBaseline readPendingDownload(JSONObject artifacts, int index) {
+        JSONObject saved = artifacts.optJSONObject("metaAiPendingDownload");
+        if (saved == null || saved.optInt("sceneIndex", -1) != index) return null;
+        long timestamp = saved.optLong("timestampMs", 0L);
+        JSONArray entries = saved.optJSONArray("existingIds");
+        if (timestamp <= 0L || entries == null) return null;
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        for (int i = 0; i < entries.length(); i++) {
+            long id = entries.optLong(i, -1L);
+            if (id > 0L) ids.add(id);
+        }
+        return new MediaBaseline(timestamp, ids, saved.optBoolean("snapshotComplete", false));
+    }
+
+    private StepOutcome finishDownloadedImage(String projectId, List<String> prompts,
+        int nextPromptIndex, MediaBaseline baseline) {
         List<DiscoveredImage> rawDiscovered = mediaScanner.findNewImagesSince(baseline, mediaStoreWaitMs);
         List<DiscoveredImage> newImages = MediaStoreImageScanner.filterNewMediaEntries(rawDiscovered, baseline);
+        if (Thread.currentThread().isInterrupted()) {
+            return StepOutcome.waitingUser("Image save की प्रतीक्षा रुकी। Download checkpoint सुरक्षित है।",
+                "TASK_INTERRUPTED", "Resume करने पर उसी डाउनलोड की फाइल दोबारा खोजी जाएगी।");
+        }
+        if (newImages.size() > 1) {
+            return StepOutcome.waitingUser(
+                "एक Scene के डाउनलोड के बाद एक से अधिक नई images मिलीं। गलत Scene assignment से बचने के लिए import रोका गया।",
+                "META_AI_AMBIGUOUS_DOWNLOAD", "Import Images से इसी Scene की सही image चुनें।");
+        }
         if (newImages.isEmpty()) {
             PermissionStatus latestPerm = permissionController.checkStatus();
             if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
@@ -534,9 +584,9 @@ public class MetaAiStepAutomation {
                 );
             }
             return StepOutcome.waitingUser(
-                "Download क्लिक (timestamp=" + baseline.timestampSeconds + "s) के बाद MediaStore में कोई नई image नहीं मिली। पुरानी या गलत images import नहीं की गईं।",
+                "Download क्लिक (timestamp=" + baseline.timestampSeconds + "s) के बाद MediaStore में कोई नई image नहीं मिली। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
-                "सुनिश्चित करें कि image Gallery/Pictures में सेव हो चुकी है, फिर Confirm Step या '🖼 Import Images' दबाएँ।"
+                "Resume उसी डाउनलोड की फाइल फिर खोजेगा; Gallery या Downloads में मौजूद सही image को '🖼 Import Images' से भी चुन सकते हैं।"
             );
         }
 
@@ -570,6 +620,7 @@ public class MetaAiStepAutomation {
                 current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
                 current.remove("metaAiPendingPromptIndex");
                 current.remove("metaAiPendingPromptText");
+                current.remove("metaAiPendingDownload");
             });
             if (!cursorSaved) {
                 return StepOutcome.waitingUser(
@@ -605,6 +656,7 @@ public class MetaAiStepAutomation {
                 if (recoveredPromptCount > current.optInt("metaAiPendingPromptIndex", -1)) {
                     current.remove("metaAiPendingPromptIndex");
                     current.remove("metaAiPendingPromptText");
+                    current.remove("metaAiPendingDownload");
                 }
             });
             if (recovered && recoveredPromptCount >= prompts.size()) {

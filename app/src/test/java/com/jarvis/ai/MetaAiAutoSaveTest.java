@@ -116,7 +116,7 @@ public class MetaAiAutoSaveTest {
         List<DiscoveredImage> rows = Arrays.asList(
             // Old image from before baseline second
             new DiscoveredImage(201L, null, "old_before_sec.png", "image/png", 2048L, 1_700_000_009L, 1_700_000_009L, 1_700_000_009_000L, false),
-            // Same second as baseline, but dateTakenMs is earlier than baseline ms
+            // New ID in the same second, embedded capture time may be older
             new DiscoveredImage(202L, null, "same_sec_earlier_ms.png", "image/png", 2048L, 1_700_000_010L, 1_700_000_010L, 1_700_000_010_100L, false),
             // Already existed in baseline snapshot IDs
             new DiscoveredImage(101L, null, "already_present.png", "image/png", 2048L, 1_700_000_012L, 1_700_000_012L, 1_700_000_012_000L, false),
@@ -129,9 +129,14 @@ public class MetaAiAutoSaveTest {
         );
 
         List<DiscoveredImage> accepted = MediaStoreImageScanner.filterNewMediaEntries(rows, baseline);
-        assertEquals(1, accepted.size());
-        assertEquals(205L, accepted.get(0).mediaStoreId);
-        assertEquals("meta_ai_new.png", accepted.get(0).displayName);
+        assertEquals(2, accepted.size());
+        assertEquals(202L, accepted.get(0).mediaStoreId);
+        assertEquals(205L, accepted.get(1).mediaStoreId);
+        assertEquals("meta_ai_new.png", accepted.get(1).displayName);
+        List<DiscoveredImage> incomplete = MediaStoreImageScanner.filterNewMediaEntries(
+            rows, new MediaBaseline(baseline.timestampMs, existingIds, false));
+        assertEquals(1, incomplete.size());
+        assertEquals(205L, incomplete.get(0).mediaStoreId);
     }
 
     @Test
@@ -313,7 +318,7 @@ public class MetaAiAutoSaveTest {
             ? repo.loadWorkflowArtifacts("proj_auto").optJSONArray("generatedImages").length()
             : 0);
 
-        // 4. Full happy path: Download clicked -> post-baseline MediaStore yields new valid image -> copied & verified -> COMPLETED!
+        // 4. Resume the previous download after delayed indexing, without relaunch or duplicate click.
         StubDriver okDriver = new StubDriver();
         okDriver.verifiedMetaPkg = "com.facebook.stella";
         okDriver.fgResult = ActionOutcome.inspection("ok", "com.facebook.stella", inputScreen);
@@ -326,11 +331,13 @@ public class MetaAiAutoSaveTest {
         MediaScanner freshScanner = new MediaScanner() {
             @Override
             public MediaBaseline captureBaseline() {
-                return new MediaBaseline(2_000_000_010_000L, Collections.singleton(55L));
+                throw new AssertionError("Resume must reuse the pre-download baseline");
             }
 
             @Override
             public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                assertEquals(2_000_000_000_500L, baseline.timestampMs);
+                assertTrue(baseline.existingMediaIds.contains(55L));
                 return Collections.singletonList(
                     new DiscoveredImage(
                         900L,
@@ -355,6 +362,8 @@ public class MetaAiAutoSaveTest {
         assertEquals(StepOutcome.Type.COMPLETED, completed.type);
         assertTrue(completed.detail.contains("All 1 Meta AI prompts completed"));
         assertTrue(completed.detail.contains("images saved and SHA-256 verified"));
+        assertTrue(okDriver.launchedApps.isEmpty());
+        assertFalse(repo.loadWorkflowArtifacts("proj_auto").has("metaAiPendingDownload"));
 
         JSONObject savedArt = repo.loadWorkflowArtifacts("proj_auto");
         JSONArray savedImages = savedArt.optJSONArray("generatedImages");

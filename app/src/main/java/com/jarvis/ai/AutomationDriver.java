@@ -237,6 +237,16 @@ public interface AutomationDriver {
     default void cancelPendingOperations() {
     }
 
+    /** Starts an isolated automation session for targetAlias, cancelling stale prior callbacks/overlays. */
+    default void beginSession(String targetAlias) {
+        cancelPendingOperations();
+    }
+
+    /** Returns the most recently observed foreground package name tracked by Accessibility. */
+    default String getObservedForegroundPackage() {
+        return "";
+    }
+
     /** Reusable action memory and optional device-side recovery capabilities. */
     default boolean supportsAdaptiveUiActions() { return false; }
     default String readVerifiedControl(String targetPackage, String action) { return ""; }

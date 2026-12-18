@@ -1,0 +1,25 @@
+# Gradle & build caches
+.gradle/
+build/
+app/build/
+*/build/
+.build-outputs/
+captures/
+
+# Local environment & signing keystores (keep debug.keystore.base64 template)
+local.properties
+*.keystore
+*.jks
+*.p12
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/

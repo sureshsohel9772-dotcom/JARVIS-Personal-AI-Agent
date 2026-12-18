@@ -131,9 +131,42 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return CONFIRMED_TARGET_PACKAGES;
     }
 
+    /** Starts an isolated automation session for one target app, invalidating prior epochs and overlays. */
+    public static long beginAutomationSession(String targetAlias) {
+        long epoch = AUTOMATION_EPOCH.incrementAndGet();
+        ACTIVE_SESSION_ID.incrementAndGet();
+        activeSessionTargetAlias = targetAlias != null ? targetAlias.trim().toLowerCase(Locale.ROOT) : "";
+        clearClickIndicator();
+        return epoch;
+    }
+
     /** Invalidates queued workflow UI actions after Pause, Stop, or Cancel. */
     public static void cancelPendingAutomationOperations() {
         AUTOMATION_EPOCH.incrementAndGet();
+        activeSessionTargetAlias = "";
+        clearClickIndicator();
+    }
+
+    static boolean shouldAllowAutomationOperation(
+        long capturedEpoch,
+        long currentEpoch,
+        String activePackage,
+        String requestedTarget,
+        String verifiedMetaAiPackage,
+        String verifiedVnEditorPackage
+    ) {
+        if (capturedEpoch <= 0L || capturedEpoch != currentEpoch) {
+            return false;
+        }
+        if (isBlank(activePackage) || isBlank(requestedTarget)) {
+            return false;
+        }
+        return matchesRequestedTarget(
+            activePackage,
+            requestedTarget,
+            verifiedMetaAiPackage,
+            verifiedVnEditorPackage
+        );
     }
 
     private static boolean isAutomationOperationCancelled() {
@@ -507,6 +540,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile Handler mainHandler;
     private static final AtomicBoolean SERVICE_CONNECTED = new AtomicBoolean(false);
     private static final AtomicLong AUTOMATION_EPOCH = new AtomicLong(0L);
+    private static final AtomicLong ACTIVE_SESSION_ID = new AtomicLong(0L);
     private static final ThreadLocal<Long> ACTIVE_AUTOMATION_EPOCH = new ThreadLocal<>();
     private static final CopyOnWriteArraySet<StatusListener> STATUS_LISTENERS =
         new CopyOnWriteArraySet<>();
@@ -514,7 +548,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile JarvisAccessibilityService instance;
     private static volatile boolean serviceInterrupted = false;
     private static volatile String activeWindowPackage = "";
+    private static volatile String activeSessionTargetAlias = "";
     private volatile View activeClickIndicator;
+    private volatile Runnable activeClickIndicatorRemover;
     // Keep only the most recent verified composer node, never its text or a
     // cached success flag. Every reuse requires a refreshed live exact match.
     private AccessibilityNodeInfo lastVerifiedChatGptEditor;
@@ -559,7 +595,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence pkg = event.getPackageName();
             if (pkg != null) {
-                activeWindowPackage = pkg.toString();
+                String newPkg = pkg.toString();
+                activeWindowPackage = newPkg;
+                String expectedTarget = activeSessionTargetAlias;
+                if (!isBlank(expectedTarget)
+                    && !getPackageName().equals(newPkg)
+                    && !matchesRequestedTarget(getApplicationContext(), newPkg, expectedTarget)) {
+                    clearClickIndicator();
+                }
             }
         }
     }
@@ -567,6 +610,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     @Override
     public void onInterrupt() {
         serviceInterrupted = true;
+        clearClickIndicator();
+        cancelPendingAutomationOperations();
         Log.w(TAG, "Accessibility service interrupted");
         notifyStatusListeners();
     }
@@ -575,6 +620,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public boolean onUnbind(Intent intent) {
         SERVICE_CONNECTED.set(false);
         serviceInterrupted = false;
+        clearClickIndicator();
+        cancelPendingAutomationOperations();
         instance = null;
         activeWindowPackage = "";
         shutdownExecutor();
@@ -587,6 +634,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         SERVICE_CONNECTED.set(false);
         serviceInterrupted = false;
+        clearClickIndicator();
+        cancelPendingAutomationOperations();
         instance = null;
         activeWindowPackage = "";
         shutdownExecutor();
@@ -676,7 +725,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
-    static String getObservedForegroundPackage() {
+    public static String getObservedForegroundPackage() {
         JarvisAccessibilityService current = instance;
         if (SERVICE_CONNECTED.get() && !serviceInterrupted && current != null) {
             current.updateActivePackageFromRoot();
@@ -1604,83 +1653,142 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return;
         }
 
+        final long operationEpoch = AUTOMATION_EPOCH.get();
         executor.execute(() -> {
-            WindowValidation window = service.validateActiveTargetWindow(targetApp);
-            if (!window.ok) {
-                safeRecycle(window.root);
-                deliverResult(callback, window.errorResult);
+            if (operationEpoch != AUTOMATION_EPOCH.get()) {
+                deliverResult(callback, automationCancelledResult(""));
                 return;
             }
-
-            Rect bounds = new Rect();
-            window.root.getBoundsInScreen(bounds);
-            final String activePkg = window.packageName;
-            if (PKG_CHATGPT.equals(activePkg) && "up".equalsIgnoreCase(direction)
-                && startX == null && startY == null && endX == null && endY == null
-                && bounds.width() > 0 && bounds.height() > 0) {
-                // Adapt to the live composer (including IME) rather than swiping the
-                // root's bottom navigation, keyboard, or text input.
-                NodeLookupResult composer = service.findPrimaryEditableNode(window.root);
-                Rect edit = new Rect();
-                if (composer.node != null) {
-                    composer.node.getBoundsInScreen(edit);
-                    if (composer.node != window.root) safeRecycle(composer.node);
-                }
-                int top = bounds.top + Math.round(bounds.height() * 0.12f);
-                int bottom = !edit.isEmpty() && edit.top > top
-                    ? Math.min(edit.top - 24, bounds.bottom - 24)
-                    : bounds.top + Math.round(bounds.height() * 0.68f);
-                if (bottom - top >= Math.max(100, bounds.height() / 6)) {
-                    bounds.set(bounds.left + bounds.width() / 8, top,
-                        bounds.right - bounds.width() / 8, bottom);
-                } else {
+            ACTIVE_AUTOMATION_EPOCH.set(operationEpoch);
+            try {
+                WindowValidation window = service.validateActiveTargetWindow(targetApp);
+                if (!window.ok) {
                     safeRecycle(window.root);
-                    deliverResult(callback, ActionResult.error(ResultCode.ACTION_FAILED,
-                        "Chat response viewport too small for safe swipe.", activePkg));
+                    deliverResult(callback, window.errorResult);
                     return;
                 }
-            }
-            safeRecycle(window.root);
 
-            if (bounds.width() <= 0 || bounds.height() <= 0) {
-                bounds.set(0, 0, 1080, 1920);
-            }
+                Rect bounds = new Rect();
+                window.root.getBoundsInScreen(bounds);
+                final String activePkg = window.packageName;
+                if (PKG_CHATGPT.equals(activePkg) && "up".equalsIgnoreCase(direction)
+                    && startX == null && startY == null && endX == null && endY == null
+                    && bounds.width() > 0 && bounds.height() > 0) {
+                    // Adapt to the live composer (including IME) rather than swiping the
+                    // root's bottom navigation, keyboard, or text input.
+                    NodeLookupResult composer = service.findPrimaryEditableNode(window.root);
+                    Rect edit = new Rect();
+                    if (composer.node != null) {
+                        composer.node.getBoundsInScreen(edit);
+                        if (composer.node != window.root) safeRecycle(composer.node);
+                    }
+                    int top = bounds.top + Math.round(bounds.height() * 0.12f);
+                    int bottom = !edit.isEmpty() && edit.top > top
+                        ? Math.min(edit.top - 24, bounds.bottom - 24)
+                        : bounds.top + Math.round(bounds.height() * 0.68f);
+                    if (bottom - top >= Math.max(100, bounds.height() / 6)) {
+                        bounds.set(bounds.left + bounds.width() / 8, top,
+                            bounds.right - bounds.width() / 8, bottom);
+                    } else {
+                        safeRecycle(window.root);
+                        deliverResult(callback, ActionResult.error(ResultCode.ACTION_FAILED,
+                            "Chat response viewport too small for safe swipe.", activePkg));
+                        return;
+                    }
+                }
+                safeRecycle(window.root);
 
-            float[] coords = resolveSwipeCoordinates(direction, startX, startY, endX, endY, bounds);
-            if (coords == null) {
-                deliverResult(
-                    callback,
-                    ActionResult.error(
-                        ResultCode.INVALID_ARGUMENT,
-                        "Provide valid swipe direction ('up','down','left','right') or start/end coordinates.",
-                        activePkg
-                    )
+                if (bounds.width() <= 0 || bounds.height() <= 0) {
+                    bounds.set(0, 0, 1080, 1920);
+                }
+
+                float[] coords = resolveSwipeCoordinates(direction, startX, startY, endX, endY, bounds);
+                if (coords == null) {
+                    deliverResult(
+                        callback,
+                        ActionResult.error(
+                            ResultCode.INVALID_ARGUMENT,
+                            "Provide valid swipe direction ('up','down','left','right') or start/end coordinates.",
+                            activePkg
+                        )
+                    );
+                    return;
+                }
+
+                if (operationEpoch != AUTOMATION_EPOCH.get()) {
+                    deliverResult(callback, automationCancelledResult(activePkg));
+                    return;
+                }
+
+                int clampedDuration = clampDuration(durationMs);
+                Api24Gestures.dispatchSwipe(
+                    service,
+                    coords[0],
+                    coords[1],
+                    coords[2],
+                    coords[3],
+                    clampedDuration,
+                    activePkg,
+                    operationEpoch,
+                    callback
                 );
-                return;
+            } finally {
+                ACTIVE_AUTOMATION_EPOCH.remove();
             }
+        });
+    }
 
-            int clampedDuration = clampDuration(durationMs);
-            Api24Gestures.dispatchSwipe(
-                service,
-                coords[0],
-                coords[1],
-                coords[2],
-                coords[3],
-                clampedDuration,
-                activePkg,
-                callback
-            );
+    /** Immediately removes any visible click indicator overlay (on pause, stop, target change, or unbind). */
+    public static void clearClickIndicator() {
+        JarvisAccessibilityService current = instance;
+        if (current != null) {
+            current.removeClickIndicatorOverlay();
+        }
+    }
+
+    private void removeClickIndicatorOverlay() {
+        Handler handler = getMainHandler();
+        if (handler == null) return;
+        handler.post(() -> {
+            Runnable pendingRemover = activeClickIndicatorRemover;
+            if (pendingRemover != null) {
+                handler.removeCallbacks(pendingRemover);
+                activeClickIndicatorRemover = null;
+            }
+            View previous = activeClickIndicator;
+            if (previous != null) {
+                try {
+                    WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                    if (wm != null) {
+                        wm.removeView(previous);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+                activeClickIndicator = null;
+            }
         });
     }
 
     /** Displays a short-lived red target ring and arrow at the actual screen coordinate. */
     private void showClickIndicator(float screenX, float screenY) {
+        if (isAutomationOperationCancelled()) {
+            return;
+        }
+        final long capturedEpoch = AUTOMATION_EPOCH.get();
         Handler handler = getMainHandler();
         if (handler == null) return;
         handler.post(() -> {
+            if (capturedEpoch != AUTOMATION_EPOCH.get()) {
+                return;
+            }
             try {
                 WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
                 if (wm == null) return;
+                Runnable pendingRemover = activeClickIndicatorRemover;
+                if (pendingRemover != null) {
+                    handler.removeCallbacks(pendingRemover);
+                    activeClickIndicatorRemover = null;
+                }
                 View previous = activeClickIndicator;
                 if (previous != null) {
                     try { wm.removeView(previous); } catch (RuntimeException ignored) {}
@@ -1703,12 +1811,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 params.y = Math.round(screenY - markerSize / 2.0f);
                 wm.addView(marker, params);
                 activeClickIndicator = marker;
-                handler.postDelayed(() -> {
+                Runnable remover = () -> {
                     if (activeClickIndicator == marker) {
                         try { wm.removeView(marker); } catch (RuntimeException ignored) {}
                         activeClickIndicator = null;
                     }
-                }, 5000L);
+                    activeClickIndicatorRemover = null;
+                };
+                activeClickIndicatorRemover = remover;
+                handler.postDelayed(remover, 1200L);
             } catch (RuntimeException e) {
                 Log.w(TAG, "Click indicator could not be displayed: " + e.getClass().getSimpleName());
             }
@@ -1977,6 +2088,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
         }
         if (root == null) {
+            clearClickIndicator();
             return WindowValidation.fail(
                 null,
                 ActionResult.error(
@@ -1987,10 +2099,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
             );
         }
 
+        try {
+            root.refresh();
+        } catch (RuntimeException ignored) {
+        }
+
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
         activeWindowPackage = pkg;
 
         if (!isApprovedTargetPackage(pkg, verifiedMeta, verifiedVn)) {
+            clearClickIndicator();
             boolean isSelf = pkg.equals(appContext.getPackageName())
                 || pkg.startsWith("com.jarvis.ai");
             String msg = isSelf
@@ -2009,6 +2127,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         if (!matchesRequestedTarget(pkg, requestedTarget, verifiedMeta, verifiedVn)) {
+            clearClickIndicator();
             return WindowValidation.fail(
                 root,
                 ActionResult.error(
@@ -2668,6 +2787,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 );
             }
             if (current.isClickable() && current.isEnabled() && current.isVisibleToUser()) {
+                if (isAutomationOperationCancelled()) {
+                    return automationCancelledResult(pkg);
+                }
                 Rect clickBounds = new Rect();
                 current.getBoundsInScreen(clickBounds);
                 if (!clickBounds.isEmpty()) {
@@ -3573,8 +3695,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
             float endY,
             int durationMs,
             String activePkg,
+            long operationEpoch,
             ActionCallback callback
         ) {
+            if (operationEpoch != AUTOMATION_EPOCH.get()) {
+                clearClickIndicator();
+                deliverResult(callback, automationCancelledResult(activePkg));
+                return;
+            }
             Path path = new Path();
             path.moveTo(startX, startY);
             path.lineTo(endX, endY);
@@ -3593,6 +3721,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gestureDescription) {
+                        if (operationEpoch != AUTOMATION_EPOCH.get()) {
+                            clearClickIndicator();
+                            deliverResult(callback, automationCancelledResult(activePkg));
+                            return;
+                        }
                         Log.i(TAG, "Swipe gesture completed");
                         deliverResult(
                             callback,

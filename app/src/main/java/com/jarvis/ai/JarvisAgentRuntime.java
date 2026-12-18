@@ -52,6 +52,9 @@ public final class JarvisAgentRuntime {
             permissionController
         );
         this.taskEngine = new TaskEngine(this.taskStateStore, executor);
+        executor.setDiagnosticsSink((projectId, diagnostics) ->
+            this.taskEngine.updateActiveTaskDiagnostics(projectId, diagnostics)
+        );
         this.taskEngine.addListener(snapshot -> {
             TaskProgressNotifier.update(appContext, snapshot);
             mainHandler.post(this::considerAutomaticMediaPermission);

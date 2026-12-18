@@ -10,6 +10,7 @@ import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
 import com.jarvis.ai.MediaStoreImageScanner.DiscoveredImage;
 import com.jarvis.ai.MediaStoreImageScanner.MediaBaseline;
 import com.jarvis.ai.MediaStoreImageScanner.MediaScanner;
+import com.jarvis.ai.TaskModels.LiveDiagnostics;
 import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
@@ -23,15 +24,28 @@ import org.json.JSONObject;
  * Phase 2 Step 6 Meta AI automation handler:
  * - Verifies already-saved generatedImages via ArtifactVerifier + SHA-256.
  * - Enforces Android 12/13/14+ media permissions before MediaStore auto-save (returning WAITING_USER if denied).
- * - Launches Meta AI, submits image prompt, waits for generation completion, finds & clicks Download/Save.
- * - Snapshots pre-download MediaStore timestamp + IDs BEFORE clicking Download, queries ONLY new images
- *   saved after that timestamp, copies them into ProjectRepository's artifacts/images, verifies real
- *   image decode + size + SHA-256, deduplicates generatedImages in workflow_artifacts.json, and marks
- *   COMPLETED strictly when verified new images are persisted.
+ * - Launches Meta AI with isolated session/epoch, submits image prompt, waits for generation completion,
+ *   recovers composer via safe UI controls or Back, and finds Download/Save via accessibility, visual glyphs,
+ *   overflow menu, preview tap, or viewer Share-neighbor fallback.
+ * - Snapshots pre-download MediaStore timestamp + IDs BEFORE clicking Download, persists download checkpoint,
+ *   queries ONLY new images saved after baseline, copies & SHA-256 verifies them, and advances cleanly.
  */
 public class MetaAiStepAutomation {
 
     public static final String META_AI_URL = "https://www.meta.ai";
+    public static final String CHECKPOINT_PROMPT_PENDING = "PROMPT_PENDING";
+    public static final String CHECKPOINT_PROMPT_SUBMITTED = "PROMPT_SUBMITTED";
+    public static final String CHECKPOINT_IMAGE_GENERATING = "IMAGE_GENERATING";
+    public static final String CHECKPOINT_IMAGE_READY = "IMAGE_READY";
+    public static final String CHECKPOINT_DOWNLOAD_PENDING = "DOWNLOAD_PENDING";
+    public static final String CHECKPOINT_DOWNLOAD_IN_PROGRESS = "DOWNLOAD_IN_PROGRESS";
+    public static final String CHECKPOINT_IMAGE_DOWNLOADED = "IMAGE_DOWNLOADED";
+    public static final String CHECKPOINT_IMAGE_VERIFIED = "IMAGE_VERIFIED";
+
+    public interface DiagnosticsListener {
+        void onUpdate(LiveDiagnostics diagnostics);
+    }
+
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
     private static final long GENERATION_WAIT_MS = 90000L;
     private static final long MEDIASTORE_WAIT_MS = 45000L;
@@ -138,9 +152,22 @@ public class MetaAiStepAutomation {
     }
 
     public StepOutcome execute(String projectId) {
+        return execute(projectId, 0, null);
+    }
+
+    public StepOutcome execute(String projectId, int retryCount, DiagnosticsListener diagnosticsListener) {
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        List<String> promptsForDiag = readSavedImagePrompts(artifacts);
+        LiveDiagnostics diag = new LiveDiagnostics();
+        diag.expectedTargetApp = "meta_ai";
+        diag.actualForegroundApp = driver.getObservedForegroundPackage();
+        diag.retryCount = Math.max(0, retryCount);
+        diag.totalScenes = promptsForDiag.size();
+
         String invalidPrompt = findInvalidImagePrompt(artifacts);
         if (!invalidPrompt.isEmpty()) {
+            emitDiag(diagnosticsListener, diag, 1, CHECKPOINT_PROMPT_PENDING, "VALIDATE_PROMPTS",
+                "INVALID", "IDLE", 0, "META_AI_IMAGE_PROMPT_INVALID", "Fix prompt in ChatGPT");
             return StepOutcome.waitingUser(
                 "Meta AI: Scene " + invalidPrompt + " में असली image prompt की जगह status text सेव है; JARVIS उसे Meta AI में नहीं डालेगा।",
                 "META_AI_IMAGE_PROMPT_INVALID",
@@ -149,15 +176,21 @@ public class MetaAiStepAutomation {
         }
         List<String> prompts = readSavedImagePrompts(artifacts);
         if (prompts.isEmpty()) {
+            emitDiag(diagnosticsListener, diag, 0, CHECKPOINT_PROMPT_PENDING, "VALIDATE_PROMPTS",
+                "MISSING_PROMPTS", "IDLE", 0, "MISSING_IMAGE_PROMPTS", "Complete Step 4");
             return StepOutcome.waitingUser(
                 "Meta AI Image Generation: ChatGPT से प्राप्त verified Image Prompts अभी सेव नहीं हैं।",
                 "MISSING_IMAGE_PROMPTS",
                 "पहले Step 4 (ChatGPT Image Prompts) पूरा करें।"
             );
         }
+        diag.totalScenes = prompts.size();
 
         ImageVerificationSummary existingSummary = verifyPersistedImages(projectId, artifacts);
         if (existingSummary.failureDetail != null && !existingSummary.failureDetail.isEmpty()) {
+            emitDiag(diagnosticsListener, diag, Math.max(1, existingSummary.verifiedCount + 1),
+                CHECKPOINT_IMAGE_DOWNLOADED, "VERIFY_PERSISTED_IMAGES", "VERIFY_FAILED", "IDLE",
+                existingSummary.verifiedCount, "IMAGE_ARTIFACT_VERIFICATION_FAILED", "Re-download or import images");
             return StepOutcome.waitingUser(
                 "Meta AI Image Verification विफल: " + existingSummary.failureDetail,
                 "IMAGE_ARTIFACT_VERIFICATION_FAILED",
@@ -173,20 +206,27 @@ public class MetaAiStepAutomation {
         nextPromptIndex = Math.max(0, Math.min(nextPromptIndex, prompts.size()));
         if (nextPromptIndex >= prompts.size()) {
             if (existingSummary.verifiedCount >= prompts.size() && existingSummary.allValid) {
+                emitDiag(diagnosticsListener, diag, prompts.size(), CHECKPOINT_IMAGE_VERIFIED,
+                    "ALL_IMAGES_VERIFIED", "COMPLETED", "VERIFIED", existingSummary.verifiedCount, "", "Continue to Google Flow");
                 return StepOutcome.completed(
                     "All " + prompts.size() + " Meta AI images are saved and SHA-256 verified."
                 );
             }
             return StepOutcome.waitingUser(
-                "सभी prompts process हुए, लेकिन verified image count कम है (" 
+                "सभी prompts process हुए, लेकिन verified image count कम है ("
                     + existingSummary.verifiedCount + "/" + prompts.size() + ")।",
                 "META_AI_IMAGE_COUNT_MISMATCH",
                 "Missing image को Meta AI से डाउनलोड करके JARVIS में Import Images करें।"
             );
         }
+
+        final int currentSceneNumber = nextPromptIndex + 1;
         PermissionStatus permStatus = permissionController.checkStatus();
         if (permStatus == PermissionStatus.DENIED) {
             boolean dialogRequested = permissionController.requestPermission();
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "CHECK_MEDIA_PERMISSION", "WAITING_PERMISSION", "IDLE", existingSummary.verifiedCount,
+                "MEDIA_PERMISSION_REQUIRED", "Grant Photos permission");
             return StepOutcome.waitingUser(
                 "Meta AI image auto-save के लिए Media/Photos अनुमति आवश्यक है"
                     + (dialogRequested ? " (अनुमति संवाद खोला गया है)।" : "।"),
@@ -199,7 +239,11 @@ public class MetaAiStepAutomation {
         // Reuse the original pre-click snapshot, not a new baseline that hides the file.
         MediaBaseline savedDownload = readPendingDownload(artifacts, nextPromptIndex);
         if (savedDownload != null) {
-            return finishDownloadedImage(projectId, prompts, nextPromptIndex, savedDownload);
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                "RECOVERING_DOWNLOADED_IMAGE", "READY", "MEDIASTORE_POLLING", existingSummary.verifiedCount,
+                "", "Verify downloaded image");
+            return finishDownloadedImage(projectId, prompts, nextPromptIndex, savedDownload,
+                diagnosticsListener, diag, existingSummary.verifiedCount);
         }
 
         if (!driver.isAccessibilityRegistered()) {
@@ -218,10 +262,18 @@ public class MetaAiStepAutomation {
             );
         }
 
+        // Isolate this Meta AI run from any stale ChatGPT/prior epoch before launching.
+        driver.beginSession("meta_ai");
+        emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+            "LAUNCHING_META_AI", "STARTING", "IDLE", existingSummary.verifiedCount, "", "Wait for Meta AI foreground");
+
         // Native package discovery and verification belong to launchApp. A missing
         // saved package is normal on the first run and must not trigger the disabled web path.
         boolean launched = driver.launchApp("meta_ai");
         if (!launched) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "LAUNCH_META_AI_FAILED", "IDLE", "IDLE", existingSummary.verifiedCount,
+                "META_AI_LAUNCH_FAILED", "Verify Meta AI package and Resume");
             return StepOutcome.waitingUser(
                 "Meta AI का इंस्टॉल किया गया ऐप खोला नहीं जा सका।",
                 "META_AI_LAUNCH_FAILED",
@@ -231,14 +283,23 @@ public class MetaAiStepAutomation {
 
         ActionOutcome fg = driver.waitForForeground("meta_ai", foregroundTimeoutMs);
         if (!fg.ok) {
+            diag.actualForegroundApp = !fg.targetPackage.isEmpty()
+                ? fg.targetPackage : driver.getObservedForegroundPackage();
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "WAIT_FOREGROUND_TIMEOUT", "IDLE", "IDLE", existingSummary.verifiedCount,
+                "META_AI_FOREGROUND_TIMEOUT", "Open Meta AI and Resume");
             return StepOutcome.waitingUser(
                 "Meta AI समय पर foreground में नहीं आया (" + fg.detail + ")।",
                 "META_AI_FOREGROUND_TIMEOUT",
                 "Meta AI स्क्रीन खोलें, Login जांचें और images बनाकर Import Images दबाएँ।"
             );
         }
+        diag.actualForegroundApp = fg.targetPackage;
 
         if (UiCheckHelper.isWrongForegroundForMetaAi(fg.targetPackage)) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "FOREGROUND_GUARD_BLOCKED", "BLOCKED", "IDLE", existingSummary.verifiedCount,
+                "WRONG_FOREGROUND_APP_ACTIVE", "Switch foreground to Meta AI");
             return StepOutcome.waitingUser(
                 "गलत ऐप (" + fg.targetPackage + ") foreground में खुला है; Step 6 के लिए वास्तविक Meta AI खोलना आवश्यक है।",
                 "WRONG_FOREGROUND_APP_ACTIVE",
@@ -247,6 +308,9 @@ public class MetaAiStepAutomation {
         }
         if (UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(fg.targetPackage, fg.elements)
             || !UiCheckHelper.isVerifiedMetaAiScreen(fg.targetPackage, fg.elements)) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "VERIFY_META_AI_PAGE", "BLOCKED", "IDLE", existingSummary.verifiedCount,
+                "META_AI_PAGE_NOT_VERIFIED", "Open Meta AI page");
             return StepOutcome.waitingUser(
                 "Chrome में वास्तविक Meta AI पेज सत्यापित नहीं हुआ (" + fg.targetPackage + ")।",
                 "META_AI_PAGE_NOT_VERIFIED",
@@ -255,6 +319,9 @@ public class MetaAiStepAutomation {
         }
 
         if (UiCheckHelper.containsLoginOrCaptcha(fg.elements)) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "LOGIN_OR_CAPTCHA", "BLOCKED", "IDLE", existingSummary.verifiedCount,
+                "LOGIN_OR_CAPTCHA_REQUIRED", "Complete Meta AI Login/CAPTCHA");
             return StepOutcome.waitingUser(
                 "Meta AI पर Login / CAPTCHA सत्यापन दिखाई दिया।",
                 "LOGIN_OR_CAPTCHA_REQUIRED",
@@ -280,67 +347,122 @@ public class MetaAiStepAutomation {
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
         boolean submittedPrompt = pending;
 
-        // After a verified download, Meta AI commonly remains in its image
-        // viewer. Use the Accessibility global Back action only while the
-        // approved Meta AI window is foreground, then positively detect the
-        // prompt composer before typing anything.
+        // After a verified download, Meta AI commonly remains in its image viewer.
+        // First look for an explicit recovery action ("New chat", "New thread", "Ask Meta AI", "Close"),
+        // and only fall back to Accessibility global Back if no safe UI button recovered the composer.
         if (!pending && (nextPromptIndex > 0 || viewer) && inputField == null) {
-            ActionOutcome back = driver.goBack("meta_ai");
-            if (!back.ok) {
-                return StepOutcome.waitingUser(
-                    "पिछली image verify है, लेकिन Meta AI viewer से सुरक्षित Back नहीं हो सका ("
-                        + back.detail + ")।",
-                    "META_AI_RETURN_TO_PROMPT_COMPOSER",
-                    "Meta AI में Back दबाकर prompt composer खोलें, फिर JARVIS में Confirm Step दबाएँ।"
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "RECOVERING_COMPOSER", "IDLE", "IDLE", existingSummary.verifiedCount,
+                "", "Return to Meta AI prompt composer");
+            UiElementInfo recoveryBtn = UiCheckHelper.findMetaAiComposerRecoveryAction(fg.elements);
+            if (recoveryBtn != null) {
+                ActionOutcome recovered = driver.click(
+                    recoveryBtn.viewId, recoveryBtn.contentDesc, recoveryBtn.text, "meta_ai"
                 );
-            }
-
-            long composerDeadline = System.currentTimeMillis() + 8000L;
-            while (System.currentTimeMillis() < composerDeadline) {
-                ActionOutcome afterBack = driver.inspectScreen("meta_ai");
-                if (afterBack.ok) {
-                    if (UiCheckHelper.isWrongForegroundForMetaAi(afterBack.targetPackage)
-                        || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(afterBack.targetPackage, afterBack.elements)) {
-                        return StepOutcome.waitingUser(
-                            "Meta AI की जगह अन्य स्क्रीन (" + afterBack.targetPackage + ") सामने आ गई।",
-                            "WRONG_FOREGROUND_APP_ACTIVE",
-                            "Meta AI स्क्रीन वापस खोलें और Resume दबाएँ।"
-                        );
-                    }
-                    if (UiCheckHelper.containsLoginOrCaptcha(afterBack.elements)) {
-                        return StepOutcome.waitingUser(
-                            "Back के बाद Meta AI ने Login/CAPTCHA दिखाया।",
-                            "LOGIN_OR_CAPTCHA_REQUIRED",
-                            "Meta AI में Login पूरा करें, फिर JARVIS में Confirm Step दबाएँ।"
-                        );
-                    }
-                    String afterBackError = UiCheckHelper.detectBlockingErrorText(afterBack.elements);
-                    if (!afterBackError.isEmpty()) {
-                        return StepOutcome.waitingUser(
-                            "Back के बाद Meta AI पर त्रुटि दिखी: " + afterBackError,
-                            "META_AI_ERROR_DETECTED",
-                            "Meta AI की त्रुटि हल करें और फिर Confirm Step दबाएँ।"
-                        );
-                    }
-                    if (!MetaAiViewerControls.isViewer(afterBack.elements)
-                        && !MetaAiViewerControls.hasImageEditComposer(afterBack.elements)) {
-                        inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
-                        if (inputField != null) {
-                            fg = afterBack;
-                            immediateDownloadBtn = findDownloadButton(fg.elements);
-                            break;
+                if (recovered.ok) {
+                    int maxPolls = pollIntervalMs <= 0L ? 1 : 8;
+                    for (int poll = 0; poll < maxPolls; poll++) {
+                        if (poll > 0 && pollIntervalMs > 0L) {
+                            try {
+                                Thread.sleep(Math.max(250L, Math.min(500L, pollIntervalMs)));
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                return StepOutcome.waitingUser(
+                                    "Meta AI composer की प्रतीक्षा रोक दी गई।",
+                                    "META_AI_COMPOSER_WAIT_INTERRUPTED",
+                                    "Meta AI में prompt composer खोलें और Confirm Step दबाएँ।"
+                                );
+                            }
+                        }
+                        ActionOutcome afterRec = driver.inspectScreen("meta_ai");
+                        if (afterRec.ok) {
+                            diag.actualForegroundApp = afterRec.targetPackage;
+                            if (UiCheckHelper.isWrongForegroundForMetaAi(afterRec.targetPackage)
+                                || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(afterRec.targetPackage, afterRec.elements)) {
+                                return StepOutcome.waitingUser(
+                                    "Meta AI की जगह अन्य स्क्रीन (" + afterRec.targetPackage + ") सामने आ गई।",
+                                    "WRONG_FOREGROUND_APP_ACTIVE",
+                                    "Meta AI स्क्रीन वापस खोलें और Resume दबाएँ।"
+                                );
+                            }
+                            if (!MetaAiViewerControls.isViewer(afterRec.elements)
+                                && !MetaAiViewerControls.hasImageEditComposer(afterRec.elements)) {
+                                inputField = UiCheckHelper.findPromptInputField(afterRec.elements);
+                                if (inputField != null) {
+                                    fg = afterRec;
+                                    immediateDownloadBtn = findDownloadButton(fg.elements);
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
-                try {
-                    Thread.sleep(Math.max(250L, Math.min(500L, pollIntervalMs)));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+            }
+
+            if (inputField == null) {
+                ActionOutcome back = driver.goBack("meta_ai");
+                if (!back.ok) {
                     return StepOutcome.waitingUser(
-                        "Meta AI composer की प्रतीक्षा रोक दी गई।",
-                        "META_AI_COMPOSER_WAIT_INTERRUPTED",
-                        "Meta AI में prompt composer खोलें और Confirm Step दबाएँ।"
+                        "पिछली image verify है, लेकिन Meta AI viewer से सुरक्षित Back नहीं हो सका ("
+                            + back.detail + ")।",
+                        "META_AI_RETURN_TO_PROMPT_COMPOSER",
+                        "Meta AI में Back दबाकर prompt composer खोलें, फिर JARVIS में Confirm Step दबाएँ।"
                     );
+                }
+
+                long composerDeadline = System.currentTimeMillis() + (pollIntervalMs <= 0L ? 40L : 8000L);
+                int fallbackPolls = 0;
+                while (fallbackPolls == 0 || (pollIntervalMs > 0L && System.currentTimeMillis() < composerDeadline)) {
+                    fallbackPolls++;
+                    ActionOutcome afterBack = driver.inspectScreen("meta_ai");
+                    if (afterBack.ok) {
+                        diag.actualForegroundApp = afterBack.targetPackage;
+                        if (UiCheckHelper.isWrongForegroundForMetaAi(afterBack.targetPackage)
+                            || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(afterBack.targetPackage, afterBack.elements)) {
+                            return StepOutcome.waitingUser(
+                                "Meta AI की जगह अन्य स्क्रीन (" + afterBack.targetPackage + ") सामने आ गई।",
+                                "WRONG_FOREGROUND_APP_ACTIVE",
+                                "Meta AI स्क्रीन वापस खोलें और Resume दबाएँ।"
+                            );
+                        }
+                        if (UiCheckHelper.containsLoginOrCaptcha(afterBack.elements)) {
+                            return StepOutcome.waitingUser(
+                                "Back के बाद Meta AI ने Login/CAPTCHA दिखाया।",
+                                "LOGIN_OR_CAPTCHA_REQUIRED",
+                                "Meta AI में Login पूरा करें, फिर JARVIS में Confirm Step दबाएँ।"
+                            );
+                        }
+                        String afterBackError = UiCheckHelper.detectBlockingErrorText(afterBack.elements);
+                        if (!afterBackError.isEmpty()) {
+                            return StepOutcome.waitingUser(
+                                "Back के बाद Meta AI पर त्रुटि दिखी: " + afterBackError,
+                                "META_AI_ERROR_DETECTED",
+                                "Meta AI की त्रुटि हल करें और फिर Confirm Step दबाएँ।"
+                            );
+                        }
+                        if (!MetaAiViewerControls.isViewer(afterBack.elements)
+                            && !MetaAiViewerControls.hasImageEditComposer(afterBack.elements)) {
+                            inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
+                            if (inputField != null) {
+                                fg = afterBack;
+                                immediateDownloadBtn = findDownloadButton(fg.elements);
+                                break;
+                            }
+                        }
+                    }
+                    if (pollIntervalMs <= 0L) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(Math.max(250L, Math.min(500L, pollIntervalMs)));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return StepOutcome.waitingUser(
+                            "Meta AI composer की प्रतीक्षा रोक दी गई।",
+                            "META_AI_COMPOSER_WAIT_INTERRUPTED",
+                            "Meta AI में prompt composer खोलें और Confirm Step दबाएँ।"
+                        );
+                    }
                 }
             }
 
@@ -368,6 +490,7 @@ public class MetaAiStepAutomation {
                 "Meta AI prompt progress सुरक्षित नहीं हो पाया।", "META_AI_PROGRESS_SAVE_FAILED",
                 "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
         }
+        boolean submittedNow = false;
         if (!submittedPrompt && inputField != null) {
             String firstPrompt = currentPrompt;
             if (isStatusPlaceholder(firstPrompt) || firstPrompt.equals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT)) {
@@ -377,6 +500,9 @@ public class MetaAiStepAutomation {
                     "ChatGPT से प्राप्त वास्तविक Scene Image Prompt सेव करें, फिर Resume दबाएँ।"
                 );
             }
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "TYPING_SCENE_PROMPT", "COMPOSER_READY", "IDLE", existingSummary.verifiedCount,
+                "", "Submit Scene " + currentSceneNumber + " prompt");
             ActionOutcome typed = driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
@@ -404,6 +530,7 @@ public class MetaAiStepAutomation {
                 && !Thread.currentThread().isInterrupted()) {
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
                 if (postType.ok) {
+                    diag.actualForegroundApp = postType.targetPackage;
                     if (UiCheckHelper.isWrongForegroundForMetaAi(postType.targetPackage)
                         || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(postType.targetPackage, postType.elements)) {
                         return StepOutcome.waitingUser(
@@ -436,7 +563,7 @@ public class MetaAiStepAutomation {
                     }
                 }
                 try {
-                    Thread.sleep(350L);
+                    Thread.sleep(pollIntervalMs <= 0L ? 20L : 350L);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return StepOutcome.waitingUser(
@@ -504,6 +631,11 @@ public class MetaAiStepAutomation {
                     "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
             }
             submittedPrompt = true;
+            submittedNow = true;
+            immediateDownloadBtn = null;
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
+                "PROMPT_SUBMITTED", "GENERATING", "WAITING_IMAGE", existingSummary.verifiedCount,
+                "", "Wait for Meta AI image generation");
         } else if (!submittedPrompt && immediateDownloadBtn == null) {
             return StepOutcome.waitingUser(
                 "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
@@ -512,11 +644,17 @@ public class MetaAiStepAutomation {
             );
         }
 
-        // Never treat a stale Download button as success when the current prompt
-        // could not be submitted. A new prompt must be positively clicked first.
-        DownloadDiscoveryResult dlDiscovery = submittedPrompt
-            ? waitForGenerationAndFindDownloadButton(currentPrompt)
-            : DownloadDiscoveryResult.found(immediateDownloadBtn);
+        // If a resumed prompt already shows the verified Download button on foreground, use it directly.
+        // Never treat a pre-Send Download button as success when a fresh prompt was submitted in this run.
+        DownloadDiscoveryResult dlDiscovery;
+        if (!submittedNow && immediateDownloadBtn != null) {
+            dlDiscovery = DownloadDiscoveryResult.found(immediateDownloadBtn);
+        } else if (submittedPrompt) {
+            dlDiscovery = waitForGenerationAndFindDownloadButton(
+                currentPrompt, currentSceneNumber, existingSummary.verifiedCount, diagnosticsListener, diag);
+        } else {
+            dlDiscovery = DownloadDiscoveryResult.found(immediateDownloadBtn);
+        }
 
         if (dlDiscovery.blockingReason != null) {
             return StepOutcome.waitingUser(
@@ -526,7 +664,10 @@ public class MetaAiStepAutomation {
             );
         }
 
-        if (dlDiscovery.downloadButton == null) {
+        if (dlDiscovery.downloadButton == null && dlDiscovery.tapX == null) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_PENDING,
+                "DETECTING_DOWNLOAD_UI", "READY", "DOWNLOAD_UI_NOT_FOUND", existingSummary.verifiedCount,
+                "DOWNLOAD_UI_NOT_FOUND", "Tap Download or Import Images");
             String detail = submittedPrompt
                 ? "Meta AI में prompt सबमिट किया गया, लेकिन Download/Save बटन UI में नहीं मिला।"
                 : "Meta AI स्क्रीन पर Download/Save बटन उपलब्ध नहीं है।";
@@ -546,11 +687,19 @@ public class MetaAiStepAutomation {
                 "Task status जाँचें; कोई अगला download action नहीं भेजा गया।"
             );
         }
-        UiElementInfo download = dlDiscovery.downloadButton;
-        ActionOutcome dlClick = "MetaAiVisualDownload".equals(download.className)
-            ? driver.tapAt((download.left + download.right) / 2f,
-                (download.top + download.bottom) / 2f, "meta_ai")
-            : driver.click(download.viewId, download.contentDesc, download.text, "meta_ai");
+        emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_PENDING,
+            "CLICKING_DOWNLOAD", "IMAGE_READY", "DOWNLOAD_CLICKED", existingSummary.verifiedCount,
+            "", "Capture downloaded image from MediaStore");
+        ActionOutcome dlClick;
+        if (dlDiscovery.tapX != null && dlDiscovery.tapY != null) {
+            dlClick = driver.tapAt(dlDiscovery.tapX, dlDiscovery.tapY, "meta_ai");
+        } else {
+            UiElementInfo download = dlDiscovery.downloadButton;
+            dlClick = "MetaAiVisualDownload".equals(download.className)
+                ? driver.tapAt((download.left + download.right) / 2f,
+                    (download.top + download.bottom) / 2f, "meta_ai")
+                : driver.click(download.viewId, download.contentDesc, download.text, "meta_ai");
+        }
         if (!dlClick.ok) {
             return StepOutcome.waitingUser(
                 "Meta AI Download/Save बटन पर क्लिक नहीं हो सका (" + dlClick.detail + ")।",
@@ -563,23 +712,38 @@ public class MetaAiStepAutomation {
         if (!projectRepository.updateWorkflowArtifacts(projectId, current -> {
             JSONObject checkpoint = new JSONObject();
             checkpoint.put("sceneIndex", downloadIndex);
+            checkpoint.put("sceneNumber", downloadIndex + 1);
             checkpoint.put("timestampMs", baseline.timestampMs);
             checkpoint.put("snapshotComplete", baseline.snapshotComplete);
             JSONArray ids = new JSONArray();
             for (Long id : baseline.existingMediaIds) ids.put(id);
             checkpoint.put("existingIds", ids);
+            checkpoint.put("baseline", baseline.toJson());
+            checkpoint.put("createdAtMs", System.currentTimeMillis());
             current.put("metaAiPendingDownload", checkpoint);
+            upsertSceneCheckpointLocked(current, downloadIndex + 1, CHECKPOINT_DOWNLOAD_IN_PROGRESS);
         })) {
             return StepOutcome.waitingUser(
                 "Download क्लिक हुआ लेकिन उसका checkpoint सुरक्षित नहीं हुआ।",
                 "META_AI_PROGRESS_SAVE_FAILED", "डाउनलोड हुई image को Import Images से चुनें।");
         }
-        return finishDownloadedImage(projectId, prompts, nextPromptIndex, baseline);
+        return finishDownloadedImage(projectId, prompts, nextPromptIndex, baseline,
+            diagnosticsListener, diag, existingSummary.verifiedCount);
     }
 
     private static MediaBaseline readPendingDownload(JSONObject artifacts, int index) {
+        if (artifacts == null) return null;
         JSONObject saved = artifacts.optJSONObject("metaAiPendingDownload");
-        if (saved == null || saved.optInt("sceneIndex", -1) != index) return null;
+        if (saved == null) return null;
+        int savedIndex = saved.optInt("sceneIndex", -1);
+        int savedSceneNum = saved.optInt("sceneNumber", -1);
+        if (savedIndex != index && savedSceneNum != index + 1) return null;
+        if (saved.has("baseline")) {
+            MediaBaseline fromObj = MediaBaseline.fromJson(saved.optJSONObject("baseline"));
+            if (fromObj.timestampMs > 0L) {
+                return fromObj;
+            }
+        }
         long timestamp = saved.optLong("timestampMs", 0L);
         JSONArray entries = saved.optJSONArray("existingIds");
         if (timestamp <= 0L || entries == null) return null;
@@ -591,8 +755,19 @@ public class MetaAiStepAutomation {
         return new MediaBaseline(timestamp, ids, saved.optBoolean("snapshotComplete", false));
     }
 
-    private StepOutcome finishDownloadedImage(String projectId, List<String> prompts,
-        int nextPromptIndex, MediaBaseline baseline) {
+    private StepOutcome finishDownloadedImage(
+        String projectId,
+        List<String> prompts,
+        int nextPromptIndex,
+        MediaBaseline baseline,
+        DiagnosticsListener diagnosticsListener,
+        LiveDiagnostics diag,
+        int previousVerifiedCount
+    ) {
+        final int currentSceneNumber = nextPromptIndex + 1;
+        emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+            "WAITING_MEDIASTORE_FILE", "READY", "MEDIASTORE_POLLING", previousVerifiedCount,
+            "", "Detect newly downloaded image");
         List<DiscoveredImage> rawDiscovered = mediaScanner.findNewImagesSince(baseline, mediaStoreWaitMs);
         List<DiscoveredImage> newImages = MediaStoreImageScanner.filterNewMediaEntries(rawDiscovered, baseline);
         if (Thread.currentThread().isInterrupted()) {
@@ -607,12 +782,18 @@ public class MetaAiStepAutomation {
         if (newImages.isEmpty()) {
             PermissionStatus latestPerm = permissionController.checkStatus();
             if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                    "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "PARTIAL_PERMISSION", previousVerifiedCount,
+                    "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND", "Grant full Photos permission");
                 return StepOutcome.waitingUser(
                     "Android 14+ में केवल सीमित 'Selected Photos' अनुमति होने से नई डाउनलोड image MediaStore में नहीं दिखी।",
                     "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND",
                     "App Settings में Photos अनुमति 'Allow all' करें या '🖼 Import Images' से डाउनलोड हुई image चुनें।"
                 );
             }
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "MEDIASTORE_NOT_FOUND", previousVerifiedCount,
+                "MEDIASTORE_NEW_IMAGE_NOT_FOUND", "Resume to rescan or Import Images");
             return StepOutcome.waitingUser(
                 "Download क्लिक (timestamp=" + baseline.timestampSeconds + "s) के बाद MediaStore में कोई नई image नहीं मिली। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
@@ -651,6 +832,7 @@ public class MetaAiStepAutomation {
                 current.remove("metaAiPendingPromptIndex");
                 current.remove("metaAiPendingPromptText");
                 current.remove("metaAiPendingDownload");
+                upsertSceneCheckpointLocked(current, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED);
             });
             if (!cursorSaved) {
                 return StepOutcome.waitingUser(
@@ -661,11 +843,17 @@ public class MetaAiStepAutomation {
             }
             if (completedPromptCount >= prompts.size()
                 && verifiedSummary.verifiedCount >= prompts.size()) {
+                emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
+                    "ALL_IMAGES_VERIFIED", "COMPLETED", "VERIFIED", verifiedSummary.verifiedCount,
+                    "", "Continue to Google Flow");
                 return StepOutcome.completed(
                     "All " + prompts.size() + " Meta AI prompts completed; "
                         + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
                 );
             }
+            emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
+                "SCENE_" + completedPromptCount + "_VERIFIED", "VERIFIED", "VERIFIED",
+                verifiedSummary.verifiedCount, "", "Continue to Scene " + (completedPromptCount + 1));
             return StepOutcome.continueStep(
                 "Image " + completedPromptCount + "/" + prompts.size()
                     + " JARVIS में सेव और SHA-256 verified हुई। अगली image अपने-आप generate होगी।"
@@ -721,7 +909,60 @@ public class MetaAiStepAutomation {
         return projectRepository.updateWorkflowArtifacts(projectId, current -> {
             current.put("metaAiPendingPromptIndex", index);
             current.put("metaAiPendingPromptText", prompt);
+            upsertSceneCheckpointLocked(current, index + 1, CHECKPOINT_PROMPT_SUBMITTED);
         });
+    }
+
+    private static void upsertSceneCheckpointLocked(JSONObject artifacts, int sceneNumber, String checkpoint)
+        throws org.json.JSONException {
+        if (artifacts == null || sceneNumber <= 0) return;
+        JSONArray scenes = artifacts.optJSONArray("metaAiScenes");
+        if (scenes == null) {
+            scenes = new JSONArray();
+            artifacts.put("metaAiScenes", scenes);
+        }
+        JSONObject target = null;
+        for (int i = 0; i < scenes.length(); i++) {
+            JSONObject obj = scenes.optJSONObject(i);
+            if (obj != null && obj.optInt("sceneNumber", -1) == sceneNumber) {
+                target = obj;
+                break;
+            }
+        }
+        if (target == null) {
+            target = new JSONObject();
+            target.put("sceneNumber", sceneNumber);
+            scenes.put(target);
+        }
+        target.put("checkpoint", checkpoint);
+        target.put("updatedAtMs", System.currentTimeMillis());
+    }
+
+    private static void emitDiag(
+        DiagnosticsListener listener,
+        LiveDiagnostics diag,
+        int currentScene,
+        String checkpoint,
+        String action,
+        String genStatus,
+        String dlStatus,
+        int verifiedCount,
+        String lastError,
+        String nextAction
+    ) {
+        if (diag == null) return;
+        diag.currentScene = currentScene;
+        diag.sceneCheckpoint = checkpoint != null ? checkpoint : "";
+        diag.currentAction = action != null ? action : "";
+        diag.imageGenerationStatus = genStatus != null ? genStatus : "";
+        diag.downloadDetectionStatus = dlStatus != null ? dlStatus : "";
+        diag.verifiedImageCount = verifiedCount;
+        diag.lastError = lastError != null ? lastError : "";
+        diag.nextAction = nextAction != null ? nextAction : "";
+        diag.updatedAtMs = System.currentTimeMillis();
+        if (listener != null) {
+            listener.onUpdate(diag.copy());
+        }
     }
 
     static boolean matchesCurrentCard(List<UiElementInfo> nodes, List<String> prompts, int index) {
@@ -742,14 +983,25 @@ public class MetaAiStepAutomation {
         return false;
     }
 
-    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton(String expectedPrompt) {
-        // Meta AI reveals the Download/Share toolbar only after opening the
-        // generated artwork. Open the large generated image once, then rescan.
+    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton(
+        String expectedPrompt,
+        int currentSceneNumber,
+        int verifiedCount,
+        DiagnosticsListener diagnosticsListener,
+        LiveDiagnostics diag
+    ) {
+        // Meta AI reveals the Download/Share toolbar via direct node, visual glyph,
+        // overflow ("More options" -> "Save image"), preview card tap, or Share-neighbor anchor.
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         int imageOpenAttempts = 0;
+        int overflowAttempts = 0;
+        int scrollAttempts = 0;
+        boolean shareNeighborTried = false;
         long lastImageOpenAt = 0L;
         long lastVisualDownloadAt = 0L;
+        int loopCount = 0;
         while (true) {
+            loopCount++;
             if (pollIntervalMs > 0L) {
                 try {
                     Thread.sleep(Math.max(400L, pollIntervalMs));
@@ -760,8 +1012,13 @@ public class MetaAiStepAutomation {
             }
             ActionOutcome inspect = driver.inspectScreen("meta_ai");
             if (!inspect.ok) {
-                if (System.currentTimeMillis() >= deadline) return DownloadDiscoveryResult.empty();
+                if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
+                    return DownloadDiscoveryResult.empty();
+                }
                 continue;
+            }
+            if (diag != null && inspect.targetPackage != null && !inspect.targetPackage.isEmpty()) {
+                diag.actualForegroundApp = inspect.targetPackage;
             }
             if (UiCheckHelper.isWrongForegroundForMetaAi(inspect.targetPackage)
                 || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(inspect.targetPackage, inspect.elements)) {
@@ -783,44 +1040,117 @@ public class MetaAiStepAutomation {
                     "Meta AI स्क्रीन पर त्रुटि दिखी: " + err
                 );
             }
-            if (!UiCheckHelper.isGenerationStillInProgress(inspect.elements)) {
-                UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
-                if (downloadBtn != null) return DownloadDiscoveryResult.found(downloadBtn);
-                // Some native viewer variants omit Share and expose no named Download node.
-                // The driver verifies both fullscreen glyphs from pixels before a tap.
-                if (System.currentTimeMillis()-lastVisualDownloadAt >= 2000L) {
-                    lastVisualDownloadAt=System.currentTimeMillis();
-                    ActionOutcome visual = driver.findMetaAiVisualDownload();
-                    if (visual.ok && visual.elements.size() == 1
-                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
-                        return DownloadDiscoveryResult.found(visual.elements.get(0));
-                    }
+
+            boolean generating = UiCheckHelper.isGenerationStillInProgress(inspect.elements);
+            if (generating) {
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_IMAGE_GENERATING,
+                    "WAITING_IMAGE_GENERATION", "GENERATING", "WAITING_UI", verifiedCount,
+                    "", "Wait for Meta AI generation");
+                if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 20)) {
+                    return DownloadDiscoveryResult.empty();
                 }
-                if (!MetaAiViewerControls.isViewer(inspect.elements)
-                    && !MetaAiViewerControls.hasImageEditComposer(inspect.elements)
-                    && MetaAiViewerControls.shareAnchor(inspect.elements) == null
-                    && imageOpenAttempts < 3
-                    && System.currentTimeMillis() - lastImageOpenAt >= 2000L) {
-                    UiElementInfo image = MetaAiViewerControls.imageCard(inspect.elements);
-                    if (image == null) image = findGeneratedImage(inspect.elements);
-                    if (image == null) {
-                        ActionOutcome visualImage = driver.findMetaAiVisualImage(expectedPrompt);
-                        if (visualImage.ok && visualImage.elements.size() == 1
-                            && MetaAiViewerControls.hasBounds(visualImage.elements.get(0))) {
-                            image = visualImage.elements.get(0);
-                        }
-                    }
-                    if (image != null) {
-                        float x = (image.left + image.right) / 2.0f;
-                        float y = (image.top + image.bottom) / 2.0f;
-                        driver.tapAt(x, y, "meta_ai");
-                        imageOpenAttempts++;
-                        lastImageOpenAt = System.currentTimeMillis();
+                continue;
+            }
+
+            UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
+            if (downloadBtn == null && overflowAttempts > 0) {
+                downloadBtn = findOverflowSaveAction(inspect.elements);
+            }
+            if (downloadBtn != null) {
+                return DownloadDiscoveryResult.found(downloadBtn);
+            }
+
+            if (System.currentTimeMillis() - lastVisualDownloadAt >= 2000L) {
+                lastVisualDownloadAt = System.currentTimeMillis();
+                ActionOutcome visual = driver.findMetaAiVisualDownload();
+                if (visual.ok && visual.elements.size() == 1
+                    && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
+                    return DownloadDiscoveryResult.found(visual.elements.get(0));
+                }
+            }
+
+            boolean hasShareAnchor = MetaAiViewerControls.shareAnchor(inspect.elements) != null
+                || MetaAiCurrentImageAutoSaver.findTopToolbarShareAnchor(inspect.elements) != null;
+
+            // Strategy 2: Open Overflow menu ("More options") to reveal Save / Save image
+            if (overflowAttempts < 1) {
+                UiElementInfo moreBtn = UiCheckHelper.findMoreOptionsAction(inspect.elements);
+                if (moreBtn != null) {
+                    overflowAttempts++;
+                    ActionOutcome clickedMore = driver.click(
+                        moreBtn.viewId, moreBtn.contentDesc, moreBtn.text, "meta_ai");
+                    if (clickedMore.ok) {
+                        continue;
                     }
                 }
             }
-            if (System.currentTimeMillis() >= deadline) return DownloadDiscoveryResult.empty();
+
+            // Strategy 3: In a clean viewer with Share exposed and no composer, tap unlabeled neighbor left of Share
+            if (!shareNeighborTried && hasShareAnchor && UiCheckHelper.findPromptInputField(inspect.elements) == null) {
+                UiElementInfo shareAnchor = MetaAiCurrentImageAutoSaver.findTopToolbarShareAnchor(inspect.elements);
+                if (shareAnchor != null) {
+                    shareNeighborTried = true;
+                    float shareWidth = Math.max(40.0f, shareAnchor.right - shareAnchor.left);
+                    float dlX = Math.max(24.0f, shareAnchor.left - shareWidth * 0.90f);
+                    float dlY = (shareAnchor.top + shareAnchor.bottom) / 2.0f;
+                    return DownloadDiscoveryResult.tapAt(dlX, dlY);
+                }
+            }
+
+            // Strategy 4: Tap generated image preview card once to open full-screen viewer with toolbar
+            long tapCooldown = pollIntervalMs <= 0L ? 0L : 2000L;
+            if (!MetaAiViewerControls.isViewer(inspect.elements)
+                && !MetaAiViewerControls.hasImageEditComposer(inspect.elements)
+                && !hasShareAnchor
+                && imageOpenAttempts < 3
+                && (tapCooldown == 0L || System.currentTimeMillis() - lastImageOpenAt >= tapCooldown)) {
+                UiElementInfo image = MetaAiViewerControls.imageCard(inspect.elements);
+                if (image == null) image = findGeneratedImage(inspect.elements);
+                if (image == null) {
+                    ActionOutcome visualImage = driver.findMetaAiVisualImage(expectedPrompt);
+                    if (visualImage.ok && visualImage.elements.size() == 1
+                        && MetaAiViewerControls.hasBounds(visualImage.elements.get(0))) {
+                        image = visualImage.elements.get(0);
+                    }
+                }
+                if (image != null) {
+                    float x = (image.left + image.right) / 2.0f;
+                    float y = (image.top + image.bottom) / 2.0f;
+                    driver.tapAt(x, y, "meta_ai");
+                    imageOpenAttempts++;
+                    lastImageOpenAt = System.currentTimeMillis();
+                    continue;
+                }
+            }
+
+            // Strategy 5: Scroll forward once if controls are below the fold
+            if (scrollAttempts < 1 && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
+                scrollAttempts++;
+                driver.scroll("forward", "meta_ai");
+                continue;
+            }
+
+            if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
+                return DownloadDiscoveryResult.empty();
+            }
+            if (pollIntervalMs <= 0L) {
+                try {
+                    Thread.sleep(15L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return DownloadDiscoveryResult.empty();
+                }
+            }
         }
+    }
+
+    private static UiElementInfo findOverflowSaveAction(List<UiElementInfo> elements) {
+        if (elements == null) return null;
+        UiElementInfo exactSave = UiCheckHelper.findExactAction(elements, "Save");
+        if (exactSave != null) return exactSave;
+        exactSave = UiCheckHelper.findExactAction(elements, "Save photo");
+        if (exactSave != null) return exactSave;
+        return UiCheckHelper.findExactAction(elements, "Save to device");
     }
 
     private static UiElementInfo findGeneratedImage(List<UiElementInfo> elements) {
@@ -834,12 +1164,15 @@ public class MetaAiStepAutomation {
                 + (el.contentDesc == null ? "" : el.contentDesc) + " "
                 + (el.text == null ? "" : el.text)).toLowerCase(Locale.ROOT);
             if (!cls.contains("imageview") || identity.contains("avatar")
-                || identity.contains("profile") || identity.contains("logo")) continue;
+                || identity.contains("profile") || identity.contains("logo")
+                || identity.contains("share") || identity.contains("close")) continue;
             int width = el.right - el.left;
             int height = el.bottom - el.top;
             long area = (long) width * (long) height;
+            // Support both square (1:1) and widescreen (16:9) generated image previews,
+            // while rejecting tiny/zero-bound icon placeholders.
             if (width < 180 || height < 150 || area < 60000L
-                || width < height * 1.35 || width > height * 2.25) continue;
+                || width < height * 0.45 || width > height * 2.50) continue;
             if (area > bestArea) {
                 best = el;
                 bestArea = area;
@@ -1019,29 +1352,39 @@ public class MetaAiStepAutomation {
 
     private static final class DownloadDiscoveryResult {
         final UiElementInfo downloadButton;
+        final Float tapX;
+        final Float tapY;
         final String blockingReason;
         final String blockingDetail;
 
         private DownloadDiscoveryResult(
             UiElementInfo downloadButton,
+            Float tapX,
+            Float tapY,
             String blockingReason,
             String blockingDetail
         ) {
             this.downloadButton = downloadButton;
+            this.tapX = tapX;
+            this.tapY = tapY;
             this.blockingReason = blockingReason;
             this.blockingDetail = blockingDetail;
         }
 
         static DownloadDiscoveryResult found(UiElementInfo button) {
-            return new DownloadDiscoveryResult(button, null, null);
+            return new DownloadDiscoveryResult(button, null, null, null, null);
+        }
+
+        static DownloadDiscoveryResult tapAt(float x, float y) {
+            return new DownloadDiscoveryResult(null, x, y, null, null);
         }
 
         static DownloadDiscoveryResult blocked(String reason, String detail) {
-            return new DownloadDiscoveryResult(null, reason, detail);
+            return new DownloadDiscoveryResult(null, null, null, reason, detail);
         }
 
         static DownloadDiscoveryResult empty() {
-            return new DownloadDiscoveryResult(null, null, null);
+            return new DownloadDiscoveryResult(null, null, null, null, null);
         }
     }
 

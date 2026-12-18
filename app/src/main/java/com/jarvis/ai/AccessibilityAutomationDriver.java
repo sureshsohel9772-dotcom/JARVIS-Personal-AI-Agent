@@ -54,7 +54,9 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         JarvisAccessibilityService.inspectChatGptDraft(appContext, expected, res -> {
             ref.set(res); latch.countDown();
         });
-        if (!awaitLatch(latch) || ref.get() == null || !ref.get().ok) return "UNKNOWN";
+        if (!awaitLatch(latch)) return "UNKNOWN_TIMEOUT";
+        if (ref.get() == null) return "UNKNOWN_NO_RESULT";
+        if (!ref.get().ok) return "UNKNOWN_" + ref.get().code.name();
         return ref.get().detail;
     }
 

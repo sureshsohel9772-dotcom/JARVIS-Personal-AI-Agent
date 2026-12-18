@@ -515,6 +515,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile boolean serviceInterrupted = false;
     private static volatile String activeWindowPackage = "";
     private volatile View activeClickIndicator;
+    // Keep only the most recent verified composer node, never its text or a
+    // cached success flag. Every reuse requires a refreshed live exact match.
+    private AccessibilityNodeInfo lastVerifiedChatGptEditor;
+    private synchronized void rememberVerifiedChatGptEditor(AccessibilityNodeInfo editor) {
+        safeRecycle(lastVerifiedChatGptEditor);
+        lastVerifiedChatGptEditor=editor==null ? null : AccessibilityNodeInfo.obtain(editor);
+    }
+    private synchronized AccessibilityNodeInfo copyVerifiedChatGptEditor() {
+        return lastVerifiedChatGptEditor==null ? null : AccessibilityNodeInfo.obtain(lastVerifiedChatGptEditor);
+    }
 
     @Override
     protected void onServiceConnected() {
@@ -580,6 +590,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         instance = null;
         activeWindowPackage = "";
         shutdownExecutor();
+        rememberVerifiedChatGptEditor(null);
         Log.i(TAG, "Accessibility service destroyed");
         notifyStatusListeners();
         super.onDestroy();
@@ -1141,32 +1152,94 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     /** Return only match/empty/other; never expose editable content in inspection or logs. */
+    // Check the actual current text, including when Compose misreports the hint flag.
+    // Never treat a truncated preview, prefix, or suffix as a verified prompt.
+    static String classifyChatGptDraft(String expected, CharSequence raw, boolean showingHint, CharSequence hint) {
+        boolean actualHint = raw != null && hint != null && raw.toString().equals(hint.toString());
+        if (expected != null && !expected.isEmpty() && !actualHint
+            && (!showingHint || hint != null)
+            && verifyEnteredText(expected, raw, false).verified) return "MATCH";
+        if (raw == null || raw.length() == 0 || (showingHint && actualHint)
+            || ((actualHint || (showingHint && hint == null)) && raw != null
+                && ("Ask ChatGPT".contentEquals(raw) || "Message ChatGPT".contentEquals(raw)
+                    || "Ask anything".contentEquals(raw)))) return "EMPTY";
+        return "OTHER";
+    }
+
+    private boolean isChatGptDraftEditor(AccessibilityNodeInfo node, AccessibilityNodeInfo root) {
+        if (node == null || !node.isVisibleToUser() || !node.isEnabled() || !node.isEditable()
+            || isSensitiveNode(node) || node.getWindowId() != root.getWindowId()
+            || !PKG_CHATGPT.equals(safeString(node.getPackageName()))) return false;
+        // Search is a property of the field, not a word inside the user's draft.
+        String identity = (safeString(node.getViewIdResourceName()) + " "
+            + safeString(node.getContentDescription()) + " "
+            + (Build.VERSION.SDK_INT >= 26 ? safeString(node.getHintText()) : "")).toLowerCase(Locale.ROOT);
+        return !identity.contains("search");
+    }
+
+    private String readChatGptDraftEditor(AccessibilityNodeInfo node, AccessibilityNodeInfo root, String expected) {
+        if (!isChatGptDraftEditor(node, root)) return "UNKNOWN";
+        // The node has just been obtained from the current window. Some virtual
+        // Compose nodes do not support refresh(); a full exact match from the
+        // fresh tree is still valid. For a mismatch, try refreshing before giving up.
+        String first = classifyChatGptDraft(expected, node.getText(),
+            Build.VERSION.SDK_INT >= 26 && node.isShowingHintText(),
+            Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null);
+        if ("MATCH".equals(first)) return first;
+        try {
+            if (node.refresh() && isChatGptDraftEditor(node, root))
+                return classifyChatGptDraft(expected, node.getText(),
+                    Build.VERSION.SDK_INT >= 26 && node.isShowingHintText(),
+                    Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null);
+        } catch (RuntimeException ignored) { }
+        return first;
+    }
+
     private ActionResult performChatGptDraftState(String expected) {
         WindowValidation window = validateActiveTargetWindow("chatgpt");
         if (!window.ok) { safeRecycle(window.root); return window.errorResult; }
-        NodeLookupResult lookup = null;
+        AccessibilityNodeInfo root = window.root;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        int editors = 0, empty = 0, other = 0;
+        // Compose may replace the editable semantics node on recomposition.
+        // Check the focused editor and every live eligible editor in this app
+        // instead of trusting the first generic "primary editable" selection.
         try {
-            lookup = findPrimaryEditableNode(window.root);
-            AccessibilityNodeInfo node = lookup.node;
-            if (node == null || lookup.securityRejected || isSensitiveNode(node) || !node.isEditable())
-                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Draft unavailable.",PKG_CHATGPT);
-            boolean hint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText();
-            CharSequence raw = node.getText();
-            CharSequence declaredHint = Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null;
-            // Some Compose versions expose the placeholder as text without isShowingHintText.
-            // Do not infer an empty draft from arbitrary text: require the node's actual hint.
-            if (!hint && raw != null && declaredHint != null
-                && raw.toString().equals(declaredHint.toString())
-                && ("Ask ChatGPT".contentEquals(declaredHint) || "Message ChatGPT".contentEquals(declaredHint))) {
-                hint = true;
+            AccessibilityNodeInfo lastEditor=copyVerifiedChatGptEditor();
+            try {
+                if (lastEditor!=null && lastEditor.getWindowId()==root.getWindowId()
+                    && lastEditor.refresh() && "MATCH".equals(readChatGptDraftEditor(lastEditor,root,expected)))
+                    return ActionResult.success("MATCH",PKG_CHATGPT,"refreshed_typed_editor");
+            } catch (RuntimeException ignored) { }
+            finally { safeRecycle(lastEditor); }
+            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            try {
+                if ("MATCH".equals(readChatGptDraftEditor(focused, root, expected)))
+                    return ActionResult.success("MATCH", PKG_CHATGPT, "focused_draft");
+            } finally { if (focused != root) safeRecycle(focused); }
+            queue.add(root);
+            while (!queue.isEmpty()) {
+                AccessibilityNodeInfo node = queue.poll();
+                try {
+                    if (isSensitiveNode(node)) continue;
+                    if (isChatGptDraftEditor(node, root)) {
+                        String state = readChatGptDraftEditor(node, root, expected);
+                        if ("MATCH".equals(state)) return ActionResult.success("MATCH", PKG_CHATGPT, "live_draft");
+                        if ("EMPTY".equals(state)) { editors++; empty++; }
+                        if ("OTHER".equals(state)) { editors++; other++; }
+                    }
+                    for (int i=0; i<node.getChildCount(); i++) {
+                        AccessibilityNodeInfo child=node.getChild(i);
+                        if (child!=null) queue.add(child);
+                    }
+                } finally { if (node!=root) safeRecycle(node); }
             }
-            String state = verifyEnteredText("",raw,hint).verified ? "EMPTY"
-                : expected != null && !expected.isEmpty() && verifyEnteredText(expected,raw,hint).verified
-                    ? "MATCH" : "OTHER";
-            return ActionResult.success(state,PKG_CHATGPT,"draft_state");
+            if (editors>0 && empty==editors) return ActionResult.success("EMPTY",PKG_CHATGPT,"live_draft");
+            if (other>0) return ActionResult.success("OTHER",PKG_CHATGPT,"live_draft");
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"No fresh editable ChatGPT draft found.",PKG_CHATGPT);
         } finally {
-            if (lookup != null && lookup.node != window.root) safeRecycle(lookup.node);
-            safeRecycle(window.root);
+            while (!queue.isEmpty()) { AccessibilityNodeInfo node=queue.poll(); if(node!=root) safeRecycle(node); }
+            safeRecycle(root);
         }
     }
 
@@ -2544,6 +2617,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             // standalone dashboard capture button reads this value to exclude the
             // outgoing user turn and capture only the assistant's subsequent reply.
             if (PKG_CHATGPT.equals(pkg)) {
+                rememberVerifiedChatGptEditor(editableNode);
                 getSharedPreferences(
                     PREFS_CHATGPT_CAPTURE_CONTEXT,
                     Context.MODE_PRIVATE

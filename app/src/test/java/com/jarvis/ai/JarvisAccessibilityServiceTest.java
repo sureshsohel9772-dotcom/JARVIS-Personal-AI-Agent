@@ -150,6 +150,19 @@ public class JarvisAccessibilityServiceTest {
     }
 
     @Test
+    public void chatGptDraftVerificationRequiresCompleteLiveTextNotPreviewOrHint() {
+        String expected = "Create animation prompt for Scene 2.\\nअगर मैं तुम्हें बताऊँ…";
+        assertEquals("MATCH", JarvisAccessibilityService.classifyChatGptDraft(expected, expected, false, "Ask ChatGPT"));
+        assertEquals("MATCH", JarvisAccessibilityService.classifyChatGptDraft(expected, expected, true, "Ask ChatGPT"));
+        assertEquals("OTHER", JarvisAccessibilityService.classifyChatGptDraft(expected, "Create animation prompt", false, "Ask ChatGPT"));
+        assertEquals("EMPTY", JarvisAccessibilityService.classifyChatGptDraft(expected, "Ask ChatGPT", false, "Ask ChatGPT"));
+        assertEquals("EMPTY", JarvisAccessibilityService.classifyChatGptDraft(expected, "", false, null));
+        assertEquals("EMPTY", JarvisAccessibilityService.classifyChatGptDraft(expected, expected, true, expected));
+        assertEquals("OTHER", JarvisAccessibilityService.classifyChatGptDraft(expected, expected+" extra", false, null));
+        assertEquals("OTHER", JarvisAccessibilityService.classifyChatGptDraft(expected, "different typed text", true, null));
+    }
+
+    @Test
     public void uiCheckHelperFindsComposeHintOnlyAndBlankEditablePromptFields() {
         AutomationDriver.UiElementInfo hintOnlyField = new AutomationDriver.UiElementInfo(
             "", "android.widget.EditText", "", "", "Ask anything", true, true, false, true

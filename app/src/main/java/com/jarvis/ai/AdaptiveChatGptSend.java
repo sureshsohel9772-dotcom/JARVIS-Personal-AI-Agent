@@ -11,7 +11,13 @@ final class AdaptiveChatGptSend {
 
     static ActionOutcome send(AutomationDriver driver, ActionOutcome initial, String draft, long pollMs) {
         if (!safe(initial)) return failure("ChatGPT screen not ready.");
-        if (!"MATCH".equals(driver.chatGptDraftState(draft))) return failure("Typed draft could not be verified.");
+        String draftState="UNKNOWN";
+        for(int i=0;i<6;i++) {
+            draftState=driver.chatGptDraftState(draft);
+            if("MATCH".equals(draftState)) break;
+            if(i<5 && !pause(pollMs)) return failure("Cancelled while verifying typed draft.");
+        }
+        if(!"MATCH".equals(draftState)) return failure("Typed draft could not be verified ("+draftState+"). No Send attempted.");
         ActionOutcome screen=initial;
         UiElementInfo control=choose(driver,screen);
         // Try the visible arrow while the keyboard and composer are still in

@@ -59,6 +59,12 @@ public class AdaptiveChatGptSendTest {
         assertEquals(0,driver.clicks);assertEquals(1,driver.taps);assertEquals(0,driver.remembered);
     }
 
+    @Test public void transientDraftReadFailureRechecksBeforeSingleSend() {
+        Fake driver=new Fake(); driver.transientDraftReads=2;
+        assertTrue(AdaptiveChatGptSend.send(driver,screen(SEND),"draft",0).ok);
+        assertEquals(1,driver.taps);assertEquals(0,driver.clicks);
+    }
+
     @Test public void wrongDraftDoesNotTapOrHideKeyboard() {
         Fake driver=new Fake();driver.draftState="OTHER";
         assertFalse(AdaptiveChatGptSend.send(driver,screen(SEND),"draft",0).ok);
@@ -84,13 +90,13 @@ public class AdaptiveChatGptSendTest {
     }
 
     private static class Fake implements AutomationDriver {
-        String draftState="MATCH";
+        String draftState="MATCH"; int transientDraftReads=0;
         boolean clearAfterClick=true;
         int hides,clicks,taps,remembered;float x;
         ActionOutcome afterKeyboard=screen();
         ActionOutcome visual=ActionOutcome.error("NO_ICON","none",PKG);
         public boolean supportsAdaptiveUiActions(){return true;}
-        public String chatGptDraftState(String expected){return draftState;}
+        public String chatGptDraftState(String expected){if(transientDraftReads>0){transientDraftReads--;return "UNKNOWN";}return draftState;}
         public ActionOutcome dismissChatGptKeyboard(String expected){hides++;return ActionOutcome.success("hidden",PKG);}
         public ActionOutcome findChatGptVisualSend(String expected){return visual;}
         public void rememberVerifiedControl(String pkg,String action,UiElementInfo node){remembered++;}

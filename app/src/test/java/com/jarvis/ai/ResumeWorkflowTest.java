@@ -91,7 +91,7 @@ public class ResumeWorkflowTest {
 
             @Override
             public MediaBaseline captureBaseline() {
-                return new MediaBaseline(1000L, Collections.emptySet());
+                return new MediaBaseline(1005000L, Collections.emptySet());
             }
 
             @Override

@@ -264,15 +264,20 @@ public class MetaAiStepAutomation {
             );
         }
 
-        UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
+        String currentPrompt = prompts.get(nextPromptIndex).trim();
+        boolean pending = artifacts.optInt("metaAiPendingPromptIndex", -1) == nextPromptIndex
+            && currentPrompt.equals(artifacts.optString("metaAiPendingPromptText", ""));
+        boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
+            || MetaAiViewerControls.hasImageEditComposer(fg.elements);
+        UiElementInfo inputField = viewer ? null : UiCheckHelper.findPromptInputField(fg.elements);
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
-        boolean submittedPrompt = false;
+        boolean submittedPrompt = pending;
 
         // After a verified download, Meta AI commonly remains in its image
         // viewer. Use the Accessibility global Back action only while the
         // approved Meta AI window is foreground, then positively detect the
         // prompt composer before typing anything.
-        if (nextPromptIndex > 0 && inputField == null) {
+        if (!pending && (nextPromptIndex > 0 || viewer) && inputField == null) {
             ActionOutcome back = driver.goBack("meta_ai");
             if (!back.ok) {
                 return StepOutcome.waitingUser(
@@ -310,9 +315,14 @@ public class MetaAiStepAutomation {
                             "Meta AI की त्रुटि हल करें और फिर Confirm Step दबाएँ।"
                         );
                     }
-                    inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
-                    if (inputField != null) {
-                        break;
+                    if (!MetaAiViewerControls.isViewer(afterBack.elements)
+                        && !MetaAiViewerControls.hasImageEditComposer(afterBack.elements)) {
+                        inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
+                        if (inputField != null) {
+                            fg = afterBack;
+                            immediateDownloadBtn = findDownloadButton(fg.elements);
+                            break;
+                        }
                     }
                 }
                 try {
@@ -343,8 +353,16 @@ public class MetaAiStepAutomation {
                 "Task status जाँचें; Resume करने पर वर्तमान Scene फिर से verify होगा।"
             );
         }
-        if (inputField != null) {
-            String firstPrompt = prompts.get(nextPromptIndex).trim();
+        // Recover the already-generated card only when its visible prompt preview
+        // uniquely matches the current scene and is above that card.
+        if (!submittedPrompt && matchesCurrentCard(fg.elements, prompts, nextPromptIndex)) {
+            submittedPrompt = savePendingPrompt(projectId, nextPromptIndex, currentPrompt);
+            if (!submittedPrompt) return StepOutcome.waitingUser(
+                "Meta AI prompt progress सुरक्षित नहीं हो पाया।", "META_AI_PROGRESS_SAVE_FAILED",
+                "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
+        }
+        if (!submittedPrompt && inputField != null) {
+            String firstPrompt = currentPrompt;
             if (isStatusPlaceholder(firstPrompt) || firstPrompt.equals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT)) {
                 return StepOutcome.waitingUser(
                     "Meta AI: Scene " + (nextPromptIndex + 1) + " का prompt अमान्य/generic है; इसे Meta AI में सबमिट नहीं किया जाएगा।",
@@ -443,8 +461,13 @@ public class MetaAiStepAutomation {
                     "Meta AI स्क्रीन खुली रखें; JARVIS केवल पहचाने गए Send control पर दोबारा प्रयास करेगा।"
                 );
             }
+            if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
+                return StepOutcome.waitingUser(
+                    "Meta AI prompt भेजा गया, लेकिन उसका progress सुरक्षित नहीं हो पाया।",
+                    "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
+            }
             submittedPrompt = true;
-        } else if (immediateDownloadBtn == null) {
+        } else if (!submittedPrompt && immediateDownloadBtn == null) {
             return StepOutcome.waitingUser(
                 "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
                 "DOWNLOAD_UI_NOT_FOUND",
@@ -455,7 +478,7 @@ public class MetaAiStepAutomation {
         // Never treat a stale Download button as success when the current prompt
         // could not be submitted. A new prompt must be positively clicked first.
         DownloadDiscoveryResult dlDiscovery = submittedPrompt
-            ? waitForGenerationAndFindDownloadButton()
+            ? waitForGenerationAndFindDownloadButton(currentPrompt)
             : DownloadDiscoveryResult.found(immediateDownloadBtn);
 
         if (dlDiscovery.blockingReason != null) {
@@ -486,12 +509,11 @@ public class MetaAiStepAutomation {
                 "Task status जाँचें; कोई अगला download action नहीं भेजा गया।"
             );
         }
-        ActionOutcome dlClick = driver.click(
-            dlDiscovery.downloadButton.viewId,
-            dlDiscovery.downloadButton.contentDesc,
-            dlDiscovery.downloadButton.text,
-            "meta_ai"
-        );
+        UiElementInfo download = dlDiscovery.downloadButton;
+        ActionOutcome dlClick = "MetaAiVisualDownload".equals(download.className)
+            ? driver.tapAt((download.left + download.right) / 2f,
+                (download.top + download.bottom) / 2f, "meta_ai")
+            : driver.click(download.viewId, download.contentDesc, download.text, "meta_ai");
         if (!dlClick.ok) {
             return StepOutcome.waitingUser(
                 "Meta AI Download/Save बटन पर क्लिक नहीं हो सका (" + dlClick.detail + ")।",
@@ -546,6 +568,8 @@ public class MetaAiStepAutomation {
                 current.put("metaAiNextPromptIndex", completedPromptCount);
                 current.put("metaAiPromptCount", prompts.size());
                 current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
+                current.remove("metaAiPendingPromptIndex");
+                current.remove("metaAiPendingPromptText");
             });
             if (!cursorSaved) {
                 return StepOutcome.waitingUser(
@@ -578,6 +602,10 @@ public class MetaAiStepAutomation {
             boolean recovered = projectRepository.updateWorkflowArtifacts(projectId, current -> {
                 current.put("metaAiNextPromptIndex", recoveredPromptCount);
                 current.put("metaAiPromptCount", prompts.size());
+                if (recoveredPromptCount > current.optInt("metaAiPendingPromptIndex", -1)) {
+                    current.remove("metaAiPendingPromptIndex");
+                    current.remove("metaAiPendingPromptText");
+                }
             });
             if (recovered && recoveredPromptCount >= prompts.size()) {
                 return StepOutcome.completed(
@@ -607,11 +635,37 @@ public class MetaAiStepAutomation {
         );
     }
 
-    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton() {
+    private boolean savePendingPrompt(String projectId, int index, String prompt) {
+        return projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            current.put("metaAiPendingPromptIndex", index);
+            current.put("metaAiPendingPromptText", prompt);
+        });
+    }
+
+    static boolean matchesCurrentCard(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        UiElementInfo card = MetaAiViewerControls.imageCard(nodes);
+        if (card == null || index < 0 || index >= prompts.size()) return false;
+        String expected = prompts.get(index).trim();
+        for (UiElementInfo e : nodes) {
+            if (e == null || e.editable || !MetaAiViewerControls.hasBounds(e)
+                || e.bottom > card.top) continue;
+            String visible = e.text.trim();
+            if (visible.endsWith("...")) visible = visible.substring(0,visible.length()-3).trim();
+            if (visible.endsWith("…")) visible = visible.substring(0,visible.length()-1).trim();
+            if (visible.length() < 40 || !expected.startsWith(visible)) continue;
+            int matches = 0;
+            for (String p : prompts) if (p.trim().startsWith(visible)) matches++;
+            if (matches == 1) return true;
+        }
+        return false;
+    }
+
+    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton(String expectedPrompt) {
         // Meta AI reveals the Download/Share toolbar only after opening the
         // generated artwork. Open the large generated image once, then rescan.
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
-        boolean generatedImageOpened = false;
+        int imageOpenAttempts = 0;
+        long lastImageOpenAt = 0L;
         while (true) {
             if (pollIntervalMs > 0L) {
                 try {
@@ -649,13 +703,31 @@ public class MetaAiStepAutomation {
             if (!UiCheckHelper.isGenerationStillInProgress(inspect.elements)) {
                 UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
                 if (downloadBtn != null) return DownloadDiscoveryResult.found(downloadBtn);
-                if (!generatedImageOpened) {
-                    UiElementInfo image = findGeneratedImage(inspect.elements);
+                if (MetaAiViewerControls.isViewer(inspect.elements)) {
+                    ActionOutcome visual = driver.findMetaAiVisualDownload();
+                    if (visual.ok && visual.elements.size() == 1
+                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
+                        return DownloadDiscoveryResult.found(visual.elements.get(0));
+                    }
+                } else if (!MetaAiViewerControls.hasImageEditComposer(inspect.elements)
+                    && MetaAiViewerControls.shareAnchor(inspect.elements) == null
+                    && imageOpenAttempts < 3
+                    && System.currentTimeMillis() - lastImageOpenAt >= 2000L) {
+                    UiElementInfo image = MetaAiViewerControls.imageCard(inspect.elements);
+                    if (image == null) image = findGeneratedImage(inspect.elements);
+                    if (image == null) {
+                        ActionOutcome visualImage = driver.findMetaAiVisualImage(expectedPrompt);
+                        if (visualImage.ok && visualImage.elements.size() == 1
+                            && MetaAiViewerControls.hasBounds(visualImage.elements.get(0))) {
+                            image = visualImage.elements.get(0);
+                        }
+                    }
                     if (image != null) {
                         float x = (image.left + image.right) / 2.0f;
                         float y = (image.top + image.bottom) / 2.0f;
-                        ActionOutcome opened = driver.tapAt(x, y, "meta_ai");
-                        if (opened.ok) generatedImageOpened = true;
+                        driver.tapAt(x, y, "meta_ai");
+                        imageOpenAttempts++;
+                        lastImageOpenAt = System.currentTimeMillis();
                     }
                 }
             }
@@ -678,7 +750,8 @@ public class MetaAiStepAutomation {
             int width = el.right - el.left;
             int height = el.bottom - el.top;
             long area = (long) width * (long) height;
-            if (width < 180 || height < 180 || area < 60000L) continue;
+            if (width < 180 || height < 150 || area < 60000L
+                || width < height * 1.35 || width > height * 2.25) continue;
             if (area > bestArea) {
                 best = el;
                 bestArea = area;
@@ -810,10 +883,13 @@ public class MetaAiStepAutomation {
             if (combined.contains("download image") || combined.contains("download photo")
                 || combined.contains("save image") || combined.contains("save photo")
                 || combined.contains("save to device")
-                || combined.contains("download_media") || combined.contains("save_image")
+                || combined.contains("download_media") || combined.contains("download_image")
+                || combined.contains("download_button") || combined.contains("save_image")
                 || combined.contains("डाउनलोड")) {
                 score = 3;
-            } else if (combined.equals("download") || combined.endsWith(":download")
+            } else if ("download".equalsIgnoreCase(el.text.trim())
+                || "download".equalsIgnoreCase(el.contentDesc.trim())
+                || combined.equals("download") || combined.endsWith(":download")
                 || combined.endsWith("/download")) {
                 score = 2;
             }

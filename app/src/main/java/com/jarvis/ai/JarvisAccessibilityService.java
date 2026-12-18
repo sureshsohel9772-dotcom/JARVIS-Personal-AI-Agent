@@ -1112,6 +1112,100 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performFindChatGptVisualBottom());
     }
 
+    public static void findMetaAiVisualImage(Context context, String expected, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualImage(expected));
+    }
+
+    private ActionResult performFindMetaAiVisualImage(String expected) {
+        if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+            "Visual image recognition requires Android 11+.", "");
+        String pkg = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
+        if (isBlank(pkg)) return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE,"Meta AI not verified.","");
+        ActionResult before = performInspectVisibleElements(pkg);
+        if (!before.ok) return before;
+        List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(before.elements);
+        AutomationDriver.UiElementInfo prompt=MetaAiViewerControls.promptAnchor(nodes,expected);
+        AutomationDriver.UiElementInfo composer=UiCheckHelper.findPromptInputField(nodes);
+        if (prompt==null || !MetaAiViewerControls.hasBounds(composer)
+            || MetaAiViewerControls.hasImageEditComposer(nodes) || MetaAiViewerControls.shareAnchor(nodes)!=null
+            || UiCheckHelper.isGenerationStillInProgress(nodes) || UiCheckHelper.containsLoginOrCaptcha(nodes)
+            || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Current Meta AI chat prompt not verified.",pkg);
+        Bitmap bitmap=captureEphemeralScreen();
+        if(bitmap==null)return ActionResult.error(ResultCode.ACTION_FAILED,"Screenshot unavailable.",pkg);
+        ChatGptSendIconDetector.Bounds hit;
+        try {
+            hit=MetaAiDownloadIconDetector.findInfographic(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),
+                prompt.bottom,composer.top);
+        } finally { bitmap.recycle(); }
+        if(hit==null || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"No unique visible infographic.",pkg);
+        ActionResult after=performInspectVisibleElements(pkg);
+        if(!after.ok)return after;
+        List<AutomationDriver.UiElementInfo> newNodes=AccessibilityAutomationDriver.toElementsList(after.elements);
+        AutomationDriver.UiElementInfo p=MetaAiViewerControls.promptAnchor(newNodes,expected);
+        AutomationDriver.UiElementInfo c=UiCheckHelper.findPromptInputField(newNodes);
+        if(p==null || !MetaAiViewerControls.hasBounds(c) || Math.abs(p.bottom-prompt.bottom)>12
+            || Math.abs(c.top-composer.top)>12 || MetaAiViewerControls.hasImageEditComposer(newNodes)
+            || MetaAiViewerControls.shareAnchor(newNodes)!=null || UiCheckHelper.isGenerationStillInProgress(newNodes)
+            || UiCheckHelper.containsLoginOrCaptcha(newNodes) || !UiCheckHelper.detectBlockingErrorText(newNodes).isEmpty()
+            || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Meta AI chat changed.",pkg);
+        try {
+            JSONArray items=new JSONArray();JSONObject item=new JSONObject();
+            item.put("className","MetaAiVisualImage");item.put("enabled",true);item.put("clickable",true);
+            item.put("left",hit.left);item.put("top",hit.top);item.put("right",hit.right);item.put("bottom",hit.bottom);
+            items.put(item);
+            return ActionResult.successWithElements("Verified visible infographic.",pkg,items);
+        }catch(JSONException e){return ActionResult.error(ResultCode.ACTION_FAILED,"Image bounds unavailable.",pkg);}
+    }
+
+    public static void findMetaAiVisualDownload(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualDownload());
+    }
+
+    private ActionResult performFindMetaAiVisualDownload() {
+        if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+            "Visual download recognition requires Android 11+.", "");
+        String pkg = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
+        if (isBlank(pkg)) return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Meta AI package not verified.", "");
+        ActionResult before = performInspectVisibleElements(pkg);
+        if (!before.ok) return before;
+        List<AutomationDriver.UiElementInfo> nodes = AccessibilityAutomationDriver.toElementsList(before.elements);
+        AutomationDriver.UiElementInfo share = MetaAiViewerControls.shareAnchor(nodes);
+        if (!MetaAiViewerControls.isViewer(nodes) || share == null
+            || UiCheckHelper.containsLoginOrCaptcha(nodes) || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI viewer not verified.", pkg);
+        Bitmap bitmap = captureEphemeralScreen();
+        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
+        ChatGptSendIconDetector.Bounds hit;
+        try {
+            hit = MetaAiDownloadIconDetector.find(bitmap::getPixel, bitmap.getWidth(), bitmap.getHeight(),
+                share.left, share.top, share.right, share.bottom);
+        } finally { bitmap.recycle(); }
+        if (hit == null || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique visible download icon.", pkg);
+        ActionResult after = performInspectVisibleElements(pkg);
+        if (!after.ok) return after;
+        List<AutomationDriver.UiElementInfo> afterNodes = AccessibilityAutomationDriver.toElementsList(after.elements);
+        AutomationDriver.UiElementInfo afterShare = MetaAiViewerControls.shareAnchor(afterNodes);
+        if (!MetaAiViewerControls.isViewer(afterNodes) || afterShare == null
+            || Math.abs(share.left-afterShare.left)>12 || Math.abs(share.top-afterShare.top)>12
+            || UiCheckHelper.containsLoginOrCaptcha(afterNodes) || !UiCheckHelper.detectBlockingErrorText(afterNodes).isEmpty()
+            || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI viewer changed.", pkg);
+        try {
+            JSONArray items = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("className","MetaAiVisualDownload"); item.put("enabled",true); item.put("clickable",true);
+            item.put("left",hit.left); item.put("top",hit.top); item.put("right",hit.right); item.put("bottom",hit.bottom);
+            items.put(item);
+            return ActionResult.successWithElements("Verified download icon.",pkg,items);
+        } catch (JSONException ex) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Visual bounds unavailable.",pkg);
+        }
+    }
+
     private ActionResult performFindChatGptVisualBottom() {
         if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
             "Visual bottom recognition requires Android 11+.", PKG_CHATGPT);

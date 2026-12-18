@@ -479,6 +479,14 @@ public class ResumeWorkflowTest {
         assertEquals("MEDIASTORE_NEW_IMAGE_NOT_FOUND", validMetaPage.waitingReason);
         assertEquals(1, driver.setTextCalls);
         assertEquals("Clean 16:9 infographic for Scene 1 sunrise.", driver.setTextValues.get(0));
+
+        // A failed post-Send download must resume generation/discovery, not retype Scene 1.
+        driver.inspectQueue.add(ActionOutcome.inspection("ok", "com.android.chrome",
+            Collections.singletonList(new UiElementInfo("dl", "Button", "Download image",
+                "Download", true, false, false, true))));
+        StepOutcome resumedDownload = metaAi.execute(projectId);
+        assertEquals("MEDIASTORE_NEW_IMAGE_NOT_FOUND", resumedDownload.waitingReason);
+        assertEquals(1, driver.setTextCalls);
     }
 
     private ProjectRepository createTwoSceneProject(String projectId) {

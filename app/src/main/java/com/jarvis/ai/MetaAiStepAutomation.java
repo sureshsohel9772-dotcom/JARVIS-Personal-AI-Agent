@@ -666,6 +666,7 @@ public class MetaAiStepAutomation {
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         int imageOpenAttempts = 0;
         long lastImageOpenAt = 0L;
+        long lastVisualDownloadAt = 0L;
         while (true) {
             if (pollIntervalMs > 0L) {
                 try {
@@ -703,13 +704,18 @@ public class MetaAiStepAutomation {
             if (!UiCheckHelper.isGenerationStillInProgress(inspect.elements)) {
                 UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
                 if (downloadBtn != null) return DownloadDiscoveryResult.found(downloadBtn);
-                if (MetaAiViewerControls.isViewer(inspect.elements)) {
+                // Some native viewer variants omit Share and expose no named Download node.
+                // The driver verifies both fullscreen glyphs from pixels before a tap.
+                if (System.currentTimeMillis()-lastVisualDownloadAt >= 2000L) {
+                    lastVisualDownloadAt=System.currentTimeMillis();
                     ActionOutcome visual = driver.findMetaAiVisualDownload();
                     if (visual.ok && visual.elements.size() == 1
                         && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
                         return DownloadDiscoveryResult.found(visual.elements.get(0));
                     }
-                } else if (!MetaAiViewerControls.hasImageEditComposer(inspect.elements)
+                }
+                if (!MetaAiViewerControls.isViewer(inspect.elements)
+                    && !MetaAiViewerControls.hasImageEditComposer(inspect.elements)
                     && MetaAiViewerControls.shareAnchor(inspect.elements) == null
                     && imageOpenAttempts < 3
                     && System.currentTimeMillis() - lastImageOpenAt >= 2000L) {

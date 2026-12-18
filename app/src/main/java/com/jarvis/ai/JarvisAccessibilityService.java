@@ -1173,15 +1173,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!before.ok) return before;
         List<AutomationDriver.UiElementInfo> nodes = AccessibilityAutomationDriver.toElementsList(before.elements);
         AutomationDriver.UiElementInfo share = MetaAiViewerControls.shareAnchor(nodes);
-        if (!MetaAiViewerControls.isViewer(nodes) || share == null
-            || UiCheckHelper.containsLoginOrCaptcha(nodes) || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty())
-            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI viewer not verified.", pkg);
+        if (UiCheckHelper.containsLoginOrCaptcha(nodes) || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty()
+            || UiCheckHelper.isGenerationStillInProgress(nodes))
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI viewer not ready.", pkg);
         Bitmap bitmap = captureEphemeralScreen();
         if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
-        ChatGptSendIconDetector.Bounds hit;
+        ChatGptSendIconDetector.Bounds hit = null;
+        boolean standalone = false;
         try {
-            hit = MetaAiDownloadIconDetector.find(bitmap::getPixel, bitmap.getWidth(), bitmap.getHeight(),
-                share.left, share.top, share.right, share.bottom);
+            if (share != null && MetaAiViewerControls.isViewer(nodes))
+                hit = MetaAiDownloadIconDetector.find(bitmap::getPixel, bitmap.getWidth(), bitmap.getHeight(),
+                    share.left, share.top, share.right, share.bottom);
+            if (hit == null) {
+                hit = MetaAiDownloadIconDetector.findStandalone(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight());
+                standalone = hit != null;
+            }
         } finally { bitmap.recycle(); }
         if (hit == null || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique visible download icon.", pkg);
@@ -1189,11 +1195,35 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!after.ok) return after;
         List<AutomationDriver.UiElementInfo> afterNodes = AccessibilityAutomationDriver.toElementsList(after.elements);
         AutomationDriver.UiElementInfo afterShare = MetaAiViewerControls.shareAnchor(afterNodes);
-        if (!MetaAiViewerControls.isViewer(afterNodes) || afterShare == null
-            || Math.abs(share.left-afterShare.left)>12 || Math.abs(share.top-afterShare.top)>12
-            || UiCheckHelper.containsLoginOrCaptcha(afterNodes) || !UiCheckHelper.detectBlockingErrorText(afterNodes).isEmpty()
-            || isAutomationOperationCancelled())
+        if (UiCheckHelper.containsLoginOrCaptcha(afterNodes) || !UiCheckHelper.detectBlockingErrorText(afterNodes).isEmpty()
+            || UiCheckHelper.isGenerationStillInProgress(afterNodes) || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI viewer changed.", pkg);
+        if (!standalone && (!MetaAiViewerControls.isViewer(afterNodes) || afterShare == null || share == null
+            || Math.abs(share.left-afterShare.left)>12 || Math.abs(share.top-afterShare.top)>12))
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI viewer changed.", pkg);
+        if (standalone) {
+            // A second screenshot is required when there is no Share accessibility anchor.
+            try { Thread.sleep(380L); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Visual verification interrupted.",pkg);
+            }
+            Bitmap fresh = captureEphemeralScreen();
+            if (fresh == null) return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer confirmation unavailable.",pkg);
+            ChatGptSendIconDetector.Bounds confirmed;
+            try { confirmed=MetaAiDownloadIconDetector.findStandalone(fresh::getPixel,fresh.getWidth(),fresh.getHeight()); }
+            finally { fresh.recycle(); }
+            if (confirmed==null || Math.abs(confirmed.left+confirmed.right-hit.left-hit.right)>24
+                || Math.abs(confirmed.top+confirmed.bottom-hit.top-hit.bottom)>24
+                || isAutomationOperationCancelled())
+                return ActionResult.error(ResultCode.ACTION_FAILED,"Download control changed.",pkg);
+            ActionResult finalCheck = performInspectVisibleElements(pkg);
+            if (!finalCheck.ok) return finalCheck;
+            List<AutomationDriver.UiElementInfo> finalNodes=AccessibilityAutomationDriver.toElementsList(finalCheck.elements);
+            if (UiCheckHelper.containsLoginOrCaptcha(finalNodes) || !UiCheckHelper.detectBlockingErrorText(finalNodes).isEmpty()
+                || UiCheckHelper.isGenerationStillInProgress(finalNodes) || isAutomationOperationCancelled())
+                return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer no longer ready.",pkg);
+            hit=confirmed;
+        }
         try {
             JSONArray items = new JSONArray();
             JSONObject item = new JSONObject();

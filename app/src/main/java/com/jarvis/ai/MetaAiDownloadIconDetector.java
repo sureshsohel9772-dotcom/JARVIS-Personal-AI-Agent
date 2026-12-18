@@ -41,6 +41,64 @@ final class MetaAiDownloadIconDetector {
         }
         return found;
     }
+    /** Fullscreen viewer variant with X on the left and Download alone on the right.
+     * Requires the paired controls, dark toolbar and a broad bright artwork region.
+     * These are measured shapes, not a fixed-coordinate tap. */
+    static ChatGptSendIconDetector.Bounds findStandalone(Pixels p,int width,int height) {
+        if(width<240 || height<width*1.25) return null;
+        // Verify dark fullscreen background around the artwork and a bright, wide
+        // middle image (the workflow's pale 16:9 infographic).
+        int bright=0, dark=0;
+        for(int i=1;i<=9;i++) {
+            int x=width*i/10;
+            if(luma(p.color(x,height/2))>155) bright++;
+            if(luma(p.color(x,height/2-width/10))>155) bright++;
+            if(luma(p.color(x,height/2+width/10))>155) bright++;
+            if(luma(p.color(x,height/4))<65) dark++;
+            if(luma(p.color(x,height*3/4))<65) dark++;
+        }
+        if(bright<17 || dark<16) return null;
+        int step=Math.max(2,width/220),bestX=0,bestY=0,bestR=0,bestScore=0;
+        for(int r=Math.max(12,width*4/100);r<=width*6/100;r+=step) {
+            for(int y=width*9/100;y<=width*25/100;y+=step) {
+                for(int x=width*84/100;x<=width*95/100;x+=step) {
+                    if(x+r+2>=width || y-r-2<0 || y+r>=height) continue;
+                    int left=width-x;
+                    if(left-r-2<0) continue;
+                    int t=Math.max(2,r/12);
+                    // Both glyphs must be present on distinct dark circular buttons.
+                    if(!darkButton(p,x,y,r) || !darkButton(p,left,y,r)) continue;
+                    if(!nearWhite(p,left,y,t)) continue;
+                    boolean close=true;
+                    for(int i:new int[]{-29,29}) {
+                        if(!nearWhite(p,left+r*i/100,y+r*i/100,t)
+                            || !nearWhite(p,left+r*i/100,y-r*i/100,t)) close=false;
+                    }
+                    if(!close || !nearWhite(p,x,y-r*40/100,t)) continue;
+                    int[][] points={{0,-40},{0,-15},{0,12},{-18,-5},{18,-5},
+                        {-39,13},{39,13},{-35,34},{0,37},{35,34}};
+                    int score=0;
+                    for(int[] a:points) if(nearWhite(p,x+r*a[0]/100,y+r*a[1]/100,t)) score++;
+                    if(score<9) continue;
+                    if(bestScore>0 && (Math.abs(x-bestX)>r || Math.abs(y-bestY)>r)) return null;
+                    if(score>bestScore){bestScore=score;bestX=x;bestY=y;bestR=r;}
+                }
+            }
+        }
+        return bestScore==0?null:new ChatGptSendIconDetector.Bounds(bestX-bestR,bestY-bestR,bestX+bestR,bestY+bestR);
+    }
+
+    private static boolean darkButton(Pixels p,int x,int y,int r) {
+        int inside=luma(p.color(x,y-r*70/100)),outside=luma(p.color(x,y-r*115/100));
+        if(inside<9 || inside>85 || outside>55 || inside-outside<7) return false;
+        int dark=0;
+        for(int i=0;i<12;i++){
+            double a=i*Math.PI/6;
+            if(luma(p.color(x+(int)(r*.72*Math.cos(a)),y+(int)(r*.72*Math.sin(a))))<85)dark++;
+        }
+        return dark>=11;
+    }
+
     static ChatGptSendIconDetector.Bounds find(Pixels p, int width, int height,
         int shareLeft,int shareTop,int shareRight,int shareBottom) {
         if(width<240 || height<400 || shareLeft<width*.65 || shareBottom>height*.22

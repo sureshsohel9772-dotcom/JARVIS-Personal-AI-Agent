@@ -31,6 +31,9 @@ public class MetaAiViewerControlsTest {
         assertTrue(MetaAiViewerControls.isViewer(nodes));
         assertNull(MetaAiViewerControls.imageCard(nodes));
         assertFalse(MetaAiViewerControls.isViewer(Collections.singletonList(nodes.get(0))));
+        // New native layout has only X and download; the edit composer still identifies the viewer.
+        assertTrue(MetaAiViewerControls.isViewer(Arrays.asList(nodes.get(1),nodes.get(2))));
+        assertNull(MetaAiViewerControls.imageCard(Arrays.asList(nodes.get(1),nodes.get(2))));
     }
     @Test public void downloadLabelCanBeRepeatedOnComposeNode() {
         UiElementInfo download=node("android.view.View","Download","Download","",true,false,708,114,818,224);
@@ -44,6 +47,25 @@ public class MetaAiViewerControlsTest {
         assertTrue((found.left+found.right)/2>400 && (found.left+found.right)/2<680);
         assertNull(MetaAiDownloadIconDetector.findInfographic((x,y)->0xffffff,1080,2400,490,1980));
         assertNull(MetaAiDownloadIconDetector.findInfographic(graphic,1080,2400,1200,1980));
+    }
+    @Test public void standaloneDownloadRequiresCloseAndFullscreenImage() {
+        int width=1080,height=2400,cx=975,cy=169,r=55;
+        MetaAiDownloadIconDetector.Pixels pixels=(x,y)->{
+            if (y>=916 && y<=1467 && x>=50 && x<=1030) return 0xffffff;
+            int dx=x-cx,dy=y-cy,closeX=x-(width-cx);
+            if (Math.abs(closeX)<=20 && Math.abs(dy)<=20
+                && Math.abs(Math.abs(closeX)-Math.abs(dy))<4) return 0xffffff;
+            if ((Math.abs(dx)<3 && dy>=-25 && dy<=7)
+                || (dy>=-7 && dy<=7 && Math.abs(Math.abs(dx)-(7-dy))<4)
+                || (Math.abs(Math.abs(dx)-22)<4 && dy>=5 && dy<=20)
+                || (Math.abs(dy-21)<4 && Math.abs(dx)<=22)) return 0xffffff;
+            return dx*dx+dy*dy<r*r || closeX*closeX+dy*dy<r*r?0x1a1a1a:0;
+        };
+        ChatGptSendIconDetector.Bounds hit=MetaAiDownloadIconDetector.findStandalone(pixels,width,height);
+        assertNotNull(hit);
+        assertTrue(Math.abs((hit.left+hit.right)/2-cx)<16);
+        assertNull(MetaAiDownloadIconDetector.findStandalone((x,y)->x<200 && y<300?0:pixels.color(x,y),width,height));
+        assertNull(MetaAiDownloadIconDetector.findStandalone((x,y)->0xffffff,width,height));
     }
     @Test public void visualArrowTrayRequiresDarkViewerAndShareAnchor() {
         int width=1080,height=2400,cx=764,cy=169,r=55;

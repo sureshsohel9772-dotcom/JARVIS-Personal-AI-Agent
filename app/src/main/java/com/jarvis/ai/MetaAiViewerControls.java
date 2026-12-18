@@ -39,6 +39,7 @@ final class MetaAiViewerControls {
         return false;
     }
     static boolean isViewer(List<UiElementInfo> nodes) {
+        if (hasImageEditComposer(nodes)) return true;
         UiElementInfo share = shareAnchor(nodes);
         if (share == null) return false;
         for (UiElementInfo e : nodes) {

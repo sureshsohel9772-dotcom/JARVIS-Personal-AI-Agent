@@ -14,9 +14,15 @@ final class AdaptiveChatGptSend {
         if (!"MATCH".equals(driver.chatGptDraftState(draft))) return failure("Typed draft could not be verified.");
         ActionOutcome screen=initial;
         UiElementInfo control=choose(driver,screen);
+        // Try the visible arrow while the keyboard and composer are still in
+        // their current layout. Hiding the IME can recompose or lose the editor.
+        ActionOutcome sight=null;
         if(control==null) {
-            // Back is permitted only when Android exposes a visible IME window;
-            // never navigate out of a chat merely because a label is missing.
+            sight=driver.findChatGptVisualSend(draft);
+            if(verifiedVisual(sight)) control=sight.elements.get(0);
+        }
+        if(control==null) {
+            // Back is permitted only when Android exposes a visible IME window.
             driver.dismissChatGptKeyboard(draft);
             for(int i=0;i<4;i++) {
                 if(!pause(pollMs)) return failure("Cancelled.");
@@ -26,25 +32,29 @@ final class AdaptiveChatGptSend {
                     if(control!=null) break;
                 }
             }
+            if(control==null && safe(screen)) {
+                sight=driver.findChatGptVisualSend(draft);
+                if(verifiedVisual(sight)) control=sight.elements.get(0);
+            }
         }
         if(!safe(screen)||!"MATCH".equals(driver.chatGptDraftState(draft))) return failure("ChatGPT draft or screen changed.");
+        if(control==null) return failure("No unique current Send button (label, memory or visual icon). "
+            + (sight==null ? "" : sight.detail));
         ActionOutcome click;
-        UiElementInfo learned=control;
-        boolean semantic=control!=null && ChatGptSendController.findSend(screen.elements)==control;
-        if(control!=null) {
-            if(semantic) click=ChatGptSendController.clickWithFallback(driver,screen,control);
-            else click=driver.tapAt((control.left+control.right)/2f,(control.top+control.bottom)/2f,"chatgpt");
-        } else {
-            // Last resort: Android screenshot of this approved app, constrained to
-            // the toolbar, with the cyan circular upward-arrow shape confirmed.
-            ActionOutcome sight=driver.findChatGptVisualSend(draft);
-            if(!sight.ok||!PKG.equals(sight.targetPackage)||sight.elements.size()!=1)
-                return failure("No unique current Send button (label, memory or visual icon).");
-            control=sight.elements.get(0);
-            if(!ChatGptSendController.hasBounds(control)||!"MATCH".equals(driver.chatGptDraftState(draft)))
-                return failure("Visual Send or draft changed.");
+        boolean semantic=ChatGptSendController.findSend(screen.elements)==control;
+        boolean visual=verifiedVisual(sight) && sight.elements.get(0)==control;
+        UiElementInfo learned=semantic ? control : null;
+        // ACTION_CLICK on a Compose child/ancestor can report success without
+        // delivering a real click to Send. Use the current small button bounds
+        // (or independently recognized visual arrow) for a single real tap.
+        // Never reuse saved coordinates or repeat an uncertain dispatch.
+        if(visual || isSmallComposerControl(control,screen)) {
+            if(Thread.currentThread().isInterrupted()) return failure("Cancelled before Send.");
             click=driver.tapAt((control.left+control.right)/2f,(control.top+control.bottom)/2f,"chatgpt");
-            learned=null; // Never store pixel coordinates as a selector.
+        } else if(semantic) {
+            click=ChatGptSendController.clickWithFallback(driver,screen,control);
+        } else {
+            return failure("Learned Send control has unsafe bounds.");
         }
         if(!click.ok) return click;
         for(int i=0;i<7;i++) {
@@ -60,6 +70,21 @@ final class AdaptiveChatGptSend {
             if("OTHER".equals(state)) return failure("Draft changed unexpectedly; not sending again.");
         }
         return failure("Send dispatched but draft did not clear; not repeating an uncertain send.");
+    }
+
+    private static boolean verifiedVisual(ActionOutcome sight) {
+        return sight!=null && sight.ok && PKG.equals(sight.targetPackage)
+            && sight.elements.size()==1 && ChatGptSendController.hasBounds(sight.elements.get(0));
+    }
+
+    private static boolean isSmallComposerControl(UiElementInfo control, ActionOutcome screen) {
+        UiElementInfo editor=UiCheckHelper.findPromptInputField(screen.elements);
+        if(!ChatGptSendController.hasBounds(control)||!ChatGptSendController.hasBounds(editor)) return false;
+        int w=editor.right-editor.left;
+        int size=Math.max(control.right-control.left, control.bottom-control.top);
+        // Do not tap a broad parent or a historical control far from the editor.
+        return size<=w/3 && control.bottom>=editor.top
+            && control.top<=editor.bottom+w/3 && control.left>=editor.left+w/2;
     }
 
     private static UiElementInfo choose(AutomationDriver driver, ActionOutcome screen) {

@@ -34,7 +34,7 @@ public class AdaptiveChatGptSendTest {
     @Test public void keyboardRecoveryLearnsOnlyVerifiedSuccessfulSend() {
         Fake driver=new Fake(); driver.afterKeyboard=screen(SEND);
         assertTrue(AdaptiveChatGptSend.send(driver,screen(),"draft",0).ok);
-        assertEquals(1,driver.hides);assertEquals(1,driver.clicks);assertEquals(0,driver.taps);
+        assertEquals(1,driver.hides);assertEquals(0,driver.clicks);assertEquals(1,driver.taps);
         assertEquals(1,driver.remembered);
     }
 
@@ -42,14 +42,21 @@ public class AdaptiveChatGptSendTest {
         Fake driver=new Fake();
         driver.visual=ActionOutcome.inspection("visual",PKG,Arrays.asList(VISUAL));
         assertTrue(AdaptiveChatGptSend.send(driver,screen(),"draft",0).ok);
-        assertEquals(1,driver.taps);assertEquals(980f,driver.x,0f);
+        assertEquals(1,driver.taps);assertEquals(980f,driver.x,0f);assertEquals(0,driver.hides);
         assertEquals(0,driver.clicks);assertEquals(0,driver.remembered);
+    }
+
+    @Test public void visibleSendUsesSinglePhysicalTapWithKeyboardStillOpen() {
+        Fake driver=new Fake();
+        assertTrue(AdaptiveChatGptSend.send(driver,screen(SEND),"draft",0).ok);
+        assertEquals(0,driver.hides);assertEquals(0,driver.clicks);assertEquals(1,driver.taps);
+        assertEquals(980f,driver.x,0f);assertEquals(1,driver.remembered);
     }
 
     @Test public void uncertainClickIsNotRepeatedOrLearned() {
         Fake driver=new Fake();driver.clearAfterClick=false;
         assertFalse(AdaptiveChatGptSend.send(driver,screen(SEND),"draft",0).ok);
-        assertEquals(1,driver.clicks);assertEquals(0,driver.taps);assertEquals(0,driver.remembered);
+        assertEquals(0,driver.clicks);assertEquals(1,driver.taps);assertEquals(0,driver.remembered);
     }
 
     @Test public void wrongDraftDoesNotTapOrHideKeyboard() {

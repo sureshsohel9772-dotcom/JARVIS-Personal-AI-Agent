@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.annotation.TargetApi;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -1246,6 +1248,46 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
+    /**
+     * Copies exact inputText to ClipboardManager, focuses the editable Compose/View field, clears any
+     * partial leftover content to prevent duplication, pastes via ACTION_PASTE, and verifies full text.
+     */
+    public static void focusAndPasteText(
+        Context context,
+        String viewId,
+        String contentDesc,
+        String text,
+        String inputText,
+        String targetApp,
+        ActionCallback callback
+    ) {
+        if (inputText == null || inputText.trim().isEmpty()) {
+            deliverResult(
+                callback,
+                ActionResult.error(ResultCode.INVALID_ARGUMENT, "inputText cannot be empty.", "")
+            );
+            return;
+        }
+        runWorkerTask(
+            context,
+            callback,
+            service -> service.performFocusAndPasteText(viewId, contentDesc, text, inputText, targetApp)
+        );
+    }
+
+    /** Safely dismisses an open soft keyboard inside targetApp without exiting the current screen/project. */
+    public static void dismissTargetKeyboard(
+        Context context,
+        String targetApp,
+        ActionCallback callback
+    ) {
+        runWorkerTask(
+            context,
+            callback,
+            service -> service.performDismissTargetKeyboard(targetApp)
+        );
+    }
+
     public static void scroll(
         Context context,
         String direction,
@@ -1914,6 +1956,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return performGlobalAction(GLOBAL_ACTION_BACK)
             ? ActionResult.success("Visible picker keyboard dismissed.", pkg, "ime_back")
             : ActionResult.error(ResultCode.ACTION_FAILED, "Picker keyboard was not dismissed.", pkg);
+    }
+
+    private ActionResult performDismissTargetKeyboard(String targetApp) {
+        WindowValidation window = validateActiveTargetWindow(targetApp);
+        String pkg = window.ok ? window.packageName : "";
+        safeRecycle(window.root);
+        if (!window.ok) {
+            return window.errorResult;
+        }
+        if (!isInputMethodWindowVisible(this)) {
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                "No visible Android keyboard; Back not pressed.", pkg);
+        }
+        if (isAutomationOperationCancelled()) {
+            return automationCancelledResult(pkg);
+        }
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+            ? ActionResult.success("Visible keyboard dismissed.", pkg, "ime_back")
+            : ActionResult.error(ResultCode.ACTION_FAILED, "Keyboard was not dismissed.", pkg);
     }
 
     private ActionResult performSubmitSearchAction(String targetApp) {
@@ -3664,7 +3725,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
 
             TextVerificationOutcome verification = new TextVerificationOutcome(false, "mismatch");
-            long[] retryDelays = {0L, 120L, 150L, 200L};
+            long[] retryDelays = {0L, 120L, 180L, 260L};
             for (long delayMs : retryDelays) {
                 if (delayMs > 0L) {
                     sleepQuietly(delayMs);
@@ -3674,6 +3735,33 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     && editableNode.isShowingHintText();
                 CharSequence actualText = editableNode.getText();
                 verification = verifyEnteredText(inputText, actualText, showingHint);
+                if (!verification.verified) {
+                    // Android 16 Jetpack Compose may replace the AccessibilityNodeInfo after input.
+                    AccessibilityNodeInfo freshRoot = getRootInActiveWindow();
+                    if (freshRoot != null) {
+                        try {
+                            AccessibilityNodeInfo focused = freshRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                            if (focused != null) {
+                                try {
+                                    if (!isSensitiveNode(focused) && focused.isEditable()) {
+                                        boolean fHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                            && focused.isShowingHintText();
+                                        TextVerificationOutcome freshCheck = verifyEnteredText(
+                                            inputText, focused.getText(), fHint
+                                        );
+                                        if (freshCheck.verified) {
+                                            verification = freshCheck;
+                                        }
+                                    }
+                                } finally {
+                                    if (focused != freshRoot) safeRecycle(focused);
+                                }
+                            }
+                        } finally {
+                            safeRecycle(freshRoot);
+                        }
+                    }
+                }
                 if (verification.verified) {
                     break;
                 }
@@ -3719,6 +3807,162 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    private ActionResult performFocusAndPasteText(
+        String viewId,
+        String contentDesc,
+        String text,
+        String inputText,
+        String targetApp
+    ) {
+        WindowValidation window = validateActiveTargetWindow(targetApp);
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        AccessibilityNodeInfo root = window.root;
+        String pkg = window.packageName;
+        NodeLookupResult lookup = null;
+        AccessibilityNodeInfo editableNode = null;
+        try {
+            // Put exact prompt onto Android clipboard on the main looper.
+            final boolean[] clipOk = {false};
+            final java.util.concurrent.CountDownLatch clipLatch = new java.util.concurrent.CountDownLatch(1);
+            Handler mainHandler = new Handler(Looper.getMainLooper());
+            mainHandler.post(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("JARVIS Animation Prompt", inputText));
+                        clipOk[0] = true;
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Clipboard copy failed", e);
+                } finally {
+                    clipLatch.countDown();
+                }
+            });
+            try {
+                clipLatch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return automationCancelledResult(pkg);
+            }
+            if (!clipOk[0]) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Could not copy animation prompt to clipboard.", pkg);
+            }
+
+            lookup = findNodeByPriority(root, viewId, contentDesc, text, true);
+            if (lookup.securityRejected) {
+                return ActionResult.error(ResultCode.SECURITY_REJECTED, "Sensitive field rejected.", pkg);
+            }
+            if (lookup.node == null) {
+                AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (focused != null && !isSensitiveNode(focused) && focused.isEditable()) {
+                    editableNode = focused;
+                } else {
+                    if (focused != null && focused != root) safeRecycle(focused);
+                    return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Target input field not found for paste.", pkg);
+                }
+            } else {
+                editableNode = resolveEditableNode(root, lookup.node);
+            }
+            if (editableNode == null || isSensitiveNode(editableNode) || !editableNode.isEnabled()) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Editable field unavailable for paste.", pkg);
+            }
+
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
+            if (editableNode.isClickable() && !editableNode.isFocused()) {
+                editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            if (editableNode.isFocusable() && !editableNode.isFocused()) {
+                editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            }
+            sleepQuietly(120L);
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
+            editableNode.refresh();
+
+            // Clear any partial leftover text first so paste NEVER duplicates text.
+            boolean showingHintBefore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && editableNode.isShowingHintText();
+            CharSequence existingSeq = editableNode.getText();
+            String existingStr = (!showingHintBefore && existingSeq != null) ? existingSeq.toString() : "";
+            if (!existingStr.isEmpty() && !UiCheckHelper.isFlowPromptPlaceholderText(existingStr, "")) {
+                Bundle clearArgs = new Bundle();
+                clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+                if (!editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs)) {
+                    Bundle selArgs = new Bundle();
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingStr.length());
+                    editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+                }
+                sleepQuietly(80L);
+                editableNode.refresh();
+            }
+
+            if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
+            boolean pasted = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            if (!pasted) {
+                editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                sleepQuietly(150L);
+                editableNode.refresh();
+                pasted = editableNode.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            }
+            if (!pasted) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "ACTION_PASTE rejected by target field.", pkg);
+            }
+
+            TextVerificationOutcome verification = new TextVerificationOutcome(false, "mismatch");
+            long[] retryDelays = {60L, 140L, 220L, 300L};
+            for (long delayMs : retryDelays) {
+                sleepQuietly(delayMs);
+                editableNode.refresh();
+                boolean showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && editableNode.isShowingHintText();
+                verification = verifyEnteredText(inputText, editableNode.getText(), showingHint);
+                if (!verification.verified) {
+                    AccessibilityNodeInfo freshRoot = getRootInActiveWindow();
+                    if (freshRoot != null) {
+                        try {
+                            AccessibilityNodeInfo focused = freshRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                            if (focused != null) {
+                                try {
+                                    if (!isSensitiveNode(focused) && focused.isEditable()) {
+                                        boolean fHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                                            && focused.isShowingHintText();
+                                        TextVerificationOutcome freshCheck = verifyEnteredText(
+                                            inputText, focused.getText(), fHint
+                                        );
+                                        if (freshCheck.verified) verification = freshCheck;
+                                    }
+                                } finally {
+                                    if (focused != freshRoot) safeRecycle(focused);
+                                }
+                            }
+                        } finally {
+                            safeRecycle(freshRoot);
+                        }
+                    }
+                }
+                if (verification.verified) break;
+            }
+            if (!verification.verified) {
+                return ActionResult.error(ResultCode.ACTION_FAILED,
+                    "Clipboard paste ran, but field content did not verify against full prompt.", pkg);
+            }
+            return ActionResult.success("Text pasted and verified (" + verification.matchType + ").",
+                pkg, "clipboard_paste");
+        } finally {
+            if (editableNode != null && editableNode != root
+                && (lookup == null || editableNode != lookup.node)) {
+                safeRecycle(editableNode);
+            }
+            if (lookup != null && lookup.node != null && lookup.node != root) {
+                safeRecycle(lookup.node);
+            }
+            safeRecycle(root);
+        }
+    }
+
     static TextVerificationOutcome verifyEnteredText(
         String expectedText,
         CharSequence actualText,
@@ -3727,7 +3971,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (expectedText == null) {
             return new TextVerificationOutcome(false, "invalid");
         }
-        String actual = (!showingHintText && actualText != null) ? actualText.toString() : "";
+        String rawActual = (!showingHintText && actualText != null) ? actualText.toString() : "";
+        String actual = UiCheckHelper.isFlowPromptPlaceholderText(rawActual, "") ? "" : rawActual;
         if (expectedText.isEmpty()) {
             return new TextVerificationOutcome(actual.isEmpty(), actual.isEmpty() ? "cleared" : "mismatch");
         }
@@ -3833,7 +4078,45 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
         }
-        return found;
+        if (found != null) {
+            return found;
+        }
+        // Compose fallback: a non-editable placeholder TextView ("What do you want to make?") may be a
+        // sibling inside the composer container, or the editable input may be nested in its parent.
+        AccessibilityNodeInfo parent = matched.getParent();
+        for (int depth = 0; depth < 2 && parent != null; depth++) {
+            AccessibilityNodeInfo nextParent = null;
+            boolean keepParent = false;
+            try {
+                if (!isSensitiveNode(parent) && parent.isEditable() && parent.isVisibleToUser()) {
+                    keepParent = true;
+                    return parent;
+                }
+                int cc = parent.getChildCount();
+                for (int i = 0; i < cc; i++) {
+                    AccessibilityNodeInfo sib = parent.getChild(i);
+                    if (sib == null) continue;
+                    if (!isSensitiveNode(sib) && sib.isEditable() && sib.isVisibleToUser()) {
+                        return sib;
+                    }
+                    if (sib != root && sib != matched) safeRecycle(sib);
+                }
+                nextParent = parent.getParent();
+            } finally {
+                if (!keepParent && parent != root && parent != matched) safeRecycle(parent);
+            }
+            parent = nextParent;
+        }
+        if (root != null) {
+            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused != null) {
+                if (!isSensitiveNode(focused) && focused.isEditable() && focused.isVisibleToUser()) {
+                    return focused;
+                }
+                if (focused != root && focused != matched) safeRecycle(focused);
+            }
+        }
+        return null;
     }
 
     private static boolean hasAccessibilityAction(AccessibilityNodeInfo node, int actionId) {
@@ -3998,11 +4281,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         if (node.isEditable() && node.isEnabled()) {
                             String meta = buildNodeMetaLower(node);
                             boolean isSearch = meta.contains("search");
-                            boolean isPromptHint = meta.contains("message")
+                            boolean isPromptHint = meta.contains("what do you want to make")
+                                || meta.contains("message")
                                 || meta.contains("ask")
                                 || meta.contains("prompt")
                                 || meta.contains("chat")
                                 || meta.contains("describe")
+                                || meta.contains("animate")
+                                || meta.contains("motion")
                                 || meta.contains("imagine");
                             if (!isSearch && isPromptHint && preferredMatch == null) {
                                 preferredMatch = node;

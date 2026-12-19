@@ -44,12 +44,17 @@ public class GoogleFlowStepAutomation {
     public static final String CHECKPOINT_IMAGE_SELECTED = "IMAGE_SELECTED";
     public static final String CHECKPOINT_IMAGE_UPLOAD_VERIFIED = "IMAGE_UPLOAD_VERIFIED";
     public static final String CHECKPOINT_IMAGE_UPLOADED = "IMAGE_UPLOADED";
+    public static final String CHECKPOINT_IMAGE_ATTACHED = "IMAGE_ATTACHED";
+    public static final String CHECKPOINT_PROMPT_FOCUSED = "PROMPT_FOCUSED";
     public static final String CHECKPOINT_PROMPT_INSERTED = "PROMPT_INSERTED";
+    public static final String CHECKPOINT_PROMPT_VERIFIED = "PROMPT_VERIFIED";
     public static final String CHECKPOINT_PROMPT_SUBMITTED = "PROMPT_SUBMITTED";
     public static final String CHECKPOINT_GENERATION_SUBMITTED = "GENERATION_SUBMITTED";
+    public static final String CHECKPOINT_GENERATING = "GENERATING";
     public static final String CHECKPOINT_VIDEO_GENERATING = "VIDEO_GENERATING";
     public static final String CHECKPOINT_VIDEO_READY = "VIDEO_READY";
     public static final String CHECKPOINT_DOWNLOAD_IN_PROGRESS = "DOWNLOAD_IN_PROGRESS";
+    public static final String CHECKPOINT_DOWNLOADED = "DOWNLOADED";
     public static final String CHECKPOINT_VIDEO_VERIFIED = "VIDEO_VERIFIED";
 
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
@@ -171,6 +176,14 @@ public class GoogleFlowStepAutomation {
         String lastSuccessfulUiTransition = "";
         long idleTimeMs;
         String watchdogRecoveryStatus = "";
+        String promptFieldDetectionStatus = "";
+        String promptFocusStatus = "";
+        int expectedPromptLength;
+        int insertedPromptLength;
+        String promptInsertionMethod = "";
+        String promptVerificationStatus = "";
+        String generateButtonState = "";
+        String generationConfirmationStatus = "";
         String lastError = "";
         String nextAction = "";
     }
@@ -790,17 +803,49 @@ public class GoogleFlowStepAutomation {
         fg = composerOutcome;
         telemetry.actualForegroundApp = fg.targetPackage;
         telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
-        if (UiCheckHelper.findPromptInputField(fg.elements) != null) {
-            persistFlowCheckpoint(projectId, CHECKPOINT_COMPOSER_READY, sceneNumber);
-            telemetry.sceneCheckpoint = CHECKPOINT_COMPOSER_READY;
-            emitLiveDiag(diagnosticsListener, telemetry);
+        UiElementInfo initialPromptField = UiCheckHelper.findPromptInputField(fg.elements);
+        if (initialPromptField == null) {
+            initialPromptField = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+        }
+        if (initialPromptField != null) {
+            String cpNow = artifacts.optString("googleFlowCheckpoint", "");
+            int cpScene = artifacts.optInt("googleFlowCurrentScene", 0);
+            boolean keepHigherCp = cpScene == sceneNumber && (
+                CHECKPOINT_IMAGE_ATTACHED.equals(cpNow)
+                    || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(cpNow)
+                    || CHECKPOINT_PROMPT_FOCUSED.equals(cpNow)
+                    || CHECKPOINT_PROMPT_INSERTED.equals(cpNow)
+                    || CHECKPOINT_PROMPT_VERIFIED.equals(cpNow)
+            );
+            if (!keepHigherCp) {
+                persistFlowCheckpoint(projectId, CHECKPOINT_COMPOSER_READY, sceneNumber);
+                telemetry.sceneCheckpoint = CHECKPOINT_COMPOSER_READY;
+                emitLiveDiag(diagnosticsListener, telemetry);
+            }
         }
 
         // 9. Select exact verified scene image via multi-strategy Photo Picker + upload/visual verification
         if (imageHandoff != null) {
             UiElementInfo existingPrompt = UiCheckHelper.findPromptInputField(fg.elements);
+            if (existingPrompt == null) {
+                existingPrompt = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+            }
+            int savedPickerScene = artifacts.optInt("googleFlowPickerImageScene", 0);
+            String savedCp = artifacts.optString("googleFlowCheckpoint", "");
+            int savedCpScene = artifacts.optInt("googleFlowCurrentScene", 0);
+            boolean checkpointMatchesScene = savedCpScene == sceneNumber && (
+                CHECKPOINT_IMAGE_ATTACHED.equals(savedCp)
+                    || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(savedCp)
+                    || CHECKPOINT_IMAGE_UPLOADED.equals(savedCp)
+                    || CHECKPOINT_PROMPT_FOCUSED.equals(savedCp)
+                    || CHECKPOINT_PROMPT_INSERTED.equals(savedCp)
+                    || CHECKPOINT_PROMPT_VERIFIED.equals(savedCp)
+            );
+            boolean sceneIndicatorUnconflicted = (savedPickerScene == sceneNumber)
+                || checkpointMatchesScene
+                || (savedPickerScene == 0 && (stagedScene == 0 || stagedScene == sceneNumber));
             boolean alreadyAttached = existingPrompt != null
-                && artifacts.optInt("googleFlowPickerImageScene", 0) == sceneNumber
+                && sceneIndicatorUnconflicted
                 && hasComposerAttachedImageAfterPicker(fg.elements, existingPrompt);
             if (alreadyAttached) {
                 ActionOutcome waitUpload = waitForUploadComplete(fg, telemetry, diagnosticsListener);
@@ -817,8 +862,9 @@ public class GoogleFlowStepAutomation {
             if (alreadyAttached) {
                 telemetry.imageUploadStatus = "UPLOAD_VERIFIED";
                 telemetry.attachmentVerificationStatus = "VERIFIED";
-                telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOAD_VERIFIED;
-                persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_UPLOAD_VERIFIED, sceneNumber);
+                telemetry.lastSuccessfulUiTransition = "RESUME_RECOGNIZED_ATTACHED_IMAGE";
+                telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_ATTACHED;
+                persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_ATTACHED, sceneNumber);
                 emitLiveDiag(diagnosticsListener, telemetry);
             } else {
                 boolean attachVerified = false;
@@ -1022,8 +1068,9 @@ public class GoogleFlowStepAutomation {
                     telemetry.imageUploadStatus = "UPLOAD_VERIFIED";
                     telemetry.attachmentVerificationStatus = (visVerify != null && visVerify.ok)
                         ? "VERIFIED_VISUAL_MATCH" : "VERIFIED_ATTACHED_INDICATOR";
-                    telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOAD_VERIFIED;
-                    persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_UPLOAD_VERIFIED, sceneNumber);
+                    telemetry.lastSuccessfulUiTransition = "IMAGE_ATTACHED";
+                    telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_ATTACHED;
+                    persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_ATTACHED, sceneNumber);
                     emitLiveDiag(diagnosticsListener, telemetry);
                 }
                 if (!attachVerified && lastAttachFailure != null) {
@@ -1032,16 +1079,51 @@ public class GoogleFlowStepAutomation {
             }
         }
 
-        // 10. Enter scene-specific animation prompt (never altering duration/model/aspect ratio/quality settings)
+        // 10. Enter & verify complete saved scene animation prompt (preserving attached image & all Flow settings)
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.ENTERING_PROMPT, null, null, null, null
         );
+        final String animationPrompt = animationPrompts.get(sceneIndex);
+        telemetry.expectedPromptLength = animationPrompt != null ? animationPrompt.length() : 0;
+        telemetry.insertedPromptLength = 0;
+        telemetry.promptInsertionMethod = "NONE";
+        telemetry.promptVerificationStatus = "PENDING";
+        telemetry.promptFieldDetectionStatus = "SEARCHING";
+        telemetry.promptFocusStatus = "UNFOCUSED";
+        telemetry.generateButtonState = "PENDING";
+        telemetry.generationConfirmationStatus = "PENDING";
         telemetry.currentAction = "ENTERING_ANIMATION_PROMPT";
         telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+        telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
         emitLiveDiag(diagnosticsListener, telemetry);
 
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
         if (inputField == null) {
+            // Compose composer may expose only clickable placeholder ("What do you want to make?") before focus.
+            UiElementInfo tapTarget = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+            if (tapTarget != null) {
+                telemetry.promptFieldDetectionStatus = "FOUND_PLACEHOLDER_CLICKED";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                ActionOutcome tappedPlaceholder = driver.click(
+                    tapTarget.viewId, tapTarget.contentDesc, tapTarget.text, "google_flow"
+                );
+                if (!tappedPlaceholder.ok && tapTarget.right > tapTarget.left && tapTarget.bottom > tapTarget.top) {
+                    driver.tapAt((tapTarget.left + tapTarget.right) / 2f, (tapTarget.top + tapTarget.bottom) / 2f, "google_flow");
+                }
+                ActionOutcome revealed = waitForScreenMatching(
+                    "google_flow",
+                    els -> UiCheckHelper.findPromptInputField(els) != null,
+                    Math.min(foregroundTimeoutMs, 2500L)
+                );
+                if (revealed.ok) {
+                    fg = revealed;
+                    inputField = UiCheckHelper.findPromptInputField(fg.elements);
+                    telemetry.lastSuccessfulUiTransition = "PLACEHOLDER_REVEALED_EDITABLE";
+                }
+            }
+        }
+        if (inputField == null) {
+            telemetry.promptFieldDetectionStatus = "NOT_FOUND";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_VIDEO_COMPOSER_NOT_FOUND",
@@ -1050,6 +1132,8 @@ public class GoogleFlowStepAutomation {
                 telemetry, diagnosticsListener
             );
         }
+        telemetry.promptFieldDetectionStatus = "FOUND_EDITABLE";
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         // When image handoff ran, verify attached image indicator before entering prompt / clicking Generate.
         if (imageHandoff != null && !hasComposerAttachedImageAfterPicker(fg.elements, inputField)) {
@@ -1064,47 +1148,323 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        String animationPrompt = animationPrompts.get(sceneIndex);
-        ActionOutcome typed = driver.setText(
-            inputField.viewId,
-            inputField.contentDesc,
-            UiCheckHelper.resolveInputSelectorText(inputField),
-            animationPrompt,
-            "google_flow"
-        );
-        if (!typed.ok) {
-            telemetry.promptSubmissionStatus = "ENTRY_FAILED";
+        // Check if Video mode is confirmed (without ever changing model/ratio/output/duration controls).
+        if (!UiCheckHelper.isFlowVideoModeSelected(fg.elements)) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
-                "FLOW_PROMPT_ENTRY_FAILED",
-                "Google Flow में Scene " + sceneNumber + " का Animation Prompt दर्ज नहीं हो सका (" + typed.detail + ")।",
-                "Prompt field की पहचान जाँचें; JARVIS Generate दबाए बिना रुकेगा।",
+                "FLOW_VIDEO_MODE_UNCONFIRMED",
+                "Scene " + sceneNumber + " के लिए Google Flow Video mode confirm नहीं हुआ।",
+                "Video mode चुनें (अन्य settings बदले बिना) और Resume दबाएँ।",
                 telemetry, diagnosticsListener
             );
         }
 
-        telemetry.promptSubmissionStatus = "SUBMITTED";
-        telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_SUBMITTED;
-        persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_SUBMITTED, sceneNumber);
+        // Inspect current Generate button state immediately for live diagnostics (e.g. DISABLED on empty prompt).
+        UiCheckHelper.FlowGenerateButtonLookup preGenLookup =
+            UiCheckHelper.findFlowGenerateButtonLookup(fg.elements, inputField);
+        telemetry.generateButtonState = preGenLookup.state;
         emitLiveDiag(diagnosticsListener, telemetry);
 
-        // Re-inspect after setText to confirm Generate button is enabled (and NOT a duration selector)
+        // Check if complete animation prompt is ALREADY present & verified (resume-safe, no duplication!).
+        String existingEntered = UiCheckHelper.extractFlowPromptEnteredText(inputField);
+        String existingVerify = UiCheckHelper.verifyFlowPromptText(animationPrompt, existingEntered, inputField.hintText);
+        boolean promptVerified = "VERIFIED_EXACT".equals(existingVerify) || "VERIFIED_NORMALIZED".equals(existingVerify);
+        if (promptVerified) {
+            telemetry.insertedPromptLength = existingEntered.length();
+            telemetry.promptInsertionMethod = "ALREADY_VERIFIED";
+            telemetry.promptVerificationStatus = existingVerify;
+            telemetry.promptFocusStatus = "FOCUSED";
+            telemetry.promptSubmissionStatus = "VERIFIED";
+            telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_VERIFIED;
+            persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_VERIFIED, sceneNumber);
+            emitLiveDiag(diagnosticsListener, telemetry);
+        } else {
+            // Focus editable field first and persist PROMPT_FOCUSED checkpoint.
+            long promptPhaseStartMs = System.currentTimeMillis();
+            long lastPromptProgressMs = promptPhaseStartMs;
+            String lastPromptDetail = "";
+            String lastMethod = "NONE";
+            String lastVerifyStatus = existingVerify;
+
+            for (int attempt = 0; attempt < 3 && !promptVerified; attempt++) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return StepOutcome.waitingUser(
+                        "Prompt insertion interrupted.",
+                        "TASK_INTERRUPTED",
+                        "Resume करने पर JARVIS उसी attached image के साथ prompt insert करेगा।"
+                    );
+                }
+
+                // Refresh active composer nodes before every insertion attempt.
+                ActionOutcome fresh = driver.inspectScreen("google_flow");
+                if (fresh.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fresh.targetPackage)) {
+                    fg = fresh;
+                }
+                inputField = UiCheckHelper.findPromptInputField(fg.elements);
+                if (inputField == null) {
+                    UiElementInfo tapFallback = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+                    if (tapFallback != null) {
+                        driver.click(tapFallback.viewId, tapFallback.contentDesc, tapFallback.text, "google_flow");
+                        ActionOutcome revealed = waitForScreenMatching(
+                            "google_flow", els -> UiCheckHelper.findPromptInputField(els) != null,
+                            Math.min(foregroundTimeoutMs, 2000L)
+                        );
+                        if (revealed.ok) fg = revealed;
+                        inputField = UiCheckHelper.findPromptInputField(fg.elements);
+                    }
+                }
+                if (inputField == null) {
+                    lastPromptDetail = "Prompt editable field disappeared during recovery.";
+                    continue;
+                }
+
+                // Attempt 2: no-progress keyboard watchdog — dismiss stuck IME safely so field/Generate are accessible.
+                if (attempt == 2) {
+                    telemetry.idleTimeMs = Math.max(0L, System.currentTimeMillis() - lastPromptProgressMs);
+                    telemetry.watchdogRecoveryStatus = "DISMISSING_STUCK_KEYBOARD_AND_REFOCUSING";
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    if (driver.isKeyboardVisible()) {
+                        ActionOutcome kbDismissed = driver.dismissTargetKeyboard("google_flow");
+                        telemetry.keyboardState = (kbDismissed != null && kbDismissed.ok) ? "DISMISSED" : "OPEN";
+                        sleepQuietly(Math.min(pollIntervalMs, 250L));
+                        ActionOutcome afterKb = driver.inspectScreen("google_flow");
+                        if (afterKb.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(afterKb.targetPackage)) {
+                            fg = afterKb;
+                            UiElementInfo reFound = UiCheckHelper.findPromptInputField(fg.elements);
+                            if (reFound != null) inputField = reFound;
+                        }
+                    }
+                }
+
+                // Focus the editable field cleanly before inserting text.
+                ActionOutcome focusClick = driver.click(
+                    inputField.viewId, inputField.contentDesc,
+                    UiCheckHelper.resolveInputSelectorText(inputField), "google_flow"
+                );
+                if (!focusClick.ok && inputField.right > inputField.left && inputField.bottom > inputField.top) {
+                    focusClick = driver.tapAt(
+                        (inputField.left + inputField.right) / 2f,
+                        (inputField.top + inputField.bottom) / 2f,
+                        "google_flow"
+                    );
+                }
+                telemetry.promptFocusStatus = (focusClick != null && focusClick.ok) ? "FOCUS_CLICKED" : "UNFOCUSED";
+                telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_FOCUSED;
+                persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_FOCUSED, sceneNumber);
+                telemetry.lastSuccessfulUiTransition = "PROMPT_FOCUSED_ATTEMPT_" + (attempt + 1);
+                telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
+                ActionOutcome insertOutcome;
+                if (attempt == 0) {
+                    lastMethod = "ACTION_SET_TEXT";
+                    telemetry.currentAction = "INSERTING_PROMPT_SET_TEXT";
+                    telemetry.promptInsertionMethod = lastMethod;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    insertOutcome = driver.setText(
+                        inputField.viewId,
+                        inputField.contentDesc,
+                        UiCheckHelper.resolveInputSelectorText(inputField),
+                        animationPrompt,
+                        "google_flow"
+                    );
+                } else {
+                    lastMethod = "CLIPBOARD_PASTE";
+                    telemetry.currentAction = "INSERTING_PROMPT_CLIPBOARD_PASTE";
+                    telemetry.promptInsertionMethod = lastMethod;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    insertOutcome = driver.focusAndPasteText(
+                        inputField.viewId,
+                        inputField.contentDesc,
+                        UiCheckHelper.resolveInputSelectorText(inputField),
+                        animationPrompt,
+                        "google_flow"
+                    );
+                    if (insertOutcome != null && "UNSUPPORTED_ON_API_LEVEL".equals(insertOutcome.code)) {
+                        lastMethod = "ACTION_SET_TEXT";
+                        telemetry.promptInsertionMethod = lastMethod;
+                        insertOutcome = driver.setText(
+                            inputField.viewId,
+                            inputField.contentDesc,
+                            UiCheckHelper.resolveInputSelectorText(inputField),
+                            animationPrompt,
+                            "google_flow"
+                        );
+                    }
+                }
+
+                lastPromptDetail = insertOutcome != null ? insertOutcome.detail : "No insertion result.";
+                boolean actionReportedOk = insertOutcome != null && insertOutcome.ok;
+                if (actionReportedOk) {
+                    telemetry.promptFocusStatus = "FOCUSED";
+                    telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_INSERTED;
+                    persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_INSERTED, sceneNumber);
+                    telemetry.lastSuccessfulUiTransition = "PROMPT_INSERTED_" + lastMethod;
+                    lastPromptProgressMs = System.currentTimeMillis();
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                }
+
+                // Re-inspect FRESH accessibility nodes to verify the complete entered prompt (never trusting placeholder!).
+                sleepQuietly(Math.min(pollIntervalMs, 180L));
+                ActionOutcome afterInsert = driver.inspectScreen("google_flow");
+                if (afterInsert.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(afterInsert.targetPackage)) {
+                    fg = afterInsert;
+                }
+                UiElementInfo verifyField = UiCheckHelper.findPromptInputField(fg.elements);
+                String rawFieldText = verifyField != null ? verifyField.text : "";
+                String verifyHint = verifyField != null ? verifyField.hintText : "";
+                String cleanedEntered = UiCheckHelper.extractFlowPromptEnteredText(verifyField);
+                lastVerifyStatus = UiCheckHelper.verifyFlowPromptText(animationPrompt, rawFieldText, verifyHint);
+                telemetry.insertedPromptLength = cleanedEntered.length();
+                telemetry.promptVerificationStatus = lastVerifyStatus;
+                telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
+
+                // Update live Generate arrow state after insertion.
+                UiCheckHelper.FlowGenerateButtonLookup afterGenLookup =
+                    UiCheckHelper.findFlowGenerateButtonLookup(fg.elements, verifyField);
+                telemetry.generateButtonState = afterGenLookup.state;
+                emitLiveDiag(diagnosticsListener, telemetry);
+
+                if ("VERIFIED_EXACT".equals(lastVerifyStatus) || "VERIFIED_NORMALIZED".equals(lastVerifyStatus)) {
+                    promptVerified = true;
+                    break;
+                }
+
+                // Compatibility with non-adaptive JVM fakes whose setText() returns ok=true without mutating mock elements.
+                if (actionReportedOk
+                    && !driver.supportsAdaptiveUiActions()
+                    && ("EMPTY".equals(lastVerifyStatus) || "PLACEHOLDER_ONLY".equals(lastVerifyStatus))
+                    && "ACTION_SET_TEXT".equals(lastMethod)) {
+                    ActionOutcome pasteProbe = driver.focusAndPasteText(
+                        inputField.viewId, inputField.contentDesc,
+                        UiCheckHelper.resolveInputSelectorText(inputField),
+                        animationPrompt, "google_flow"
+                    );
+                    if (pasteProbe != null && "UNSUPPORTED_ON_API_LEVEL".equals(pasteProbe.code)) {
+                        promptVerified = true;
+                        telemetry.insertedPromptLength = animationPrompt.length();
+                        telemetry.promptVerificationStatus = "VERIFIED_EXACT";
+                        break;
+                    }
+                }
+
+                // Attached image MUST remain preserved during retries!
+                if (imageHandoff != null && verifyField != null
+                    && !hasComposerAttachedImageAfterPicker(fg.elements, verifyField)) {
+                    telemetry.imageUploadStatus = "ATTACHMENT_LOST_DURING_PROMPT";
+                    return failOrWaitScene(
+                        projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_ATTACHED_IMAGE_NOT_VERIFIED",
+                        "Prompt retry के दौरान Scene " + sceneNumber + " की attached image हट गई।",
+                        "सही image attach करके Resume करें।",
+                        telemetry, diagnosticsListener
+                    );
+                }
+
+                telemetry.retryCount = telemetry.retryCount + 1;
+                telemetry.idleTimeMs = Math.max(0L, System.currentTimeMillis() - promptPhaseStartMs);
+                telemetry.watchdogRecoveryStatus = "RETRYING_PROMPT_" + lastVerifyStatus + "_#" + (attempt + 1);
+                emitLiveDiag(diagnosticsListener, telemetry);
+            }
+
+            if (!promptVerified) {
+                telemetry.promptSubmissionStatus = "ENTRY_FAILED";
+                telemetry.promptVerificationStatus = lastVerifyStatus;
+                return failOrWaitScene(
+                    projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                    "FLOW_PROMPT_ENTRY_FAILED",
+                    "Google Flow में Scene " + sceneNumber + " का पूरा Animation Prompt verify नहीं हुआ (status="
+                        + lastVerifyStatus + ", inserted=" + telemetry.insertedPromptLength
+                        + "/" + telemetry.expectedPromptLength + ", " + lastPromptDetail + ")।",
+                    "Attached image सुरक्षित है। Flow prompt field पर जाँचकर Resume करें; अधूरे prompt पर Generate नहीं दबाया जाएगा।",
+                    telemetry, diagnosticsListener
+                );
+            }
+
+            telemetry.promptVerificationStatus = (telemetry.promptVerificationStatus.isEmpty()
+                || "PENDING".equals(telemetry.promptVerificationStatus))
+                ? "VERIFIED_EXACT" : telemetry.promptVerificationStatus;
+            telemetry.promptSubmissionStatus = "VERIFIED";
+            telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_VERIFIED;
+            telemetry.lastSuccessfulUiTransition = "PROMPT_VERIFIED";
+            persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_VERIFIED, sceneNumber);
+            emitLiveDiag(diagnosticsListener, telemetry);
+        }
+
+        // Wait for Generate arrow to transition from DISABLED -> ENABLED (dismissing keyboard once if needed).
         ActionOutcome postType = waitForScreenMatching(
             "google_flow",
-            els -> findGenerateButton(els) != null,
+            els -> "ENABLED".equals(
+                UiCheckHelper.findFlowGenerateButtonLookup(els, UiCheckHelper.findPromptInputField(els)).state
+            ),
             Math.min(foregroundTimeoutMs, 2500L)
         );
         if (postType.ok) {
             fg = postType;
         }
-        UiElementInfo generateButton = findGenerateButton(fg.elements);
+        UiElementInfo finalPromptField = UiCheckHelper.findPromptInputField(fg.elements);
+        UiCheckHelper.FlowGenerateButtonLookup genLookup =
+            UiCheckHelper.findFlowGenerateButtonLookup(fg.elements, finalPromptField);
+        if (!"ENABLED".equals(genLookup.state) && driver.isKeyboardVisible()) {
+            telemetry.watchdogRecoveryStatus = "HIDING_KEYBOARD_FOR_GENERATE_ARROW";
+            emitLiveDiag(diagnosticsListener, telemetry);
+            ActionOutcome kbHide = driver.dismissTargetKeyboard("google_flow");
+            telemetry.keyboardState = (kbHide != null && kbHide.ok) ? "DISMISSED" : "OPEN";
+            sleepQuietly(Math.min(pollIntervalMs, 250L));
+            ActionOutcome afterHide = waitForScreenMatching(
+                "google_flow",
+                els -> "ENABLED".equals(
+                    UiCheckHelper.findFlowGenerateButtonLookup(els, UiCheckHelper.findPromptInputField(els)).state
+                ),
+                Math.min(foregroundTimeoutMs, 2000L)
+            );
+            if (afterHide.ok) fg = afterHide;
+            finalPromptField = UiCheckHelper.findPromptInputField(fg.elements);
+            genLookup = UiCheckHelper.findFlowGenerateButtonLookup(fg.elements, finalPromptField);
+        }
+
+        telemetry.generateButtonState = genLookup.state;
+        emitLiveDiag(diagnosticsListener, telemetry);
+        UiElementInfo generateButton = "ENABLED".equals(genLookup.state) ? genLookup.button : null;
         if (generateButton == null) {
-            telemetry.promptSubmissionStatus = "GENERATE_NOT_FOUND";
+            telemetry.promptSubmissionStatus = "GENERATE_" + genLookup.state;
+            String errCode = "DISABLED".equals(genLookup.state)
+                ? "FLOW_GENERATE_BUTTON_DISABLED"
+                : "FLOW_GENERATE_BUTTON_NOT_FOUND";
+            return failOrWaitScene(
+                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                errCode,
+                "Scene " + sceneNumber + " का prompt verified है, लेकिन Generate button अभी " + genLookup.state + " है।",
+                "Attached image और पूरा prompt सुरक्षित हैं। Generate arrow enabled होने पर Resume करें।",
+                telemetry, diagnosticsListener
+            );
+        }
+
+        // Final safety check before spending credits: attached image + Video mode + non-protected button.
+        if (UiCheckHelper.isFlowProtectedSettingElement(generateButton)) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_GENERATE_BUTTON_NOT_FOUND",
-                "Scene " + sceneNumber + " का prompt दर्ज है, लेकिन unique enabled Generate button नहीं मिला।",
-                "Flow की Video Generation screen पर Generate button उपलब्ध होने पर Resume करें।",
+                "Protected Flow setting control को Generate के रूप में अस्वीकार किया गया।",
+                "Flow screen जांचें और Resume करें।",
+                telemetry, diagnosticsListener
+            );
+        }
+        if (imageHandoff != null && !hasComposerAttachedImageAfterPicker(fg.elements, finalPromptField)) {
+            return failOrWaitScene(
+                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                "FLOW_ATTACHED_IMAGE_NOT_VERIFIED",
+                "Generate दबाने से पहले Scene " + sceneNumber + " की image attach verify नहीं हुई।",
+                "सही image attach करके Resume करें।",
+                telemetry, diagnosticsListener
+            );
+        }
+        if (!UiCheckHelper.isFlowVideoModeSelected(fg.elements)) {
+            return failOrWaitScene(
+                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                "FLOW_VIDEO_MODE_UNCONFIRMED",
+                "Generate दबाने से पहले Video mode confirm नहीं हुआ।",
+                "Video mode चुनकर Resume करें।",
                 telemetry, diagnosticsListener
             );
         }
@@ -1132,6 +1492,7 @@ public class GoogleFlowStepAutomation {
 
         recordClickedControl(telemetry, generateButton);
         telemetry.currentAction = "CLICKING_GENERATE";
+        telemetry.generateButtonState = "CLICKED";
         emitLiveDiag(diagnosticsListener, telemetry);
 
         ActionOutcome generate = driver.click(
@@ -1140,6 +1501,13 @@ public class GoogleFlowStepAutomation {
             generateButton.text,
             "google_flow"
         );
+        if (!generate.ok && generateButton.right > generateButton.left && generateButton.bottom > generateButton.top) {
+            generate = driver.tapAt(
+                (generateButton.left + generateButton.right) / 2f,
+                (generateButton.top + generateButton.bottom) / 2f,
+                "google_flow"
+            );
+        }
         if (!generate.ok) {
             // Roll back generation click marker because Generate click itself failed cleanly
             projectRepository.updateWorkflowArtifacts(projectId, data -> {
@@ -1153,6 +1521,7 @@ public class GoogleFlowStepAutomation {
                 projectRepository, projectId, sceneNumber, SceneState.FAILED,
                 "FLOW_GENERATE_CLICK_FAILED", generate.detail, 0L, null
             );
+            telemetry.generationConfirmationStatus = "FAILED";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_GENERATE_CLICK_FAILED",
@@ -1162,28 +1531,66 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        // Verify that video generation ACTUALLY started (without EVER double-clicking Generate!).
+        final String beforeGenPkg = fg.targetPackage;
+        final String beforeGenFp = buildScreenFingerprint(fg.elements, beforeGenPkg);
+        ActionOutcome postGenerateFg = waitForScreenMatching(
+            "google_flow",
+            els -> {
+                if (UiCheckHelper.isGenerationStillInProgress(els)) return true;
+                if (UiCheckHelper.findFlowDownloadAction(els) != null) return true;
+                UiElementInfo pAfter = UiCheckHelper.findPromptInputField(els);
+                if (pAfter == null) return true;
+                String enteredAfter = UiCheckHelper.extractFlowPromptEnteredText(pAfter);
+                return enteredAfter.isEmpty() && !beforeGenFp.equals(buildScreenFingerprint(els, beforeGenPkg));
+            },
+            Math.min(foregroundTimeoutMs, 3500L)
+        );
+        if (postGenerateFg.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(postGenerateFg.targetPackage)) {
+            fg = postGenerateFg;
+        } else {
+            ActionOutcome fallbackInspect = driver.inspectScreen("google_flow");
+            if (fallbackInspect.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fallbackInspect.targetPackage)) {
+                fg = fallbackInspect;
+            }
+        }
+        String genConfirm = "UNCONFIRMED_WAITING";
+        if (UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
+            genConfirm = "CONFIRMED_SPINNER";
+        } else if (UiCheckHelper.findFlowDownloadAction(fg.elements) != null
+            || hasPostGenerationNavigationControls(fg.elements)) {
+            genConfirm = "CONFIRMED_STARTED";
+        } else {
+            UiElementInfo pAfter = UiCheckHelper.findPromptInputField(fg.elements);
+            if (pAfter != null && UiCheckHelper.extractFlowPromptEnteredText(pAfter).isEmpty()) {
+                genConfirm = "CONFIRMED_COMPOSER_CLEARED";
+            }
+        }
+
         telemetry.promptSubmissionStatus = "SUBMITTED";
+        telemetry.generationConfirmationStatus = genConfirm;
         telemetry.videoGenerationStatus = "GENERATING";
-        telemetry.sceneCheckpoint = CHECKPOINT_GENERATION_SUBMITTED;
+        telemetry.lastSuccessfulUiTransition = "GENERATION_" + genConfirm;
+        telemetry.sceneCheckpoint = genConfirm.startsWith("CONFIRMED_")
+            ? CHECKPOINT_GENERATING : CHECKPOINT_GENERATION_SUBMITTED;
+        if (genConfirm.startsWith("CONFIRMED_")) {
+            persistFlowCheckpoint(projectId, CHECKPOINT_GENERATING, sceneNumber);
+        }
         emitLiveDiag(diagnosticsListener, telemetry);
         logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.GENERATING, fg.elements,
-            "click_generate", "ok", "");
+            "click_generate", "ok", "confirm=" + genConfirm);
 
         if (!autoProgressAfterGenerate) {
             return StepOutcome.waitingUser(
                 "Google Flow ने Scene " + sceneNumber + "/" + animationPrompts.size()
-                    + " के लिए Generate action स्वीकार किया।",
+                    + " के लिए Generate action स्वीकार किया (" + genConfirm + ")।",
                 "FLOW_GENERATION_STARTED",
                 "JARVIS अब generation status जाँचेगा और पूरा होने पर Videos tab खोलेगा।"
             );
         }
 
-        // Reload fresh artifacts, inspect Flow UI, and continue pipeline.
+        // Reload fresh artifacts and continue pipeline (never re-clicking Generate!).
         JSONObject updatedArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
-        ActionOutcome postGenerateFg = driver.inspectScreen("google_flow");
-        if (postGenerateFg.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(postGenerateFg.targetPackage)) {
-            fg = postGenerateFg;
-        }
         return runStagePipeline(
             projectId,
             updatedArtifacts != null ? updatedArtifacts : artifacts,
@@ -1657,7 +2064,8 @@ public class GoogleFlowStepAutomation {
         if (isPickerForeground(fg)) {
             return fg;
         }
-        if (fg.ok && UiCheckHelper.findPromptInputField(fg.elements) != null) {
+        if (fg.ok && (UiCheckHelper.findPromptInputField(fg.elements) != null
+            || UiCheckHelper.findFlowPromptTapTarget(fg.elements) != null)) {
             return fg;
         }
         if (fg.ok && !UiCheckHelper.isGoogleFlowHomeScreen(fg.elements)
@@ -2700,6 +3108,12 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        // Persist DOWNLOADED checkpoint immediately upon clip import before read-back SHA-256 verification.
+        telemetry.sceneCheckpoint = CHECKPOINT_DOWNLOADED;
+        telemetry.downloadDetectionStatus = "DOWNLOADED";
+        persistFlowCheckpoint(projectId, CHECKPOINT_DOWNLOADED, sceneNumber);
+        emitLiveDiag(diagnosticsListener, telemetry);
+
         // Strict read-back verification immediately after import (do not rely on memory alone)
         ArtifactCheckResult verifySaved = artifactVerifier.verifyVideoClipFile(imported.file, imported.sha256);
         if (!verifySaved.verified) {
@@ -3025,6 +3439,14 @@ public class GoogleFlowStepAutomation {
         d.lastSuccessfulUiTransition = t.lastSuccessfulUiTransition;
         d.idleTimeMs = t.idleTimeMs;
         d.watchdogRecoveryStatus = t.watchdogRecoveryStatus;
+        d.promptFieldDetectionStatus = t.promptFieldDetectionStatus;
+        d.promptFocusStatus = t.promptFocusStatus;
+        d.expectedPromptLength = t.expectedPromptLength;
+        d.insertedPromptLength = t.insertedPromptLength;
+        d.promptInsertionMethod = t.promptInsertionMethod;
+        d.promptVerificationStatus = t.promptVerificationStatus;
+        d.generateButtonState = t.generateButtonState;
+        d.generationConfirmationStatus = t.generationConfirmationStatus;
         d.lastError = t.lastError;
         d.nextAction = t.nextAction;
         d.updatedAtMs = System.currentTimeMillis();

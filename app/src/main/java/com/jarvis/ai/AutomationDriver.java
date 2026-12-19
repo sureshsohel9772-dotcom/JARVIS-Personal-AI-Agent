@@ -345,6 +345,26 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Keyboard dismiss unavailable.", "file_picker");
     }
 
+    /** Safely dismisses an open soft keyboard inside targetAlias without exiting the active screen/project. */
+    default ActionOutcome dismissTargetKeyboard(String targetAlias) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Keyboard dismiss unavailable.", targetAlias);
+    }
+
+    /**
+     * Focuses the target editable field, copies exact inputText to ClipboardManager, clears any partial
+     * leftover content to avoid duplication, pastes via AccessibilityNodeInfo.ACTION_PASTE, and verifies
+     * the complete text against inputText.
+     */
+    default ActionOutcome focusAndPasteText(
+        String viewId,
+        String contentDesc,
+        String text,
+        String inputText,
+        String targetAlias
+    ) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Clipboard paste fallback unavailable.", targetAlias);
+    }
+
     /** Performs IME Search / Enter on the currently focused editable search field if supported. */
     default ActionOutcome submitSearchAction(String targetAlias) {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "IME search submit unavailable.", targetAlias);

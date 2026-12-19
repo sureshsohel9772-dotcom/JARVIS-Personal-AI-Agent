@@ -2291,8 +2291,17 @@ public final class UiCheckHelper {
             return null;
         }
         UiElementInfo firstEditable = null;
+        UiElementInfo placeholderAnchor = null;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.editable || !el.enabled || isDurationSelectorElement(el)) {
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) {
+                continue;
+            }
+            if (!el.editable) {
+                String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+                String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+                if (placeholderAnchor == null && (isFlowPromptHintKeyword(txt) || isFlowPromptHintKeyword(desc))) {
+                    placeholderAnchor = el;
+                }
                 continue;
             }
             if (isBrowserAddressBar(el)) {
@@ -2302,11 +2311,14 @@ public final class UiCheckHelper {
             if (combined.contains("search")) {
                 continue;
             }
-            if (combined.contains("message")
+            if (combined.contains("what do you want to make")
+                || combined.contains("message")
                 || combined.contains("ask")
                 || combined.contains("prompt")
                 || combined.contains("describe")
                 || combined.contains("imagine")
+                || combined.contains("animate")
+                || combined.contains("motion")
                 || combined.contains("chat")) {
                 return el;
             }
@@ -2314,7 +2326,295 @@ public final class UiCheckHelper {
                 firstEditable = el;
             }
         }
+        if (firstEditable != null && placeholderAnchor != null
+            && placeholderAnchor.bottom > placeholderAnchor.top) {
+            UiElementInfo closest = null;
+            int bestDist = Integer.MAX_VALUE;
+            int anchorCy = (placeholderAnchor.top + placeholderAnchor.bottom) / 2;
+            for (UiElementInfo el : elements) {
+                if (el == null || !el.editable || !el.enabled || isDurationSelectorElement(el)) continue;
+                if (isBrowserAddressBar(el) || combinedLower(el).contains("search")) continue;
+                if (el.bottom <= el.top) continue;
+                int dist = Math.abs(((el.top + el.bottom) / 2) - anchorCy);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    closest = el;
+                }
+            }
+            if (closest != null) return closest;
+        }
         return firstEditable;
+    }
+
+    private static boolean isFlowPromptHintKeyword(String lower) {
+        if (lower == null || lower.isEmpty()) return false;
+        return lower.contains("what do you want to make")
+            || lower.contains("describe your video")
+            || lower.contains("describe the motion")
+            || lower.contains("animate this")
+            || lower.contains("enter a prompt")
+            || lower.contains("add a prompt")
+            || lower.contains("type a prompt");
+    }
+
+    /** True when text is empty or matches Google Flow's composer placeholder rather than entered prompt content. */
+    public static boolean isFlowPromptPlaceholderText(String text, String hintText) {
+        if (text == null || text.trim().isEmpty()) {
+            return true;
+        }
+        String trimmed = text.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (hintText != null && !hintText.trim().isEmpty()
+            && trimmed.equalsIgnoreCase(hintText.trim())) {
+            return true;
+        }
+        return lower.equals("what do you want to make?")
+            || lower.equals("what do you want to make")
+            || lower.equals("describe your video")
+            || lower.equals("describe your video...")
+            || lower.equals("describe the motion")
+            || lower.equals("describe the motion...")
+            || lower.equals("enter a prompt")
+            || lower.equals("enter prompt")
+            || lower.equals("describe how to animate")
+            || lower.equals("describe how to animate...")
+            || lower.equals("add a prompt")
+            || lower.equals("type a prompt")
+            || lower.equals("prompt")
+            || lower.equals("ask anything")
+            || lower.equals("animate this image")
+            || lower.equals("animate this photo");
+    }
+
+    /** Returns only genuine user/JARVIS-entered prompt text (empty string if blank or placeholder). */
+    public static String extractFlowPromptEnteredText(UiElementInfo field) {
+        if (field == null) return "";
+        if (isFlowPromptPlaceholderText(field.text, field.hintText)) {
+            return "";
+        }
+        return field.text != null ? field.text : "";
+    }
+
+    /**
+     * Strict full-prompt verification outcome for Google Flow composer.
+     * Never accepts placeholder text, empty fields, or truncated/prefix-only content.
+     */
+    public static String verifyFlowPromptText(String expectedPrompt, String actualText, String hintText) {
+        if (expectedPrompt == null || expectedPrompt.trim().isEmpty()) {
+            return "MISMATCH";
+        }
+        if (actualText == null || actualText.trim().isEmpty()) {
+            return "EMPTY";
+        }
+        if (isFlowPromptPlaceholderText(actualText, hintText)) {
+            return "PLACEHOLDER_ONLY";
+        }
+        if (expectedPrompt.equals(actualText)) {
+            return "VERIFIED_EXACT";
+        }
+        String normExpected = expectedPrompt.replace("\r\n", "\n");
+        String normActual = actualText.replace("\r\n", "\n");
+        if (normExpected.equals(normActual) || normExpected.trim().equals(normActual.trim())) {
+            return "VERIFIED_NORMALIZED";
+        }
+        String collapsedExpected = normExpected.trim().replaceAll("\\s+", " ");
+        String collapsedActual = normActual.trim().replaceAll("\\s+", " ");
+        if (collapsedExpected.equals(collapsedActual)) {
+            return "VERIFIED_NORMALIZED";
+        }
+        if (collapsedActual.length() < collapsedExpected.length()
+            && collapsedExpected.startsWith(collapsedActual)) {
+            return "TRUNCATED";
+        }
+        return "MISMATCH";
+    }
+
+    /** Finds a clickable non-editable Compose placeholder ("What do you want to make?") to reveal/focus the input field. */
+    public static UiElementInfo findFlowPromptTapTarget(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String hint = (el.hintText == null ? "" : el.hintText).trim().toLowerCase(Locale.ROOT);
+            if (isFlowPromptHintKeyword(txt) || isFlowPromptHintKeyword(desc) || isFlowPromptHintKeyword(hint)) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    /** True for Google Flow protected controls that JARVIS must NEVER touch: duration, model, aspect ratio, or output count. */
+    public static boolean isFlowProtectedSettingElement(UiElementInfo el) {
+        if (el == null) return false;
+        if (isDurationSelectorElement(el)) return true;
+        String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+        String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+        String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+        String combined = (txt + " " + desc + " " + vid).trim();
+        if (combined.isEmpty()) return false;
+        return txt.matches("^(16:9|9:16|1:1|4:3|3:4|2:3|3:2)$")
+            || txt.matches("^[1-4]x$")
+            || txt.matches("^x[1-4]$")
+            || combined.contains("aspect_ratio") || combined.contains("aspect ratio")
+            || combined.contains("output_count") || combined.contains("outputs")
+            || combined.contains("model_selector") || combined.contains("select model")
+            || combined.contains("veo ") || "veo".equals(txt)
+            || combined.contains("veo 2") || combined.contains("veo 3")
+            || combined.contains("portrait") && combined.contains("ratio")
+            || combined.contains("landscape") && combined.contains("ratio")
+            || vid.contains("duration") || vid.contains("model") || vid.contains("ratio");
+    }
+
+    /** True when Google Flow composer shows Video mode (or exposes no conflicting Photo/Image-only mode chip). */
+    public static boolean isFlowVideoModeSelected(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        boolean sawVideoSignal = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (txt.equals("video") || desc.equals("video")
+                || txt.contains("image to video") || desc.contains("image to video")
+                || txt.contains("frames to video") || desc.contains("frames to video")
+                || txt.contains("animate photo") || desc.contains("animate photo")
+                || txt.contains("video mode") || desc.contains("video mode")
+                || desc.contains("video selected") || txt.contains("video selected")) {
+                sawVideoSignal = true;
+            }
+        }
+        if (sawVideoSignal) return true;
+        // Minimal DOMs/composers without a visible mode chip still qualify as long as prompt input exists.
+        return findPromptInputField(elements) != null;
+    }
+
+    public static final class FlowGenerateButtonLookup {
+        public final UiElementInfo button;
+        /** ENABLED, DISABLED, NOT_FOUND, or AMBIGUOUS. */
+        public final String state;
+
+        public FlowGenerateButtonLookup(UiElementInfo button, String state) {
+            this.button = button;
+            this.state = state != null ? state : "NOT_FOUND";
+        }
+    }
+
+    /**
+     * Locates Google Flow's Generate / Send / Submit arrow control while explicitly distinguishing
+     * ENABLED vs DISABLED vs NOT_FOUND vs AMBIGUOUS. Never matches duration, model, aspect ratio,
+     * output count, voice, mic, attach, or media controls.
+     */
+    public static FlowGenerateButtonLookup findFlowGenerateButtonLookup(
+        List<UiElementInfo> elements,
+        UiElementInfo promptField
+    ) {
+        if (elements == null || elements.isEmpty()) {
+            return new FlowGenerateButtonLookup(null, "NOT_FOUND");
+        }
+        String[] explicitIds = {
+            "generate_button", "generate_btn", "btn_generate", "generate_arrow",
+            "send_button", "btn_send", "submit_button", "btn_submit", "create_video_btn"
+        };
+        String[] explicitLabels = {
+            "generate video", "start generating", "generate", "create video", "send", "submit"
+        };
+        List<UiElementInfo> candidates = new ArrayList<>();
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable || el.scrollable || isFlowProtectedSettingElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            String combined = (txt + " " + desc + " " + vid).trim();
+            if (combined.contains("stop") || combined.contains("voice") || combined.contains("mic")
+                || combined.contains("record") || combined.contains("attach") || combined.contains("upload")
+                || combined.contains("add media") || combined.contains("camera") || combined.contains("remove")
+                || combined.contains("clear") || combined.contains("close") || combined.contains("back")
+                || combined.contains("more") || combined.contains("setting") || combined.contains("download")
+                || combined.contains("delete") || combined.contains("photos") || combined.contains("collection")) {
+                continue;
+            }
+            boolean matchId = false;
+            for (String id : explicitIds) {
+                if (vid.equals(id) || vid.endsWith(":id/" + id) || vid.contains(id)) {
+                    matchId = true;
+                    break;
+                }
+            }
+            boolean matchLabel = false;
+            for (String lbl : explicitLabels) {
+                if (txt.equals(lbl) || desc.equals(lbl)
+                    || desc.startsWith(lbl + " ") || txt.startsWith(lbl + " ")) {
+                    matchLabel = true;
+                    break;
+                }
+            }
+            if ((matchId || matchLabel) && (el.clickable || matchId || !desc.isEmpty())) {
+                candidates.add(el);
+            }
+        }
+        if (!candidates.isEmpty()) {
+            List<UiElementInfo> deduped = deduplicateThumbnailNodes(candidates);
+            if (deduped.size() == 1) {
+                UiElementInfo btn = deduped.get(0);
+                return new FlowGenerateButtonLookup(btn, btn.enabled ? "ENABLED" : "DISABLED");
+            }
+            List<UiElementInfo> enabledOnes = new ArrayList<>();
+            for (UiElementInfo c : deduped) {
+                if (c.enabled && c.clickable) enabledOnes.add(c);
+            }
+            if (enabledOnes.size() == 1) {
+                return new FlowGenerateButtonLookup(enabledOnes.get(0), "ENABLED");
+            }
+            return new FlowGenerateButtonLookup(null, "AMBIGUOUS");
+        }
+        // Safe geometric fallback ONLY for an unlabeled small arrow icon immediately right of promptField.
+        if (promptField != null && promptField.right > promptField.left && promptField.bottom > promptField.top) {
+            int maxRight = 0;
+            int maxBottom = 0;
+            for (UiElementInfo el : elements) {
+                if (el == null) continue;
+                if (el.right > maxRight) maxRight = el.right;
+                if (el.bottom > maxBottom) maxBottom = el.bottom;
+            }
+            int pCy = (promptField.top + promptField.bottom) / 2;
+            int pH = Math.max(48, promptField.bottom - promptField.top);
+            UiElementInfo best = null;
+            int bestDist = Integer.MAX_VALUE;
+            for (UiElementInfo el : elements) {
+                if (el == null || el.editable || !el.clickable || el.scrollable || isFlowProtectedSettingElement(el)) continue;
+                if (el.right <= el.left || el.bottom <= el.top) continue;
+                String cls = (el.className == null ? "" : el.className).toLowerCase(Locale.ROOT);
+                String combined = combinedLower(el);
+                if (!combined.isEmpty() && (combined.contains("stop") || combined.contains("mic")
+                    || combined.contains("voice") || combined.contains("attach") || combined.contains("add")
+                    || combined.contains("remove") || combined.contains("close") || combined.contains("setting")
+                    || combined.contains("menu") || combined.contains("more") || combined.contains("video")
+                    || combined.contains("photo") || combined.contains("image") || combined.contains("back"))) {
+                    continue;
+                }
+                boolean arrowOrIcon = cls.contains("button") || cls.contains("imageview") || combined.contains("arrow");
+                if (!arrowOrIcon) continue;
+                int w = el.right - el.left;
+                int h = el.bottom - el.top;
+                if (w > maxRight * 0.24 || h > maxBottom * 0.14) continue;
+                int cy = (el.top + el.bottom) / 2;
+                boolean rightOfPrompt = el.left >= promptField.right - 24;
+                boolean alignedRow = Math.abs(cy - pCy) <= Math.max(pH, 120);
+                boolean inBottomRowRight = maxRight > 0 && el.left >= maxRight * 0.72
+                    && el.top >= promptField.top - 16 && el.top <= promptField.bottom + 180;
+                if ((rightOfPrompt && alignedRow) || inBottomRowRight) {
+                    int dist = Math.abs(cy - pCy) + Math.abs(el.left - promptField.right);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        best = el;
+                    }
+                }
+            }
+            if (best != null) {
+                return new FlowGenerateButtonLookup(best, best.enabled ? "ENABLED" : "DISABLED");
+            }
+        }
+        return new FlowGenerateButtonLookup(null, "NOT_FOUND");
     }
 
     public static UiElementInfo findEnabledSendButton(List<UiElementInfo> elements) {

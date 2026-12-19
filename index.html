@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1564,8 +1564,32 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.nextAutomaticAction) {
         diagLines.push("<strong>Next Automatic Action:</strong> " + escapeHtmlSafe(d.nextAutomaticAction));
       }
+      if (d.promptFieldDetectionStatus) {
+        diagLines.push("<strong>Prompt Field Detection:</strong> " + escapeHtmlSafe(d.promptFieldDetectionStatus));
+      }
+      if (d.promptFocusStatus) {
+        diagLines.push("<strong>Prompt Focus Status:</strong> " + escapeHtmlSafe(d.promptFocusStatus));
+      }
+      if (typeof d.expectedPromptLength === "number" && d.expectedPromptLength > 0) {
+        diagLines.push("<strong>Expected Prompt Length:</strong> " + escapeHtmlSafe(String(d.expectedPromptLength)));
+      }
+      if (typeof d.insertedPromptLength === "number" && (d.insertedPromptLength > 0 || (d.expectedPromptLength && d.expectedPromptLength > 0))) {
+        diagLines.push("<strong>Inserted Prompt Length:</strong> " + escapeHtmlSafe(String(d.insertedPromptLength)));
+      }
+      if (d.promptInsertionMethod) {
+        diagLines.push("<strong>Prompt Insertion Method:</strong> " + escapeHtmlSafe(d.promptInsertionMethod));
+      }
+      if (d.promptVerificationStatus) {
+        diagLines.push("<strong>Prompt Verification:</strong> " + escapeHtmlSafe(d.promptVerificationStatus));
+      }
       if (d.promptSubmissionStatus) {
         diagLines.push("<strong>Prompt Submission Status:</strong> " + escapeHtmlSafe(d.promptSubmissionStatus));
+      }
+      if (d.generateButtonState) {
+        diagLines.push("<strong>Generate Button State:</strong> " + escapeHtmlSafe(d.generateButtonState));
+      }
+      if (d.generationConfirmationStatus) {
+        diagLines.push("<strong>Generation Confirmation:</strong> " + escapeHtmlSafe(d.generationConfirmationStatus));
       }
       if (d.videoGenerationStatus) {
         diagLines.push("<strong>Video Generation Status:</strong> " + escapeHtmlSafe(d.videoGenerationStatus));

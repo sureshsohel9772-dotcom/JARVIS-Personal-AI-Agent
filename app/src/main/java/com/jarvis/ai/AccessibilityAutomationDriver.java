@@ -194,6 +194,37 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome dismissTargetKeyboard(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.dismissTargetKeyboard(appContext, targetAlias, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome focusAndPasteText(
+        String viewId,
+        String contentDesc,
+        String text,
+        String inputText,
+        String targetAlias
+    ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.focusAndPasteText(
+            appContext, viewId, contentDesc, text, inputText, targetAlias, res -> {
+                ref.set(res); latch.countDown();
+            });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome submitSearchAction(String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         CountDownLatch latch = new CountDownLatch(1);

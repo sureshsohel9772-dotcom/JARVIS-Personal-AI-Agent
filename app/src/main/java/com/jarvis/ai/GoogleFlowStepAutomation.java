@@ -3489,14 +3489,14 @@ public class GoogleFlowStepAutomation {
 
     private ActionOutcome awaitPostGenerationNavigation(ActionOutcome current) {
         if (current.ok && FlowDownloadRecovery.isNavigable(current.elements)) {
-            if (!driver.supportsAdaptiveUiActions() || FlowDownloadRecovery.isHome(current.elements)
+            if (!driver.supportsFlowVisualDownloadNavigation() || FlowDownloadRecovery.isHome(current.elements)
                 || FlowDownloadRecovery.isProjectLibrary(current.elements) || FlowDownloadRecovery.isVideoDetail(current.elements)
                 || FlowDownloadRecovery.isVideoMenu(current.elements) || FlowDownloadRecovery.isDownloadDialog(current.elements)
                 || UiCheckHelper.isGenerationStillInProgress(current.elements)) return current;
             return inspectFlowNavigationWithVisual(current);
         }
         ActionOutcome settled = waitForScreenMatching("google_flow", FlowDownloadRecovery::isNavigable,
-            driver.supportsAdaptiveUiActions() ? Math.max(7000L, Math.min(foregroundTimeoutMs, 10000L)) : foregroundTimeoutMs);
+            driver.supportsFlowVisualDownloadNavigation() ? Math.max(7000L, Math.min(foregroundTimeoutMs, 10000L)) : foregroundTimeoutMs);
         if (settled.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)
             && !FlowDownloadRecovery.isNavigable(settled.elements)) settled = inspectFlowNavigationWithVisual(settled);
         return settled;
@@ -3658,18 +3658,18 @@ public class GoogleFlowStepAutomation {
                         "FLOW_POST_GENERATION_SCREEN_UNRECOGNIZED", "Flow की ready screen अभी verify नहीं हुई; splash पर Download नहीं खोजा।",
                         "Flow के project या video screen खुलने पर Resume करें।", telemetry, diagnosticsListener);
                 }
-                if (driver.supportsAdaptiveUiActions()
+                if (driver.supportsFlowVisualDownloadNavigation()
                     && !FlowDownloadRecovery.isHome(fg.elements) && !FlowDownloadRecovery.isProjectLibrary(fg.elements)
                     && !FlowDownloadRecovery.isVideoDetail(fg.elements) && !FlowDownloadRecovery.isVideoMenu(fg.elements)
                     && !FlowDownloadRecovery.isDownloadDialog(fg.elements) && !UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
                     fg = inspectFlowNavigationWithVisual(fg);
                 }
-                if (driver.supportsAdaptiveUiActions() && FlowDownloadRecovery.isDownloadDialog(fg.elements)
+                if (driver.supportsFlowVisualDownloadNavigation() && FlowDownloadRecovery.isDownloadDialog(fg.elements)
                     && !"DOWNLOAD_DIALOG_OPEN".equals(flowStage)) {
                     persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                     continue;
                 }
-                if (driver.supportsAdaptiveUiActions() && "DOWNLOAD_DIALOG_OPEN".equals(flowStage)
+                if (driver.supportsFlowVisualDownloadNavigation() && "DOWNLOAD_DIALOG_OPEN".equals(flowStage)
                     && !FlowDownloadRecovery.isDownloadDialog(fg.elements)) {
                     if (FlowDownloadRecovery.isVideoMenu(fg.elements) && navigationRecoveries++ < 3) {
                         persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
@@ -3894,7 +3894,7 @@ public class GoogleFlowStepAutomation {
                     projectRepository, projectId, sceneNumber, SceneState.DOWNLOADING, null, null, null, null
                 );
                 boolean projectLibrary = FlowDownloadRecovery.isProjectLibrary(fg.elements);
-                if (projectLibrary && driver.supportsAdaptiveUiActions()
+                if (projectLibrary && driver.supportsFlowVisualDownloadNavigation()
                     && !FlowDownloadRecovery.hasLabel(fg.elements, "Verified video play badge")) {
                     fg = inspectFlowNavigationWithVisual(fg);
                     projectLibrary = FlowDownloadRecovery.isProjectLibrary(fg.elements);
@@ -3922,7 +3922,7 @@ public class GoogleFlowStepAutomation {
                 UiElementInfo detailDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo detailMenu = UiCheckHelper.findMoreOptionsAction(fg.elements);
                 UiElementInfo videoTile = FlowDownloadRecovery.uniqueVideoTile(fg.elements, false);
-                if (videoTile == null && projectLibrary && driver.supportsAdaptiveUiActions()) {
+                if (videoTile == null && projectLibrary && driver.supportsFlowVisualDownloadNavigation()) {
                     fg = inspectFlowNavigationWithVisual(fg);
                     projectLibrary = FlowDownloadRecovery.isProjectLibrary(fg.elements);
                     videoTile = FlowDownloadRecovery.uniqueVideoTile(fg.elements, false);
@@ -3971,7 +3971,7 @@ public class GoogleFlowStepAutomation {
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
-                if (driver.supportsAdaptiveUiActions() && !FlowDownloadRecovery.isVideoDetail(fg.elements)
+                if (driver.supportsFlowVisualDownloadNavigation() && !FlowDownloadRecovery.isVideoDetail(fg.elements)
                     && !FlowDownloadRecovery.isVideoMenu(fg.elements)) fg = inspectFlowNavigationWithVisual(fg);
                 if (!autoProgressAfterGenerate) {
                     return flowWait("FLOW_VIDEO_DETAIL_OPEN",
@@ -3986,14 +3986,14 @@ public class GoogleFlowStepAutomation {
                 telemetry.currentAction = "OPENING_VIDEO_DOWNLOAD_MENU";
                 emitLiveDiag(diagnosticsListener, telemetry);
 
-                if (driver.supportsAdaptiveUiActions()
+                if (driver.supportsFlowVisualDownloadNavigation()
                     && (!FlowDownloadRecovery.isVideoDetail(fg.elements) || UiCheckHelper.findMoreOptionsAction(fg.elements) == null)
                     && !FlowDownloadRecovery.isVideoMenu(fg.elements)) fg = inspectFlowNavigationWithVisual(fg);
-                UiElementInfo directDownload = driver.supportsAdaptiveUiActions()
+                UiElementInfo directDownload = driver.supportsFlowVisualDownloadNavigation()
                     ? (FlowDownloadRecovery.isVideoMenu(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                     : UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo more = UiCheckHelper.findMoreOptionsAction(fg.elements);
-                if (driver.supportsAdaptiveUiActions() && !FlowDownloadRecovery.isVideoDetail(fg.elements)
+                if (driver.supportsFlowVisualDownloadNavigation() && !FlowDownloadRecovery.isVideoDetail(fg.elements)
                     && !FlowDownloadRecovery.isVideoMenu(fg.elements)) more = null;
                 if (directDownload != null) {
                     persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
@@ -4026,7 +4026,7 @@ public class GoogleFlowStepAutomation {
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
-                if (driver.supportsAdaptiveUiActions() && !FlowDownloadRecovery.isVideoMenu(fg.elements)) fg = inspectFlowNavigationWithVisual(fg);
+                if (driver.supportsFlowVisualDownloadNavigation() && !FlowDownloadRecovery.isVideoMenu(fg.elements)) fg = inspectFlowNavigationWithVisual(fg);
                 if (!autoProgressAfterGenerate) {
                     return flowWait("FLOW_VIDEO_MENU_OPEN",
                         "Scene " + sceneNumber + " का options menu खुला।",
@@ -4042,7 +4042,7 @@ public class GoogleFlowStepAutomation {
                 }
                 telemetry.currentAction = "LOCATING_VIDEO_DOWNLOAD_ACTION";
                 emitLiveDiag(diagnosticsListener, telemetry);
-                UiElementInfo download = driver.supportsAdaptiveUiActions()
+                UiElementInfo download = driver.supportsFlowVisualDownloadNavigation()
                     ? (FlowDownloadRecovery.isVideoMenu(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                     : UiCheckHelper.findFlowDownloadAction(fg.elements);
                 if (download == null) {
@@ -4050,7 +4050,7 @@ public class GoogleFlowStepAutomation {
                     if (FlowDownloadRecovery.isHome(fg.elements) || FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
                         if (++navigationRecoveries <= 3) continue;
                     }
-                    download = driver.supportsAdaptiveUiActions()
+                    download = driver.supportsFlowVisualDownloadNavigation()
                         ? (FlowDownloadRecovery.isVideoMenu(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                         : UiCheckHelper.findFlowDownloadAction(fg.elements);
                     if (download == null && UiCheckHelper.findMoreOptionsAction(fg.elements) != null
@@ -4111,15 +4111,15 @@ public class GoogleFlowStepAutomation {
                 // Check whether a Download confirmation dialog appears OR download started directly
                 ActionOutcome dialogScreen = waitForScreenMatching(
                     "google_flow",
-                    els -> driver.supportsAdaptiveUiActions()
+                    els -> driver.supportsFlowVisualDownloadNavigation()
                         ? FlowDownloadRecovery.isDownloadDialog(els) && FlowDownloadRecovery.exactDownload(els) != null
                         : FlowDownloadRecovery.newDownloadConfirmation(els, selectedDownload) != null,
-                    Math.min(foregroundTimeoutMs, driver.supportsAdaptiveUiActions() ? 5500L : 2500L)
+                    Math.min(foregroundTimeoutMs, driver.supportsFlowVisualDownloadNavigation() ? 5500L : 2500L)
                 );
-                if (driver.supportsAdaptiveUiActions() && !FlowDownloadRecovery.isDownloadDialog(dialogScreen.elements)) {
+                if (driver.supportsFlowVisualDownloadNavigation() && !FlowDownloadRecovery.isDownloadDialog(dialogScreen.elements)) {
                     dialogScreen = inspectFlowNavigationWithVisual(dialogScreen);
                 }
-                if (dialogScreen.ok && (driver.supportsAdaptiveUiActions()
+                if (dialogScreen.ok && (driver.supportsFlowVisualDownloadNavigation()
                     ? FlowDownloadRecovery.isDownloadDialog(dialogScreen.elements) && FlowDownloadRecovery.exactDownload(dialogScreen.elements) != null
                     : FlowDownloadRecovery.newDownloadConfirmation(dialogScreen.elements, selectedDownload) != null)) {
                     fg = dialogScreen;
@@ -4133,7 +4133,7 @@ public class GoogleFlowStepAutomation {
                 }
 
                 // On native Flow a menu click is not proof that the resolution dialog was confirmed.
-                if (driver.supportsAdaptiveUiActions()
+                if (driver.supportsFlowVisualDownloadNavigation()
                     && !FlowDownloadRecovery.hasLabel(dialogScreen.elements, "Processing media")
                     && !FlowDownloadRecovery.hasLabel(dialogScreen.elements, "Media downloaded")) {
                     return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, dialogScreen.targetPackage,
@@ -4153,9 +4153,9 @@ public class GoogleFlowStepAutomation {
             }
 
             if ("DOWNLOAD_DIALOG_OPEN".equals(flowStage)) {
-                if (driver.supportsAdaptiveUiActions() && (!FlowDownloadRecovery.isDownloadDialog(fg.elements)
+                if (driver.supportsFlowVisualDownloadNavigation() && (!FlowDownloadRecovery.isDownloadDialog(fg.elements)
                     || FlowDownloadRecovery.exactDownload(fg.elements) == null)) fg = inspectFlowNavigationWithVisual(fg);
-                UiElementInfo confirmDownload = driver.supportsAdaptiveUiActions()
+                UiElementInfo confirmDownload = driver.supportsFlowVisualDownloadNavigation()
                     ? (FlowDownloadRecovery.isDownloadDialog(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                     : UiCheckHelper.findActionWithPriority(fg.elements, "Download", "download_confirm", "confirm_download");
                 if (confirmDownload != null && artifacts.optJSONObject("googleFlowDownloadBaseline") == null && clipImportService != null) {

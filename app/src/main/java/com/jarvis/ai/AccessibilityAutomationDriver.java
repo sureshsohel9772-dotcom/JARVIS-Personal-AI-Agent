@@ -185,6 +185,9 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public boolean supportsFlowVisualDownloadNavigation() { return true; }
+
+    @Override
     public ActionOutcome inspectFlowNavigationVisual() {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("google_flow");
         CountDownLatch latch = new CountDownLatch(1);

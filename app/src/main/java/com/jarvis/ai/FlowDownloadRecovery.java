@@ -96,7 +96,7 @@ final class FlowDownloadRecovery {
     }
 
     static boolean isVideoDetail(List<UiElementInfo> elements) {
-        if (elements == null || isHome(elements) || isProjectLibrary(elements)) return false;
+        if (elements == null || isHome(elements) || isProjectLibrary(elements) || UiCheckHelper.findPromptInputField(elements) != null) return false;
         for (UiElementInfo e : elements) {
             if (e != null && !e.editable && e.top <= 420
                 && (exact(e, "FLOW_VIDEO_MODEL") || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.text))

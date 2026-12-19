@@ -679,6 +679,7 @@ public class GoogleFlowMasterAutomationTest {
         final List<String> visualDownloadTaps = new ArrayList<>();
 
         @Override public boolean supportsAdaptiveUiActions() { return nativeRecordingUi; }
+        @Override public boolean supportsFlowVisualDownloadNavigation() { return nativeRecordingUi; }
         int loadingHomePolls = 0;
         int visualProjectTaps = 0;
         boolean includeDurationControls = false;

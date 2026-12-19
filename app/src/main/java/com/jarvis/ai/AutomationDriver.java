@@ -264,6 +264,11 @@ public interface AutomationDriver {
         return "";
     }
 
+    /** Returns a monotonically increasing sequence bumped on window/content transitions. */
+    default long getUiTransitionSequence() {
+        return 0L;
+    }
+
     /** Reusable action memory and optional device-side recovery capabilities. */
     default boolean supportsAdaptiveUiActions() { return false; }
     default String readVerifiedControl(String targetPackage, String action) { return ""; }

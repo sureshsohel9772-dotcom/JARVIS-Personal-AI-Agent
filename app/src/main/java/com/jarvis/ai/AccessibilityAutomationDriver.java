@@ -146,6 +146,11 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public long getUiTransitionSequence() {
+        return JarvisAccessibilityService.getUiTransitionSequence();
+    }
+
+    @Override
     public NotificationSignal getRecentTargetNotification(String targetAlias, long maxAgeMs) {
         return JarvisAccessibilityService.getRecentTargetNotification(appContext, targetAlias, maxAgeMs);
     }

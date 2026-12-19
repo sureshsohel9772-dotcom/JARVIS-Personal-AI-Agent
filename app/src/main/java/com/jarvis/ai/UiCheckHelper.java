@@ -1,6 +1,7 @@
 package com.jarvis.ai;
 
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -639,11 +640,494 @@ public final class UiCheckHelper {
         return null;
     }
 
-    /** Detects Google Flow's home/projects landing UI (when composer prompt box is not yet open). */
+    /** Explicit UI states for Google Flow native Android navigation & verification. */
+    public enum FlowScreenState {
+        HOME_SCREEN,
+        PROJECT_LOADING,
+        EMPTY_PROJECT_SCREEN,
+        PROJECT_WITH_ASSETS,
+        CREATE_MENU,
+        VIDEO_COMPOSER,
+        IMAGE_PICKER,
+        IMAGE_UPLOADING,
+        GENERATING_VIDEO,
+        VIDEO_READY,
+        DOWNLOAD_IN_PROGRESS,
+        VIDEO_VERIFIED,
+        UNKNOWN
+    }
+
+    /** Classifies the live Google Flow window into one of the explicit FlowScreenState values. */
+    public static FlowScreenState classifyGoogleFlowScreenState(
+        List<UiElementInfo> elements,
+        String targetPackage
+    ) {
+        if (JarvisAccessibilityService.matchesRequestedTarget(targetPackage, "file_picker", "", "")) {
+            return FlowScreenState.IMAGE_PICKER;
+        }
+        if (elements == null || elements.isEmpty()) {
+            return FlowScreenState.UNKNOWN;
+        }
+        if (isImageUploadingScreen(elements)) {
+            return FlowScreenState.IMAGE_UPLOADING;
+        }
+        if (isProjectLoadingScreen(elements)) {
+            return FlowScreenState.PROJECT_LOADING;
+        }
+        if (isGenerationStillInProgress(elements)) {
+            return FlowScreenState.GENERATING_VIDEO;
+        }
+        if (findFlowDownloadAction(elements) != null) {
+            return FlowScreenState.VIDEO_READY;
+        }
+        if (findPromptInputField(elements) != null) {
+            return FlowScreenState.VIDEO_COMPOSER;
+        }
+        if (isEmptyProjectScreen(elements)) {
+            return FlowScreenState.EMPTY_PROJECT_SCREEN;
+        }
+        if (isCreateMenuScreen(elements)) {
+            return FlowScreenState.CREATE_MENU;
+        }
+        if (isProjectWithAssetsScreen(elements)) {
+            return FlowScreenState.PROJECT_WITH_ASSETS;
+        }
+        if (findMoreOptionsAction(elements) != null && !hasProjectHeaderControls(elements)) {
+            return FlowScreenState.VIDEO_READY;
+        }
+        if (findUniqueVideoTile(elements) != null && !isGoogleFlowHomeScreenInternal(elements)) {
+            return FlowScreenState.VIDEO_READY;
+        }
+        if (isGoogleFlowHomeScreenInternal(elements)) {
+            return FlowScreenState.HOME_SCREEN;
+        }
+        return FlowScreenState.UNKNOWN;
+    }
+
+    /** True when the newly opened Google Flow project is empty ("No assets yet" + Upload/Create). */
+    public static boolean isEmptyProjectScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
+            return false;
+        }
+        boolean hasNoAssetsText = false;
+        boolean hasCreateOrUploadHint = false;
+        boolean hasBackArrow = false;
+        boolean hasUploadOrCreate = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String combined = combinedLower(el);
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (combined.contains("no assets yet")
+                || combined.contains("no assets")
+                || combined.contains("nothing here yet")
+                || combined.contains("start by creating")
+                || combined.contains("your project is empty")) {
+                hasNoAssetsText = true;
+            }
+            if (combined.contains("create one or upload")
+                || combined.contains("upload from your gallery")
+                || combined.contains("create one")
+                || combined.contains("upload from gallery")) {
+                hasCreateOrUploadHint = true;
+            }
+            if (isBackArrowElement(el)) {
+                hasBackArrow = true;
+            }
+            if ("upload".equals(txt) || "upload".equals(desc)
+                || "create".equals(txt) || "create".equals(desc)
+                || desc.contains("upload") || desc.contains("create")) {
+                hasUploadOrCreate = true;
+            }
+        }
+        return hasNoAssetsText || (hasCreateOrUploadHint && hasUploadOrCreate)
+            || (hasBackArrow && hasCreateOrUploadHint);
+    }
+
+    /** True when inside a Google Flow project that already contains assets (not home, not composer). */
+    public static boolean isProjectWithAssetsScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()
+            || findPromptInputField(elements) != null
+            || isEmptyProjectScreen(elements)
+            || isCreateMenuScreen(elements)) {
+            return false;
+        }
+        // Reject Home screen unambiguously
+        boolean hasHomeBrand = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("google flow".equals(txt) || "google flow".equals(desc)
+                || "projects".equals(txt) || "projects".equals(desc)
+                || "+ new".equals(txt) || "+ new".equals(desc)
+                || "edit video".equals(txt) || "edit photo".equals(txt)) {
+                hasHomeBrand = true;
+                break;
+            }
+        }
+        if (hasHomeBrand) {
+            return false;
+        }
+        boolean hasProjectHeader = hasProjectHeaderControls(elements);
+        boolean hasBottomCreateOrUpload = findFlowEmptyProjectCreateButton(elements) != null
+            || !findFlowUploadButtons(elements).isEmpty();
+        return hasProjectHeader && hasBottomCreateOrUpload;
+    }
+
+    /** True when Google Flow shows a Create action sheet/menu (e.g. after tapping bottom Create). */
+    public static boolean isCreateMenuScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
+            return false;
+        }
+        boolean hasHomeSignals = false;
+        int menuVideoSignals = 0;
+        boolean hasSheetSignal = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            if ("google flow".equals(txt) || "google flow".equals(desc)
+                || "projects".equals(txt) || "projects".equals(desc)
+                || "+ new".equals(txt) || "+ new".equals(desc)) {
+                hasHomeSignals = true;
+            }
+            if (vid.contains("bottom_sheet") || vid.contains("create_menu")
+                || vid.contains("action_sheet") || vid.contains("modal")
+                || "what would you like to create?".equals(txt)
+                || "create with".equals(txt)) {
+                hasSheetSignal = true;
+            }
+            if ("animate photo".equals(txt) || "animate photo".equals(desc)
+                || "image to video".equals(txt) || "image to video".equals(desc)
+                || "frames to video".equals(txt) || "frames to video".equals(desc)
+                || "text to video".equals(txt) || "text to video".equals(desc)
+                || "create video".equals(txt) || "create video".equals(desc)
+                || "video".equals(txt) || "video".equals(desc)) {
+                menuVideoSignals++;
+            }
+        }
+        return !hasHomeSignals && (menuVideoSignals >= 1 && (hasSheetSignal || !isEmptyProjectScreen(elements)));
+    }
+
+    /** True when Google Flow is transitioning/loading a new project. */
+    public static boolean isProjectLoadingScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
+            return false;
+        }
+        boolean hasProgressBar = false;
+        boolean hasLoadingText = false;
+        boolean hasVideoGenSignal = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String combined = combinedLower(el);
+            String cls = (el.className == null ? "" : el.className).toLowerCase(Locale.ROOT);
+            if (combined.contains("generating video")
+                || combined.contains("rendering video")
+                || combined.contains("processing video")
+                || combined.contains("creating video")
+                || combined.contains("generating your video")
+                || combined.contains("in queue")
+                || combined.contains("queued")
+                || combined.matches(".*\\b\\d{1,3}%.*")) {
+                hasVideoGenSignal = true;
+            }
+            if (cls.contains("progressbar") && el.enabled && !isDurationSelectorElement(el)) {
+                hasProgressBar = true;
+            }
+            if (combined.contains("creating project")
+                || combined.contains("opening project")
+                || combined.contains("loading project")
+                || "loading".equals(combined.trim())
+                || "loading...".equals(combined.trim())) {
+                hasLoadingText = true;
+            }
+        }
+        if (hasVideoGenSignal) {
+            return false;
+        }
+        return hasLoadingText || (hasProgressBar && !isGoogleFlowHomeScreenInternal(elements) && !isEmptyProjectScreen(elements));
+    }
+
+    /** True while Flow indicates an image is actively uploading or processing inside a project. */
+    public static boolean isImageUploadingScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable) continue;
+            String combined = combinedLower(el);
+            if (combined.length() <= 100
+                && (combined.contains("uploading image")
+                    || combined.contains("uploading photo")
+                    || combined.contains("uploading asset")
+                    || combined.contains("uploading...")
+                    || combined.contains("adding image")
+                    || combined.contains("adding photo")
+                    || combined.contains("processing image")
+                    || combined.contains("preparing image"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isProjectScreen(List<UiElementInfo> elements) {
+        return isEmptyProjectScreen(elements) || isProjectWithAssetsScreen(elements) || isCreateMenuScreen(elements);
+    }
+
+    /** Extracts the visible Google Flow project title (e.g. "Dec 19, 12:28 pm") for reuse/resume tracking. */
+    public static String extractFlowProjectTitle(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || !isProjectScreen(elements)) {
+            return "";
+        }
+        String best = "";
+        int bestTop = Integer.MAX_VALUE;
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable || el.clickable) continue;
+            String txt = el.text == null ? "" : el.text.trim();
+            if (txt.isEmpty() || txt.length() > 64) continue;
+            String lower = txt.toLowerCase(Locale.ROOT);
+            if ("google flow".equals(lower) || "projects".equals(lower)
+                || "no assets yet".equals(lower) || lower.contains("create one")
+                || lower.contains("upload from") || "upload".equals(lower)
+                || "create".equals(lower) || "search".equals(lower)
+                || "back".equals(lower) || "more options".equals(lower)
+                || "animate photo".equals(lower) || "video".equals(lower)) {
+                continue;
+            }
+            if (isDurationSelectorElement(el)) continue;
+            boolean headerArea = (el.bottom <= el.top) || el.top <= 420;
+            if (headerArea && el.top < bestTop) {
+                bestTop = el.top;
+                best = txt;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isBackArrowElement(UiElementInfo el) {
+        if (el == null) return false;
+        String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+        String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+        String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+        return desc.contains("navigate up") || desc.equals("back") || desc.contains("go back")
+            || txt.equals("back")
+            || vid.contains("back_button") || vid.contains("nav_back") || vid.contains("navigate_up");
+    }
+
+    private static boolean hasProjectHeaderControls(List<UiElementInfo> elements) {
+        boolean hasBack = false;
+        boolean hasMenu = findMoreOptionsAction(elements) != null;
+        boolean hasDateTitle = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (isBackArrowElement(el)) {
+                hasBack = true;
+            }
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            if (!txt.isEmpty() && txt.length() <= 40
+                && txt.matches(".*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\s+\\d{1,2}.*")) {
+                hasDateTitle = true;
+            }
+        }
+        return (hasBack && hasMenu) || (hasBack && hasDateTitle);
+    }
+
+    /**
+     * Finds the bottom-center "Create" button on Google Flow's EMPTY_PROJECT_SCREEN / PROJECT_WITH_ASSETS.
+     * Supports viewId, contentDescription, exact text, sparkle/AI labels, and dynamic bottom-center
+     * geometry relative to the current window bounds (never hardcoded screen pixels).
+     */
+    public static UiElementInfo findFlowEmptyProjectCreateButton(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "create_button", "btn_create", "fab_create", "sparkle_create",
+            "project_create", "create_asset", "create_action"
+        );
+        if (byId != null && !isUnsafeFlowHomeAction(byId)) return byId;
+
+        String[] labels = {
+            "Create", "Create with AI", "Create asset", "Create video", "Generate"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null && !isUnsafeFlowHomeAction(found)) {
+                return found;
+            }
+        }
+
+        // Dynamic fallback: inside a verified project screen, pick an enabled clickable control whose
+        // label contains "create" or "sparkle" (excluding "Create one or upload..." hint text).
+        int maxBottom = 0;
+        int maxRight = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (el.bottom > maxBottom) maxBottom = el.bottom;
+            if (el.right > maxRight) maxRight = el.right;
+        }
+        UiElementInfo best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isUnsafeFlowHomeAction(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            if (txt.contains("create one") || desc.contains("create one")) continue;
+            boolean semantic = txt.contains("create") || desc.contains("create")
+                || desc.contains("sparkle") || vid.contains("create") || vid.contains("sparkle");
+            if (!semantic) continue;
+            int score = el.clickable ? 10 : 5;
+            if (maxBottom > 0 && el.bottom > maxBottom * 0.65) score += 8;
+            if (maxRight > 0 && el.right > el.left) {
+                int centerX = (el.left + el.right) / 2;
+                if (centerX >= maxRight * 0.25 && centerX <= maxRight * 0.75) {
+                    score += 6;
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = el;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Returns ALL distinct enabled Upload controls on Google Flow screens in safe priority order:
+     * 1. Center "Upload" button (preferred on EMPTY_PROJECT_SCREEN)
+     * 2. Bottom-right "Upload" icon (automatic fallback if center Upload fails to launch picker)
+     * Avoids the ambiguity failure where findActionWithPriority("Upload") returns null when both exist.
+     */
+    public static List<UiElementInfo> findFlowUploadButtons(List<UiElementInfo> elements) {
+        List<UiElementInfo> results = new ArrayList<>();
+        if (elements == null || elements.isEmpty()) return results;
+
+        int maxBottom = 0;
+        for (UiElementInfo el : elements) {
+            if (el != null && el.bottom > maxBottom) {
+                maxBottom = el.bottom;
+            }
+        }
+
+        List<UiElementInfo> rawCandidates = new ArrayList<>();
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            // Ignore explanatory sentence "Create one or upload from your gallery"
+            if (txt.contains("create one or upload") || txt.contains("upload from your gallery")
+                || desc.contains("create one or upload")) {
+                continue;
+            }
+            boolean matchesUpload = "upload".equals(txt) || "upload".equals(desc)
+                || txt.equals("upload photo") || desc.equals("upload photo")
+                || txt.equals("upload image") || desc.equals("upload image")
+                || txt.equals("upload from device") || desc.equals("upload from device")
+                || txt.equals("upload media") || desc.equals("upload media")
+                || desc.contains("upload asset") || desc.contains("upload file")
+                || vid.contains("upload_button") || vid.contains("btn_upload")
+                || vid.contains("upload_media") || vid.contains("upload_icon")
+                || vid.endsWith(":id/upload");
+            if (!matchesUpload) continue;
+
+            // De-duplicate parent/child overlapping nodes representing the same button (prefer clickable)
+            boolean merged = false;
+            for (int i = 0; i < rawCandidates.size(); i++) {
+                UiElementInfo existing = rawCandidates.get(i);
+                if (boundsOverlapOrUnbounded(existing, el)
+                    && !(existing.right <= existing.left || el.right <= el.left)) {
+                    if (!existing.clickable && el.clickable) {
+                        rawCandidates.set(i, el);
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                rawCandidates.add(el);
+            }
+        }
+
+        final int windowMaxBottom = maxBottom;
+        final int bottomThreshold = windowMaxBottom > 0 ? (int) (windowMaxBottom * 0.78) : Integer.MAX_VALUE;
+        rawCandidates.sort((a, b) -> {
+            boolean aIsBottomBar = a.bottom > bottomThreshold && windowMaxBottom > 0;
+            boolean bIsBottomBar = b.bottom > bottomThreshold && windowMaxBottom > 0;
+            if (aIsBottomBar != bIsBottomBar) {
+                return aIsBottomBar ? 1 : -1; // Prefer center Upload button before bottom bar icon
+            }
+            if (a.clickable != b.clickable) {
+                return a.clickable ? -1 : 1;
+            }
+            return Integer.compare(a.top, b.top);
+        });
+        results.addAll(rawCandidates);
+        return results;
+    }
+
+    /** Finds the Video / Animate option inside CREATE_MENU (strictly skips Edit video/photo & duration). */
+    public static UiElementInfo findFlowCreateMenuVideoAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "animate_photo", "image_to_video", "frames_to_video",
+            "create_video", "video_mode", "mode_video", "text_to_video"
+        );
+        if (byId != null && !isUnsafeFlowHomeAction(byId)) return byId;
+        String[] labels = {
+            "Animate photo", "Image to video", "Frames to video",
+            "Create video", "Video", "Animate", "Text to video"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null && !isUnsafeFlowHomeAction(found)) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    /** Finds a clickable uploaded image/asset card on PROJECT_WITH_ASSETS matching the active scene if named. */
+    public static UiElementInfo findFlowProjectAssetAction(List<UiElementInfo> elements, String sceneImageName) {
+        if (elements == null || elements.isEmpty()) return null;
+        if (sceneImageName != null && !sceneImageName.trim().isEmpty()) {
+            UiElementInfo exact = findExactSceneImage(elements, sceneImageName);
+            if (exact != null) return exact;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable || isUnsafeFlowHomeAction(el)) continue;
+            if (isBackArrowElement(el)) continue;
+            String vid = (el.viewId == null ? "" : el.viewId).toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).toLowerCase(Locale.ROOT);
+            String txt = (el.text == null ? "" : el.text).toLowerCase(Locale.ROOT);
+            if ("create".equals(txt) || "upload".equals(txt) || "search".equals(txt)
+                || "create".equals(desc) || "upload".equals(desc) || "search".equals(desc)
+                || desc.contains("more options")) {
+                continue;
+            }
+            if (vid.contains("asset") || vid.contains("media_item") || vid.contains("scene_card")
+                || desc.contains("uploaded image") || desc.contains("image asset")
+                || desc.contains("jarvis_flow_scene") || txt.contains("jarvis_flow_scene")) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    /** Detects Google Flow's home/projects landing UI (NEVER returns true on project/empty-project/create-menu screens). */
     public static boolean isGoogleFlowHomeScreen(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
             return false;
         }
+        if (isEmptyProjectScreen(elements) || isCreateMenuScreen(elements) || isProjectWithAssetsScreen(elements)) {
+            return false;
+        }
+        return isGoogleFlowHomeScreenInternal(elements);
+    }
+
+    private static boolean isGoogleFlowHomeScreenInternal(List<UiElementInfo> elements) {
         boolean hasFlowHeadingOrProjects = false;
         boolean hasHomeAction = false;
         for (UiElementInfo el : elements) {

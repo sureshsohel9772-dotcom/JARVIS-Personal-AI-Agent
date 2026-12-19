@@ -541,6 +541,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static final AtomicBoolean SERVICE_CONNECTED = new AtomicBoolean(false);
     private static final AtomicLong AUTOMATION_EPOCH = new AtomicLong(0L);
     private static final AtomicLong ACTIVE_SESSION_ID = new AtomicLong(0L);
+    private static final AtomicLong UI_TRANSITION_SEQ = new AtomicLong(0L);
     private static final ThreadLocal<Long> ACTIVE_AUTOMATION_EPOCH = new ThreadLocal<>();
     private static final CopyOnWriteArraySet<StatusListener> STATUS_LISTENERS =
         new CopyOnWriteArraySet<>();
@@ -598,6 +599,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            UI_TRANSITION_SEQ.incrementAndGet();
             CharSequence pkg = event.getPackageName();
             if (pkg != null && !isBlank(pkg.toString())) {
                 String newPkg = pkg.toString();
@@ -612,7 +614,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 updateActivePackageFromRoot();
             }
         } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            UI_TRANSITION_SEQ.incrementAndGet();
             updateActivePackageFromRoot();
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // Lightweight transition signal for single-activity Compose apps (e.g. Google Flow)
+            UI_TRANSITION_SEQ.incrementAndGet();
         } else if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             CharSequence pkgCs = event.getPackageName();
             String pkg = pkgCs != null ? pkgCs.toString() : "";
@@ -820,6 +826,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
             current.updateActivePackageFromRoot();
         }
         return activeWindowPackage != null ? activeWindowPackage : "";
+    }
+
+    public static long getUiTransitionSequence() {
+        return UI_TRANSITION_SEQ.get();
     }
 
     public static AutomationDriver.NotificationSignal getRecentTargetNotification(
@@ -2187,18 +2197,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null && "chatgpt".equalsIgnoreCase(requestedTarget)
+        if (root == null
+            && ("chatgpt".equalsIgnoreCase(requestedTarget)
+                || "google_flow".equalsIgnoreCase(requestedTarget)
+                || "flow".equalsIgnoreCase(requestedTarget)
+                || "file_picker".equalsIgnoreCase(requestedTarget))
             && Build.VERSION.SDK_INT >= 21) {
-            // A transient accessibility/clipboard window can leave active-root null.
-            // Recover only the active application window of the approved target,
-            // never inspect a background ChatGPT window.
+            // A transient accessibility/clipboard/picker window can leave active-root null.
+            // Recover only the active application window of the approved target.
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) for (AccessibilityWindowInfo w : windows) {
                 try {
                     if (root == null && w.isActive() && w.isFocused()
                         && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                         AccessibilityNodeInfo candidate = w.getRoot();
-                        if (candidate != null && PKG_CHATGPT.equals(safeString(candidate.getPackageName()))) {
+                        String candidatePkg = candidate != null ? safeString(candidate.getPackageName()) : "";
+                        if (candidate != null
+                            && !isBlank(candidatePkg)
+                            && matchesRequestedTarget(candidatePkg, requestedTarget, verifiedMeta, verifiedVn)) {
                             root = candidate;
                         } else {
                             safeRecycle(candidate);
@@ -2229,7 +2245,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
         activeWindowPackage = pkg;
 
-        if (!isApprovedTargetPackage(pkg, verifiedMeta, verifiedVn)) {
+        // Authorize Photo Picker / Media Provider packages strictly during an active file_picker request.
+        boolean authorizedFilePickerSession = "file_picker".equalsIgnoreCase(requestedTarget)
+            && matchesRequestedTarget(pkg, "file_picker", verifiedMeta, verifiedVn);
+        if (!authorizedFilePickerSession
+            && !isApprovedTargetPackage(pkg, verifiedMeta, verifiedVn)) {
             clearClickIndicator();
             boolean isSelf = pkg.equals(appContext.getPackageName())
                 || pkg.startsWith("com.jarvis.ai");

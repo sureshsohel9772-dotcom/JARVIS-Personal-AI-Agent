@@ -2,8 +2,8 @@
 <accessibility-service
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_service_description"
-    android:packageNames="com.openai.chatgpt,com.android.chrome,com.google.android.apps.labs.whisk,com.google.android.documentsui"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeNotificationStateChanged"
+    android:packageNames="com.openai.chatgpt,com.android.chrome,com.google.android.apps.labs.whisk,com.google.android.documentsui,com.google.android.photopicker,com.google.android.providers.media.module,com.android.providers.media.module"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged|typeNotificationStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:notificationTimeout="100"
     android:canRetrieveWindowContent="true"

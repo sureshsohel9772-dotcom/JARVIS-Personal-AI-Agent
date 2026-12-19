@@ -1716,11 +1716,18 @@ public class GoogleFlowStepAutomation {
 
         // 11. Single-click Generate guard: verify not already clicked, persist state, click ONCE
         final long clickTimestamp = System.currentTimeMillis();
+        final String liveProjectTitle = FlowDownloadRecovery.visibleProjectTitle(fg.elements);
         boolean stageSaved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
             data.put("googleFlowStage", "GENERATION_STARTED");
             data.put("googleFlowCheckpoint", CHECKPOINT_GENERATION_SUBMITTED);
             data.put("googleFlowStageScene", sceneNumber);
             data.put("googleFlowGenerationRequestedAtMs", clickTimestamp);
+            String generationTitle = liveProjectTitle;
+            if (generationTitle.isEmpty() && data.optInt("googleFlowActiveProjectTitleScene", 0) == sceneNumber) {
+                generationTitle = data.optString("googleFlowActiveProjectTitle", "");
+            }
+            data.put("googleFlowGenerationProjectTitle", generationTitle);
+            data.put("googleFlowGenerationProjectTitleScene", sceneNumber);
         });
         if (!stageSaved) {
             return failOrWaitScene(
@@ -3466,6 +3473,64 @@ public class GoogleFlowStepAutomation {
      * Drives active post-Generate stages cleanly from current stage through verified clip import.
      * Returns null once the clip is saved, read-back verified, and persisted to workflow_artifacts.
      */
+    /** Reopen the generation's project on Resume, never the latest unrelated project. */
+    private ActionOutcome reopenGeneratedProject(
+        String projectId, JSONObject artifacts, int sceneNumber, ActionOutcome fg,
+        FlowTelemetry telemetry, DiagnosticsListener listener
+    ) {
+        final String bound = artifacts.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber
+            ? artifacts.optString("googleFlowGenerationProjectTitle", "") : "";
+        final String legacy = artifacts.optString("googleFlowActiveProjectTitle", "");
+        final long clickedAt = getSceneGenerationClickedAt(artifacts, sceneNumber);
+        telemetry.currentAction = "RECOVERING_GENERATED_PROJECT";
+        telemetry.nextAutomaticAction = "Locate the original generation project; never create a new project";
+        emitLiveDiag(listener, telemetry);
+        FlowDownloadRecovery.ProjectChoice choice = FlowDownloadRecovery.findProject(fg.elements, bound, legacy, clickedAt);
+        if (choice == null) {
+            fg = waitForScreenMatching("google_flow",
+                els -> FlowDownloadRecovery.findProject(els, bound, legacy, clickedAt) != null,
+                Math.min(foregroundTimeoutMs, 6000L));
+            choice = FlowDownloadRecovery.findProject(fg.elements, bound, legacy, clickedAt);
+        }
+        if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage) || choice == null) {
+            return ActionOutcome.error("FLOW_GENERATED_PROJECT_NOT_FOUND",
+                "पहले बनी Scene " + sceneNumber + " का सही Flow project uniquely नहीं मिला; नया project नहीं बनाया।",
+                fg.targetPackage);
+        }
+        final String title = choice.title;
+        recordClickedControl(telemetry, choice.node);
+        telemetry.currentAction = "REOPENING_GENERATED_PROJECT";
+        emitLiveDiag(listener, telemetry);
+        // Project row IDs may be shared by every row. Use the exact visible title.
+        ActionOutcome opened = driver.click("", choice.node.text.isEmpty() ? title : "",
+            choice.node.text.isEmpty() ? "" : title, "google_flow");
+        if (!opened.ok) {
+            return ActionOutcome.error("FLOW_GENERATED_PROJECT_OPEN_FAILED",
+                "सही project (" + title + ") नहीं खुला।", fg.targetPackage);
+        }
+        ActionOutcome settled = waitForScreenMatching("google_flow",
+            els -> FlowDownloadRecovery.matchesProjectHeader(els, title)
+                && FlowDownloadRecovery.isProjectLibrary(els),
+            Math.min(foregroundTimeoutMs, 8000L));
+        if (!settled.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)
+            || !FlowDownloadRecovery.matchesProjectHeader(settled.elements, title)
+            || !FlowDownloadRecovery.isProjectLibrary(settled.elements)) {
+            return ActionOutcome.error("FLOW_GENERATED_PROJECT_OPEN_FAILED",
+                "Project header और Videos library verify नहीं हुए: " + title, settled.targetPackage);
+        }
+        if (!projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowGenerationProjectTitle", title);
+            data.put("googleFlowGenerationProjectTitleScene", sceneNumber);
+        })) {
+            return ActionOutcome.error("FLOW_GENERATED_PROJECT_STATE_SAVE_FAILED",
+                "Recovered project identity could not be saved.", settled.targetPackage);
+        }
+        telemetry.currentUiScreen = "VIDEO_LIBRARY";
+        logDiag(projectId, sceneNumber, settled.targetPackage, SceneState.DOWNLOADING,
+            settled.elements, "reopen_generated_project", "ok", title);
+        return settled;
+    }
+
     private StepOutcome runStagePipeline(
         String projectId,
         JSONObject initialArtifacts,
@@ -3477,6 +3542,8 @@ public class GoogleFlowStepAutomation {
     ) {
         JSONObject artifacts = initialArtifacts;
         ActionOutcome fg = initialFg;
+        int navigationRecoveries = 0;
+        boolean videosTabTapped = false;
 
         while (true) {
             if (Thread.currentThread().isInterrupted()) {
@@ -3491,6 +3558,67 @@ public class GoogleFlowStepAutomation {
             int stagedScene = artifacts != null ? artifacts.optInt("googleFlowStageScene", 0) : 0;
             if (stagedScene != sceneNumber) {
                 return null;
+            }
+
+            final boolean preDownload = "GENERATION_STARTED".equals(flowStage)
+                || "VIDEO_LIBRARY_OPEN".equals(flowStage) || "VIDEO_DETAIL_OPEN".equals(flowStage)
+                || "VIDEO_MENU_OPEN".equals(flowStage);
+            if (preDownload) {
+                if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                    return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "GOOGLE_FLOW_NATIVE_APP_REQUIRED", "Flow foreground verify नहीं हुआ।",
+                        "Google Flow खोलकर Resume करें।", telemetry, diagnosticsListener);
+                }
+                telemetry.actualForegroundApp = fg.targetPackage;
+                telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+                telemetry.videoGenerationStatus = "GENERATION_STARTED".equals(flowStage) ? "GENERATING" : "VIDEO_READY";
+                telemetry.currentAction = "RECOVERING_VIDEO_DOWNLOAD_STAGE";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                if (FlowDownloadRecovery.isHome(fg.elements)) {
+                    if (++navigationRecoveries > 3) {
+                        return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                            "FLOW_DOWNLOAD_NAVIGATION_UNSTABLE", "Flow बार-बार Home पर लौट रही है।",
+                            "पहले बनी video का project खोलकर Resume करें।", telemetry, diagnosticsListener);
+                    }
+                    fg = reopenGeneratedProject(projectId, artifacts, sceneNumber, fg, telemetry, diagnosticsListener);
+                    if (!fg.ok) {
+                        return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                            fg.code, fg.detail, "पहले बनी Scene की सही project library खोलकर Resume करें; Generate दोबारा नहीं होगा।",
+                            telemetry, diagnosticsListener);
+                    }
+                    videosTabTapped = false;
+                    if (!"GENERATION_STARTED".equals(flowStage)) {
+                        persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                        continue;
+                    }
+                }
+                if (FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
+                    String knownTitle = artifacts.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber
+                        ? artifacts.optString("googleFlowGenerationProjectTitle", "") : "";
+                    if (!knownTitle.isEmpty() && !FlowDownloadRecovery.matchesProjectHeader(fg.elements, knownTitle)) {
+                        return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                            "FLOW_GENERATED_PROJECT_MISMATCH", "यह generation वाला project नहीं है।",
+                            "सही project " + knownTitle + " खोलकर Resume करें।", telemetry, diagnosticsListener);
+                    }
+                    if (!"GENERATION_STARTED".equals(flowStage) && !"VIDEO_LIBRARY_OPEN".equals(flowStage)) {
+                        if (++navigationRecoveries > 3) {
+                            return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                                "FLOW_VIDEO_DETAIL_OPEN_FAILED", "Video detail नहीं खुली; project library सुरक्षित है।",
+                                "सही video खोलकर Resume करें।", telemetry, diagnosticsListener);
+                        }
+                        persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                        continue;
+                    }
+                }
+                if ("VIDEO_MENU_OPEN".equals(flowStage)
+                    && !FlowDownloadRecovery.isProjectLibrary(fg.elements)
+                    && UiCheckHelper.findPromptInputField(fg.elements) == null
+                    && UiCheckHelper.findFlowDownloadAction(fg.elements) == null
+                    && UiCheckHelper.findMoreOptionsAction(fg.elements) != null
+                    && navigationRecoveries++ < 3) {
+                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                    continue;
+                }
             }
 
             if ("GENERATION_STARTED".equals(flowStage)) {
@@ -3553,7 +3681,7 @@ public class GoogleFlowStepAutomation {
                     hasPostGenControls = hasPostGenerationNavigationControls(fg.elements);
                 }
 
-                if (stillGenerating) {
+                if (stillGenerating || !hasPostGenControls) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         autoProgressAfterGenerate ? "FLOW_GENERATION_TIMEOUT" : "FLOW_GENERATION_IN_PROGRESS",
@@ -3566,6 +3694,12 @@ public class GoogleFlowStepAutomation {
                 telemetry.videoGenerationStatus = "VIDEO_READY";
                 telemetry.sceneCheckpoint = CHECKPOINT_VIDEO_READY;
                 emitLiveDiag(diagnosticsListener, telemetry);
+
+                // Never treat the project's top-level overflow as the generated clip's menu.
+                if (FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
+                    persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                    continue;
+                }
 
                 // Direct Download button already visible on video result screen
                 UiElementInfo directDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
@@ -3644,14 +3778,32 @@ public class GoogleFlowStepAutomation {
                 GoogleFlowSceneModels.updateSceneState(
                     projectRepository, projectId, sceneNumber, SceneState.DOWNLOADING, null, null, null, null
                 );
+                boolean projectLibrary = FlowDownloadRecovery.isProjectLibrary(fg.elements);
+                if (projectLibrary && !FlowDownloadRecovery.videosTabSelected(fg.elements) && !videosTabTapped) {
+                    UiElementInfo tab = FlowDownloadRecovery.videosTab(fg.elements);
+                    recordClickedControl(telemetry, tab);
+                    telemetry.currentAction = "OPENING_GENERATED_PROJECT_VIDEOS";
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    videosTabTapped = true;
+                    if (!clickFlowElement(tab, "google_flow").ok) {
+                        return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                            "FLOW_VIDEOS_TAB_OPEN_FAILED", "Videos filter नहीं खुला।",
+                            "Videos filter खोलकर Resume करें।", telemetry, diagnosticsListener);
+                    }
+                    fg = waitForScreenMatching("google_flow",
+                        els -> !FlowDownloadRecovery.isHome(els)
+                            && (FlowDownloadRecovery.videosTabSelected(els) || UiCheckHelper.findUniqueVideoTile(els) != null),
+                        Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS));
+                    continue;
+                }
                 UiElementInfo detailDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo detailMenu = UiCheckHelper.findMoreOptionsAction(fg.elements);
-                UiElementInfo videoTile = UiCheckHelper.findUniqueVideoTile(fg.elements);
-                if (videoTile == null && detailDownload != null) {
+                UiElementInfo videoTile = FlowDownloadRecovery.uniqueVideoTile(fg.elements, false);
+                if (!projectLibrary && videoTile == null && detailDownload != null) {
                     persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
-                if (videoTile == null && detailMenu != null) {
+                if (!projectLibrary && videoTile == null && detailMenu != null) {
                     persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     if (!autoProgressAfterGenerate) {
                         return flowWait("FLOW_VIDEO_DETAIL_RECOGNIZED",
@@ -3670,9 +3822,7 @@ public class GoogleFlowStepAutomation {
                     );
                 }
                 recordClickedControl(telemetry, videoTile);
-                ActionOutcome opened = driver.click(
-                    videoTile.viewId, videoTile.contentDesc, videoTile.text, "google_flow"
-                );
+                ActionOutcome opened = clickFlowElement(videoTile, "google_flow");
                 if (!opened.ok) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -3687,8 +3837,9 @@ public class GoogleFlowStepAutomation {
                     fg.elements, "open_video_detail", "ok", "");
                 fg = waitForScreenMatching(
                     "google_flow",
-                    els -> UiCheckHelper.findMoreOptionsAction(els) != null
-                        || UiCheckHelper.findFlowDownloadAction(els) != null,
+                    els -> !FlowDownloadRecovery.isHome(els) && !FlowDownloadRecovery.isProjectLibrary(els)
+                        && (UiCheckHelper.findMoreOptionsAction(els) != null
+                        || UiCheckHelper.findFlowDownloadAction(els) != null),
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
@@ -3707,7 +3858,7 @@ public class GoogleFlowStepAutomation {
 
                 UiElementInfo directDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo more = UiCheckHelper.findMoreOptionsAction(fg.elements);
-                if (more == null && directDownload != null) {
+                if (directDownload != null) {
                     persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
@@ -3753,6 +3904,8 @@ public class GoogleFlowStepAutomation {
                     return flowWait("FLOW_CLIP_IMPORT_UNAVAILABLE",
                         "Clip import service उपलब्ध नहीं है।", "Android production build में चलाएँ।");
                 }
+                telemetry.currentAction = "LOCATING_VIDEO_DOWNLOAD_ACTION";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 UiElementInfo download = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 if (download == null) {
                     return failOrWaitScene(
@@ -3805,11 +3958,10 @@ public class GoogleFlowStepAutomation {
                 // Check whether a Download confirmation dialog appears OR download started directly
                 ActionOutcome dialogScreen = waitForScreenMatching(
                     "google_flow",
-                    els -> UiCheckHelper.findActionWithPriority(els, "Download", "download_confirm", "confirm_download") != null,
+                    els -> FlowDownloadRecovery.newDownloadConfirmation(els, download) != null,
                     Math.min(foregroundTimeoutMs, 2500L)
                 );
-                if (dialogScreen.ok && UiCheckHelper.findActionWithPriority(
-                    dialogScreen.elements, "Download", "download_confirm", "confirm_download") != null) {
+                if (dialogScreen.ok && FlowDownloadRecovery.newDownloadConfirmation(dialogScreen.elements, download) != null) {
                     fg = dialogScreen;
                     persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                     if (!autoProgressAfterGenerate) {
@@ -3977,6 +4129,8 @@ public class GoogleFlowStepAutomation {
             data.remove("googleFlowStageScene");
             data.remove("googleFlowDownloadBaseline");
             data.remove("googleFlowGenerationRequestedAtMs");
+            data.remove("googleFlowGenerationProjectTitle");
+            data.remove("googleFlowGenerationProjectTitleScene");
             data.remove("googleFlowPickerImageScene");
             data.remove("googleFlowPickerImageUri");
             data.remove("googleFlowPickerImageName");
@@ -4235,12 +4389,15 @@ public class GoogleFlowStepAutomation {
     }
 
     private void persistActiveProjectInfo(String projectId, int sceneNumber, List<UiElementInfo> elements) {
-        final String title = UiCheckHelper.extractFlowProjectTitle(elements);
+        final String verifiedTitle = FlowDownloadRecovery.visibleProjectTitle(elements);
+        final String title = verifiedTitle.isEmpty() ? UiCheckHelper.extractFlowProjectTitle(elements) : verifiedTitle;
         projectRepository.updateWorkflowArtifacts(projectId, data -> {
             data.put("googleFlowCheckpoint", CHECKPOINT_PROJECT_READY);
             data.put("googleFlowCurrentScene", sceneNumber);
             if (!title.isEmpty()) {
                 data.put("googleFlowActiveProjectTitle", title);
+                if (!verifiedTitle.isEmpty()) data.put("googleFlowActiveProjectTitleScene", sceneNumber);
+                else data.remove("googleFlowActiveProjectTitleScene");
             }
             data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
         });
@@ -4270,6 +4427,7 @@ public class GoogleFlowStepAutomation {
     }
 
     private static boolean hasPostGenerationNavigationControls(List<UiElementInfo> elements) {
+        if (FlowDownloadRecovery.isHome(elements)) return false;
         return UiCheckHelper.findActionWithPriority(elements, "Videos", "videos_tab", "tab_videos") != null
             || UiCheckHelper.findUniqueVideoTile(elements) != null
             || UiCheckHelper.findMoreOptionsAction(elements) != null
@@ -4424,7 +4582,8 @@ public class GoogleFlowStepAutomation {
             for (int i = 0; i < scenes.length(); i++) {
                 JSONObject s = scenes.optJSONObject(i);
                 if (s != null && s.optInt("sceneNumber", 0) == sceneNumber) {
-                    return s.optLong("generationClickedAtMs", 0L);
+                    long clickedAt = s.optLong("generationClickedAtMs", 0L);
+                    if (clickedAt > 0L) return clickedAt;
                 }
             }
         }

@@ -1,0 +1,247 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/** Read-only UI identification for recovering an already-submitted Flow generation. */
+final class FlowDownloadRecovery {
+    private FlowDownloadRecovery() {}
+    private static final long LEGACY_PROJECT_WINDOW_MS = 180_000L;
+    private static final long CLOCK_MARGIN_MS = 60_000L;
+
+    static final class ProjectChoice {
+        final String title;
+        final UiElementInfo node;
+        ProjectChoice(String title, UiElementInfo node) {
+            this.title = title;
+            this.node = node;
+        }
+    }
+
+    static boolean isHome(List<UiElementInfo> elements) {
+        if (elements == null || UiCheckHelper.findPromptInputField(elements) != null) return false;
+        boolean brand = false, projects = false, templates = false;
+        for (UiElementInfo e : elements) {
+            if (e == null || e.editable) continue;
+            brand |= exact(e, "Google Flow");
+            projects |= exact(e, "Projects") || lower(e.viewId).contains("projects_list");
+            templates |= exact(e, "+ New") || exact(e, "Animate photo")
+                || exact(e, "Edit video") || exact(e, "Edit photo");
+        }
+        return (brand && (projects || templates)) || (projects && templates);
+    }
+
+    static String visibleProjectTitle(List<UiElementInfo> elements) {
+        if (elements == null || isHome(elements)) return "";
+        String best = "";
+        for (UiElementInfo e : elements) {
+            if (e == null || e.editable || e.top > 420 || e.bottom - e.top > 250) continue;
+            String t = titleLabel(e);
+            if (!isDateTitle(t)) continue;
+            if (!best.isEmpty() && !sameTitle(best, t)) return "";
+            best = t;
+        }
+        if (!best.isEmpty()) return best;
+        for (UiElementInfo e : elements) {
+            if (e != null && !e.editable && e.top <= 420
+                && lower(e.viewId).contains("project_title") && !titleLabel(e).isEmpty()) return titleLabel(e);
+        }
+        return "";
+    }
+
+    static boolean matchesProjectHeader(List<UiElementInfo> elements, String title) {
+        if (title == null || title.trim().isEmpty() || isHome(elements)) return false;
+        for (UiElementInfo e : elements) {
+            if (e != null && !e.editable && e.top <= 420
+                && (e.bottom <= e.top || e.bottom - e.top < 250)
+                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title))) return true;
+        }
+        return false;
+    }
+
+    static ProjectChoice findProject(List<UiElementInfo> elements, String generationTitle,
+        String legacyTitle, long clickedAtMs) {
+        if (!isHome(elements)) return null;
+
+        // A title bound at Generate is authoritative only when its visible row is unique.
+        if (generationTitle != null && !generationTitle.trim().isEmpty()) {
+            return uniqueTitle(elements, generationTitle);
+        }
+
+        // Legacy data has no generation-bound title. A date-created project from the
+        // same narrow time window is safer than a stale "active project" or latest row.
+        if (clickedAtMs <= 0L) return null;
+        List<ProjectChoice> candidates = new ArrayList<>();
+        for (UiElementInfo e : elements) {
+            if (e == null || e.editable || !e.enabled) continue;
+            String t = titleLabel(e);
+            if (!isDateTitle(t)) continue;
+            long created = dateTitleMillis(t, clickedAtMs);
+            if (created <= 0 || created > clickedAtMs + CLOCK_MARGIN_MS
+                || clickedAtMs - created > LEGACY_PROJECT_WINDOW_MS) continue;
+            addUnique(candidates, new ProjectChoice(t, e));
+        }
+        // Duplicates with the same title on distinct rows are ambiguous too.
+        if (candidates.size() == 1) return candidates.get(0);
+        // A legacy exact title may disambiguate time neighbors, but never choose a
+        // project outside the generation window or silently pick the newest row.
+        if (candidates.size() > 1 && legacyTitle != null && !legacyTitle.isEmpty()) {
+            ProjectChoice match = null;
+            for (ProjectChoice c : candidates) if (sameTitle(c.title, legacyTitle)) {
+                if (match != null) return null;
+                match = c;
+            }
+            return match;
+        }
+        return null;
+    }
+
+    private static ProjectChoice uniqueTitle(List<UiElementInfo> elements, String title) {
+        List<ProjectChoice> candidates = new ArrayList<>();
+        for (UiElementInfo e : elements) {
+            if (e != null && !e.editable && e.enabled
+                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title))) {
+                addUnique(candidates, new ProjectChoice(title, e));
+            }
+        }
+        return candidates.size() == 1 ? candidates.get(0) : null;
+    }
+
+    private static void addUnique(List<ProjectChoice> candidates, ProjectChoice choice) {
+        for (int i = 0; i < candidates.size(); i++) {
+            ProjectChoice prior = candidates.get(i);
+            if (sameTitle(prior.title, choice.title) && overlap(prior.node, choice.node)) {
+                if (choice.node.clickable && !prior.node.clickable) candidates.set(i, choice);
+                return;
+            }
+        }
+        candidates.add(choice);
+    }
+
+    static boolean isProjectLibrary(List<UiElementInfo> elements) {
+        if (elements == null || isHome(elements) || UiCheckHelper.findPromptInputField(elements) != null) return false;
+        UiElementInfo videos = videosTab(elements);
+        if (videos == null) return false;
+        // The real project has All / Images / Videos chips; do not mistake
+        // the video result's top-right overflow for a project-library control.
+        boolean all = false, images = false;
+        for (UiElementInfo e : elements) {
+            if (e == null) continue;
+            all |= exact(e, "All");
+            images |= exact(e, "Images");
+        }
+        return all || images || UiCheckHelper.isProjectWithAssetsScreen(elements);
+    }
+
+    static UiElementInfo videosTab(List<UiElementInfo> elements) {
+        return UiCheckHelper.findActionWithPriority(elements, "Videos", "videos_tab", "tab_videos");
+    }
+
+    static boolean videosTabSelected(List<UiElementInfo> elements) {
+        UiElementInfo tab = videosTab(elements);
+        if (tab == null) return false;
+        for (UiElementInfo e : elements) {
+            if (e == null || (!exact(e, "Videos") && !overlap(tab, e))) continue;
+            String state = lower(e.flowControlState);
+            String desc = lower(e.contentDesc);
+            if (e.flowSelected || e.flowChecked || state.equals("selected") || state.equals("checked")
+                || desc.equals("videos, selected") || desc.equals("videos selected")) return true;
+        }
+        return false;
+    }
+
+    /** A single unlabeled wide/tall card is usable only in a confirmed video-only filter. */
+    static UiElementInfo uniqueVideoTile(List<UiElementInfo> elements, boolean confirmedVideoFilter) {
+        if (isHome(elements)) return null;
+        UiElementInfo explicit = UiCheckHelper.findUniqueVideoTile(elements);
+        if (explicit != null) return explicit;
+        if (!confirmedVideoFilter && !videosTabSelected(elements)) return null;
+        UiElementInfo tab = videosTab(elements);
+        if (tab == null || tab.bottom <= tab.top) return null;
+        int right = 0, bottom = 0;
+        for (UiElementInfo e : elements) if (e != null) {
+            right = Math.max(right, e.right);
+            bottom = Math.max(bottom, e.bottom);
+        }
+        if (right <= 0 || bottom <= 0) return null;
+        List<UiElementInfo> cards = new ArrayList<>();
+        for (UiElementInfo e : elements) {
+            if (e == null || !e.enabled || !e.clickable || e.editable || e.scrollable
+                || UiCheckHelper.isFlowProtectedSettingElement(e)) continue;
+            int w = e.right - e.left, h = e.bottom - e.top;
+            if (e.top < tab.bottom || e.bottom > bottom * .90 || w < right * .22
+                || w > right * .97 || h < right * .16 || h > bottom * .72) continue;
+            String cls = lower(e.className);
+            String identity = lower(e.viewId + " " + e.contentDesc + " " + e.text);
+            if (identity.contains("download") || identity.contains("more") || identity.contains("create")
+                || identity.contains("upload") || identity.contains("search") || identity.contains("image")
+                || identity.contains("project") || identity.contains("settings")) continue;
+            if (!(cls.contains("imageview") || cls.contains("view") || cls.contains("layout")
+                || cls.contains("card"))) continue;
+            boolean duplicate = false;
+            for (UiElementInfo prior : cards) if (overlap(prior, e)) { duplicate = true; break; }
+            if (!duplicate) cards.add(e);
+        }
+        return cards.size() == 1 ? cards.get(0) : null;
+    }
+
+    static UiElementInfo newDownloadConfirmation(List<UiElementInfo> elements, UiElementInfo prior) {
+        if (isHome(elements) || isProjectLibrary(elements)) return null;
+        UiElementInfo next = UiCheckHelper.findActionWithPriority(elements, "Download", "download_confirm", "confirm_download");
+        if (next == null || prior == null) return null;
+        boolean samePosition = next.left == prior.left && next.top == prior.top
+            && next.right == prior.right && next.bottom == prior.bottom;
+        return samePosition && next.viewId.equals(prior.viewId) ? null : next;
+    }
+
+    private static boolean overlap(UiElementInfo a, UiElementInfo b) {
+        return a != null && b != null && a.left < b.right && b.left < a.right
+            && a.top < b.bottom && b.top < a.bottom;
+    }
+
+    private static String titleLabel(UiElementInfo e) {
+        String text = e.text == null ? "" : e.text.trim();
+        return !text.isEmpty() ? text : (e.contentDesc == null ? "" : e.contentDesc.trim());
+    }
+
+    private static boolean exact(UiElementInfo e, String s) {
+        return sameTitle(e.text, s) || sameTitle(e.contentDesc, s);
+    }
+
+    private static boolean sameTitle(String a, String b) {
+        return lower(a).replaceAll("\\s+", " ").equals(lower(b).replaceAll("\\s+", " "));
+    }
+
+    private static String lower(String s) {
+        return s == null ? "" : s.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isDateTitle(String s) {
+        return lower(s).matches("(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\s+\\d{1,2},\\s*\\d{1,2}:\\d{2}\\s*[ap]m");
+    }
+
+    static long dateTitleMillis(String title, long reference) {
+        if (!isDateTitle(title) || reference <= 0L) return 0L;
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(reference);
+        int year = cal.get(Calendar.YEAR);
+        long best = 0L;
+        for (int candidateYear = year - 1; candidateYear <= year + 1; candidateYear++) {
+            SimpleDateFormat format = new SimpleDateFormat("MMM d, h:mm a yyyy", Locale.US);
+            format.setLenient(false);
+            String input = title.trim().replaceAll("\\s+", " ") + " " + candidateYear;
+            ParsePosition position = new ParsePosition(0);
+            Date parsed = format.parse(input, position);
+            if (parsed == null || position.getIndex() != input.length()) continue;
+            long value = parsed.getTime();
+            if (best == 0L || Math.abs(value - reference) < Math.abs(best - reference)) best = value;
+        }
+        return best;
+    }
+}

@@ -248,6 +248,54 @@ public class GoogleFlowMasterAutomationTest {
         assertEquals(2, report.getInt("completedScenes"));
     }
 
+    @Test
+    public void resumeStaleDownloadMenuReopensOriginalProjectNotNewest() throws Exception {
+        String projectId = "flow-download-home-recovery";
+        ProjectRepository repo = createProject(projectId, 1);
+        java.util.Calendar created = java.util.Calendar.getInstance();
+        created.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
+        created.set(java.util.Calendar.MILLISECOND, 0);
+        final long generation = created.getTimeInMillis();
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("googleFlowStage", "VIDEO_MENU_OPEN");
+            art.put("googleFlowStageScene", 1);
+            art.put("googleFlowCheckpoint", "VIDEO_READY");
+            art.put("googleFlowGenerationRequestedAtMs", generation);
+            art.put("googleFlowActiveProjectTitle", "Dec 19, 08:43 pm");
+        });
+        GoogleFlowSceneModels.updateSceneState(repo, projectId, 1, SceneState.GENERATING, "", "", generation, null);
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.state = FakeScriptedDriver.ScreenState.HOME;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 5000L), 50L, 400L, 400L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.countClicksMatching("Dec 19, 07:25 pm"));
+        assertEquals(0, driver.countClicksMatching("Dec 19, 08:43 pm"));
+        assertEquals(0, driver.countClicksMatching("Generate"));
+        assertEquals(0, driver.countClicksMatching("+ New"));
+        assertEquals(1, java.util.Collections.frequency(driver.clickedViewIds, "menu_download"));
+        assertEquals(1, java.util.Collections.frequency(driver.clickedViewIds, "dialog_download_btn"));
+        assertEquals(1, GoogleFlowSceneModels.buildFlowReport(repo.loadWorkflowArtifacts(projectId)).getInt("completedScenes"));
+    }
+
+    @Test
+    public void ambiguousLegacyProjectNeverClicksUnrelatedProject() {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
+        List<UiElementInfo> home = Arrays.asList(
+            el("brand", "TextView", "", "Google Flow", false, false, false, true, 0, 0, 700, 100),
+            el("projects", "TextView", "", "Projects", false, false, false, true, 20, 300, 500, 400),
+            el("row", "TextView", "", "Dec 19, 07:25 pm", true, false, false, true, 20, 500, 500, 650),
+            el("row", "TextView", "", "Dec 19, 07:25 pm", true, false, false, true, 20, 800, 500, 950)
+        );
+        assertNull(FlowDownloadRecovery.findProject(home, "", "", cal.getTimeInMillis()));
+        assertNull(FlowDownloadRecovery.findProject(home, "Dec 19, 07:25 pm", "", cal.getTimeInMillis()));
+        assertNull(FlowDownloadRecovery.uniqueVideoTile(home, true));
+    }
+
     // 12. App restart recovery preserves mid-scene progress & TaskEngine recovers WAITING_USER/PAUSED
     @Test
     public void scenario12_appRestartRecoveryRestoresPausedTaskAndCompletedClips() throws Exception {
@@ -537,6 +585,8 @@ public class GoogleFlowMasterAutomationTest {
 
     private static final class FakeScriptedDriver implements AutomationDriver {
         enum ScreenState {
+            HOME,
+            PROJECT_LIBRARY,
             COMPOSER_EMPTY,
             MEDIA_SHEET,
             PICKER,
@@ -616,6 +666,21 @@ public class GoogleFlowMasterAutomationTest {
                 list.add(new UiElementInfo("duration_8s_chip", "Button", "8s", "8s", true, false, false, true));
             }
             switch (state) {
+                case HOME:
+                    list.add(el("brand", "TextView", "", "Google Flow", false, false, false, true, 20, 40, 900, 110));
+                    list.add(el("projects", "TextView", "", "Projects", false, false, false, true, 20, 400, 500, 480));
+                    list.add(el("new", "Button", "", "+ New", true, false, false, true, 700, 400, 1000, 480));
+                    list.add(el("project_title", "TextView", "", "Dec 19, 08:43 pm", true, false, false, true, 20, 600, 800, 690));
+                    list.add(el("project_title", "TextView", "", "Dec 19, 07:25 pm", true, false, false, true, 20, 900, 800, 990));
+                    list.add(el("project_title", "TextView", "", "Dec 19, 07:22 pm", true, false, false, true, 20, 1200, 800, 1290));
+                    break;
+                case PROJECT_LIBRARY:
+                    list.add(el("project_title", "TextView", "", "Dec 19, 07:25 pm", false, false, false, true, 100, 40, 800, 110));
+                    list.add(el("all_tab", "Button", "", "All", true, false, false, true, 10, 150, 150, 220));
+                    list.add(el("images_tab", "Button", "", "Images", true, false, false, true, 170, 150, 350, 220));
+                    list.add(el("videos_tab", "Button", "", "Videos", true, false, false, true, 370, 150, 550, 220));
+                    list.add(el("project_overflow", "Button", "More options", "", true, false, false, true, 880, 40, 980, 110));
+                    break;
                 case COMPOSER_EMPTY:
                     list.add(el("flow_prompt", "EditText", "Prompt", "Enter prompt", true, true, false, true, 10, 400, 900, 500));
                     list.add(el("add_media_btn", "Button", "Add media", "Add media", true, false, false, true, 10, 520, 200, 590));
@@ -666,7 +731,9 @@ public class GoogleFlowMasterAutomationTest {
             clickedLabels.add(label);
             clickedViewIds.add(viewId != null ? viewId : "");
 
-            if ("add_media_btn".equals(viewId) || "Add media".equalsIgnoreCase(label)) {
+            if (state == ScreenState.HOME && "Dec 19, 07:25 pm".equals(label)) {
+                state = ScreenState.PROJECT_LIBRARY;
+            } else if ("add_media_btn".equals(viewId) || "Add media".equalsIgnoreCase(label)) {
                 activeSceneCounter++;
                 state = ScreenState.MEDIA_SHEET;
             } else if ("images_source_label".equals(viewId) || "Images".equalsIgnoreCase(label)) {

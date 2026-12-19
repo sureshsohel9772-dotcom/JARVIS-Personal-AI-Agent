@@ -161,7 +161,23 @@ public final class UiCheckHelper {
                     || combined.contains("creating image")
                     || combined.contains("creating your image")
                     || combined.contains("imagining")
-                    || combined.contains("generating video"))) {
+                    || combined.contains("generating video")
+                    || combined.contains("generating your video")
+                    || combined.contains("creating video")
+                    || combined.contains("rendering video")
+                    || combined.contains("processing video")
+                    || combined.contains("in queue")
+                    || combined.contains("queued"))) {
+                return true;
+            }
+            if (!el.clickable && !el.editable && combined.length() <= 40
+                && (combined.matches(".*\\b\\d{1,3}%.*")
+                    && (combined.contains("generat") || combined.contains("process")
+                        || combined.contains("render") || combined.contains("complet")))) {
+                return true;
+            }
+            String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
+            if (cls.contains("progressbar") && el.enabled && !isDurationSelectorElement(el)) {
                 return true;
             }
         }
@@ -580,13 +596,23 @@ public final class UiCheckHelper {
     public static UiElementInfo findFlowMediaTriggerAction(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) return null;
         UiElementInfo byId = findActionWithPriority(
-            elements, "", "add_media", "add_image", "attach_media", "media_button", "frames_button"
+            elements, "", "add_media", "add_image", "attach_media", "media_button",
+            "frames_button", "upload_photo", "upload_image", "select_image", "add_photo"
         );
         if (byId != null) return byId;
-        String[] candidates = {"Add media", "Images", "Add image", "Frame", "Reference image", "Attach"};
+        String[] candidates = {
+            "Add media", "Images", "Add image", "Add photo", "Upload photo", "Upload image",
+            "Select photo", "Choose photo", "Frame", "Start frame", "First frame",
+            "Reference image", "Attach", "Upload"
+        };
         for (String label : candidates) {
             UiElementInfo found = findActionWithPriority(elements, label);
             if (found != null) return found;
+        }
+        // Compact '+' button inside composer (never on Home screen)
+        if (findPromptInputField(elements) != null && !isGoogleFlowHomeScreen(elements)) {
+            UiElementInfo plusBtn = findActionWithPriority(elements, "+");
+            if (plusBtn != null) return plusBtn;
         }
         return null;
     }
@@ -599,10 +625,207 @@ public final class UiCheckHelper {
         );
         if (images != null) return images;
         UiElementInfo upload = findActionWithPriority(
-            elements, "Upload", "upload_media", "upload_image"
+            elements, "Upload", "upload_media", "upload_image", "upload_photo"
         );
         if (upload != null) return upload;
-        return findActionWithPriority(elements, "Photos", "gallery_button");
+        String[] fallbacks = {
+            "Upload from device", "Upload photo", "Upload image",
+            "Choose from gallery", "From gallery", "Photos", "Gallery", "Device", "Files"
+        };
+        for (String label : fallbacks) {
+            UiElementInfo found = findActionWithPriority(elements, label, "gallery_button", "photo_library");
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Detects Google Flow's home/projects landing UI (when composer prompt box is not yet open). */
+    public static boolean isGoogleFlowHomeScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
+            return false;
+        }
+        boolean hasFlowHeadingOrProjects = false;
+        boolean hasHomeAction = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String text = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            if ("google flow".equals(text) || "google flow".equals(desc)
+                || "projects".equals(text) || "projects".equals(desc)
+                || vid.contains("projects_list")) {
+                hasFlowHeadingOrProjects = true;
+            }
+            if ("+ new".equals(text) || "+ new".equals(desc)
+                || "animate photo".equals(text) || "animate photo".equals(desc)
+                || "edit video".equals(text) || "edit video".equals(desc)
+                || "edit photo".equals(text) || "edit photo".equals(desc)
+                || "introducing nano banana 3".equals(text)) {
+                hasHomeAction = true;
+            }
+        }
+        return hasFlowHeadingOrProjects || hasHomeAction;
+    }
+
+    /**
+     * Finds a safe dismiss/close action when an announcement or onboarding overlay (e.g.
+     * "Introducing Nano Banana 3") is visible outside an open composer.
+     */
+    public static UiElementInfo findFlowDismissBannerAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty() || findPromptInputField(elements) != null) {
+            return null;
+        }
+        boolean hasAnnouncementSignal = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String combined = combinedLower(el);
+            if (combined.contains("introducing")
+                || combined.contains("nano banana")
+                || combined.contains("what's new")
+                || combined.contains("get started")
+                || combined.contains("try it")
+                || combined.contains("learn more")) {
+                hasAnnouncementSignal = true;
+                break;
+            }
+        }
+        if (!hasAnnouncementSignal) {
+            return null;
+        }
+        String[] dismissLabels = {
+            "Dismiss", "Got it", "Not now", "Skip", "Maybe later", "No thanks", "Close", "Dismiss banner"
+        };
+        for (String label : dismissLabels) {
+            UiElementInfo found = findActionWithPriority(
+                elements, label, "dismiss_button", "close_banner", "banner_close", "close_button"
+            );
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    /** Finds Flow's "+ New" / "New Project" / "New" button on Home screen (always skips duration controls). */
+    public static UiElementInfo findFlowNewAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "new_project", "create_project_fab", "btn_new", "new_button", "fab_new", "create_new"
+        );
+        if (byId != null) return byId;
+        String[] labels = {
+            "+ New", "New", "New project", "New Project", "Create project", "Create new", "Start new", "+ Create"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /**
+     * Finds Flow's Animate Photo / Image-to-Video / Video mode / Create trigger while strictly
+     * avoiding "Edit video", "Edit photo", "Videos" library tab, and any duration controls.
+     */
+    public static UiElementInfo findFlowAnimateOrVideoAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "animate_photo", "mode_animate", "frames_to_video",
+            "image_to_video", "video_mode", "mode_video", "create_video",
+            "create_button", "open_composer"
+        );
+        if (byId != null) return byId;
+        String[] labels = {
+            "Animate photo", "Animate", "Image to video", "Frames to video",
+            "Create video", "Video", "Create", "Text to video"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null && !isUnsafeFlowHomeAction(found)) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isUnsafeFlowHomeAction(UiElementInfo el) {
+        if (el == null) return true;
+        String combined = combinedLower(el);
+        return combined.contains("edit video")
+            || combined.contains("edit photo")
+            || combined.equals("videos")
+            || combined.contains("sign in")
+            || combined.contains("log in")
+            || combined.contains("delete")
+            || isDurationSelectorElement(el);
+    }
+
+    /** Finds Done / Add / Select confirmation action inside Android Photo Picker if multi-select or confirm bar is shown. */
+    public static UiElementInfo findPickerConfirmAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "button_add", "confirm_button", "done_button", "btn_done", "action_done"
+        );
+        if (byId != null) return byId;
+        String[] labels = {"Add", "Done", "Select", "Confirm", "Use photo", "Choose"};
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) return found;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (txt.matches("add\\s*\\(\\d+\\)") || desc.matches("add\\s*\\(\\d+\\)")
+                || txt.matches("done\\s*\\(\\d+\\)") || desc.matches("done\\s*\\(\\d+\\)")) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    /** Checks whether at least two distinct picker cards match sceneImageName (duplicate fail-closed check). */
+    public static boolean hasDuplicateSceneImageMatch(
+        List<UiElementInfo> elements,
+        String sceneImageName
+    ) {
+        if (elements == null || elements.isEmpty() || sceneImageName == null
+            || sceneImageName.trim().isEmpty()) return false;
+        String expected = stripKnownImageExtension(sceneImageName.trim().toLowerCase(Locale.ROOT));
+        if (expected.isEmpty()) return false;
+        UiElementInfo first = null;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            String viewId = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
+            String hint = el.hintText == null ? "" : el.hintText.toLowerCase(Locale.ROOT);
+            if (!(matchesSceneStem(text, expected) || matchesSceneStem(desc, expected)
+                || matchesSceneStem(hint, expected) || viewId.contains(expected))) {
+                continue;
+            }
+            if (first == null) {
+                first = el;
+            } else if (!boundsOverlapOrUnbounded(first, el)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Finds Download / Save / Export action on Google Flow video screens. */
+    public static UiElementInfo findFlowDownloadAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo primary = findActionWithPriority(
+            elements, "Download", "download_button", "action_download", "btn_download", "save_video", "download_confirm", "confirm_download"
+        );
+        if (primary != null) return primary;
+        String[] labels = {"Download video", "Save video", "Save", "Export"};
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /** Verifies whether Google Flow's composer shows an attached/selected media indicator. */
@@ -621,10 +844,15 @@ public final class UiCheckHelper {
                 || vid.contains("media_preview")
                 || vid.contains("selected_image")
                 || vid.contains("remove_media")
+                || vid.contains("remove_image")
+                || vid.contains("clear_media")
                 || desc.contains("remove image")
                 || desc.contains("remove media")
+                || desc.contains("remove photo")
+                || desc.contains("clear image")
                 || desc.contains("attached image")
                 || desc.contains("selected image")
+                || desc.contains("selected photo")
                 || desc.contains("jarvis_flow_scene")
                 || text.contains("jarvis_flow_scene")) {
                 return true;

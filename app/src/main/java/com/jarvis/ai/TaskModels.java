@@ -1,7 +1,10 @@
 package com.jarvis.ai;
 
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -187,8 +190,12 @@ public final class TaskModels {
         public String expectedTargetApp = "";
         public String resolvedTargetPackage = "";
         public String actualForegroundApp = "";
+        public String currentUiScreen = "";
         public String currentAction = "";
         public String imageGenerationStatus = "";
+        public String imageUploadStatus = "";
+        public String promptSubmissionStatus = "";
+        public String videoGenerationStatus = "";
         public String downloadDetectionStatus = "";
         public String sceneCheckpoint = "";
         public String clickedButtonLabel = "";
@@ -199,6 +206,7 @@ public final class TaskModels {
         public long checkpointAgeMs;
         public int retryCount;
         public int verifiedImageCount;
+        public int verifiedClipCount;
         public String lastError = "";
         public String nextAction = "";
         public long updatedAtMs;
@@ -213,8 +221,12 @@ public final class TaskModels {
             d.expectedTargetApp = expectedTargetApp != null ? expectedTargetApp : "";
             d.resolvedTargetPackage = resolvedTargetPackage != null ? resolvedTargetPackage : "";
             d.actualForegroundApp = actualForegroundApp != null ? actualForegroundApp : "";
+            d.currentUiScreen = currentUiScreen != null ? currentUiScreen : "";
             d.currentAction = currentAction != null ? currentAction : "";
             d.imageGenerationStatus = imageGenerationStatus != null ? imageGenerationStatus : "";
+            d.imageUploadStatus = imageUploadStatus != null ? imageUploadStatus : "";
+            d.promptSubmissionStatus = promptSubmissionStatus != null ? promptSubmissionStatus : "";
+            d.videoGenerationStatus = videoGenerationStatus != null ? videoGenerationStatus : "";
             d.downloadDetectionStatus = downloadDetectionStatus != null ? downloadDetectionStatus : "";
             d.sceneCheckpoint = sceneCheckpoint != null ? sceneCheckpoint : "";
             d.clickedButtonLabel = clickedButtonLabel != null ? clickedButtonLabel : "";
@@ -225,6 +237,7 @@ public final class TaskModels {
             d.checkpointAgeMs = checkpointAgeMs;
             d.retryCount = retryCount;
             d.verifiedImageCount = verifiedImageCount;
+            d.verifiedClipCount = verifiedClipCount;
             d.lastError = lastError != null ? lastError : "";
             d.nextAction = nextAction != null ? nextAction : "";
             d.updatedAtMs = updatedAtMs;
@@ -239,8 +252,12 @@ public final class TaskModels {
                 json.put("expectedTargetApp", expectedTargetApp != null ? expectedTargetApp : "");
                 json.put("resolvedTargetPackage", resolvedTargetPackage != null ? resolvedTargetPackage : "");
                 json.put("actualForegroundApp", actualForegroundApp != null ? actualForegroundApp : "");
+                json.put("currentUiScreen", currentUiScreen != null ? currentUiScreen : "");
                 json.put("currentAction", currentAction != null ? currentAction : "");
                 json.put("imageGenerationStatus", imageGenerationStatus != null ? imageGenerationStatus : "");
+                json.put("imageUploadStatus", imageUploadStatus != null ? imageUploadStatus : "");
+                json.put("promptSubmissionStatus", promptSubmissionStatus != null ? promptSubmissionStatus : "");
+                json.put("videoGenerationStatus", videoGenerationStatus != null ? videoGenerationStatus : "");
                 json.put("downloadDetectionStatus", downloadDetectionStatus != null ? downloadDetectionStatus : "");
                 json.put("sceneCheckpoint", sceneCheckpoint != null ? sceneCheckpoint : "");
                 json.put("clickedButtonLabel", clickedButtonLabel != null ? clickedButtonLabel : "");
@@ -251,6 +268,7 @@ public final class TaskModels {
                 json.put("checkpointAgeMs", checkpointAgeMs);
                 json.put("retryCount", retryCount);
                 json.put("verifiedImageCount", verifiedImageCount);
+                json.put("verifiedClipCount", verifiedClipCount);
                 json.put("lastError", lastError != null ? lastError : "");
                 json.put("nextAction", nextAction != null ? nextAction : "");
                 json.put("updatedAtMs", updatedAtMs);
@@ -269,8 +287,12 @@ public final class TaskModels {
             d.expectedTargetApp = json.optString("expectedTargetApp", "");
             d.resolvedTargetPackage = json.optString("resolvedTargetPackage", "");
             d.actualForegroundApp = json.optString("actualForegroundApp", "");
+            d.currentUiScreen = json.optString("currentUiScreen", "");
             d.currentAction = json.optString("currentAction", "");
             d.imageGenerationStatus = json.optString("imageGenerationStatus", "");
+            d.imageUploadStatus = json.optString("imageUploadStatus", "");
+            d.promptSubmissionStatus = json.optString("promptSubmissionStatus", "");
+            d.videoGenerationStatus = json.optString("videoGenerationStatus", "");
             d.downloadDetectionStatus = json.optString("downloadDetectionStatus", "");
             d.sceneCheckpoint = json.optString("sceneCheckpoint", "");
             d.clickedButtonLabel = json.optString("clickedButtonLabel", "");
@@ -281,6 +303,7 @@ public final class TaskModels {
             d.checkpointAgeMs = json.optLong("checkpointAgeMs", 0L);
             d.retryCount = json.optInt("retryCount", 0);
             d.verifiedImageCount = json.optInt("verifiedImageCount", 0);
+            d.verifiedClipCount = json.optInt("verifiedClipCount", 0);
             d.lastError = json.optString("lastError", "");
             d.nextAction = json.optString("nextAction", "");
             d.updatedAtMs = json.optLong("updatedAtMs", 0L);
@@ -306,6 +329,7 @@ public final class TaskModels {
         public final long createdAtMs;
         public long updatedAtMs;
         public LiveDiagnostics liveDiagnostics;
+        public final Map<String, LiveDiagnostics> stepDiagnosticsHistory;
 
         public TaskRecord(
             String taskId,
@@ -328,7 +352,7 @@ public final class TaskModels {
             this(
                 taskId, taskName, taskType, projectId, state, currentStepIndex, progressPercent,
                 statusMessage, lastError, retryCount, waitingReason, waitingActionHint,
-                steps, history, createdAtMs, updatedAtMs, null
+                steps, history, createdAtMs, updatedAtMs, null, null
             );
         }
 
@@ -351,6 +375,33 @@ public final class TaskModels {
             long updatedAtMs,
             LiveDiagnostics liveDiagnostics
         ) {
+            this(
+                taskId, taskName, taskType, projectId, state, currentStepIndex, progressPercent,
+                statusMessage, lastError, retryCount, waitingReason, waitingActionHint,
+                steps, history, createdAtMs, updatedAtMs, liveDiagnostics, null
+            );
+        }
+
+        public TaskRecord(
+            String taskId,
+            String taskName,
+            String taskType,
+            String projectId,
+            TaskState state,
+            int currentStepIndex,
+            int progressPercent,
+            String statusMessage,
+            String lastError,
+            int retryCount,
+            String waitingReason,
+            String waitingActionHint,
+            List<TaskStepRecord> steps,
+            List<String> history,
+            long createdAtMs,
+            long updatedAtMs,
+            LiveDiagnostics liveDiagnostics,
+            Map<String, LiveDiagnostics> stepDiagnosticsHistory
+        ) {
             this.taskId = taskId;
             this.taskName = taskName;
             this.taskType = taskType;
@@ -368,6 +419,14 @@ public final class TaskModels {
             this.createdAtMs = createdAtMs;
             this.updatedAtMs = updatedAtMs;
             this.liveDiagnostics = liveDiagnostics != null ? liveDiagnostics.copy() : new LiveDiagnostics();
+            this.stepDiagnosticsHistory = new LinkedHashMap<>();
+            if (stepDiagnosticsHistory != null) {
+                for (Map.Entry<String, LiveDiagnostics> entry : stepDiagnosticsHistory.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        this.stepDiagnosticsHistory.put(entry.getKey(), entry.getValue().copy());
+                    }
+                }
+            }
         }
 
         public TaskStepRecord getCurrentStep() {
@@ -406,6 +465,15 @@ public final class TaskModels {
                 json.put("updatedAtMs", updatedAtMs);
                 if (liveDiagnostics != null) {
                     json.put("liveDiagnostics", liveDiagnostics.toJson());
+                }
+                if (!stepDiagnosticsHistory.isEmpty()) {
+                    JSONObject histMap = new JSONObject();
+                    for (Map.Entry<String, LiveDiagnostics> entry : stepDiagnosticsHistory.entrySet()) {
+                        if (entry.getKey() != null && entry.getValue() != null) {
+                            histMap.put(entry.getKey(), entry.getValue().toJson());
+                        }
+                    }
+                    json.put("stepDiagnosticsHistory", histMap);
                 }
 
                 JSONArray stepsArr = new JSONArray();
@@ -456,6 +524,19 @@ public final class TaskModels {
                 }
             }
 
+            Map<String, LiveDiagnostics> stepDiagHistory = new LinkedHashMap<>();
+            JSONObject stepDiagJson = json.optJSONObject("stepDiagnosticsHistory");
+            if (stepDiagJson != null) {
+                Iterator<String> keys = stepDiagJson.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    JSONObject val = stepDiagJson.optJSONObject(key);
+                    if (key != null && val != null) {
+                        stepDiagHistory.put(key, LiveDiagnostics.fromJson(val));
+                    }
+                }
+            }
+
             return new TaskRecord(
                 json.optString("taskId", ""),
                 json.optString("taskName", ""),
@@ -473,7 +554,8 @@ public final class TaskModels {
                 history,
                 json.optLong("createdAtMs", 0L),
                 json.optLong("updatedAtMs", 0L),
-                LiveDiagnostics.fromJson(json.optJSONObject("liveDiagnostics"))
+                LiveDiagnostics.fromJson(json.optJSONObject("liveDiagnostics")),
+                stepDiagHistory
             );
         }
     }

@@ -156,10 +156,17 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
 
         DiagnosticsSink sink = this.diagnosticsSink;
         if (sink != null) {
-            TaskModels.LiveDiagnostics initial = task.liveDiagnostics != null
+            String expectedTarget = stepType.targetApp != null ? stepType.targetApp : "";
+            boolean sameTargetDiagnostics = task.liveDiagnostics != null
+                && !expectedTarget.isEmpty()
+                && expectedTarget.equalsIgnoreCase(task.liveDiagnostics.expectedTargetApp);
+            TaskModels.LiveDiagnostics initial = sameTargetDiagnostics
                 ? task.liveDiagnostics.copy()
                 : new TaskModels.LiveDiagnostics();
-            initial.expectedTargetApp = stepType.targetApp != null ? stepType.targetApp : "";
+            initial.expectedTargetApp = expectedTarget;
+            initial.resolvedTargetPackage = !expectedTarget.isEmpty()
+                ? automationDriver.getVerifiedPackage(expectedTarget)
+                : "";
             initial.actualForegroundApp = automationDriver.getObservedForegroundPackage();
             initial.currentAction = "RUNNING_" + stepType.name();
             initial.retryCount = Math.max(task.retryCount, step.attempts);
@@ -168,34 +175,55 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             sink.onDiagnosticsUpdated(task.projectId, initial);
         }
 
+        StepOutcome outcome;
         switch (stepType) {
             case ORIGINAL_SCRIPT_LOAD:
-                return executeOriginalScriptLoad(task.projectId);
+                outcome = executeOriginalScriptLoad(task.projectId);
+                break;
             case VOICE_OVER_VERIFY:
-                return executeVoiceOverVerify(task.projectId);
+                outcome = executeVoiceOverVerify(task.projectId);
+                break;
             case SCRIPT_SCENE_SEGMENTATION:
-                return executeSceneSegmentation(task.projectId);
+                outcome = executeSceneSegmentation(task.projectId);
+                break;
             case CHATGPT_IMAGE_PROMPT_GENERATION:
-                return chatGptAutomation.execute(task.projectId, true);
+                outcome = chatGptAutomation.execute(task.projectId, true);
+                break;
             case CHATGPT_ANIMATION_PROMPT_GENERATION:
-                return chatGptAutomation.execute(task.projectId, false);
+                outcome = chatGptAutomation.execute(task.projectId, false);
+                break;
             case META_AI_IMAGE_GENERATION:
-                return metaAiAutomation.execute(
+                outcome = metaAiAutomation.execute(
                     task.projectId,
                     Math.max(task.retryCount, step.attempts),
                     sink != null
                         ? diag -> sink.onDiagnosticsUpdated(task.projectId, diag)
                         : null
                 );
+                break;
             case GOOGLE_FLOW_VIDEO_GENERATION:
-                return googleFlowAutomation.execute(task.projectId);
+                outcome = googleFlowAutomation.execute(
+                    task.projectId,
+                    Math.max(task.retryCount, step.attempts),
+                    sink != null
+                        ? diag -> sink.onDiagnosticsUpdated(task.projectId, diag)
+                        : null
+                );
+                break;
             case VN_EDITOR_HANDOFF:
-                return vnEditorAutomation.execute(task.projectId);
+                outcome = vnEditorAutomation.execute(task.projectId);
+                break;
             case FINAL_OUTPUT_VERIFICATION:
-                return executeFinalOutputVerification(task.projectId);
+                outcome = executeFinalOutputVerification(task.projectId);
+                break;
             default:
                 return StepOutcome.fatalError("Unhandled step: " + step.stepKey);
         }
+        if (outcome != null && outcome.type == StepOutcome.Type.COMPLETED
+            && stepType.targetApp != null && !stepType.targetApp.isEmpty()) {
+            automationDriver.cancelPendingOperations();
+        }
+        return outcome;
     }
 
     private StepOutcome executeOriginalScriptLoad(String projectId) {

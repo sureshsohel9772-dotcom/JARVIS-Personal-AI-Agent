@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.imageGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1447,11 +1447,23 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.actualForegroundApp) {
         diagLines.push("<strong>Actual Foreground App:</strong> " + escapeHtmlSafe(d.actualForegroundApp));
       }
+      if (d.currentUiScreen) {
+        diagLines.push("<strong>Current UI Screen:</strong> " + escapeHtmlSafe(d.currentUiScreen));
+      }
       if (d.currentAction) {
         diagLines.push("<strong>Current Action:</strong> " + escapeHtmlSafe(d.currentAction));
       }
       if (d.imageGenerationStatus) {
         diagLines.push("<strong>Image Generation Status:</strong> " + escapeHtmlSafe(d.imageGenerationStatus));
+      }
+      if (d.imageUploadStatus) {
+        diagLines.push("<strong>Image Upload Status:</strong> " + escapeHtmlSafe(d.imageUploadStatus));
+      }
+      if (d.promptSubmissionStatus) {
+        diagLines.push("<strong>Prompt Submission Status:</strong> " + escapeHtmlSafe(d.promptSubmissionStatus));
+      }
+      if (d.videoGenerationStatus) {
+        diagLines.push("<strong>Video Generation Status:</strong> " + escapeHtmlSafe(d.videoGenerationStatus));
       }
       if (d.downloadDetectionStatus) {
         diagLines.push("<strong>Download Detection Status:</strong> " + escapeHtmlSafe(d.downloadDetectionStatus));
@@ -1478,7 +1490,9 @@ function renderTaskEngineSnapshot(snapshot) {
       if (typeof d.retryCount === "number" && d.retryCount > 0) {
         diagLines.push("<strong>Retry Count:</strong> " + escapeHtmlSafe(String(d.retryCount)));
       }
-      if (typeof d.verifiedImageCount === "number" && (d.totalScenes > 0 || d.verifiedImageCount > 0)) {
+      if (d.expectedTargetApp === "google_flow" && typeof d.verifiedClipCount === "number" && (d.totalScenes > 0 || d.verifiedClipCount > 0)) {
+        diagLines.push("<strong>Verified Clips:</strong> " + escapeHtmlSafe(String(d.verifiedClipCount) + (d.totalScenes > 0 ? ("/" + d.totalScenes) : "")));
+      } else if (typeof d.verifiedImageCount === "number" && (d.totalScenes > 0 || d.verifiedImageCount > 0)) {
         diagLines.push("<strong>Verified Images:</strong> " + escapeHtmlSafe(String(d.verifiedImageCount) + (d.totalScenes > 0 ? ("/" + d.totalScenes) : "")));
       }
       if (d.lastError) {

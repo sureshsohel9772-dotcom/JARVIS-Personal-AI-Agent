@@ -471,6 +471,7 @@ public class TaskEngine {
                 activeTask.currentStepIndex += 1;
                 activeTask.state = TaskState.RUNNING;
                 TaskStepRecord nextStep = activeTask.getCurrentStep();
+                archiveAndResetStepDiagnosticsLocked(activeTask, step, nextStep, now);
                 activeTask.statusMessage = "Continuing step "
                     + (activeTask.currentStepIndex + 1) + "/" + activeTask.steps.size()
                     + (nextStep != null ? (": " + nextStep.label) : "");
@@ -888,6 +889,8 @@ public class TaskEngine {
                                 promoteNextQueuedTaskLocked();
                             } else {
                                 activeTask.currentStepIndex += 1;
+                                TaskStepRecord nextStep = activeTask.getCurrentStep();
+                                archiveAndResetStepDiagnosticsLocked(activeTask, liveStep, nextStep, now);
                                 activeTask.statusMessage = "Ready for step "
                                     + (activeTask.currentStepIndex + 1) + "/"
                                     + activeTask.steps.size();
@@ -1159,8 +1162,32 @@ public class TaskEngine {
             source.history,
             source.createdAtMs,
             source.updatedAtMs,
-            source.liveDiagnostics
+            source.liveDiagnostics,
+            source.stepDiagnosticsHistory
         );
+    }
+
+    private static void archiveAndResetStepDiagnosticsLocked(
+        TaskRecord task,
+        TaskStepRecord completedStep,
+        TaskStepRecord nextStep,
+        long now
+    ) {
+        if (task == null) {
+            return;
+        }
+        if (completedStep != null && completedStep.stepKey != null && !completedStep.stepKey.isEmpty()
+            && task.liveDiagnostics != null) {
+            task.stepDiagnosticsHistory.put(completedStep.stepKey, task.liveDiagnostics.copy());
+        }
+        TaskModels.LiveDiagnostics fresh = new TaskModels.LiveDiagnostics();
+        if (nextStep != null) {
+            fresh.expectedTargetApp = nextStep.targetApp != null ? nextStep.targetApp : "";
+            fresh.currentAction = "STARTING_" + nextStep.stepKey;
+            fresh.nextAction = nextStep.label != null ? nextStep.label : "";
+        }
+        fresh.updatedAtMs = now;
+        task.liveDiagnostics = fresh;
     }
 
     private static String formatTimestamp(long millis) {

@@ -8,39 +8,52 @@ import com.jarvis.ai.AutomationDriver.UiElementInfo;
 import com.jarvis.ai.GoogleFlowSceneModels.SceneState;
 import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
 import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
+import com.jarvis.ai.TaskModels.LiveDiagnostics;
 import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Phase 2 Step 7 Google Flow automation handler:
- * - Independent per-scene tracking (PENDING -> VALIDATING_IMAGE -> PREPARING_FLOW ->
- *   SELECTING_IMAGE -> ENTERING_PROMPT -> GENERATING -> WAITING_FOR_COMPLETION ->
- *   DOWNLOADING -> VERIFYING_VIDEO -> COMPLETED / FAILED / SKIPPED).
+ * - Terminates/isolates prior Meta AI session and tracks live Google Flow telemetry independently.
+ * - Independent per-scene tracking and checkpoints:
+ *   PROJECT_READY -> COMPOSER_READY -> IMAGE_UPLOADED -> PROMPT_INSERTED ->
+ *   GENERATION_SUBMITTED -> VIDEO_READY -> DOWNLOAD_IN_PROGRESS -> VIDEO_VERIFIED.
+ * - Dynamically navigates Flow Home (+ New, Animate photo, announcement banner dismissal,
+ *   media-first or composer-first flows) without relying solely on legacy Create > Video labels.
  * - Preserves original verified project images; publishes picker copies under Pictures/JARVIS.
- * - Strictly excludes Google Flow duration controls (4/6/8s); never changes or rejects duration.
- * - Resumes active Flow sub-stages (GENERATION_STARTED -> VIDEO_LIBRARY_OPEN ->
- *   VIDEO_DETAIL_OPEN -> VIDEO_MENU_OPEN -> DOWNLOAD_DIALOG_OPEN -> DOWNLOAD_STARTED)
- *   before composer navigation, and auto-progresses end-to-end when production clip import
- *   is enabled without double-clicking Generate.
+ * - Strictly excludes Google Flow duration controls (4/6/8s), model, aspect ratio, and quality.
+ * - Resumes active Flow sub-stages without double-clicking Generate, and auto-advances 1..N -> Step 8.
  */
 public class GoogleFlowStepAutomation {
 
     public static final String GOOGLE_FLOW_URL = "https://labs.google/fx/tools/flow";
+    public static final String CHECKPOINT_PROJECT_READY = "PROJECT_READY";
+    public static final String CHECKPOINT_COMPOSER_READY = "COMPOSER_READY";
+    public static final String CHECKPOINT_IMAGE_UPLOADED = "IMAGE_UPLOADED";
+    public static final String CHECKPOINT_PROMPT_INSERTED = "PROMPT_INSERTED";
+    public static final String CHECKPOINT_GENERATION_SUBMITTED = "GENERATION_SUBMITTED";
+    public static final String CHECKPOINT_VIDEO_READY = "VIDEO_READY";
+    public static final String CHECKPOINT_DOWNLOAD_IN_PROGRESS = "DOWNLOAD_IN_PROGRESS";
+    public static final String CHECKPOINT_VIDEO_VERIFIED = "VIDEO_VERIFIED";
+
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
     private static final long TRANSITION_TIMEOUT_MS = 5000L;
     private static final long GENERATION_WAIT_MS = 180000L;
     private static final long DOWNLOAD_WAIT_MS = 120000L;
     private static final long POLL_INTERVAL_MS = 700L;
+    private static final int MAX_NAV_TRANSITIONS = 6;
+
+    public interface DiagnosticsListener {
+        void onDiagnostics(LiveDiagnostics diagnostics);
+    }
 
     public interface ImageHandoffBridge {
         Uri publishSceneImage(File source, int sceneNumber) throws IOException;
@@ -55,10 +68,38 @@ public class GoogleFlowStepAutomation {
             MediaStoreVideoScanner.Baseline baseline,
             long timeoutMs
         );
+
+        default String getLastMediaScanSummary() {
+            return "";
+        }
     }
 
     private interface ScreenCondition {
         boolean matches(List<UiElementInfo> elements);
+    }
+
+    private static final class FlowTelemetry {
+        int currentScene;
+        int totalScenes;
+        String resolvedTargetPackage = JarvisAccessibilityService.PKG_GOOGLE_FLOW;
+        String actualForegroundApp = "";
+        String currentUiScreen = "";
+        String currentAction = "";
+        String imageUploadStatus = "PENDING";
+        String promptSubmissionStatus = "PENDING";
+        String videoGenerationStatus = "IDLE";
+        String downloadDetectionStatus = "IDLE";
+        String sceneCheckpoint = "";
+        String clickedButtonLabel = "";
+        String clickedResourceId = "";
+        String clickCoordinates = "";
+        String downloadConfirmation = "";
+        String mediaStoreQuerySummary = "";
+        long checkpointAgeMs;
+        int retryCount;
+        int verifiedClipCount;
+        String lastError = "";
+        String nextAction = "";
     }
 
     private final ProjectRepository projectRepository;
@@ -124,7 +165,7 @@ public class GoogleFlowStepAutomation {
         final Context appCtx = context.getApplicationContext();
         final GoogleFlowImageHandoff realHandoff = new GoogleFlowImageHandoff(appCtx);
         final GoogleFlowClipImportService realClipImport =
-            new GoogleFlowClipImportService(appCtx, projectRepository);
+            new GoogleFlowClipImportService(appCtx, projectRepository, artifactVerifier);
 
         this.projectRepository = projectRepository;
         this.driver = driver;
@@ -147,6 +188,12 @@ public class GoogleFlowStepAutomation {
                 long timeoutMs
             ) {
                 return realClipImport.waitAndImport(projectId, sceneNumber, baseline, timeoutMs);
+            }
+
+            @Override
+            public String getLastMediaScanSummary() {
+                MediaStoreVideoScanner.MediaScanSummary s = realClipImport.getLastMediaScanSummary();
+                return s != null ? s.toSummaryString() : "";
             }
         };
         this.foregroundTimeoutMs = FOREGROUND_TIMEOUT_MS;
@@ -186,8 +233,32 @@ public class GoogleFlowStepAutomation {
     }
 
     public StepOutcome execute(String projectId) {
+        return execute(projectId, 0, null);
+    }
+
+    public StepOutcome execute(String projectId, DiagnosticsListener diagnosticsListener) {
+        return execute(projectId, 0, diagnosticsListener);
+    }
+
+    public StepOutcome execute(
+        String projectId,
+        int retryCount,
+        DiagnosticsListener diagnosticsListener
+    ) {
+        FlowTelemetry telemetry = new FlowTelemetry();
+        telemetry.retryCount = Math.max(0, retryCount);
+        String verifiedPkg = driver.getVerifiedPackage("google_flow");
+        if (verifiedPkg != null && !verifiedPkg.trim().isEmpty()) {
+            telemetry.resolvedTargetPackage = verifiedPkg.trim();
+        }
+        telemetry.actualForegroundApp = driver.getObservedForegroundPackage();
+
         while (true) {
             if (Thread.currentThread().isInterrupted()) {
+                telemetry.currentAction = "INTERRUPTED";
+                telemetry.lastError = "TASK_INTERRUPTED";
+                telemetry.nextAction = "Resume करने पर JARVIS वर्तमान Scene से जारी करेगा।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow automation interrupted safely.",
                     "TASK_INTERRUPTED",
@@ -197,6 +268,9 @@ public class GoogleFlowStepAutomation {
 
             JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
             if (artifacts == null) {
+                telemetry.lastError = "WORKFLOW_ARTIFACTS_MISSING";
+                telemetry.nextAction = "पहले Steps 4–6 पूरे करें।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow Video Generation: पहले के workflow artifacts उपलब्ध नहीं हैं।",
                     "WORKFLOW_ARTIFACTS_MISSING",
@@ -206,13 +280,21 @@ public class GoogleFlowStepAutomation {
 
             List<String> animationPrompts = readSavedAnimationPrompts(artifacts);
             if (animationPrompts.isEmpty()) {
+                telemetry.lastError = "MISSING_ANIMATION_PROMPTS";
+                telemetry.nextAction = "पहले Step 5 (ChatGPT Animation Prompts) पूरा करें।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow Video Generation: verified Animation Prompts उपलब्ध नहीं हैं।",
                     "MISSING_ANIMATION_PROMPTS",
                     "पहले Step 5 (ChatGPT Animation Prompts) पूरा करें।"
                 );
             }
+            telemetry.totalScenes = animationPrompts.size();
+
             if (!artifacts.optBoolean("chatgptAnimationPromptsVerified", false)) {
+                telemetry.lastError = "ANIMATION_PROMPTS_INCOMPLETE";
+                telemetry.nextAction = "पहले ChatGPT Step 5 के सभी scenes पूरे करें।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow Video Generation: सभी scene-specific Animation Prompts verify नहीं हुए हैं।",
                     "ANIMATION_PROMPTS_INCOMPLETE",
@@ -222,6 +304,9 @@ public class GoogleFlowStepAutomation {
 
             JSONArray images = artifacts.optJSONArray("generatedImages");
             if (images == null || images.length() < animationPrompts.size()) {
+                telemetry.lastError = "MISSING_SOURCE_IMAGES";
+                telemetry.nextAction = "हर Scene की एक matching Meta AI image JARVIS में Import करें।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow Video Generation: " + animationPrompts.size()
                         + " scenes के matching verified Meta AI images अभी उपलब्ध नहीं हैं।",
@@ -233,7 +318,11 @@ public class GoogleFlowStepAutomation {
             ClipVerificationSummary clipSummary = verifyPersistedClips(
                 projectId, artifacts, animationPrompts
             );
+            telemetry.verifiedClipCount = clipSummary.verifiedCount;
             if (clipSummary.failureDetail != null && !clipSummary.failureDetail.isEmpty()) {
+                telemetry.lastError = "CLIP_ARTIFACT_VERIFICATION_FAILED: " + clipSummary.failureDetail;
+                telemetry.nextAction = "गलत/अधूरे clips हटाकर सही Scene order में valid video files Import करें।";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 logDiag(projectId, 0, "", SceneState.FAILED, null, "verify_clips", "failed", clipSummary.failureDetail);
                 return StepOutcome.waitingUser(
                     "Google Flow Clip Verification विफल: " + clipSummary.failureDetail,
@@ -242,6 +331,8 @@ public class GoogleFlowStepAutomation {
                 );
             }
             if (clipSummary.verifiedCount > animationPrompts.size()) {
+                telemetry.lastError = "CLIP_COUNT_MISMATCH";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 return StepOutcome.waitingUser(
                     "Google Flow में अपेक्षित scenes से अधिक clips सेव हैं।",
                     "CLIP_COUNT_MISMATCH",
@@ -262,6 +353,14 @@ public class GoogleFlowStepAutomation {
             int nextSceneIndex = findNextPendingSceneIndex(reconciled, animationPrompts.size(), clipSummary);
             if (nextSceneIndex < 0) {
                 int skippedCount = countSkippedScenes(reconciled);
+                telemetry.currentScene = animationPrompts.size();
+                telemetry.currentAction = "ALL_CLIPS_VERIFIED";
+                telemetry.videoGenerationStatus = "ALL_COMPLETE";
+                telemetry.downloadDetectionStatus = "COMPLETE";
+                telemetry.sceneCheckpoint = CHECKPOINT_VIDEO_VERIFIED;
+                telemetry.lastError = "";
+                telemetry.nextAction = "Auto-advancing to VN Editor Handoff";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 String summary = skippedCount > 0
                     ? ("Google Flow clips verified (" + clipSummary.verifiedCount + "/"
                         + animationPrompts.size() + ", skipped=" + skippedCount + ").")
@@ -271,8 +370,18 @@ public class GoogleFlowStepAutomation {
             }
 
             final int sceneNumber = nextSceneIndex + 1;
+            telemetry.currentScene = sceneNumber;
+            telemetry.sceneCheckpoint = artifacts.optString("googleFlowCheckpoint", "");
+            telemetry.imageUploadStatus = "PENDING";
+            telemetry.promptSubmissionStatus = "PENDING";
+            telemetry.videoGenerationStatus = "IDLE";
+            telemetry.downloadDetectionStatus = "IDLE";
+            telemetry.lastError = "";
+            telemetry.currentAction = "INITIALIZING_SCENE_" + sceneNumber;
+            telemetry.nextAction = "Verify image & open Google Flow";
+            emitLiveDiag(diagnosticsListener, telemetry);
+
             if (clipSummary.verifiedSceneNumbers.contains(sceneNumber)) {
-                // Already verified on disk; never duplicate download or re-submit Generate.
                 GoogleFlowSceneModels.updateSceneState(
                     projectRepository, projectId, sceneNumber, SceneState.COMPLETED, "", "", null, null
                 );
@@ -280,7 +389,7 @@ public class GoogleFlowStepAutomation {
             }
 
             StepOutcome singleSceneOutcome = executeSingleScene(
-                projectId, artifacts, animationPrompts, images, nextSceneIndex
+                projectId, artifacts, animationPrompts, images, nextSceneIndex, telemetry, diagnosticsListener
             );
             if (singleSceneOutcome == null) {
                 // Scene completed and saved verified clip -> continue automatically to next scene!
@@ -300,18 +409,23 @@ public class GoogleFlowStepAutomation {
         JSONObject artifacts,
         List<String> animationPrompts,
         JSONArray images,
-        int sceneIndex
+        int sceneIndex,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
         final int sceneNumber = sceneIndex + 1;
         final String flowStage = artifacts.optString("googleFlowStage", "");
         final int stagedScene = artifacts.optInt("googleFlowStageScene", 0);
 
         // 1. Validate source image & prompt integrity first (do not launch Flow with bad inputs)
+        telemetry.currentAction = "VALIDATING_SCENE_IMAGE";
+        emitLiveDiag(diagnosticsListener, telemetry);
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.VALIDATING_IMAGE, null, null, null, null
         );
         String imageFailure = verifySceneImage(projectId, images, sceneIndex);
         if (!imageFailure.isEmpty()) {
+            telemetry.imageUploadStatus = "INVALID_SOURCE_IMAGE";
             return failOrWaitScene(
                 projectId,
                 sceneNumber,
@@ -319,14 +433,15 @@ public class GoogleFlowStepAutomation {
                 "",
                 "SCENE_IMAGE_NOT_VERIFIED",
                 "Google Flow: Scene " + sceneNumber + " की matching Meta AI image verify नहीं हुई: " + imageFailure,
-                "Meta AI से इसी Scene की image JARVIS Project में दोबारा Import करें। गलत Scene की image Flow में attach नहीं होगी।"
+                "Meta AI से इसी Scene की image JARVIS Project में दोबारा Import करें। गलत Scene की image Flow में attach नहीं होगी।",
+                telemetry, diagnosticsListener
             );
         }
 
         // 2. If DOWNLOAD_STARTED is already active for this scene, try MediaStore video import
         // BEFORE requiring Flow foreground so an in-progress system download succeeds even if another window opened.
         if ("DOWNLOAD_STARTED".equals(flowStage) && stagedScene == sceneNumber) {
-            return handleDownloadStartedStage(projectId, artifacts, sceneNumber);
+            return handleDownloadStartedStage(projectId, artifacts, sceneNumber, telemetry, diagnosticsListener);
         }
 
         // 3. Check required permissions (Images for handoff + Video for MediaStore download scan)
@@ -343,7 +458,8 @@ public class GoogleFlowStepAutomation {
                     "MEDIA_PERMISSION_REQUIRED",
                     "Google Flow auto-handoff/download के लिए Photos और Videos अनुमति आवश्यक है"
                         + (requested ? " (अनुमति संवाद खोला गया है)।" : "।"),
-                    "कृपया Photos व Videos अनुमति 'Allow all' दें, फिर JARVIS में Resume दबाएँ।"
+                    "कृपया Photos व Videos अनुमति 'Allow all' दें, फिर JARVIS में Resume दबाएँ।",
+                    telemetry, diagnosticsListener
                 );
             }
         }
@@ -354,7 +470,8 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 "ACCESSIBILITY_UNAVAILABLE",
                 "Google Flow Video Generation: Accessibility इस build में उपलब्ध नहीं है।",
-                "Accessibility build पर JARVIS Accessibility Service enable करें।"
+                "Accessibility build पर JARVIS Accessibility Service enable करें।",
+                telemetry, diagnosticsListener
             );
         }
         if (!driver.isAccessibilityConnected()) {
@@ -362,7 +479,8 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 "ACCESSIBILITY_UNAVAILABLE",
                 "Google Flow Video Generation: Accessibility Service चालू/connected नहीं है।",
-                "Android Settings > Accessibility में JARVIS Service चालू करें, फिर Resume दबाएँ।"
+                "Android Settings > Accessibility में JARVIS Service चालू करें, फिर Resume दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
 
@@ -372,7 +490,7 @@ public class GoogleFlowStepAutomation {
         // promote into GENERATION_STARTED rather than re-submitting Generate.
         long clickedAtMs = getSceneGenerationClickedAt(artifacts, sceneNumber);
         if (!hasActiveStageForScene && clickedAtMs > 0L) {
-            persistFlowStage(projectId, "GENERATION_STARTED", sceneNumber);
+            persistFlowStage(projectId, "GENERATION_STARTED", CHECKPOINT_GENERATION_SUBMITTED, sceneNumber);
             hasActiveStageForScene = true;
             artifacts = projectRepository.loadWorkflowArtifacts(projectId);
         }
@@ -380,6 +498,9 @@ public class GoogleFlowStepAutomation {
         // Publish picker image only when starting fresh (before selecting image)
         if (!hasActiveStageForScene && imageHandoff != null) {
             try {
+                telemetry.currentAction = "PUBLISHING_SCENE_IMAGE";
+                telemetry.imageUploadStatus = "PUBLISHING";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 JSONObject imageEntry = images.optJSONObject(sceneIndex);
                 String imagePath = imageEntry.optString("relativePath",
                     imageEntry.optString("filePath", ""));
@@ -397,7 +518,8 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.FAILED, "",
                         "FLOW_IMAGE_HANDOFF_METADATA_FAILED",
                         "Scene image Flow picker के लिए तैयार हुई, लेकिन handoff metadata save नहीं हुआ।",
-                        "Project metadata ठीक करके फिर Retry/Resume करें।"
+                        "Project metadata ठीक करके फिर Retry/Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
                 JSONObject refreshed = projectRepository.loadWorkflowArtifacts(projectId);
@@ -405,16 +527,20 @@ public class GoogleFlowStepAutomation {
                     artifacts = refreshed;
                 }
             } catch (IOException | SecurityException e) {
+                telemetry.imageUploadStatus = "HANDOFF_FAILED";
                 return failOrWaitScene(
                     projectId, sceneNumber, SceneState.WAITING_USER, "",
                     "FLOW_IMAGE_HANDOFF_FAILED",
                     "Scene " + sceneNumber + " की verified image Flow picker में publish नहीं हो सकी (" + e.getMessage() + ")।",
-                    "Android Photos/Media permission जाँचें और फिर Resume करें।"
+                    "Android Photos/Media permission जाँचें और फिर Resume करें।",
+                    telemetry, diagnosticsListener
                 );
             }
         }
 
         // 6. Launch Google Flow native app & verify foreground package strictly
+        telemetry.currentAction = "LAUNCHING_GOOGLE_FLOW";
+        emitLiveDiag(diagnosticsListener, telemetry);
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber,
             hasActiveStageForScene ? SceneState.WAITING_FOR_COMPLETION : SceneState.PREPARING_FLOW,
@@ -430,19 +556,26 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 code,
                 "Google Flow native app (" + JarvisAccessibilityService.PKG_GOOGLE_FLOW + ") खोला नहीं जा सका।",
-                "सुनिश्चित करें कि Google Flow native app इंस्टॉल है (Chrome fallback नहीं होगा), फिर Resume करें।"
+                "सुनिश्चित करें कि Google Flow native app इंस्टॉल है (Chrome fallback नहीं होगा), फिर Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
 
         ActionOutcome fg = driver.waitForForeground("google_flow", foregroundTimeoutMs);
         if (!fg.ok) {
+            telemetry.actualForegroundApp = fg.targetPackage;
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "GOOGLE_FLOW_FOREGROUND_TIMEOUT",
                 "Google Flow native app समय पर foreground में नहीं आया (" + fg.detail + ")।",
-                "Google Flow app खोलें और Resume दबाएँ।"
+                "Google Flow app खोलें और Resume दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
+
+        telemetry.actualForegroundApp = fg.targetPackage;
+        telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         // Strict native Flow guard (Chrome & all other apps rejected)
         if (!JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
@@ -450,7 +583,8 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "GOOGLE_FLOW_NATIVE_APP_REQUIRED",
                 "Google Flow का native app foreground में verify नहीं हुआ (" + fg.targetPackage + ")।",
-                "केवल Google Flow native app खोलें। Chrome/browser में कोई कार्रवाई नहीं होगी।"
+                "केवल Google Flow native app खोलें। Chrome/browser में कोई कार्रवाई नहीं होगी।",
+                telemetry, diagnosticsListener
             );
         }
 
@@ -459,12 +593,15 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "LOGIN_OR_CAPTCHA_REQUIRED",
                 "Google Flow में Google Login / CAPTCHA सत्यापन दिखाई दिया।",
-                "Google Flow app में Login/CAPTCHA पूरा करें, फिर Resume दबाएँ।"
+                "Google Flow app में Login/CAPTCHA पूरा करें, फिर Resume दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
 
         String transientNetErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
         if (!transientNetErr.isEmpty()) {
+            telemetry.lastError = "FLOW_NETWORK_ERROR: " + transientNetErr;
+            emitLiveDiag(diagnosticsListener, telemetry);
             logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.FAILED, fg.elements,
                 "network_check", "retryable_error", transientNetErr);
             GoogleFlowSceneModels.updateSceneState(
@@ -482,68 +619,125 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.FAILED, fg.targetPackage,
                 "GOOGLE_FLOW_ERROR_DETECTED",
                 "Google Flow स्क्रीन पर त्रुटि दिखी: " + err,
-                "Flow में त्रुटि जांचें और 'Retry Failed Scene' या Resume दबाएँ।"
+                "Flow में त्रुटि जांचें और 'Retry Failed Scene' या Resume दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
 
         // 7. Handle active post-Generate stage BEFORE composer navigation!
         if (hasActiveStageForScene) {
-            return runStagePipeline(projectId, artifacts, sceneNumber, animationPrompts.size(), fg);
+            telemetry.imageUploadStatus = "ATTACHED";
+            telemetry.promptSubmissionStatus = "SUBMITTED";
+            telemetry.videoGenerationStatus = "GENERATING";
+            return runStagePipeline(
+                projectId, artifacts, sceneNumber, animationPrompts.size(), fg, telemetry, diagnosticsListener
+            );
         }
 
-        // 8. Navigate Flow Home -> Project -> Video composer (with bounded transition waits)
-        ActionOutcome composerOutcome = navigateToVideoComposer(projectId, sceneNumber, fg);
+        // 8. Navigate Flow Home (+ New / Animate photo / banner dismiss / Project) -> Composer or Media-First Upload
+        telemetry.currentAction = "NAVIGATING_TO_COMPOSER";
+        emitLiveDiag(diagnosticsListener, telemetry);
+        ActionOutcome composerOutcome = navigateToVideoComposer(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
+        if (!composerOutcome.ok
+            && ("FLOW_VIDEO_COMPOSER_NOT_FOUND".equals(composerOutcome.code)
+                || "FLOW_NAVIGATION_INTERRUPTED".equals(composerOutcome.code))) {
+            telemetry.retryCount = telemetry.retryCount + 1;
+            telemetry.currentAction = "RECOVERING_FLOW_COMPOSER";
+            emitLiveDiag(diagnosticsListener, telemetry);
+            sleepQuietly(Math.min(pollIntervalMs, 250L));
+            ActionOutcome refreshed = driver.waitForForeground("google_flow", Math.min(foregroundTimeoutMs, 2000L));
+            if (refreshed.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(refreshed.targetPackage)) {
+                composerOutcome = navigateToVideoComposer(projectId, sceneNumber, refreshed, telemetry, diagnosticsListener);
+            }
+        }
         if (!composerOutcome.ok) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, composerOutcome.targetPackage,
                 composerOutcome.code,
                 composerOutcome.detail,
-                "Flow में Create > Video composer खोलें, फिर Resume दबाएँ।"
+                "Flow में '+ New' या 'Animate photo' खोलें, फिर Resume दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
         fg = composerOutcome;
+        telemetry.actualForegroundApp = fg.targetPackage;
+        telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+        if (UiCheckHelper.findPromptInputField(fg.elements) != null) {
+            persistFlowCheckpoint(projectId, CHECKPOINT_COMPOSER_READY, sceneNumber);
+            telemetry.sceneCheckpoint = CHECKPOINT_COMPOSER_READY;
+            emitLiveDiag(diagnosticsListener, telemetry);
+        }
 
-        // 9. Select the exact verified scene image via Flow's media picker (when imageHandoff != null)
+        // 9. Select exact verified scene image via Flow media attachment / Android picker (skip if already attached)
         if (imageHandoff != null) {
-            GoogleFlowSceneModels.updateSceneState(
-                projectRepository, projectId, sceneNumber, SceneState.SELECTING_IMAGE, null, null, null, null
-            );
-            StepOutcome imageAttachOutcome = selectExactSceneImageInPicker(projectId, artifacts, sceneNumber, fg);
-            if (imageAttachOutcome != null) {
-                return imageAttachOutcome;
-            }
-            fg = driver.inspectScreen("google_flow");
-            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
-                return failOrWaitScene(
-                    projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
-                    "FLOW_POST_PICKER_SCREEN_UNVERIFIED",
-                    "Image select होने के बाद Flow screen verify नहीं हुई।",
-                    "Flow Video Generation screen पर लौटें और Resume करें।"
+            UiElementInfo existingPrompt = UiCheckHelper.findPromptInputField(fg.elements);
+            boolean alreadyAttached = existingPrompt != null
+                && artifacts.optInt("googleFlowPickerImageScene", 0) == sceneNumber
+                && hasComposerAttachedImageAfterPicker(fg.elements, existingPrompt);
+            if (alreadyAttached) {
+                telemetry.imageUploadStatus = "ATTACHED";
+                telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOADED;
+                persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_UPLOADED, sceneNumber);
+                emitLiveDiag(diagnosticsListener, telemetry);
+            } else {
+                GoogleFlowSceneModels.updateSceneState(
+                    projectRepository, projectId, sceneNumber, SceneState.SELECTING_IMAGE, null, null, null, null
                 );
+                StepOutcome imageAttachOutcome = selectExactSceneImageInPicker(
+                    projectId, artifacts, sceneNumber, fg, telemetry, diagnosticsListener
+                );
+                if (imageAttachOutcome != null) {
+                    return imageAttachOutcome;
+                }
+                fg = waitForScreenMatching(
+                    "google_flow",
+                    els -> UiCheckHelper.findPromptInputField(els) != null,
+                    Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
+                );
+                if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                    return failOrWaitScene(
+                        projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_POST_PICKER_SCREEN_UNVERIFIED",
+                        "Image select होने के बाद Flow screen verify नहीं हुई।",
+                        "Flow Video Generation screen पर लौटें और Resume करें।",
+                        telemetry, diagnosticsListener
+                    );
+                }
+                telemetry.imageUploadStatus = "ATTACHED";
+                telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOADED;
+                persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_UPLOADED, sceneNumber);
+                emitLiveDiag(diagnosticsListener, telemetry);
             }
         }
 
-        // 10. Enter scene-specific animation prompt (never altering duration settings)
+        // 10. Enter scene-specific animation prompt (never altering duration/model/aspect ratio/quality settings)
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.ENTERING_PROMPT, null, null, null, null
         );
+        telemetry.currentAction = "ENTERING_ANIMATION_PROMPT";
+        telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+        emitLiveDiag(diagnosticsListener, telemetry);
+
         UiElementInfo inputField = UiCheckHelper.findPromptInputField(fg.elements);
         if (inputField == null) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_VIDEO_COMPOSER_NOT_FOUND",
                 "Scene " + sceneNumber + " के लिए Flow prompt field नहीं मिला।",
-                "Video composer खोलकर Resume करें।"
+                "Video composer खोलकर Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
 
         // When image handoff ran, verify attached image indicator before entering prompt / clicking Generate.
         if (imageHandoff != null && !hasComposerAttachedImageAfterPicker(fg.elements, inputField)) {
+            telemetry.imageUploadStatus = "ATTACH_UNVERIFIED";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_ATTACHED_IMAGE_NOT_VERIFIED",
                 "Scene " + sceneNumber + " की image Flow composer में attached confirm नहीं हुई।",
-                "सुनिश्चित करें कि सही Scene " + sceneNumber + " image attach है, फिर Resume करें।"
+                "सुनिश्चित करें कि सही Scene " + sceneNumber + " image attach है, फिर Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
 
@@ -556,13 +750,20 @@ public class GoogleFlowStepAutomation {
             "google_flow"
         );
         if (!typed.ok) {
+            telemetry.promptSubmissionStatus = "ENTRY_FAILED";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_PROMPT_ENTRY_FAILED",
                 "Google Flow में Scene " + sceneNumber + " का Animation Prompt दर्ज नहीं हो सका (" + typed.detail + ")।",
-                "Prompt field की पहचान जाँचें; JARVIS Generate दबाए बिना रुकेगा।"
+                "Prompt field की पहचान जाँचें; JARVIS Generate दबाए बिना रुकेगा।",
+                telemetry, diagnosticsListener
             );
         }
+
+        telemetry.promptSubmissionStatus = "INSERTED";
+        telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_INSERTED;
+        persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_INSERTED, sceneNumber);
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         // Re-inspect after setText to confirm Generate button is enabled (and NOT a duration selector)
         ActionOutcome postType = waitForScreenMatching(
@@ -575,11 +776,13 @@ public class GoogleFlowStepAutomation {
         }
         UiElementInfo generateButton = findGenerateButton(fg.elements);
         if (generateButton == null) {
+            telemetry.promptSubmissionStatus = "GENERATE_NOT_FOUND";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_GENERATE_BUTTON_NOT_FOUND",
                 "Scene " + sceneNumber + " का prompt दर्ज है, लेकिन unique enabled Generate button नहीं मिला।",
-                "Flow की Video Generation screen पर Generate button उपलब्ध होने पर Resume करें।"
+                "Flow की Video Generation screen पर Generate button उपलब्ध होने पर Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
 
@@ -587,6 +790,7 @@ public class GoogleFlowStepAutomation {
         final long clickTimestamp = System.currentTimeMillis();
         boolean stageSaved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
             data.put("googleFlowStage", "GENERATION_STARTED");
+            data.put("googleFlowCheckpoint", CHECKPOINT_GENERATION_SUBMITTED);
             data.put("googleFlowStageScene", sceneNumber);
             data.put("googleFlowGenerationRequestedAtMs", clickTimestamp);
         });
@@ -595,12 +799,17 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.FAILED, fg.targetPackage,
                 "FLOW_GENERATION_STATE_SAVE_FAILED",
                 "Generate state पहले save नहीं हो सकी; double-submit से बचने के लिए Generate नहीं दबाया गया।",
-                "Project metadata जांचें और Retry/Resume करें।"
+                "Project metadata जांचें और Retry/Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.GENERATING, "", "", clickTimestamp, null
         );
+
+        recordClickedControl(telemetry, generateButton);
+        telemetry.currentAction = "CLICKING_GENERATE";
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         ActionOutcome generate = driver.click(
             generateButton.viewId,
@@ -625,9 +834,15 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                 "FLOW_GENERATE_CLICK_FAILED",
                 "Scene " + sceneNumber + " के लिए Generate दबाया नहीं जा सका (" + generate.detail + ")।",
-                "Flow screen verify करें और Resume करें।"
+                "Flow screen verify करें और Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
+
+        telemetry.promptSubmissionStatus = "SUBMITTED";
+        telemetry.videoGenerationStatus = "GENERATING";
+        telemetry.sceneCheckpoint = CHECKPOINT_GENERATION_SUBMITTED;
+        emitLiveDiag(diagnosticsListener, telemetry);
         logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.GENERATING, fg.elements,
             "click_generate", "ok", "");
 
@@ -640,7 +855,7 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        // Reload fresh artifacts, wait briefly for Flow UI to transition off composer, and continue pipeline.
+        // Reload fresh artifacts, inspect Flow UI, and continue pipeline.
         JSONObject updatedArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
         ActionOutcome postGenerateFg = driver.inspectScreen("google_flow");
         if (postGenerateFg.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(postGenerateFg.targetPackage)) {
@@ -651,200 +866,377 @@ public class GoogleFlowStepAutomation {
             updatedArtifacts != null ? updatedArtifacts : artifacts,
             sceneNumber,
             animationPrompts.size(),
-            fg
+            fg,
+            telemetry,
+            diagnosticsListener
         );
     }
 
+    /**
+     * Dynamically navigates Flow Home / Banners / + New / Animate photo / Project into either:
+     * - Flow Composer (`findPromptInputField != null`),
+     * - Flow Media-First Screen (`findFlowMediaTriggerAction != null || findFlowMediaSourceAction != null`), OR
+     * - Android File Picker (`file_picker` foreground launched directly by Animate photo).
+     */
     private ActionOutcome navigateToVideoComposer(
         String projectId,
         int sceneNumber,
-        ActionOutcome initialFg
+        ActionOutcome initialFg,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
         ActionOutcome fg = initialFg;
-        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
-            UiElementInfo newAction = UiCheckHelper.findActionWithPriority(
-                fg.elements, "New", "new_project", "create_project_fab"
-            );
+        boolean clickedNew = false;
+        boolean clickedAnimateOrCreate = false;
+        boolean scrolledOnce = false;
+        int dismissedBanners = 0;
+
+        for (int step = 0; step < MAX_NAV_TRANSITIONS; step++) {
+            if (Thread.currentThread().isInterrupted()) {
+                return ActionOutcome.error("TASK_INTERRUPTED", "Navigation interrupted.", fg.targetPackage);
+            }
+
+            if (isPickerForeground(fg)) {
+                return fg;
+            }
+
+            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                ActionOutcome recovered = driver.inspectScreen("google_flow");
+                if (recovered.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(recovered.targetPackage)) {
+                    fg = recovered;
+                } else {
+                    return ActionOutcome.error(
+                        "FLOW_NAVIGATION_INTERRUPTED",
+                        "Google Flow foreground में verify नहीं हुआ (" + fg.targetPackage + ")।",
+                        fg.targetPackage
+                    );
+                }
+            }
+
+            telemetry.actualForegroundApp = fg.targetPackage;
+            telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+            emitLiveDiag(diagnosticsListener, telemetry);
+
+            if (UiCheckHelper.containsLoginOrCaptcha(fg.elements)) {
+                return ActionOutcome.error(
+                    "LOGIN_OR_CAPTCHA_REQUIRED",
+                    "Google Flow में Google Login / CAPTCHA सत्यापन दिखाई दिया।",
+                    fg.targetPackage
+                );
+            }
+            String netErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
+            if (!netErr.isEmpty()) {
+                return ActionOutcome.error("FLOW_NETWORK_ERROR", "Network error: " + netErr, fg.targetPackage);
+            }
+
+            // Composer already visible!
+            if (UiCheckHelper.findPromptInputField(fg.elements) != null) {
+                // Only select legacy RadioButton Video mode if present & explicitly a RadioButton
+                UiElementInfo videoMode = UiCheckHelper.findActionWithPriority(
+                    fg.elements, "Video", "video_mode", "mode_video"
+                );
+                if (videoMode != null && "android.widget.RadioButton".equals(videoMode.className)) {
+                    recordClickedControl(telemetry, videoMode);
+                    ActionOutcome selectedVideo = driver.click(
+                        videoMode.viewId, videoMode.contentDesc, videoMode.text, "google_flow"
+                    );
+                    if (!selectedVideo.ok) {
+                        return ActionOutcome.error("FLOW_VIDEO_MODE_SELECT_FAILED",
+                            "Google Flow में Video mode select नहीं हुआ।", fg.targetPackage);
+                    }
+                    logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.PREPARING_FLOW,
+                        fg.elements, "select_video_mode", "ok", "");
+                    ActionOutcome settled = waitForFlowOrPickerScreen(
+                        els -> UiCheckHelper.findPromptInputField(els) != null,
+                        Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
+                    );
+                    if (isPickerForeground(settled)
+                        || (settled.ok && UiCheckHelper.findPromptInputField(settled.elements) != null)) {
+                        return settled;
+                    }
+                    return ActionOutcome.error("FLOW_VIDEO_MODE_SCREEN_UNVERIFIED",
+                        "Video mode के बाद Flow screen verify नहीं हुई।", settled.targetPackage);
+                }
+                return fg;
+            }
+
+            // Media-first screen inside Flow (not the Home dashboard) -> proceed directly to image attach
+            if (!UiCheckHelper.isGoogleFlowHomeScreen(fg.elements)
+                && (UiCheckHelper.findFlowMediaTriggerAction(fg.elements) != null
+                    || UiCheckHelper.findFlowMediaSourceAction(fg.elements) != null)) {
+                return fg;
+            }
+
+            // 1. Dismiss announcement/onboarding popup if blocking (e.g. "Introducing Nano Banana 3")
+            UiElementInfo dismissAction = dismissedBanners < 2
+                ? UiCheckHelper.findFlowDismissBannerAction(fg.elements)
+                : null;
+            if (dismissAction != null) {
+                recordClickedControl(telemetry, dismissAction);
+                telemetry.currentAction = "DISMISSING_FLOW_BANNER";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                ActionOutcome dismissed = driver.click(
+                    dismissAction.viewId, dismissAction.contentDesc, dismissAction.text, "google_flow"
+                );
+                dismissedBanners++;
+                if (dismissed.ok) {
+                    logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.PREPARING_FLOW,
+                        fg.elements, "dismiss_banner", "ok", UiCheckHelper.selectorDescription(dismissAction));
+                    fg = waitForFlowOrPickerScreen(
+                        els -> UiCheckHelper.findPromptInputField(els) != null
+                            || UiCheckHelper.findFlowNewAction(els) != null
+                            || UiCheckHelper.findFlowAnimateOrVideoAction(els) != null,
+                        Math.min(foregroundTimeoutMs, 2500L)
+                    );
+                    continue;
+                }
+            }
+
+            // 2. Tap "+ New" / "New" / "New project" first when visible on Home/Projects screen
+            UiElementInfo newAction = !clickedNew ? UiCheckHelper.findFlowNewAction(fg.elements) : null;
             if (newAction != null) {
+                clickedNew = true;
+                recordClickedControl(telemetry, newAction);
+                telemetry.currentAction = "CLICKING_NEW_PROJECT";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 ActionOutcome newClicked = driver.click(
                     newAction.viewId, newAction.contentDesc, newAction.text, "google_flow"
                 );
                 if (!newClicked.ok) {
                     return ActionOutcome.error("FLOW_NEW_PROJECT_OPEN_FAILED",
-                        "Google Flow का New project action नहीं खुला।", fg.targetPackage);
+                        "Google Flow का + New / New project action नहीं खुला।", fg.targetPackage);
                 }
+                persistFlowCheckpoint(projectId, CHECKPOINT_PROJECT_READY, sceneNumber);
+                telemetry.sceneCheckpoint = CHECKPOINT_PROJECT_READY;
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.PREPARING_FLOW,
-                    fg.elements, "click_new_project", "ok", "");
-                ActionOutcome settled = waitForScreenMatching(
-                    "google_flow",
+                    fg.elements, "click_new_project", "ok", UiCheckHelper.selectorDescription(newAction));
+                fg = waitForFlowOrPickerScreen(
                     els -> UiCheckHelper.findPromptInputField(els) != null
-                        || UiCheckHelper.findActionWithPriority(els, "Create", "create_button") != null
-                        || UiCheckHelper.findActionWithPriority(els, "Video", "video_mode", "mode_video") != null,
+                        || UiCheckHelper.findFlowAnimateOrVideoAction(els) != null
+                        || UiCheckHelper.findFlowMediaTriggerAction(els) != null
+                        || UiCheckHelper.findFlowMediaSourceAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
-                if (!settled.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)) {
-                    return ActionOutcome.error("FLOW_NEW_PROJECT_SCREEN_UNVERIFIED",
-                        "New के बाद Flow की अगली screen verify नहीं हुई।", settled.targetPackage);
-                }
-                fg = settled;
+                continue;
             }
-        }
 
-        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
-            UiElementInfo createAction = UiCheckHelper.findActionWithPriority(
-                fg.elements, "Create", "create_button", "open_composer"
-            );
-            if (createAction != null) {
-                ActionOutcome createClicked = driver.click(
-                    createAction.viewId, createAction.contentDesc, createAction.text, "google_flow"
+            // 3. Tap "Animate photo" / "Image to video" / "Frames to video" / "Video" / "Create"
+            UiElementInfo animateOrCreate = !clickedAnimateOrCreate
+                ? UiCheckHelper.findFlowAnimateOrVideoAction(fg.elements)
+                : null;
+            if (animateOrCreate != null) {
+                clickedAnimateOrCreate = true;
+                recordClickedControl(telemetry, animateOrCreate);
+                telemetry.currentAction = "OPENING_ANIMATE_OR_VIDEO_COMPOSER";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                ActionOutcome opened = driver.click(
+                    animateOrCreate.viewId, animateOrCreate.contentDesc, animateOrCreate.text, "google_flow"
                 );
-                if (!createClicked.ok) {
+                if (!opened.ok) {
                     return ActionOutcome.error("FLOW_CREATE_OPEN_FAILED",
-                        "Google Flow का Create screen नहीं खुला।", fg.targetPackage);
+                        "Google Flow का Animate photo / Create विकल्प नहीं खुला।", fg.targetPackage);
                 }
+                persistFlowCheckpoint(projectId, CHECKPOINT_PROJECT_READY, sceneNumber);
+                telemetry.sceneCheckpoint = CHECKPOINT_PROJECT_READY;
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.PREPARING_FLOW,
-                    fg.elements, "click_create", "ok", "");
-                ActionOutcome settled = waitForScreenMatching(
-                    "google_flow",
+                    fg.elements, "click_animate_or_create", "ok", UiCheckHelper.selectorDescription(animateOrCreate));
+                fg = waitForFlowOrPickerScreen(
                     els -> UiCheckHelper.findPromptInputField(els) != null
-                        || UiCheckHelper.findActionWithPriority(els, "Video", "video_mode", "mode_video") != null,
+                        || UiCheckHelper.findFlowMediaTriggerAction(els) != null
+                        || UiCheckHelper.findFlowMediaSourceAction(els) != null
+                        || UiCheckHelper.findFlowAnimateOrVideoAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
-                if (!settled.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)) {
-                    return ActionOutcome.error("FLOW_CREATE_SCREEN_UNVERIFIED",
-                        "Create के बाद Flow की अगली screen verify नहीं हुई।", settled.targetPackage);
-                }
-                fg = settled;
+                continue;
             }
+
+            // 4. Bounded scroll recovery once in case "+ New" / "Animate photo" is pushed below a banner
+            if (!scrolledOnce && UiCheckHelper.hasAnyScrollableContainer(fg.elements)) {
+                scrolledOnce = true;
+                telemetry.currentAction = "SCROLLING_FLOW_HOME";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                driver.scroll("forward", "google_flow");
+                sleepQuietly(Math.min(pollIntervalMs, 300L));
+                fg = driver.inspectScreen("google_flow");
+                clickedNew = false;
+                clickedAnimateOrCreate = false;
+                continue;
+            }
+
+            break;
         }
 
-        UiElementInfo videoMode = UiCheckHelper.findActionWithPriority(
-            fg.elements, "Video", "video_mode", "mode_video"
+        if (isPickerForeground(fg)) {
+            return fg;
+        }
+        if (fg.ok && UiCheckHelper.findPromptInputField(fg.elements) != null) {
+            return fg;
+        }
+        if (fg.ok && !UiCheckHelper.isGoogleFlowHomeScreen(fg.elements)
+            && (UiCheckHelper.findFlowMediaTriggerAction(fg.elements) != null
+                || UiCheckHelper.findFlowMediaSourceAction(fg.elements) != null)) {
+            return fg;
+        }
+        return ActionOutcome.error(
+            "FLOW_VIDEO_COMPOSER_NOT_FOUND",
+            "Google Flow का Video composer अभी उपलब्ध नहीं है।",
+            fg.targetPackage
         );
-        if (videoMode != null && "android.widget.RadioButton".equals(videoMode.className)) {
-            ActionOutcome selectedVideo = driver.click(
-                videoMode.viewId, videoMode.contentDesc, videoMode.text, "google_flow"
-            );
-            if (!selectedVideo.ok) {
-                return ActionOutcome.error("FLOW_VIDEO_MODE_SELECT_FAILED",
-                    "Google Flow में Video mode select नहीं हुआ।", fg.targetPackage);
-            }
-            logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.PREPARING_FLOW,
-                fg.elements, "select_video_mode", "ok", "");
-            ActionOutcome settled = waitForScreenMatching(
-                "google_flow",
-                els -> UiCheckHelper.findPromptInputField(els) != null,
-                Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
-            );
-            if (!settled.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)) {
-                return ActionOutcome.error("FLOW_VIDEO_MODE_SCREEN_UNVERIFIED",
-                    "Video mode के बाद Flow screen verify नहीं हुई।", settled.targetPackage);
-            }
-            fg = settled;
-        }
-
-        if (UiCheckHelper.findPromptInputField(fg.elements) == null) {
-            return ActionOutcome.error(
-                "FLOW_VIDEO_COMPOSER_NOT_FOUND",
-                "Google Flow का Video composer अभी उपलब्ध नहीं है।",
-                fg.targetPackage
-            );
-        }
-        return fg;
     }
 
     private StepOutcome selectExactSceneImageInPicker(
         String projectId,
         JSONObject artifacts,
         int sceneNumber,
-        ActionOutcome fg
+        ActionOutcome fg,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
-        UiElementInfo mediaAction = UiCheckHelper.findFlowMediaTriggerAction(fg.elements);
-        if (mediaAction == null) {
-            return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
-                "FLOW_IMAGES_BUTTON_NOT_FOUND",
-                "Google Flow में Images/Add media action uniquely नहीं मिला।",
-                "Flow Video composer पर लौटें और Resume करें।"
-            );
-        }
-        ActionOutcome openMedia = driver.click(
-            mediaAction.viewId, mediaAction.contentDesc, mediaAction.text, "google_flow"
-        );
-        if (!openMedia.ok) {
-            return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
-                "FLOW_MEDIA_PANEL_OPEN_FAILED",
-                "Google Flow का media panel नहीं खुला।",
-                "Flow में Images या Add media दबाकर media panel खोलें; फिर Resume करें।"
-            );
-        }
-        logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.SELECTING_IMAGE,
-            fg.elements, "open_media_panel", "ok", "");
+        ActionOutcome picker = null;
 
-        ActionOutcome mediaScreen = waitForScreenMatching(
-            "google_flow",
-            els -> UiCheckHelper.findFlowMediaSourceAction(els) != null,
-            foregroundTimeoutMs
-        );
-        if (!mediaScreen.ok
-            || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(mediaScreen.targetPackage)) {
-            return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, mediaScreen.targetPackage,
-                "FLOW_MEDIA_PANEL_NOT_VERIFIED",
-                "Flow का media panel foreground में verify नहीं हुआ।",
-                "Flow के media panel पर लौटकर Resume करें।"
-            );
+        if (isPickerForeground(fg)) {
+            picker = fg;
+        } else {
+            UiElementInfo directSource = UiCheckHelper.findFlowMediaSourceAction(fg.elements);
+            UiElementInfo mediaAction = UiCheckHelper.findFlowMediaTriggerAction(fg.elements);
+            if (mediaAction == null && directSource == null) {
+                return failOrWaitScene(
+                    projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                    "FLOW_IMAGES_BUTTON_NOT_FOUND",
+                    "Google Flow में Images/Add media action uniquely नहीं मिला।",
+                    "Flow Video composer पर लौटें और Resume करें।",
+                    telemetry, diagnosticsListener
+                );
+            }
+
+            if (mediaAction != null) {
+                recordClickedControl(telemetry, mediaAction);
+                telemetry.currentAction = "OPENING_MEDIA_PICKER_TRIGGER";
+                telemetry.imageUploadStatus = "OPENING_PICKER";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
+                ActionOutcome openMedia = driver.click(
+                    mediaAction.viewId, mediaAction.contentDesc, mediaAction.text, "google_flow"
+                );
+                if (!openMedia.ok) {
+                    return failOrWaitScene(
+                        projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_MEDIA_PANEL_OPEN_FAILED",
+                        "Google Flow का media panel नहीं खुला।",
+                        "Flow में Images या Add media दबाकर media panel खोलें; फिर Resume करें।",
+                        telemetry, diagnosticsListener
+                    );
+                }
+                logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.SELECTING_IMAGE,
+                    fg.elements, "open_media_panel", "ok", UiCheckHelper.selectorDescription(mediaAction));
+
+                ActionOutcome mediaOrPicker = waitForFlowOrPickerScreen(
+                    els -> UiCheckHelper.findFlowMediaSourceAction(els) != null,
+                    foregroundTimeoutMs
+                );
+                if (isPickerForeground(mediaOrPicker)) {
+                    picker = mediaOrPicker;
+                } else {
+                    if (!mediaOrPicker.ok
+                        || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(mediaOrPicker.targetPackage)) {
+                        return failOrWaitScene(
+                            projectId, sceneNumber, SceneState.WAITING_USER, mediaOrPicker.targetPackage,
+                            "FLOW_MEDIA_PANEL_NOT_VERIFIED",
+                            "Flow का media panel foreground में verify नहीं हुआ।",
+                            "Flow के media panel पर लौटकर Resume करें।",
+                            telemetry, diagnosticsListener
+                        );
+                    }
+                    directSource = UiCheckHelper.findFlowMediaSourceAction(mediaOrPicker.elements);
+                    if (directSource == null) {
+                        return failOrWaitScene(
+                            projectId, sceneNumber, SceneState.WAITING_USER, mediaOrPicker.targetPackage,
+                            "FLOW_MEDIA_SOURCE_NOT_FOUND",
+                            "Flow में Images या Upload का unique विकल्प नहीं मिला।",
+                            "Flow के media source panel पर लौटकर Resume करें।",
+                            telemetry, diagnosticsListener
+                        );
+                    }
+                }
+            }
+
+            if (picker == null && directSource != null) {
+                recordClickedControl(telemetry, directSource);
+                telemetry.currentAction = "SELECTING_MEDIA_SOURCE";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                ActionOutcome sourceClicked = driver.click(
+                    directSource.viewId, directSource.contentDesc, directSource.text, "google_flow"
+                );
+                if (!sourceClicked.ok) {
+                    boolean isImages = "images".equalsIgnoreCase(directSource.text.trim())
+                        || "images".equalsIgnoreCase(directSource.contentDesc.trim());
+                    return failOrWaitScene(
+                        projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        isImages ? "FLOW_IMAGES_SOURCE_FAILED" : "FLOW_UPLOAD_ACTION_FAILED",
+                        "Flow का media source (" + directSource.text + ") नहीं खुला।",
+                        "Flow media source sheet पर लौटकर Resume करें।",
+                        telemetry, diagnosticsListener
+                    );
+                }
+                picker = driver.waitForForeground("file_picker", foregroundTimeoutMs);
+            }
         }
 
-        UiElementInfo mediaSource = UiCheckHelper.findFlowMediaSourceAction(mediaScreen.elements);
-        if (mediaSource == null) {
+        if (picker == null || !picker.ok) {
             return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, mediaScreen.targetPackage,
-                "FLOW_MEDIA_SOURCE_NOT_FOUND",
-                "Flow में Images या Upload का unique विकल्प नहीं मिला।",
-                "Flow के media source panel पर लौटकर Resume करें।"
-            );
-        }
-        ActionOutcome sourceClicked = driver.click(
-            mediaSource.viewId, mediaSource.contentDesc, mediaSource.text, "google_flow"
-        );
-        if (!sourceClicked.ok) {
-            boolean isImages = "images".equalsIgnoreCase(mediaSource.text.trim())
-                || "images".equalsIgnoreCase(mediaSource.contentDesc.trim());
-            return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, mediaScreen.targetPackage,
-                isImages ? "FLOW_IMAGES_SOURCE_FAILED" : "FLOW_UPLOAD_ACTION_FAILED",
-                "Flow का media source (" + mediaSource.text + ") नहीं खुला।",
-                "Flow media source sheet पर लौटकर Resume करें।"
-            );
-        }
-
-        ActionOutcome picker = driver.waitForForeground("file_picker", foregroundTimeoutMs);
-        if (!picker.ok) {
-            return failOrWaitScene(
-                projectId, sceneNumber, SceneState.WAITING_USER, picker.targetPackage,
+                projectId, sceneNumber, SceneState.WAITING_USER, picker != null ? picker.targetPackage : "",
                 "FLOW_IMAGE_PICKER_NOT_VISIBLE",
                 "Flow के Images/Upload के बाद Android image picker foreground में नहीं आया।",
-                "Flow media panel में Images/Upload दबाएँ; Android photo picker खुलने पर JARVIS में Resume करें।"
+                "Flow media panel में Images/Upload दबाएँ; Android photo picker खुलने पर JARVIS में Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
+
+        telemetry.actualForegroundApp = picker.targetPackage;
+        telemetry.currentUiScreen = "FILE_PICKER";
+        telemetry.currentAction = "FINDING_SCENE_IMAGE_IN_PICKER";
+        telemetry.imageUploadStatus = "PICKING_SCENE_" + sceneNumber;
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         String canonicalImageName = String.format(Locale.US, "JARVIS_Flow_Scene_%04d", sceneNumber);
         String expectedImageName = (artifacts != null
             && artifacts.optInt("googleFlowPickerImageScene", 0) == sceneNumber)
             ? artifacts.optString("googleFlowPickerImageName", canonicalImageName)
             : canonicalImageName;
+
         UiElementInfo exactImage = UiCheckHelper.findExactSceneImage(picker.elements, expectedImageName);
+        if (exactImage == null
+            && !UiCheckHelper.hasDuplicateSceneImageMatch(picker.elements, expectedImageName)
+            && UiCheckHelper.hasAnyScrollableContainer(picker.elements)) {
+            for (int scrollAttempt = 0; scrollAttempt < 2 && exactImage == null; scrollAttempt++) {
+                driver.scroll("forward", "file_picker");
+                sleepQuietly(Math.min(pollIntervalMs, 350L));
+                ActionOutcome scrolledPicker = driver.inspectScreen("file_picker");
+                if (scrolledPicker.ok && !scrolledPicker.elements.isEmpty()) {
+                    picker = scrolledPicker;
+                    if (UiCheckHelper.hasDuplicateSceneImageMatch(picker.elements, expectedImageName)) {
+                        break;
+                    }
+                    exactImage = UiCheckHelper.findExactSceneImage(picker.elements, expectedImageName);
+                }
+            }
+        }
+
         if (exactImage == null) {
+            telemetry.imageUploadStatus = "PICKER_IMAGE_NOT_FOUND";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, picker.targetPackage,
                 "FLOW_SCENE_IMAGE_NOT_UNIQUELY_IDENTIFIED",
                 "Picker में Scene " + sceneNumber
                     + " की exact JARVIS image (" + expectedImageName + ") पहचान नहीं हुई या एक से अधिक duplicate items मिले।",
-                "गलत thumbnail नहीं चुना गया। Picker में केवल एक " + expectedImageName + " सुनिश्चित करें, फिर Resume करें।"
+                "गलत thumbnail नहीं चुना गया। Picker में केवल एक " + expectedImageName + " सुनिश्चित करें, फिर Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
+
+        recordClickedControl(telemetry, exactImage);
+        telemetry.currentAction = "SELECTING_SCENE_IMAGE";
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         ActionOutcome selectImage = driver.click(
             exactImage.viewId, exactImage.contentDesc, exactImage.text, "file_picker"
@@ -854,20 +1246,35 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, picker.targetPackage,
                 "FLOW_SCENE_IMAGE_SELECT_FAILED",
                 "Scene " + sceneNumber + " की exact image select नहीं हो सकी।",
-                "Picker में उसी " + expectedImageName + " को चुनकर वापस Flow आएँ।"
+                "Picker में उसी " + expectedImageName + " को चुनकर वापस Flow आएँ।",
+                telemetry, diagnosticsListener
             );
         }
         logDiag(projectId, sceneNumber, picker.targetPackage, SceneState.SELECTING_IMAGE,
             picker.elements, "select_exact_image", "ok", expectedImageName);
 
-        ActionOutcome returnedToFlow = driver.waitForForeground("google_flow", foregroundTimeoutMs);
+        // Some Android Photo Picker variants require tapping Add / Done after selecting thumbnail
+        ActionOutcome returnedToFlow = driver.waitForForeground("google_flow", Math.min(foregroundTimeoutMs, 2500L));
+        if (!returnedToFlow.ok) {
+            ActionOutcome stillPicker = driver.inspectScreen("file_picker");
+            if (stillPicker.ok) {
+                UiElementInfo confirmBtn = UiCheckHelper.findPickerConfirmAction(stillPicker.elements);
+                if (confirmBtn != null) {
+                    recordClickedControl(telemetry, confirmBtn);
+                    driver.click(confirmBtn.viewId, confirmBtn.contentDesc, confirmBtn.text, "file_picker");
+                }
+            }
+            returnedToFlow = driver.waitForForeground("google_flow", foregroundTimeoutMs);
+        }
+
         if (!returnedToFlow.ok
             || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(returnedToFlow.targetPackage)) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, returnedToFlow.targetPackage,
                 "FLOW_IMAGE_SELECTION_RETURN_UNVERIFIED",
                 "Image select हुई, लेकिन Flow screen पर वापसी verify नहीं हुई।",
-                "Flow पर वापस आएँ; JARVIS गलत Scene के साथ आगे नहीं बढ़ेगा।"
+                "Flow पर वापस आएँ; JARVIS गलत Scene के साथ आगे नहीं बढ़ेगा।",
+                telemetry, diagnosticsListener
             );
         }
         ActionOutcome settledComposer = waitForScreenMatching(
@@ -880,7 +1287,8 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, settledComposer.targetPackage,
                 "FLOW_POST_PICKER_SCREEN_UNVERIFIED",
                 "Image attach होने के बाद Flow की नई स्क्रीन verify नहीं हुई।",
-                "Flow Video Generation screen पर लौटें और Resume करें।"
+                "Flow Video Generation screen पर लौटें और Resume करें।",
+                telemetry, diagnosticsListener
             );
         }
         return null;
@@ -895,7 +1303,9 @@ public class GoogleFlowStepAutomation {
         JSONObject initialArtifacts,
         int sceneNumber,
         int totalScenes,
-        ActionOutcome initialFg
+        ActionOutcome initialFg,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
         JSONObject artifacts = initialArtifacts;
         ActionOutcome fg = initialFg;
@@ -916,6 +1326,11 @@ public class GoogleFlowStepAutomation {
             }
 
             if ("GENERATION_STARTED".equals(flowStage)) {
+                telemetry.videoGenerationStatus = "GENERATING";
+                telemetry.sceneCheckpoint = CHECKPOINT_GENERATION_SUBMITTED;
+                telemetry.currentAction = "WAITING_VIDEO_GENERATION";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
                 GoogleFlowSceneModels.updateSceneState(
                     projectRepository, projectId, sceneNumber, SceneState.WAITING_FOR_COMPLETION, null, null, null, null
                 );
@@ -937,17 +1352,23 @@ public class GoogleFlowStepAutomation {
                             projectId, sceneNumber, SceneState.WAITING_USER, polled.targetPackage,
                             "GOOGLE_FLOW_NATIVE_APP_REQUIRED",
                             "Generation के दौरान Google Flow foreground से हट गया (" + polled.targetPackage + ")।",
-                            "Google Flow खोलें और Resume दबाएँ।"
+                            "Google Flow खोलें और Resume दबाएँ।",
+                            telemetry, diagnosticsListener
                         );
                     }
                     fg = polled;
+                    telemetry.actualForegroundApp = fg.targetPackage;
+                    telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+                    emitLiveDiag(diagnosticsListener, telemetry);
+
                     String netErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
                     if (!netErr.isEmpty()) {
                         return failOrWaitScene(
                             projectId, sceneNumber, SceneState.FAILED, fg.targetPackage,
                             "FLOW_NETWORK_ERROR",
                             "Generation के दौरान network error: " + netErr,
-                            "Network जांचें और Retry Failed Scene या Resume दबाएँ।"
+                            "Network जांचें और Retry Failed Scene या Resume दबाएँ।",
+                            telemetry, diagnosticsListener
                         );
                     }
                     String blockErr = UiCheckHelper.detectBlockingErrorText(fg.elements);
@@ -956,7 +1377,8 @@ public class GoogleFlowStepAutomation {
                             projectId, sceneNumber, SceneState.FAILED, fg.targetPackage,
                             "GOOGLE_FLOW_ERROR_DETECTED",
                             "Generation विफल: " + blockErr,
-                            "Flow में त्रुटि जांचें और Retry Failed Scene दबाएँ।"
+                            "Flow में त्रुटि जांचें और Retry Failed Scene दबाएँ।",
+                            telemetry, diagnosticsListener
                         );
                     }
                     stillGenerating = UiCheckHelper.isGenerationStillInProgress(fg.elements);
@@ -968,19 +1390,30 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         autoProgressAfterGenerate ? "FLOW_GENERATION_TIMEOUT" : "FLOW_GENERATION_IN_PROGRESS",
                         "Google Flow Scene " + sceneNumber + " अभी भी generate हो रही है (timeout)।",
-                        "Generation पूरी होने पर Resume दबाएँ; नया Generate दोबारा नहीं दबाया जाएगा।"
+                        "Generation पूरी होने पर Resume दबाएँ; नया Generate दोबारा नहीं दबाया जाएगा।",
+                        telemetry, diagnosticsListener
                     );
                 }
 
-                // If Video Detail or Video Library already opened automatically, recognize safely.
+                telemetry.videoGenerationStatus = "VIDEO_READY";
+                telemetry.sceneCheckpoint = CHECKPOINT_VIDEO_READY;
+                emitLiveDiag(diagnosticsListener, telemetry);
+
+                // Direct Download button already visible on video result screen
+                UiElementInfo directDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo alreadyVideoTile = UiCheckHelper.findUniqueVideoTile(fg.elements);
                 UiElementInfo alreadyMore = UiCheckHelper.findMoreOptionsAction(fg.elements);
+                if (directDownload != null && (UiCheckHelper.findPromptInputField(fg.elements) == null
+                    || alreadyVideoTile != null || alreadyMore != null)) {
+                    persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                    continue;
+                }
                 if (alreadyMore != null && UiCheckHelper.findPromptInputField(fg.elements) == null) {
-                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", sceneNumber);
+                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
                 if (alreadyVideoTile != null && UiCheckHelper.findActionWithPriority(fg.elements, "Videos", "videos_tab") == null) {
-                    persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", sceneNumber);
+                    persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
 
@@ -988,13 +1421,22 @@ public class GoogleFlowStepAutomation {
                     fg.elements, "Videos", "videos_tab", "tab_videos"
                 );
                 if (videosTab == null) {
+                    if (alreadyVideoTile != null) {
+                        persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                        continue;
+                    }
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_VIDEOS_TAB_NOT_FOUND",
                         "Scene " + sceneNumber + " की generation रुक गई है, लेकिन unique Videos tab नहीं मिला।",
-                        "Flow में Videos tab दिखने पर Resume करें; नया Generate दोबारा नहीं दबाया जाएगा।"
+                        "Flow में Videos tab दिखने पर Resume करें; नया Generate दोबारा नहीं दबाया जाएगा।",
+                        telemetry, diagnosticsListener
                     );
                 }
+                recordClickedControl(telemetry, videosTab);
+                telemetry.currentAction = "OPENING_VIDEOS_TAB";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
                 ActionOutcome openedVideos = driver.click(
                     videosTab.viewId, videosTab.contentDesc, videosTab.text, "google_flow"
                 );
@@ -1003,16 +1445,18 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_VIDEOS_TAB_OPEN_FAILED",
                         "Google Flow Videos tab नहीं खुला।",
-                        "Videos tab पर manually जाएँ और Resume करें।"
+                        "Videos tab पर manually जाएँ और Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
-                persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", sceneNumber);
+                persistFlowStage(projectId, "VIDEO_LIBRARY_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.DOWNLOADING,
                     fg.elements, "open_videos_tab", "ok", "");
                 fg = waitForScreenMatching(
                     "google_flow",
                     els -> UiCheckHelper.findUniqueVideoTile(els) != null
-                        || UiCheckHelper.findMoreOptionsAction(els) != null,
+                        || UiCheckHelper.findMoreOptionsAction(els) != null
+                        || UiCheckHelper.findFlowDownloadAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
@@ -1027,13 +1471,20 @@ public class GoogleFlowStepAutomation {
             }
 
             if ("VIDEO_LIBRARY_OPEN".equals(flowStage)) {
+                telemetry.currentAction = "LOCATING_GENERATED_VIDEO";
+                emitLiveDiag(diagnosticsListener, telemetry);
                 GoogleFlowSceneModels.updateSceneState(
                     projectRepository, projectId, sceneNumber, SceneState.DOWNLOADING, null, null, null, null
                 );
+                UiElementInfo detailDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo detailMenu = UiCheckHelper.findMoreOptionsAction(fg.elements);
                 UiElementInfo videoTile = UiCheckHelper.findUniqueVideoTile(fg.elements);
+                if (videoTile == null && detailDownload != null) {
+                    persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                    continue;
+                }
                 if (videoTile == null && detailMenu != null) {
-                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", sceneNumber);
+                    persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     if (!autoProgressAfterGenerate) {
                         return flowWait("FLOW_VIDEO_DETAIL_RECOGNIZED",
                             "Generated clip की detail screen पहचान ली गई; अब Download menu खुलेगा।",
@@ -1046,9 +1497,11 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_VIDEO_ITEM_NOT_UNIQUELY_IDENTIFIED",
                         "Videos library में Scene " + sceneNumber + " की एक unique video tile पहचान नहीं हुई।",
-                        "गलत पुरानी clip नहीं चुनी गई। Scene " + sceneNumber + " की नई clip पर manually tap करें, फिर Resume करें।"
+                        "गलत पुरानी clip नहीं चुनी गई। Scene " + sceneNumber + " की नई clip पर manually tap करें, फिर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
+                recordClickedControl(telemetry, videoTile);
                 ActionOutcome opened = driver.click(
                     videoTile.viewId, videoTile.contentDesc, videoTile.text, "google_flow"
                 );
@@ -1057,16 +1510,17 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_VIDEO_OPEN_FAILED",
                         "Generated video नहीं खुली।",
-                        "Videos library में सही नई clip खोलकर Resume करें।"
+                        "Videos library में सही नई clip खोलकर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
-                persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", sceneNumber);
+                persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.DOWNLOADING,
                     fg.elements, "open_video_detail", "ok", "");
                 fg = waitForScreenMatching(
                     "google_flow",
                     els -> UiCheckHelper.findMoreOptionsAction(els) != null
-                        || UiCheckHelper.findActionWithPriority(els, "Download", "download_button", "action_download") != null,
+                        || UiCheckHelper.findFlowDownloadAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
@@ -1079,13 +1533,14 @@ public class GoogleFlowStepAutomation {
             }
 
             if ("VIDEO_DETAIL_OPEN".equals(flowStage)) {
-                UiElementInfo directDownload = UiCheckHelper.findActionWithPriority(
-                    fg.elements, "Download", "download_button", "action_download"
-                );
+                telemetry.currentUiScreen = "VIDEO_DETAIL";
+                telemetry.currentAction = "OPENING_VIDEO_DOWNLOAD_MENU";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
+                UiElementInfo directDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo more = UiCheckHelper.findMoreOptionsAction(fg.elements);
                 if (more == null && directDownload != null) {
-                    // Some Flow detail screens expose Download directly without overflow menu
-                    persistFlowStage(projectId, "VIDEO_MENU_OPEN", sceneNumber);
+                    persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
                 if (more == null) {
@@ -1093,9 +1548,11 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_MORE_MENU_NOT_FOUND",
                         "Video detail में More options button नहीं मिला।",
-                        "तीन-बिंदु menu उपलब्ध होने पर Resume करें।"
+                        "तीन-बिंदु menu उपलब्ध होने पर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
+                recordClickedControl(telemetry, more);
                 ActionOutcome opened = driver.click(
                     more.viewId, more.contentDesc, more.text, "google_flow"
                 );
@@ -1104,13 +1561,14 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_MORE_MENU_OPEN_FAILED",
                         "Video options menu नहीं खुला।",
-                        "More options खोलकर Resume करें।"
+                        "More options खोलकर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
-                persistFlowStage(projectId, "VIDEO_MENU_OPEN", sceneNumber);
+                persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                 fg = waitForScreenMatching(
                     "google_flow",
-                    els -> UiCheckHelper.findActionWithPriority(els, "Download", "download_button", "action_download") != null,
+                    els -> UiCheckHelper.findFlowDownloadAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
@@ -1127,15 +1585,14 @@ public class GoogleFlowStepAutomation {
                     return flowWait("FLOW_CLIP_IMPORT_UNAVAILABLE",
                         "Clip import service उपलब्ध नहीं है।", "Android production build में चलाएँ।");
                 }
-                UiElementInfo download = UiCheckHelper.findActionWithPriority(
-                    fg.elements, "Download", "download_button", "action_download"
-                );
+                UiElementInfo download = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 if (download == null) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_DOWNLOAD_MENU_ITEM_NOT_FOUND",
                         "Options menu में Download नहीं मिला।",
-                        "Download विकल्प दिखने पर Resume करें।"
+                        "Download विकल्प दिखने पर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
                 MediaStoreVideoScanner.Baseline baseline = clipImportService.captureDownloadBaseline();
@@ -1152,9 +1609,16 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.FAILED, fg.targetPackage,
                         "FLOW_DOWNLOAD_BASELINE_SAVE_FAILED",
                         "Download baseline save नहीं हुआ।",
-                        "Project metadata ठीक करके फिर प्रयास करें।"
+                        "Project metadata ठीक करके फिर प्रयास करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
+
+                recordClickedControl(telemetry, download);
+                telemetry.currentAction = "TRIGGERING_VIDEO_DOWNLOAD";
+                telemetry.downloadDetectionStatus = "DOWNLOAD_CLICKED";
+                emitLiveDiag(diagnosticsListener, telemetry);
+
                 ActionOutcome clicked = driver.click(
                     download.viewId, download.contentDesc, download.text, "google_flow"
                 );
@@ -1163,7 +1627,8 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_DOWNLOAD_MENU_CLICK_FAILED",
                         "Download विकल्प नहीं खुला।",
-                        "Flow menu में Download दबाकर Resume करें।"
+                        "Flow menu में Download दबाकर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.DOWNLOADING,
@@ -1178,7 +1643,7 @@ public class GoogleFlowStepAutomation {
                 if (dialogScreen.ok && UiCheckHelper.findActionWithPriority(
                     dialogScreen.elements, "Download", "download_confirm", "confirm_download") != null) {
                     fg = dialogScreen;
-                    persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", sceneNumber);
+                    persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                     if (!autoProgressAfterGenerate) {
                         return flowWait("FLOW_DOWNLOAD_DIALOG_OPEN",
                             "Download resolution dialog खुलना चाहिए।",
@@ -1188,13 +1653,15 @@ public class GoogleFlowStepAutomation {
                 }
 
                 // Flow started downloading immediately after menu Download click
-                persistFlowStage(projectId, "DOWNLOAD_STARTED", sceneNumber);
+                persistFlowStage(projectId, "DOWNLOAD_STARTED", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                 if (!autoProgressAfterGenerate) {
                     return flowWait("FLOW_DOWNLOAD_STARTED",
                         "Scene " + sceneNumber + " की clip download शुरू हुई।",
                         "JARVIS नई video को MediaStore से खोजकर project में save करेगा।");
                 }
-                return handleDownloadStartedStage(projectId, projectRepository.loadWorkflowArtifacts(projectId), sceneNumber);
+                return handleDownloadStartedStage(
+                    projectId, projectRepository.loadWorkflowArtifacts(projectId), sceneNumber, telemetry, diagnosticsListener
+                );
             }
 
             if ("DOWNLOAD_DIALOG_OPEN".equals(flowStage)) {
@@ -1206,9 +1673,11 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_DOWNLOAD_CONFIRM_NOT_FOUND",
                         "Download confirmation button नहीं मिला।",
-                        "Resolution dialog में Download button दिखने पर Resume करें।"
+                        "Resolution dialog में Download button दिखने पर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
+                recordClickedControl(telemetry, confirmDownload);
                 ActionOutcome clicked = driver.click(
                     confirmDownload.viewId, confirmDownload.contentDesc, confirmDownload.text, "google_flow"
                 );
@@ -1217,10 +1686,11 @@ public class GoogleFlowStepAutomation {
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_DOWNLOAD_CONFIRM_FAILED",
                         "Clip download शुरू नहीं हुआ।",
-                        "Download दबाकर Resume करें।"
+                        "Download दबाकर Resume करें।",
+                        telemetry, diagnosticsListener
                     );
                 }
-                persistFlowStage(projectId, "DOWNLOAD_STARTED", sceneNumber);
+                persistFlowStage(projectId, "DOWNLOAD_STARTED", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                 logDiag(projectId, sceneNumber, fg.targetPackage, SceneState.DOWNLOADING,
                     fg.elements, "confirm_download", "ok", "");
                 if (!autoProgressAfterGenerate) {
@@ -1228,11 +1698,13 @@ public class GoogleFlowStepAutomation {
                         "Scene " + sceneNumber + " की clip download शुरू हुई।",
                         "JARVIS नई video को MediaStore से खोजकर project में save करेगा।");
                 }
-                return handleDownloadStartedStage(projectId, projectRepository.loadWorkflowArtifacts(projectId), sceneNumber);
+                return handleDownloadStartedStage(
+                    projectId, projectRepository.loadWorkflowArtifacts(projectId), sceneNumber, telemetry, diagnosticsListener
+                );
             }
 
             if ("DOWNLOAD_STARTED".equals(flowStage)) {
-                return handleDownloadStartedStage(projectId, artifacts, sceneNumber);
+                return handleDownloadStartedStage(projectId, artifacts, sceneNumber, telemetry, diagnosticsListener);
             }
 
             return null;
@@ -1242,7 +1714,9 @@ public class GoogleFlowStepAutomation {
     private StepOutcome handleDownloadStartedStage(
         String projectId,
         JSONObject artifacts,
-        int sceneNumber
+        int sceneNumber,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
         if (clipImportService == null) {
             return flowWait("FLOW_CLIP_IMPORT_UNAVAILABLE",
@@ -1254,9 +1728,19 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 "FLOW_DOWNLOAD_BASELINE_MISSING",
                 "Download baseline नहीं मिला।",
-                "Download दोबारा शुरू करने से पहले baseline capture करें।"
+                "Download दोबारा शुरू करने से पहले baseline capture करें।",
+                telemetry, diagnosticsListener
             );
         }
+
+        telemetry.currentAction = "WAITING_MEDIASTORE_VIDEO";
+        telemetry.downloadDetectionStatus = "SCANNING_MEDIASTORE";
+        telemetry.sceneCheckpoint = CHECKPOINT_DOWNLOAD_IN_PROGRESS;
+        AutomationDriver.NotificationSignal notif = driver.getRecentTargetNotification("google_flow", 15000L);
+        if (notif != null && !notif.summary.isEmpty()) {
+            telemetry.downloadConfirmation = notif.summary;
+        }
+        emitLiveDiag(diagnosticsListener, telemetry);
 
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.VERIFYING_VIDEO, null, null, null, null
@@ -1274,23 +1758,28 @@ public class GoogleFlowStepAutomation {
         GoogleFlowClipImportService.ImportResult imported = clipImportService.waitAndImport(
             projectId, sceneNumber, baseline, downloadWaitMs
         );
+        telemetry.mediaStoreQuerySummary = clipImportService.getLastMediaScanSummary();
         if (!imported.imported) {
+            telemetry.downloadDetectionStatus = imported.code;
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 imported.code,
                 imported.detail,
-                "Download पूरा होने और Gallery/Files में नई clip दिखने पर Resume करें; गलत file import नहीं होगी।"
+                "Download पूरा होने और Gallery/Files में नई clip दिखने पर Resume करें; गलत file import नहीं होगी।",
+                telemetry, diagnosticsListener
             );
         }
 
         // Strict read-back verification immediately after import (do not rely on memory alone)
         ArtifactCheckResult verifySaved = artifactVerifier.verifyVideoClipFile(imported.file, imported.sha256);
         if (!verifySaved.verified) {
+            telemetry.downloadDetectionStatus = "READBACK_VERIFY_FAILED";
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.FAILED, "",
                 "FLOW_CLIP_READBACK_VERIFY_FAILED",
                 "Scene " + sceneNumber + " clip save हुई लेकिन read-back verify विफल: " + verifySaved.detail,
-                "Clip हटाकर 'Retry Failed Scene' दबाएँ।"
+                "Clip हटाकर 'Retry Failed Scene' दबाएँ।",
+                telemetry, diagnosticsListener
             );
         }
 
@@ -1309,11 +1798,17 @@ public class GoogleFlowStepAutomation {
             data.remove("googleFlowPickerImageScene");
             data.remove("googleFlowPickerImageUri");
             data.remove("googleFlowPickerImageName");
+            data.put("googleFlowCheckpoint", CHECKPOINT_VIDEO_VERIFIED);
             data.put("googleFlowLastImportedScene", sceneNumber);
         });
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.COMPLETED, "", "", null, clipMeta
         );
+        telemetry.downloadDetectionStatus = "VERIFIED";
+        telemetry.videoGenerationStatus = "VERIFIED";
+        telemetry.sceneCheckpoint = CHECKPOINT_VIDEO_VERIFIED;
+        telemetry.verifiedClipCount = telemetry.verifiedClipCount + 1;
+        emitLiveDiag(diagnosticsListener, telemetry);
         logDiag(projectId, sceneNumber, "", SceneState.COMPLETED, null,
             "verify_and_save_clip", "ok", "sha256=" + imported.sha256);
 
@@ -1347,16 +1842,54 @@ public class GoogleFlowStepAutomation {
         return last;
     }
 
+    private ActionOutcome waitForFlowOrPickerScreen(
+        ScreenCondition flowCondition,
+        long timeoutMs
+    ) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        ActionOutcome last = inspectFlowOrPicker();
+        if (isPickerForeground(last) || (last.ok && flowCondition.matches(last.elements))) {
+            return last;
+        }
+        while (System.currentTimeMillis() < deadline && !Thread.currentThread().isInterrupted()) {
+            sleepQuietly(pollIntervalMs);
+            ActionOutcome next = inspectFlowOrPicker();
+            last = next;
+            if (isPickerForeground(next) || (next.ok && flowCondition.matches(next.elements))) {
+                return next;
+            }
+        }
+        return last;
+    }
+
+    private ActionOutcome inspectFlowOrPicker() {
+        ActionOutcome picker = driver.inspectScreen("file_picker");
+        if (isPickerForeground(picker)) {
+            return picker;
+        }
+        return driver.inspectScreen("google_flow");
+    }
+
+    private static boolean isPickerForeground(ActionOutcome outcome) {
+        return outcome != null && outcome.ok
+            && JarvisAccessibilityService.matchesRequestedTarget(
+                outcome.targetPackage, "file_picker", "", ""
+            );
+    }
+
     private static UiElementInfo findGenerateButton(List<UiElementInfo> elements) {
-        return UiCheckHelper.findActionWithPriority(
+        UiElementInfo exact = UiCheckHelper.findActionWithPriority(
             elements, "Generate", "generate_button", "generate_btn", "btn_generate", "generate"
         );
+        if (exact != null) return exact;
+        return UiCheckHelper.findActionWithPriority(elements, "Generate video");
     }
 
     private static boolean hasPostGenerationNavigationControls(List<UiElementInfo> elements) {
         return UiCheckHelper.findActionWithPriority(elements, "Videos", "videos_tab", "tab_videos") != null
             || UiCheckHelper.findUniqueVideoTile(elements) != null
-            || UiCheckHelper.findMoreOptionsAction(elements) != null;
+            || UiCheckHelper.findMoreOptionsAction(elements) != null
+            || UiCheckHelper.findFlowDownloadAction(elements) != null;
     }
 
     private static boolean hasComposerAttachedImageAfterPicker(
@@ -1376,11 +1909,84 @@ public class GoogleFlowStepAutomation {
             if (desc.contains("image") && (desc.contains("attached") || desc.contains("1") || desc.contains("selected"))) {
                 return true;
             }
-            if (vid.contains("media_chip") || text.contains("1 image")) {
+            if (vid.contains("media_chip") || text.contains("1 image") || text.contains("1 photo")) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static String classifyFlowUiScreen(List<UiElementInfo> elements, String pkg) {
+        if (JarvisAccessibilityService.matchesRequestedTarget(pkg, "file_picker", "", "")) {
+            return "FILE_PICKER";
+        }
+        if (UiCheckHelper.isGenerationStillInProgress(elements)) {
+            return "GENERATING";
+        }
+        if (UiCheckHelper.findFlowDownloadAction(elements) != null) {
+            return "VIDEO_DOWNLOAD";
+        }
+        if (UiCheckHelper.findMoreOptionsAction(elements) != null
+            && UiCheckHelper.findPromptInputField(elements) == null) {
+            return "VIDEO_DETAIL";
+        }
+        if (UiCheckHelper.findUniqueVideoTile(elements) != null
+            && UiCheckHelper.findPromptInputField(elements) == null) {
+            return "VIDEOS_LIBRARY";
+        }
+        if (UiCheckHelper.findFlowMediaSourceAction(elements) != null
+            && UiCheckHelper.findPromptInputField(elements) == null) {
+            return "MEDIA_SOURCE_SHEET";
+        }
+        if (UiCheckHelper.findPromptInputField(elements) != null) {
+            return "VIDEO_COMPOSER";
+        }
+        if (UiCheckHelper.isGoogleFlowHomeScreen(elements)) {
+            return "HOME_SCREEN";
+        }
+        return pkg != null && !pkg.isEmpty() ? pkg : "UNKNOWN";
+    }
+
+    private static void recordClickedControl(FlowTelemetry telemetry, UiElementInfo el) {
+        if (telemetry == null || el == null) return;
+        String label = !el.contentDesc.isEmpty() ? el.contentDesc
+            : (!el.text.isEmpty() ? el.text : el.viewId);
+        telemetry.clickedButtonLabel = label != null ? label : "";
+        telemetry.clickedResourceId = el.viewId != null ? el.viewId : "";
+        if (el.right > el.left && el.bottom > el.top) {
+            telemetry.clickCoordinates = ((el.left + el.right) / 2) + "," + ((el.top + el.bottom) / 2);
+        }
+    }
+
+    private void emitLiveDiag(DiagnosticsListener listener, FlowTelemetry t) {
+        if (listener == null || t == null) {
+            return;
+        }
+        LiveDiagnostics d = new LiveDiagnostics();
+        d.currentScene = t.currentScene;
+        d.totalScenes = t.totalScenes;
+        d.expectedTargetApp = "google_flow";
+        d.resolvedTargetPackage = t.resolvedTargetPackage;
+        d.actualForegroundApp = t.actualForegroundApp;
+        d.currentUiScreen = t.currentUiScreen;
+        d.currentAction = t.currentAction;
+        d.imageUploadStatus = t.imageUploadStatus;
+        d.promptSubmissionStatus = t.promptSubmissionStatus;
+        d.videoGenerationStatus = t.videoGenerationStatus;
+        d.downloadDetectionStatus = t.downloadDetectionStatus;
+        d.sceneCheckpoint = t.sceneCheckpoint;
+        d.clickedButtonLabel = t.clickedButtonLabel;
+        d.clickedResourceId = t.clickedResourceId;
+        d.clickCoordinates = t.clickCoordinates;
+        d.downloadConfirmation = t.downloadConfirmation;
+        d.mediaStoreQuerySummary = t.mediaStoreQuerySummary;
+        d.checkpointAgeMs = t.checkpointAgeMs;
+        d.retryCount = t.retryCount;
+        d.verifiedClipCount = t.verifiedClipCount;
+        d.lastError = t.lastError;
+        d.nextAction = t.nextAction;
+        d.updatedAtMs = System.currentTimeMillis();
+        listener.onDiagnostics(d);
     }
 
     private static boolean isKnownPostGenerateStage(String stage) {
@@ -1447,8 +2053,18 @@ public class GoogleFlowStepAutomation {
         String foregroundPkg,
         String code,
         String message,
-        String nextHint
+        String nextHint,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener
     ) {
+        if (telemetry != null) {
+            if (foregroundPkg != null && !foregroundPkg.isEmpty()) {
+                telemetry.actualForegroundApp = foregroundPkg;
+            }
+            telemetry.lastError = (code != null ? code + ": " : "") + message;
+            telemetry.nextAction = nextHint != null ? nextHint : "";
+            emitLiveDiag(diagnosticsListener, telemetry);
+        }
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, targetState, code, message, null, null
         );
@@ -1473,11 +2089,6 @@ public class GoogleFlowStepAutomation {
         );
     }
 
-    /**
-     * Resolves the image assigned to the next clip scene. Imported image metadata
-     * is scene-ordered by ImageArtifactImporter; verify the actual project file and
-     * SHA-256 again immediately before handing it to Google Flow.
-     */
     private String verifySceneImage(String projectId, JSONArray images, int sceneIndex) {
         if (images == null || sceneIndex < 0 || sceneIndex >= images.length()) {
             return "matching image entry is missing";
@@ -1575,10 +2186,21 @@ public class GoogleFlowStepAutomation {
         return new ClipVerificationSummary(verifiedCount, verifiedCount == clips.length(), "", verifiedNums);
     }
 
-    private boolean persistFlowStage(String projectId, String stage, int sceneNumber) {
+    private boolean persistFlowStage(String projectId, String stage, String checkpoint, int sceneNumber) {
         return projectRepository.updateWorkflowArtifacts(projectId, data -> {
             data.put("googleFlowStage", stage);
+            if (checkpoint != null && !checkpoint.isEmpty()) {
+                data.put("googleFlowCheckpoint", checkpoint);
+            }
             data.put("googleFlowStageScene", sceneNumber);
+            data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
+        });
+    }
+
+    private boolean persistFlowCheckpoint(String projectId, String checkpoint, int sceneNumber) {
+        return projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowCheckpoint", checkpoint);
+            data.put("googleFlowCurrentScene", sceneNumber);
             data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
         });
     }

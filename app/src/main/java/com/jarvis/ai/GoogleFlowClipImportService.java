@@ -1,18 +1,16 @@
 package com.jarvis.ai;
 
 import android.content.Context;
-import android.net.Uri;
-import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
 import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * Imports the single new Google Flow video created after a download baseline.
- * It refuses ambiguous downloads and persists the scene clip plus SHA-256 metadata.
+ * It refuses ambiguous downloads, validates readability & video metadata, and persists
+ * the scene clip plus SHA-256 metadata.
  * Call captureBaseline immediately before tapping Flow's Download confirmation.
  * Waiting/import work must run off the Android main thread.
  */
@@ -36,16 +34,30 @@ public final class GoogleFlowClipImportService {
     private final Context appContext;
     private final ProjectRepository repository;
     private final MediaStoreVideoScanner scanner;
+    private final ArtifactVerifier artifactVerifier;
 
     public GoogleFlowClipImportService(Context context, ProjectRepository repository) {
+        this(context, repository, new ArtifactVerifier());
+    }
+
+    public GoogleFlowClipImportService(
+        Context context,
+        ProjectRepository repository,
+        ArtifactVerifier artifactVerifier
+    ) {
         if (context == null || repository == null) throw new IllegalArgumentException("Context and repository required.");
         this.appContext = context.getApplicationContext();
         this.repository = repository;
         this.scanner = new MediaStoreVideoScanner(this.appContext, 700L);
+        this.artifactVerifier = artifactVerifier;
     }
 
     public MediaStoreVideoScanner.Baseline captureDownloadBaseline() {
         return scanner.captureBaseline();
+    }
+
+    public MediaStoreVideoScanner.MediaScanSummary getLastMediaScanSummary() {
+        return scanner.getLastScanSummary();
     }
 
     public ImportResult waitAndImport(String projectId, int sceneNumber,
@@ -87,9 +99,11 @@ public final class GoogleFlowClipImportService {
         MediaStoreVideoScanner.Video video = candidates.get(0);
         String mime = video.mimeType == null ? "" : video.mimeType.toLowerCase();
         String name = video.displayName == null ? "" : video.displayName.toLowerCase();
-        if ((!mime.isEmpty() && !mime.startsWith("video/"))
-                || (!name.endsWith(".mp4") && !name.endsWith(".mov")
-                    && !name.endsWith(".webm") && !name.endsWith(".m4v"))) {
+        boolean validMime = mime.isEmpty() || mime.startsWith("video/");
+        boolean validExt = name.isEmpty()
+            || name.endsWith(".mp4") || name.endsWith(".mov")
+            || name.endsWith(".webm") || name.endsWith(".m4v");
+        if (!validMime || !validExt) {
             return failure("UNSUPPORTED_FLOW_VIDEO", "New media is not a supported video file.");
         }
 
@@ -112,6 +126,17 @@ public final class GoogleFlowClipImportService {
         } catch (IOException e) {
             saved.delete();
             return failure("FLOW_CLIP_HASH_FAILED", "Could not calculate SHA-256 for the saved Flow clip.");
+        }
+
+        if (artifactVerifier != null) {
+            ArtifactVerifier.ArtifactCheckResult videoCheck = artifactVerifier.verifyVideoClipFile(saved, sha);
+            if (!videoCheck.verified) {
+                saved.delete();
+                return failure(
+                    "FLOW_CLIP_INVALID_MEDIA",
+                    "Downloaded video metadata verification failed: " + videoCheck.detail
+                );
+            }
         }
 
         final String relativePath = "artifacts/clips/" + fileName;
@@ -137,7 +162,7 @@ public final class GoogleFlowClipImportService {
             return failure("FLOW_CLIP_METADATA_FAILED", "Clip was copied but workflow metadata could not be saved.");
         }
         return success(
-                "Scene " + sceneNumber + " MP4 saved and SHA-256 recorded.", saved, sha);
+                "Scene " + sceneNumber + " MP4 saved and SHA-256 verified.", saved, sha);
     }
 
     public static ImportResult success(String detail, File file, String sha256) {

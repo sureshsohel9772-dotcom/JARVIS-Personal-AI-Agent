@@ -178,12 +178,23 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         }
 
         if (isGoogleFlowAlias(key)) {
+            ActionOutcome already = inspectScreen("google_flow");
+            if (already.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(already.targetPackage)) {
+                return true;
+            }
             Intent flowLaunch = pm.getLaunchIntentForPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            if (flowLaunch == null && isPackageInstalled(pm, JarvisAccessibilityService.PKG_GOOGLE_FLOW)) {
+                flowLaunch = new Intent(Intent.ACTION_MAIN);
+                flowLaunch.addCategory(Intent.CATEGORY_LAUNCHER);
+                flowLaunch.setPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
             if (flowLaunch == null) {
                 return false;
             }
             try {
-                flowLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                // Keep any active project/composer screen intact on resume while ensuring Flow opens cleanly.
+                flowLaunch.setFlags((flowLaunch.getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
                 appContext.startActivity(flowLaunch);
                 return true;
             } catch (RuntimeException ignored) {
@@ -567,6 +578,13 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             return existing;
         }
         String key = targetAlias == null ? "" : targetAlias.trim().toLowerCase(Locale.ROOT);
+        if (isGoogleFlowAlias(key)) {
+            PackageManager pm = appContext.getPackageManager();
+            if (isPackageInstalled(pm, JarvisAccessibilityService.PKG_GOOGLE_FLOW)) {
+                return JarvisAccessibilityService.PKG_GOOGLE_FLOW;
+            }
+            return "";
+        }
         if ("meta_ai".equals(key) || "metaai".equals(key)) {
             String resolved = JarvisBridge.resolveInstalledMetaAiPackage(appContext);
             if (!resolved.isEmpty()) {
@@ -575,6 +593,23 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
         }
         return "";
+    }
+
+    private static boolean isPackageInstalled(PackageManager pm, String packageName) {
+        if (pm == null || packageName == null || packageName.isEmpty()) {
+            return false;
+        }
+        try {
+            if (pm.getLaunchIntentForPackage(packageName) != null) {
+                return true;
+            }
+            pm.getPackageInfo(packageName, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private String resolveLaunchPackage(String key) {

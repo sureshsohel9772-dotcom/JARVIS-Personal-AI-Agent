@@ -562,10 +562,15 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
-        JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, res -> {
+        JarvisAccessibilityService.ActionCallback callback = res -> {
             ref.set(res);
             latch.countDown();
-        });
+        };
+        if ("google_flow".equalsIgnoreCase(targetAlias)) {
+            JarvisAccessibilityService.inspectFlowAutomationElements(appContext, callback);
+        } else {
+            JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, callback);
+        }
         if (!awaitLatch(latch)) return awaitFailure();
         ActionOutcome outcome = convertResult(ref.get(), false);
         if (outcome.ok && "chatgpt".equalsIgnoreCase(targetAlias)) {
@@ -911,7 +916,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optInt("top", 0),
                 obj.optInt("right", 0),
                 obj.optInt("bottom", 0),
-                obj.optBoolean("canScrollForward", false)
+                obj.optBoolean("canScrollForward", false),
+                FlowPromptReadback.fromJson(obj)
             ));
         }
         return list;

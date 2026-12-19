@@ -1327,11 +1327,10 @@ public class GoogleFlowStepAutomation {
         emitLiveDiag(diagnosticsListener, telemetry);
 
         // Check if complete animation prompt is ALREADY present & verified (resume-safe, no duplication!).
-        String existingEntered = UiCheckHelper.extractFlowPromptEnteredText(inputField);
-        String existingVerify = UiCheckHelper.verifyFlowPromptText(animationPrompt, existingEntered, inputField.hintText);
+        String existingVerify = UiCheckHelper.verifyFlowPromptField(animationPrompt, inputField);
         boolean promptVerified = "VERIFIED_EXACT".equals(existingVerify) || "VERIFIED_NORMALIZED".equals(existingVerify);
         if (promptVerified) {
-            telemetry.insertedPromptLength = existingEntered.length();
+            telemetry.insertedPromptLength = UiCheckHelper.flowPromptEnteredLength(inputField);
             telemetry.promptInsertionMethod = "ALREADY_VERIFIED";
             telemetry.promptVerificationStatus = existingVerify;
             telemetry.promptFocusStatus = "FOCUSED";
@@ -1378,6 +1377,16 @@ public class GoogleFlowStepAutomation {
                 if (inputField == null) {
                     lastPromptDetail = "Prompt editable field disappeared during recovery.";
                     continue;
+                }
+
+                // An earlier SET_TEXT may have completed after the previous poll. Never refocus
+                // or replace a fully verified existing prompt, even when the literal text is redacted.
+                String freshVerify = UiCheckHelper.verifyFlowPromptField(animationPrompt, inputField);
+                if ("VERIFIED_EXACT".equals(freshVerify) || "VERIFIED_NORMALIZED".equals(freshVerify)) {
+                    telemetry.insertedPromptLength = UiCheckHelper.flowPromptEnteredLength(inputField);
+                    telemetry.promptVerificationStatus = freshVerify;
+                    promptVerified = true;
+                    break;
                 }
 
                 // Attempt 2: no-progress keyboard watchdog — dismiss stuck IME safely so field/Generate are accessible.
@@ -1486,7 +1495,7 @@ public class GoogleFlowStepAutomation {
                     "google_flow", els -> {
                         UiElementInfo field = UiCheckHelper.findPromptInputField(els);
                         if (field == null) return false;
-                        String result = UiCheckHelper.verifyFlowPromptText(animationPrompt, field.text, field.hintText);
+                        String result = UiCheckHelper.verifyFlowPromptField(animationPrompt, field);
                         return "VERIFIED_EXACT".equals(result) || "VERIFIED_NORMALIZED".equals(result);
                     }, Math.min(foregroundTimeoutMs, 3500L)
                 );
@@ -1494,11 +1503,8 @@ public class GoogleFlowStepAutomation {
                     fg = afterInsert;
                 }
                 UiElementInfo verifyField = UiCheckHelper.findPromptInputField(fg.elements);
-                String rawFieldText = verifyField != null ? verifyField.text : "";
-                String verifyHint = verifyField != null ? verifyField.hintText : "";
-                String cleanedEntered = UiCheckHelper.extractFlowPromptEnteredText(verifyField);
-                lastVerifyStatus = UiCheckHelper.verifyFlowPromptText(animationPrompt, rawFieldText, verifyHint);
-                telemetry.insertedPromptLength = cleanedEntered.length();
+                lastVerifyStatus = UiCheckHelper.verifyFlowPromptField(animationPrompt, verifyField);
+                telemetry.insertedPromptLength = UiCheckHelper.flowPromptEnteredLength(verifyField);
                 telemetry.promptVerificationStatus = lastVerifyStatus;
                 telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
 
@@ -1630,8 +1636,7 @@ public class GoogleFlowStepAutomation {
 
         // Final safety check before spending credits: prompt must still be complete after IME/UI transitions.
         if (driver.supportsAdaptiveUiActions()) {
-            String finalVerification = finalPromptField == null ? "EMPTY"
-                : UiCheckHelper.verifyFlowPromptText(animationPrompt, finalPromptField.text, finalPromptField.hintText);
+            String finalVerification = UiCheckHelper.verifyFlowPromptField(animationPrompt, finalPromptField);
             if (!"VERIFIED_EXACT".equals(finalVerification) && !"VERIFIED_NORMALIZED".equals(finalVerification)) {
                 telemetry.promptVerificationStatus = finalVerification;
                 return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -1744,8 +1749,8 @@ public class GoogleFlowStepAutomation {
                 if (UiCheckHelper.findFlowDownloadAction(els) != null) return true;
                 UiElementInfo pAfter = UiCheckHelper.findPromptInputField(els);
                 if (pAfter == null) return true;
-                String enteredAfter = UiCheckHelper.extractFlowPromptEnteredText(pAfter);
-                return enteredAfter.isEmpty() && !beforeGenFp.equals(buildScreenFingerprint(els, beforeGenPkg));
+                return UiCheckHelper.flowPromptEnteredLength(pAfter) == 0
+                    && !beforeGenFp.equals(buildScreenFingerprint(els, beforeGenPkg));
             },
             Math.min(foregroundTimeoutMs, 3500L)
         );
@@ -1765,7 +1770,7 @@ public class GoogleFlowStepAutomation {
             genConfirm = "CONFIRMED_STARTED";
         } else {
             UiElementInfo pAfter = UiCheckHelper.findPromptInputField(fg.elements);
-            if (pAfter != null && UiCheckHelper.extractFlowPromptEnteredText(pAfter).isEmpty()) {
+            if (pAfter != null && UiCheckHelper.flowPromptEnteredLength(pAfter) == 0) {
                 genConfirm = "CONFIRMED_COMPOSER_CLEARED";
             }
         }
@@ -4052,6 +4057,7 @@ public class GoogleFlowStepAutomation {
         for (int i = 0; i < limit; i++) {
             UiElementInfo el = elements.get(i);
             if (el == null) continue;
+            if (el.flowPromptReadback != null) sb.append("promptLength=").append(el.flowPromptReadback.length).append(';');
             if (!el.text.isEmpty()) sb.append(el.text).append(';');
             else if (!el.contentDesc.isEmpty()) sb.append(el.contentDesc).append(';');
             else if (!el.viewId.isEmpty()) sb.append(el.viewId).append(';');

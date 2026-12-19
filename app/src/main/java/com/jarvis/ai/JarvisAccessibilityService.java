@@ -1162,6 +1162,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performInspectVisibleElements(targetApp));
     }
 
+    // Internal Flow driver only. Generic dashboard/bridge inspection keeps editable values redacted.
+    static void inspectFlowAutomationElements(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performInspectVisibleElements("google_flow", true));
+    }
+
     public static void readApprovedResponseText(
         Context context,
         String targetApp,
@@ -3246,6 +3251,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private ActionResult performInspectVisibleElements(String targetApp) {
+        return performInspectVisibleElements(targetApp, false);
+    }
+
+    private ActionResult performInspectVisibleElements(String targetApp, boolean includeFlowReadback) {
         WindowValidation window = validateActiveTargetWindow(targetApp);
         if (!window.ok) {
             safeRecycle(window.root);
@@ -3301,6 +3310,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                     node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                                 ));
                                 item.put("enabled", node.isEnabled());
+                                // Generic inspection intentionally hides editable text. The Flow workflow needs
+                                // full readback, but only the length and fingerprints of non-sensitive Flow inputs.
+                                if (includeFlowReadback && editable && node.isEnabled()
+                                    && PKG_GOOGLE_FLOW.equals(pkg)
+                                    && PKG_GOOGLE_FLOW.equals(safeString(node.getPackageName()))
+                                    && !(viewId + " " + hintText + " " + contentDesc).toLowerCase(Locale.ROOT).contains("search")) {
+                                    boolean showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText();
+                                    CharSequence rawHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : "";
+                                    FlowPromptReadback.capture(node.getText(), rawHint, showingHint).writeTo(item);
+                                }
                                 if (!contentDesc.isEmpty()) {
                                     item.put("contentDesc", contentDesc);
                                 }
@@ -4218,12 +4237,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
 
-            // Clear any partial leftover text first so paste NEVER duplicates text.
+            // Check existing text first. A retry must never erase a correctly entered prompt.
             boolean showingHintBefore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && editableNode.isShowingHintText();
             CharSequence existingSeq = editableNode.getText();
             String existingStr = (!showingHintBefore && existingSeq != null) ? existingSeq.toString() : "";
+            if (PKG_GOOGLE_FLOW.equals(pkg) && verifyEnteredText(inputText, existingSeq, showingHintBefore).verified) {
+                return ActionResult.success("Prompt already verified; preserved existing text.", pkg, "already_verified");
+            }
             if (!existingStr.isEmpty() && !UiCheckHelper.isFlowPromptPlaceholderText(existingStr, "")) {
+                // In Flow, replace atomically instead of clearing first and risking a rejected paste.
+                if (PKG_GOOGLE_FLOW.equals(pkg)) {
+                    Bundle replaceArgs = new Bundle();
+                    replaceArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText);
+                    if (!editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, replaceArgs)) {
+                        return ActionResult.error(ResultCode.ACTION_FAILED,
+                            "Flow rejected atomic prompt replacement; existing text retained.", pkg);
+                    }
+                    return ActionResult.success("Flow atomic replacement submitted for fresh verification.", pkg, "atomic_replace");
+                }
                 Bundle clearArgs = new Bundle();
                 clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
                 if (!editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs)) {

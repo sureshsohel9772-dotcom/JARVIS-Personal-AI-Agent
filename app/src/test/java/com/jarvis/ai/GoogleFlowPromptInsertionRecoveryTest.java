@@ -339,6 +339,78 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     // -------------------------------------------------------------------------
     // Helpers & scenario fakes
     // -------------------------------------------------------------------------
+    @Test
+    public void productionRedactedReadback_verifiesFullLongPromptAndGeneratesAll4WithoutPaste() throws Exception {
+        String projectId = "proj-flow-private-readback";
+        ProjectRepository repo = createProject(projectId, 4, true);
+        JSONArray prompts = new JSONArray();
+        for (int scene = 1; scene <= 4; scene++) {
+            StringBuilder prompt = new StringBuilder("Duration: 4 seconds. Scene " + scene + " — भाई सुनो...\n");
+            while (prompt.length() < 900) {
+                prompt.append("Reveal each technical infographic element in sequence; preserve Hindi text. ");
+            }
+            prompt.append("Scroll the entire composition offscreen; sound effects only.");
+            prompts.put(prompt.toString());
+        }
+        repo.updateWorkflowArtifacts(projectId, data -> data.put("chatgptAnimationPrompts", prompts));
+        PromptScenarioDriver driver = new PromptScenarioDriver(PromptScenarioDriver.Mode.REDACTED_READBACK, projectId);
+        driver.hasAttached = true;
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(),
+            new FakeRichHandoff(repo), new FakeClipImporter(repo), 120L, 600L, 600L, 10L, true
+        );
+
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals(outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(4, driver.setTextCalls);
+        assertEquals("Never erase the successful SET_TEXT via retry", 0, driver.pasteCalls);
+        assertEquals(4, driver.generateClicks);
+        for (int i = 0; i < 4; i++) assertEquals(prompts.getString(i), driver.submittedPrompts.get(i));
+        assertTrue(diags.stream().anyMatch(d -> d.expectedPromptLength > 900
+            && d.expectedPromptLength == d.insertedPromptLength && "VERIFIED_EXACT".equals(d.promptVerificationStatus)));
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void productionRedactedReadback_resumeAlreadyEnteredPromptNeverRewrites() throws Exception {
+        String projectId = "proj-flow-preserve-entered";
+        ProjectRepository repo = createProject(projectId, 1, true);
+        PromptScenarioDriver driver = new PromptScenarioDriver(PromptScenarioDriver.Mode.REDACTED_READBACK, projectId);
+        driver.hasAttached = true;
+        driver.composerText = repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptAnimationPrompts").getString(0);
+        String expected = driver.composerText;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(),
+            new FakeRichHandoff(repo), new FakeClipImporter(repo), 120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> {});
+        assertEquals(outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(0, driver.setTextCalls);
+        assertEquals(0, driver.pasteCalls);
+        assertEquals(0, driver.pickerOpenCount);
+        assertEquals(1, driver.generateClicks);
+        assertEquals(expected, driver.submittedPrompts.get(0));
+    }
+
+    @Test
+    public void privateReadback_roundTripRejectsPlaceholderIncompleteAndWrongText() throws Exception {
+        String expected = "Duration: 4 seconds.\nAnimate भाई सुनो with exact text.";
+        JSONObject item = new JSONObject().put("editable", true);
+        FlowPromptReadback.capture(expected, "What do you want to make?", false).writeTo(item);
+        assertFalse(item.has("text"));
+        assertFalse(item.toString().contains(expected));
+        UiElementInfo field = AccessibilityAutomationDriver.toElementsList(new JSONArray().put(item)).get(0);
+        assertEquals("", field.text);
+        assertEquals(expected.length(), UiCheckHelper.flowPromptEnteredLength(field));
+        assertEquals("VERIFIED_EXACT", UiCheckHelper.verifyFlowPromptField(expected, field));
+        assertEquals("VERIFIED_NORMALIZED", field.flowPromptReadback.verify(expected.replace("\n", "  ")));
+        assertEquals("MISMATCH", field.flowPromptReadback.verify(expected.substring(0, expected.length() - 1)));
+        assertEquals("MISMATCH", field.flowPromptReadback.verify(expected.replace("4 seconds", "8 seconds")));
+        assertEquals("EMPTY", FlowPromptReadback.capture("What do you want to make?", "", false).verify(expected));
+        assertEquals("EMPTY", FlowPromptReadback.capture(expected, "", true).verify(expected));
+    }
+
     private ProjectRepository createProject(String projectId, int sceneCount, boolean markImageAttached) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.newFolder(projectId + "-store"));
         StringBuilder script = new StringBuilder();
@@ -482,6 +554,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
 
     private static final class PromptScenarioDriver implements AutomationDriver {
         enum Mode {
+            REDACTED_READBACK,
             NORMAL_SET_TEXT,
             SET_TEXT_FAILS_PASTE_SUCCEEDS,
             SET_TEXT_TRUNCATES_PASTE_SUCCEEDS,
@@ -503,6 +576,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         final List<String> submittedPrompts = new ArrayList<>();
         int pickerOpenCount = 0;
         int pasteCalls = 0;
+        int setTextCalls = 0;
         int keyboardDismissCalls = 0;
         int generateClicks = 0;
 
@@ -568,9 +642,24 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                         els.add(el("remove_media_btn", "ImageButton", "Remove media", "", "", true, false, false, true, 240, 720, 310, 790));
                     }
                     // Real Compose prompt box showing placeholder until real text is inserted
-                    els.add(el("flow_prompt_input", "EditText", "Prompt",
-                        composerText, "What do you want to make?",
-                        true, true, false, true, 60, 1080, 860, 1220));
+                    if (mode == Mode.REDACTED_READBACK) {
+                        // Exercise the same serialization and parser as a real device; text remains blank.
+                        try {
+                            JSONObject item = new JSONObject()
+                                .put("viewId", "flow_prompt_input").put("className", "EditText")
+                                .put("contentDesc", "Prompt").put("hintText", "What do you want to make?")
+                                .put("editable", true).put("clickable", true).put("enabled", true)
+                                .put("left", 60).put("top", 1080).put("right", 860).put("bottom", 1220);
+                            FlowPromptReadback.capture(composerText, "What do you want to make?", false).writeTo(item);
+                            els.addAll(AccessibilityAutomationDriver.toElementsList(new JSONArray().put(item)));
+                        } catch (org.json.JSONException e) {
+                            throw new AssertionError(e);
+                        }
+                    } else {
+                        els.add(el("flow_prompt_input", "EditText", "Prompt",
+                            composerText, "What do you want to make?",
+                            true, true, false, true, 60, 1080, 860, 1220));
+                    }
                     // Generate arrow stays DISABLED while empty/placeholder OR while stuck keyboard blocks it
                     boolean hasRealPrompt = !UiCheckHelper.isFlowPromptPlaceholderText(composerText, "")
                         && composerText.length() > 25;
@@ -609,6 +698,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
 
         @Override
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+            setTextCalls++;
             if (!"flow_prompt_input".equals(viewId)) {
                 return ActionOutcome.error("ELEMENT_NOT_FOUND", viewId, "");
             }

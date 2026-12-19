@@ -2409,6 +2409,18 @@ public final class UiCheckHelper {
         return field.text != null ? field.text : "";
     }
 
+    /** Verify the private Flow readback, falling back to literal text for legacy/test drivers. */
+    static String verifyFlowPromptField(String expected, UiElementInfo field) {
+        if (field == null) return "EMPTY";
+        if (field.flowPromptReadback != null) return field.flowPromptReadback.verify(expected);
+        return verifyFlowPromptText(expected, field.text, field.hintText);
+    }
+
+    static int flowPromptEnteredLength(UiElementInfo field) {
+        if (field == null) return 0;
+        return field.flowPromptReadback != null ? field.flowPromptReadback.length : extractFlowPromptEnteredText(field).length();
+    }
+
     /**
      * Strict full-prompt verification outcome for Google Flow composer.
      * Never accepts placeholder text, empty fields, or truncated/prefix-only content.

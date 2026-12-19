@@ -26,6 +26,7 @@ public interface AutomationDriver {
         public final int top;
         public final int right;
         public final int bottom;
+        final FlowPromptReadback flowPromptReadback;
 
         public UiElementInfo(
             String viewId,
@@ -97,6 +98,17 @@ public interface AutomationDriver {
             int bottom,
             boolean canScrollForward
         ) {
+            this(viewId, className, contentDesc, text, hintText, clickable, editable, scrollable,
+                enabled, left, top, right, bottom, canScrollForward, null);
+        }
+
+        UiElementInfo(
+            String viewId, String className, String contentDesc, String text, String hintText,
+            boolean clickable, boolean editable, boolean scrollable, boolean enabled,
+            int left, int top, int right, int bottom, boolean canScrollForward,
+            FlowPromptReadback flowPromptReadback
+        ) {
+            this.flowPromptReadback = flowPromptReadback;
             this.viewId = viewId != null ? viewId : "";
             this.className = className != null ? className : "";
             this.contentDesc = contentDesc != null ? contentDesc : "";

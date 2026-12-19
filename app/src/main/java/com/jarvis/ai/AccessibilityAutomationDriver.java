@@ -165,6 +165,18 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome findFlowPickerFromThisDeviceVisual() {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("file_picker");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.findFlowPickerFromThisDeviceVisual(appContext, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public boolean isKeyboardVisible() {
         return JarvisAccessibilityService.isInputMethodWindowVisible(appContext);
     }

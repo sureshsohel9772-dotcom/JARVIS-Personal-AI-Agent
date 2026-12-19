@@ -163,6 +163,14 @@ public class GoogleFlowStepAutomation {
         String keyboardState = "";
         String collectionVisibility = "";
         String directIntentStatus = "";
+        String collectionsRootDetected = "";
+        String fromThisDeviceDetected = "";
+        String folderNavigationStatus = "";
+        String visibleAlbumNames = "";
+        int duplicateCandidateCount;
+        String lastSuccessfulUiTransition = "";
+        long idleTimeMs;
+        String watchdogRecoveryStatus = "";
         String lastError = "";
         String nextAction = "";
     }
@@ -1870,6 +1878,28 @@ public class GoogleFlowStepAutomation {
                     if (!collectionVisibility.isEmpty()) telemetry.collectionVisibility = collectionVisibility;
                     emitLiveDiag(diagnosticsListener, telemetry);
                 }
+
+                @Override
+                public void onCollectionsDiagnostics(
+                    String collectionsRootDetected,
+                    String fromThisDeviceDetected,
+                    String folderNavigationStatus,
+                    String visibleAlbumNames,
+                    int duplicateCandidateCount,
+                    String lastSuccessfulUiTransition,
+                    long idleTimeMs,
+                    String watchdogRecoveryStatus
+                ) {
+                    if (!collectionsRootDetected.isEmpty()) telemetry.collectionsRootDetected = collectionsRootDetected;
+                    if (!fromThisDeviceDetected.isEmpty()) telemetry.fromThisDeviceDetected = fromThisDeviceDetected;
+                    if (!folderNavigationStatus.isEmpty()) telemetry.folderNavigationStatus = folderNavigationStatus;
+                    if (!visibleAlbumNames.isEmpty()) telemetry.visibleAlbumNames = visibleAlbumNames;
+                    if (duplicateCandidateCount > 0) telemetry.duplicateCandidateCount = duplicateCandidateCount;
+                    if (!lastSuccessfulUiTransition.isEmpty()) telemetry.lastSuccessfulUiTransition = lastSuccessfulUiTransition;
+                    telemetry.idleTimeMs = idleTimeMs;
+                    if (!watchdogRecoveryStatus.isEmpty()) telemetry.watchdogRecoveryStatus = watchdogRecoveryStatus;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                }
             }
         );
 
@@ -1877,6 +1907,14 @@ public class GoogleFlowStepAutomation {
         if (!located.searchSubmissionStatus.isEmpty()) telemetry.searchSubmissionStatus = located.searchSubmissionStatus;
         if (!located.keyboardState.isEmpty()) telemetry.keyboardState = located.keyboardState;
         if (!located.collectionVisibility.isEmpty()) telemetry.collectionVisibility = located.collectionVisibility;
+        if (!located.collectionsRootDetected.isEmpty()) telemetry.collectionsRootDetected = located.collectionsRootDetected;
+        if (!located.fromThisDeviceDetected.isEmpty()) telemetry.fromThisDeviceDetected = located.fromThisDeviceDetected;
+        if (!located.folderNavigationStatus.isEmpty()) telemetry.folderNavigationStatus = located.folderNavigationStatus;
+        if (!located.visibleAlbumNames.isEmpty()) telemetry.visibleAlbumNames = located.visibleAlbumNames;
+        if (located.duplicateCandidateCount > 0) telemetry.duplicateCandidateCount = located.duplicateCandidateCount;
+        if (!located.lastSuccessfulUiTransition.isEmpty()) telemetry.lastSuccessfulUiTransition = located.lastSuccessfulUiTransition;
+        telemetry.idleTimeMs = located.idleTimeMs;
+        if (!located.watchdogRecoveryStatus.isEmpty()) telemetry.watchdogRecoveryStatus = located.watchdogRecoveryStatus;
 
         if (!located.found || located.element == null) {
             telemetry.imageUploadStatus = "PICKER_IMAGE_NOT_FOUND";
@@ -2979,6 +3017,14 @@ public class GoogleFlowStepAutomation {
         d.keyboardState = t.keyboardState;
         d.collectionVisibility = t.collectionVisibility;
         d.directIntentStatus = t.directIntentStatus;
+        d.collectionsRootDetected = t.collectionsRootDetected;
+        d.fromThisDeviceDetected = t.fromThisDeviceDetected;
+        d.folderNavigationStatus = t.folderNavigationStatus;
+        d.visibleAlbumNames = t.visibleAlbumNames;
+        d.duplicateCandidateCount = t.duplicateCandidateCount;
+        d.lastSuccessfulUiTransition = t.lastSuccessfulUiTransition;
+        d.idleTimeMs = t.idleTimeMs;
+        d.watchdogRecoveryStatus = t.watchdogRecoveryStatus;
         d.lastError = t.lastError;
         d.nextAction = t.nextAction;
         d.updatedAtMs = System.currentTimeMillis();

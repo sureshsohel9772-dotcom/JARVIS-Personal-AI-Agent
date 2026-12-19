@@ -326,6 +326,15 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual attachment verification unavailable.", "");
     }
 
+    /**
+     * When Collections root exposes unlabeled category cards (missing accessibility text), uses an
+     * ephemeral in-memory screenshot + card/label-strip contrast heuristics to return ranked candidate
+     * bounds for "From this device". Callers MUST verify the resulting screen after every tap.
+     */
+    default ActionOutcome findFlowPickerFromThisDeviceVisual() {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual Collections card detection unavailable.", "file_picker");
+    }
+
     /** Returns true if an Android soft-keyboard (TYPE_INPUT_METHOD) window is currently visible. */
     default boolean isKeyboardVisible() {
         return false;

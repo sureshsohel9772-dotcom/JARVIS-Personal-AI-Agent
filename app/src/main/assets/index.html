@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1518,6 +1518,30 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.collectionVisibility) {
         diagLines.push("<strong>Collection Visibility:</strong> " + escapeHtmlSafe(d.collectionVisibility));
+      }
+      if (d.collectionsRootDetected) {
+        diagLines.push("<strong>Collections Root Detected:</strong> " + escapeHtmlSafe(d.collectionsRootDetected));
+      }
+      if (d.fromThisDeviceDetected) {
+        diagLines.push("<strong>From This Device Detected:</strong> " + escapeHtmlSafe(d.fromThisDeviceDetected));
+      }
+      if (d.folderNavigationStatus) {
+        diagLines.push("<strong>Folder Navigation:</strong> " + escapeHtmlSafe(d.folderNavigationStatus));
+      }
+      if (d.visibleAlbumNames) {
+        diagLines.push("<strong>Visible Album Names:</strong> " + escapeHtmlSafe(d.visibleAlbumNames));
+      }
+      if (typeof d.duplicateCandidateCount === "number" && d.duplicateCandidateCount > 0) {
+        diagLines.push("<strong>Duplicate Candidates:</strong> " + escapeHtmlSafe(String(d.duplicateCandidateCount)));
+      }
+      if (d.lastSuccessfulUiTransition) {
+        diagLines.push("<strong>Last UI Transition:</strong> " + escapeHtmlSafe(d.lastSuccessfulUiTransition));
+      }
+      if (typeof d.idleTimeMs === "number" && d.idleTimeMs > 0) {
+        diagLines.push("<strong>Idle Time (ms):</strong> " + escapeHtmlSafe(String(d.idleTimeMs)));
+      }
+      if (d.watchdogRecoveryStatus) {
+        diagLines.push("<strong>Watchdog Recovery:</strong> " + escapeHtmlSafe(d.watchdogRecoveryStatus));
       }
       if (typeof d.matchedThumbnailCount === "number" && (d.pickerSearchStrategy || d.matchedThumbnailCount > 0)) {
         diagLines.push("<strong>Matched Thumbnail Count:</strong> " + escapeHtmlSafe(String(d.matchedThumbnailCount)));

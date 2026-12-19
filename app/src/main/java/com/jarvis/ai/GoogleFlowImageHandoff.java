@@ -327,9 +327,13 @@ public final class GoogleFlowImageHandoff {
             + sanitizeProjectFolderSegment(projectId);
     }
 
+    public static String buildSceneStem(int sceneNumber) {
+        return String.format(Locale.US, "JARVIS_Flow_Scene_%04d", sceneNumber);
+    }
+
     public static String buildDisplayName(int sceneNumber, String extension) {
         String safeExt = (extension != null && extension.startsWith(".")) ? extension : ".png";
-        return String.format(Locale.US, "JARVIS_Flow_Scene_%04d%s", sceneNumber, safeExt);
+        return buildSceneStem(sceneNumber) + safeExt;
     }
 
     /** True when the given MIME type or filename represents WebP (which may fail indexing/search in Photo Picker). */
@@ -414,12 +418,24 @@ public final class GoogleFlowImageHandoff {
         }
 
         // If a verified JPEG compatibility fallback was already published for this exact original SHA-256,
-        // verify it live and keep using it so we never downgrade back to an invisible WebP copy.
+        // verify it live and keep using it so we never downgrade back to an invisible WebP copy or duplicate exports.
         if (priorPersisted != null && priorPersisted.isJpegFallback()
             && originalSha256.equalsIgnoreCase(priorPersisted.originalSourceSha256)) {
             PublishResult liveJpeg = verifyPublishedRecord(priorPersisted, priorPersisted.publishedSha256);
             if (liveJpeg != null && liveJpeg.isUsable()) {
+                cleanupSupersededSceneExports(projectId, sceneNumber, liveJpeg.mediaStoreId);
                 return liveJpeg;
+            }
+        }
+
+        // Reuse an already-verified canonical direct copy if still valid and live in MediaStore.
+        if (priorPersisted != null && priorPersisted.isUsable()
+            && !priorPersisted.isJpegFallback()
+            && originalSha256.equalsIgnoreCase(priorPersisted.originalSourceSha256)) {
+            PublishResult liveDirect = verifyPublishedRecord(priorPersisted, originalSha256);
+            if (liveDirect != null && liveDirect.isUsable()) {
+                cleanupSupersededSceneExports(projectId, sceneNumber, liveDirect.mediaStoreId);
+                return liveDirect;
             }
         }
 
@@ -536,12 +552,16 @@ public final class GoogleFlowImageHandoff {
         }
 
         final String projectFolder = sanitizeProjectFolderSegment(projectId);
+        final String sceneStem = buildSceneStem(sceneNumber);
         final String displayName = buildDisplayName(sceneNumber, format.extension);
         final String relativePath = Environment.DIRECTORY_PICTURES + "/" + ROOT_FOLDER_NAME + "/" + projectFolder;
         final String relativePathWithSlash = relativePath + "/";
         final ContentResolver resolver = context.getContentResolver();
 
         // 1. Inspect existing rows inside THIS project's JARVIS_Flow subfolder.
+        //    Only clean up same-format duplicates/corrupt rows now; defer cross-format sibling
+        //    cleanup (e.g. old .webp superseded by new .jpg) until AFTER the new canonical export
+        //    is written, indexed, and verified.
         List<ExistingRow> existingRows = queryProjectStagingRows(resolver, displayName, relativePath, relativePathWithSlash);
         ExistingRow canonicalReusable = null;
         List<ExistingRow> rowsToDelete = new ArrayList<>();
@@ -563,7 +583,8 @@ public final class GoogleFlowImageHandoff {
         }
 
         for (ExistingRow stale : rowsToDelete) {
-            safeDeleteStagingUri(resolver, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, stale.id));
+            safeDeleteStagingUri(resolver, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, stale.id),
+                projectFolder, sceneStem);
         }
 
         if (canonicalReusable != null) {
@@ -572,6 +593,7 @@ public final class GoogleFlowImageHandoff {
             if (meta != null && !meta.isPending && !meta.isTrashed && mimeMatches(meta.mimeType, format.mimeType)) {
                 VerifiedStreamInfo info = verifyMediaStoreStream(resolver, reuseUri, payloadSha256, payloadSize, true);
                 if (info.valid) {
+                    cleanupSupersededSceneExports(projectId, sceneNumber, canonicalReusable.id);
                     boolean scanOk = waitForMediaScan(meta.dataPath, format.mimeType);
                     return new PublishResult(
                         reuseUri,
@@ -771,6 +793,10 @@ public final class GoogleFlowImageHandoff {
             }
 
             writeComplete = true;
+            // New canonical copy is verified! Safely prune redundant JARVIS-owned sibling exports
+            // (e.g. superseded .webp/.png copies with the exact same JARVIS_Flow_Scene_000X stem
+            // inside Pictures/JARVIS_Flow/<Project_ID>/) so Photo Picker never sees duplicate copies.
+            cleanupSupersededSceneExports(projectId, sceneNumber, mediaStoreId);
             String indexStatus = isJpegFallback
                 ? (scanConfirmed ? INDEX_FALLBACK_JPEG_INDEXED : INDEX_FALLBACK_JPEG_SCAN_TIMEOUT)
                 : (scanConfirmed ? INDEX_SCAN_CONFIRMED : INDEX_SCAN_TIMED_OUT);
@@ -804,7 +830,7 @@ public final class GoogleFlowImageHandoff {
             );
         } finally {
             if (!writeComplete) {
-                safeDeleteStagingUri(resolver, insertedUri);
+                safeDeleteStagingUri(resolver, insertedUri, projectFolder, sceneStem);
             }
         }
     }
@@ -1141,10 +1167,145 @@ public final class GoogleFlowImageHandoff {
             || ("image/jpeg".equals(a) && "image/jpg".equals(e));
     }
 
-    private static void safeDeleteStagingUri(ContentResolver resolver, Uri uri) {
+    /**
+     * Safely removes redundant JARVIS-owned sibling staging exports (e.g. old .webp/.png/.jpg copies
+     * matching JARVIS_Flow_Scene_000X.*) strictly inside Pictures/JARVIS_Flow/<Project_ID>/.
+     * Never deletes keepMediaStoreId, original project images, or personal gallery photos.
+     */
+    private void cleanupSupersededSceneExports(String projectId, int sceneNumber, long keepMediaStoreId) {
+        if (keepMediaStoreId <= 0L || sceneNumber < 1) {
+            return;
+        }
+        String projectFolder = sanitizeProjectFolderSegment(projectId);
+        String sceneStem = buildSceneStem(sceneNumber);
+        String relativePath = Environment.DIRECTORY_PICTURES + "/" + ROOT_FOLDER_NAME + "/" + projectFolder;
+        String relativePathWithSlash = relativePath + "/";
+        ContentResolver resolver = context.getContentResolver();
+        List<ExistingRow> siblings = queryProjectStagingRowsByStem(resolver, sceneStem, relativePath, relativePathWithSlash);
+        for (ExistingRow row : siblings) {
+            if (row.id <= 0L || row.id == keepMediaStoreId) {
+                continue;
+            }
+            Uri siblingUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row.id);
+            safeDeleteStagingUri(resolver, siblingUri, projectFolder, sceneStem);
+        }
+    }
+
+    private List<ExistingRow> queryProjectStagingRowsByStem(
+        ContentResolver resolver,
+        String sceneStem,
+        String relativePath,
+        String relativePathWithSlash
+    ) {
+        List<ExistingRow> rows = new ArrayList<>();
+        String[] projection;
+        String selection;
+        String[] args;
+        String likePattern = sceneStem + ".%";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.IS_TRASHED,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.DISPLAY_NAME
+            };
+            selection = MediaStore.Images.Media.DISPLAY_NAME + " LIKE ? AND ("
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ?)";
+            args = new String[]{likePattern, relativePath, relativePathWithSlash};
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.DISPLAY_NAME
+            };
+            selection = MediaStore.Images.Media.DISPLAY_NAME + " LIKE ? AND ("
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ?)";
+            args = new String[]{likePattern, relativePath, relativePathWithSlash};
+        } else {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.DISPLAY_NAME
+            };
+            selection = MediaStore.Images.Media.DISPLAY_NAME + " LIKE ?";
+            args = new String[]{likePattern};
+        }
+        try (Cursor cursor = resolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, selection, args,
+            MediaStore.Images.Media._ID + " ASC")) {
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    long id = cursor.getLong(0);
+                    if (id <= 0L) continue;
+                    boolean isPending = false;
+                    boolean isTrashed = false;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        isPending = cursor.getInt(1) != 0;
+                        isTrashed = cursor.getInt(2) != 0;
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        isPending = cursor.getInt(1) != 0;
+                    } else {
+                        String data = cursor.getString(1);
+                        if (data == null || !data.contains(ROOT_FOLDER_NAME)) {
+                            continue;
+                        }
+                    }
+                    rows.add(new ExistingRow(id, isPending, isTrashed));
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return rows;
+    }
+
+    /** Pure-Java ownership guard: only rows inside JARVIS_Flow/<projectFolder>/ matching JARVIS_Flow_Scene_ may be pruned. */
+    public static boolean isOwnedStagingRow(
+        String relativePath,
+        String dataPath,
+        String displayName,
+        String projectFolder,
+        String sceneStem
+    ) {
+        if (displayName == null || sceneStem == null || sceneStem.isEmpty()) {
+            return false;
+        }
+        String nameLower = displayName.trim().toLowerCase(Locale.ROOT);
+        String stemLower = sceneStem.trim().toLowerCase(Locale.ROOT);
+        if (!nameLower.startsWith("jarvis_flow_scene_") || !nameLower.startsWith(stemLower + ".")) {
+            return false;
+        }
+        return matchesProjectFolder(relativePath, dataPath, projectFolder);
+    }
+
+    private void safeDeleteStagingUri(ContentResolver resolver, Uri uri, String projectFolder, String sceneStem) {
         if (resolver == null || uri == null) return;
         try {
-            resolver.delete(uri, null, null);
+            String[] proj = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? new String[]{
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    MediaStore.Images.Media.DATA
+                }
+                : new String[]{
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.DATA
+                };
+            boolean owned = false;
+            try (Cursor c = resolver.query(uri, proj, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    String name = c.getString(0);
+                    String rel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? c.getString(1) : "";
+                    String data = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? c.getString(2) : c.getString(1);
+                    owned = isOwnedStagingRow(rel, data, name, projectFolder, sceneStem);
+                }
+            }
+            if (owned) {
+                resolver.delete(uri, null, null);
+            }
         } catch (RuntimeException ignored) {
         }
     }

@@ -1752,6 +1752,113 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
+    /**
+     * When Collections root exposes unlabeled category cards, takes an ephemeral in-memory screenshot
+     * and returns candidate clickable card bounds ranked by visual content/label-strip contrast.
+     * Never saves or transmits screenshots. Callers MUST verify the screen after every tap.
+     */
+    public static void findFlowPickerFromThisDeviceVisual(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, JarvisAccessibilityService::performFindFlowPickerFromThisDeviceVisual);
+    }
+
+    private ActionResult performFindFlowPickerFromThisDeviceVisual() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+                "Visual Collections card detection requires Android 11+ (API 30).", "");
+        }
+        WindowValidation window = validateActiveTargetWindow("file_picker");
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        String pkg = window.packageName;
+        List<AutomationDriver.UiElementInfo> nodes;
+        try {
+            if (window.root == null) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Picker root unavailable.", pkg);
+            }
+            nodes = collectUiElementsSnapshot(window.root);
+        } finally {
+            safeRecycle(window.root);
+        }
+        List<AutomationDriver.UiElementInfo> cards = UiCheckHelper.extractUnlabeledCollectionCards(nodes);
+        if (cards.isEmpty()) {
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unlabeled collection cards found.", pkg);
+        }
+        Bitmap screenBmp = captureEphemeralScreen();
+        if (screenBmp == null || isAutomationOperationCancelled()) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Ephemeral screenshot unavailable.", pkg);
+        }
+        try {
+            int sw = screenBmp.getWidth();
+            int sh = screenBmp.getHeight();
+            List<AutomationDriver.UiElementInfo> scored = new ArrayList<>();
+            List<Double> scores = new ArrayList<>();
+            for (AutomationDriver.UiElementInfo card : cards) {
+                int l = Math.max(0, Math.min(card.left, sw - 1));
+                int t = Math.max(0, Math.min(card.top, sh - 1));
+                int r = Math.max(l + 1, Math.min(card.right, sw));
+                int b = Math.max(t + 1, Math.min(card.bottom, sh));
+                int cw = r - l;
+                int ch = b - t;
+                if (cw < 40 || ch < 40) continue;
+                int stepX = Math.max(1, cw / 24);
+                int stepY = Math.max(1, ch / 12);
+                double sum = 0.0;
+                double sumSq = 0.0;
+                int count = 0;
+                for (int y = t; y < b; y += stepY) {
+                    for (int x = l; x < r; x += stepX) {
+                        int px = screenBmp.getPixel(x, y);
+                        double lum = 0.299 * ((px >>> 16) & 0xFF)
+                            + 0.587 * ((px >>> 8) & 0xFF)
+                            + 0.114 * (px & 0xFF);
+                        sum += lum;
+                        sumSq += lum * lum;
+                        count++;
+                    }
+                }
+                if (count < 8) continue;
+                double mean = sum / count;
+                double std = Math.sqrt(Math.max(0.0, (sumSq / count) - (mean * mean)));
+                // Require visible card content/text contrast (skip blank background containers).
+                if (std >= 8.0) {
+                    scored.add(card);
+                    scores.add(std);
+                }
+            }
+            if (scored.isEmpty()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No high-contrast collection cards detected.", pkg);
+            }
+            // Sort by card visual contrast descending and return up to 3 safe probe candidates.
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < scored.size(); i++) order.add(i);
+            order.sort((a, b) -> Double.compare(scores.get(b), scores.get(a)));
+            JSONArray out = new JSONArray();
+            int limit = Math.min(3, order.size());
+            for (int i = 0; i < limit; i++) {
+                AutomationDriver.UiElementInfo hit = scored.get(order.get(i));
+                JSONObject item = new JSONObject();
+                item.put("viewId", hit.viewId);
+                item.put("className", hit.className);
+                item.put("contentDesc", hit.contentDesc);
+                item.put("text", hit.text);
+                item.put("clickable", true);
+                item.put("enabled", true);
+                item.put("left", hit.left);
+                item.put("top", hit.top);
+                item.put("right", hit.right);
+                item.put("bottom", hit.bottom);
+                out.put(item);
+            }
+            return ActionResult.successWithElements("Ranked " + limit + " unlabeled collection card candidate(s).", pkg, out);
+        } catch (JSONException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Visual card bounds unavailable.", pkg);
+        } finally {
+            screenBmp.recycle();
+        }
+    }
+
     /** Returns true when a real Android soft-keyboard (TYPE_INPUT_METHOD) window is currently visible. */
     public static boolean isInputMethodWindowVisible(Context context) {
         JarvisAccessibilityService service = instance;

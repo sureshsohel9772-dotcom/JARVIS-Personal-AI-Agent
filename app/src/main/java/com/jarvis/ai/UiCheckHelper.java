@@ -1355,6 +1355,10 @@ public final class UiCheckHelper {
     public enum PickerTab {
         PHOTOS,
         COLLECTIONS,
+        COLLECTIONS_ROOT,
+        FROM_THIS_DEVICE,
+        DEVICE_FOLDERS,
+        PROJECT_FOLDER,
         SEARCH,
         SEARCH_EMPTY,
         SEARCH_LOADING,
@@ -1376,10 +1380,9 @@ public final class UiCheckHelper {
             String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
             boolean isSearchBox = vid.contains("search")
                 || desc.contains("search")
-                || hint.contains("search")
-                || lowerTxt.contains("jarvis_flow_scene");
+                || hint.contains("search");
             if (!isSearchBox) continue;
-            if (el.editable || lowerTxt.contains("jarvis_flow_scene")) {
+            if (el.editable) {
                 if (!txt.isEmpty()
                     && !txt.equalsIgnoreCase(el.hintText != null ? el.hintText.trim() : "")
                     && !lowerTxt.equals("search")
@@ -1484,7 +1487,17 @@ public final class UiCheckHelper {
         String targetPackage,
         boolean keyboardVisible
     ) {
-        PickerTab tab = detectPickerCurrentTab(elements, targetPackage);
+        return describePickerScreen(elements, targetPackage, "", keyboardVisible);
+    }
+
+    /** Project-aware diagnostic label including PROJECT_FOLDER detection. */
+    public static String describePickerScreen(
+        List<UiElementInfo> elements,
+        String targetPackage,
+        String projectFolderName,
+        boolean keyboardVisible
+    ) {
+        PickerTab tab = detectPickerCurrentTab(elements, targetPackage, projectFolderName);
         String base;
         switch (tab) {
             case SEARCH_EMPTY:
@@ -1502,6 +1515,18 @@ public final class UiCheckHelper {
             case LOADING:
                 base = "LOADING";
                 break;
+            case PROJECT_FOLDER:
+                base = "PROJECT_FOLDER";
+                break;
+            case FROM_THIS_DEVICE:
+                base = "FROM_THIS_DEVICE";
+                break;
+            case DEVICE_FOLDERS:
+                base = "DEVICE_FOLDERS";
+                break;
+            case COLLECTIONS_ROOT:
+                base = "COLLECTIONS_ROOT";
+                break;
             case COLLECTIONS:
                 base = "COLLECTIONS_LIST";
                 break;
@@ -1518,8 +1543,146 @@ public final class UiCheckHelper {
         return keyboardVisible ? (base + "_KEYBOARD_OPEN") : base;
     }
 
-    /** Identifies whether the picker is currently on Photos, Collections, Search, Empty Search, Overflow Menu, Loading, or DocumentsUI. */
+    /** True when Android 16 Photo Picker shows the Collections root categories (People, From this device, Google Photos albums, From your apps, Screenshots). */
+    public static boolean isCollectionsRootScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        boolean hasBackNav = false;
+        boolean hasFromThisDevice = false;
+        boolean hasFromThisDeviceInHeader = false;
+        int strictRootCategoryHits = 0;
+        int maxBottom = 0;
+        for (UiElementInfo el : elements) {
+            if (el != null && el.bottom > maxBottom) maxBottom = el.bottom;
+        }
+        int headerLimit = maxBottom > 0 ? (int) (maxBottom * 0.24) : 260;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (isBackArrowElement(el)) hasBackNav = true;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String combined = txt + " " + desc;
+            if (matchesFromThisDeviceLabel(txt) || matchesFromThisDeviceLabel(desc)) {
+                hasFromThisDevice = true;
+                if (el.bottom <= el.top || el.top <= headerLimit) {
+                    hasFromThisDeviceInHeader = true;
+                }
+                continue;
+            }
+            if ("people".equals(txt) || "people".equals(desc)
+                || "people & pets".equals(txt) || "people & pets".equals(desc)
+                || combined.contains("google photos albums")
+                || combined.contains("from your apps")
+                || combined.contains("other apps")
+                || "google photos".equals(txt)) {
+                strictRootCategoryHits++;
+            }
+        }
+        // Inside "From this device", the header says "From this device" alongside a back arrow
+        // and device folders (Camera, Screenshots, Downloads) — never misclassify that as Collections root!
+        if (hasBackNav && hasFromThisDeviceInHeader && strictRootCategoryHits == 0) {
+            return false;
+        }
+        return (hasFromThisDevice && !hasBackNav)
+            || (hasFromThisDevice && strictRootCategoryHits >= 1)
+            || strictRootCategoryHits >= 2;
+    }
+
+    /** True when the picker has entered the "From this device" screen / device folders list. */
+    public static boolean isFromThisDeviceOrDeviceFoldersScreen(List<UiElementInfo> elements, String targetPackage) {
+        if (JarvisAccessibilityService.PKG_DOCUMENTS_UI_GOOGLE.equalsIgnoreCase(targetPackage)) {
+            return false;
+        }
+        if (elements == null || elements.isEmpty() || isCollectionsRootScreen(elements)) {
+            return false;
+        }
+        boolean hasDeviceTitle = false;
+        boolean hasBackNav = false;
+        int folderHits = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (isBackArrowElement(el)) hasBackNav = true;
+            if (matchesFromThisDeviceLabel(txt) || matchesFromThisDeviceLabel(desc)) {
+                hasDeviceTitle = true;
+            }
+            if (txt.contains("jarvis_flow") || desc.contains("jarvis_flow")
+                || "jarvis flow".equals(txt) || "jarvis flow".equals(desc)
+                || "camera".equals(txt) || "downloads".equals(txt) || "download".equals(txt)
+                || "pictures".equals(txt) || "screenshots".equals(txt) || "whatsapp images".equals(txt)
+                || "dcim".equals(txt) || "meta ai".equals(txt)) {
+                folderHits++;
+            }
+        }
+        if (hasDeviceTitle && hasBackNav) {
+            return true;
+        }
+        return folderHits >= 1 && !hasPhotosAndCollectionsRootTabsWithoutBack(elements, hasBackNav);
+    }
+
+    private static boolean hasPhotosAndCollectionsRootTabsWithoutBack(List<UiElementInfo> elements, boolean hasBack) {
+        if (hasBack) return false;
+        boolean hasPhotosTab = false;
+        boolean hasCollectionsTab = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("photos".equals(txt) || "photos".equals(desc)) hasPhotosTab = true;
+            if ("collections".equals(txt) || "collections".equals(desc)
+                || "albums".equals(txt) || "albums".equals(desc)) hasCollectionsTab = true;
+        }
+        return hasPhotosTab && hasCollectionsTab;
+    }
+
+    /** True when the picker has actually navigated INSIDE the JARVIS_Flow or project-specific folder. */
+    public static boolean isProjectFolderScreen(List<UiElementInfo> elements, String projectFolderName) {
+        if (elements == null || elements.isEmpty()) return false;
+        if (isCollectionsRootScreen(elements)) return false;
+        String projLower = projectFolderName != null ? projectFolderName.trim().toLowerCase(Locale.ROOT) : "";
+        boolean hasBackNav = false;
+        boolean hasHeaderTitle = false;
+        boolean hasOtherDeviceFolders = false;
+        int maxBottom = 0;
+        for (UiElementInfo el : elements) {
+            if (el != null && el.bottom > maxBottom) maxBottom = el.bottom;
+        }
+        int headerLimit = maxBottom > 0 ? (int) (maxBottom * 0.24) : 420;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (isBackArrowElement(el)) hasBackNav = true;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("camera".equals(txt) || "screenshots".equals(txt) || "downloads".equals(txt)) {
+                hasOtherDeviceFolders = true;
+            }
+            boolean inHeader = (el.bottom <= el.top) || el.top <= headerLimit;
+            if (inHeader && !el.editable) {
+                boolean matchesProj = !projLower.isEmpty() && (txt.equals(projLower) || txt.contains(projLower)
+                    || desc.equals(projLower) || desc.contains(projLower));
+                boolean matchesJarvis = txt.equals("jarvis_flow") || txt.equals("jarvis flow")
+                    || desc.equals("jarvis_flow") || desc.equals("jarvis flow")
+                    || (txt.contains("jarvis_flow") && !el.clickable)
+                    || (txt.startsWith("jarvis_flow") && el.top <= headerLimit);
+                if (matchesProj || matchesJarvis) {
+                    hasHeaderTitle = true;
+                }
+            }
+        }
+        return hasHeaderTitle && hasBackNav && !hasOtherDeviceFolders;
+    }
+
+    /** Identifies whether the picker is currently on Photos, Collections root, From this device, Device folders, Project folder, Search, Overflow Menu, Loading, or DocumentsUI. */
     public static PickerTab detectPickerCurrentTab(List<UiElementInfo> elements, String targetPackage) {
+        return detectPickerCurrentTab(elements, targetPackage, "");
+    }
+
+    /** Project-aware picker screen classifier distinguishing COLLECTIONS_ROOT, FROM_THIS_DEVICE, DEVICE_FOLDERS, and PROJECT_FOLDER. */
+    public static PickerTab detectPickerCurrentTab(
+        List<UiElementInfo> elements,
+        String targetPackage,
+        String projectFolderName
+    ) {
         if (JarvisAccessibilityService.PKG_DOCUMENTS_UI_GOOGLE.equalsIgnoreCase(targetPackage)) {
             return PickerTab.DOCUMENTS_UI;
         }
@@ -1539,6 +1702,25 @@ public final class UiCheckHelper {
         if (loading) {
             return PickerTab.LOADING;
         }
+        if (isProjectFolderScreen(elements, projectFolderName)) {
+            return PickerTab.PROJECT_FOLDER;
+        }
+        if (isCollectionsRootScreen(elements)) {
+            return PickerTab.COLLECTIONS_ROOT;
+        }
+        if (isFromThisDeviceOrDeviceFoldersScreen(elements, targetPackage)) {
+            boolean hasDeviceHeader = false;
+            for (UiElementInfo el : elements) {
+                if (el == null) continue;
+                String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+                String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+                if (matchesFromThisDeviceLabel(txt) || matchesFromThisDeviceLabel(desc)) {
+                    hasDeviceHeader = true;
+                    break;
+                }
+            }
+            return hasDeviceHeader ? PickerTab.FROM_THIS_DEVICE : PickerTab.DEVICE_FOLDERS;
+        }
         boolean hasCollectionsHeader = false;
         boolean hasPhotosTab = false;
         boolean hasCollectionsTab = false;
@@ -1548,15 +1730,20 @@ public final class UiCheckHelper {
             String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
             String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
             String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            boolean isCollectionsTabButton = "collections".equals(txt) || "collections".equals(desc)
+                || "albums".equals(txt) || "albums".equals(desc)
+                || vid.contains("tab_collections") || vid.contains("collections_tab")
+                || vid.contains("tab_albums") || vid.contains("albums_tab");
             if ("photos".equals(txt) || "photos".equals(desc)) hasPhotosTab = true;
-            if ("collections".equals(txt) || "collections".equals(desc)
-                || "albums".equals(txt) || "albums".equals(desc)) hasCollectionsTab = true;
+            if (isCollectionsTabButton) hasCollectionsTab = true;
             if (txt.contains("jarvis_flow") || desc.contains("jarvis_flow")
                 || "camera".equals(txt) || "screenshots".equals(txt) || "downloads".equals(txt)
                 || "favorites".equals(txt) || "videos".equals(txt)) {
                 hasAlbumCard = true;
             }
-            if (vid.contains("album") || vid.contains("collection")) hasCollectionsHeader = true;
+            if (!isCollectionsTabButton && (vid.contains("album") || vid.contains("collection"))) {
+                hasCollectionsHeader = true;
+            }
         }
         if (hasCollectionsHeader || (hasAlbumCard && !hasPhotosTab) || (hasAlbumCard && hasCollectionsTab)) {
             return PickerTab.COLLECTIONS;
@@ -1566,6 +1753,179 @@ public final class UiCheckHelper {
             return PickerTab.PHOTOS;
         }
         return PickerTab.UNKNOWN;
+    }
+
+    private static boolean matchesFromThisDeviceLabel(String lower) {
+        if (lower == null || lower.isEmpty()) return false;
+        String clean = lower.trim();
+        return "from this device".equals(clean)
+            || "on this device".equals(clean)
+            || "from device".equals(clean)
+            || "this device".equals(clean)
+            || "device folders".equals(clean)
+            || "folders on device".equals(clean)
+            || "folders on this device".equals(clean)
+            || clean.startsWith("from this device ")
+            || clean.startsWith("on this device ")
+            || clean.contains("from this device");
+    }
+
+    /**
+     * Finds the "From this device" / "On this device" / "Device folders" control on Android 16
+     * Photo Picker's Collections root, returning the node (and preferring verified clickable bounds).
+     */
+    public static UiElementInfo findFromThisDeviceControl(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        String[] exactLabels = {
+            "From this device",
+            "On this device",
+            "Device folders",
+            "Folders on this device",
+            "Folders on device",
+            "From device",
+            "This device"
+        };
+        for (String label : exactLabels) {
+            UiElementInfo found = findActionWithPriority(elements, label,
+                "from_this_device", "on_this_device", "device_folders", "local_folders");
+            if (found != null) {
+                return found;
+            }
+        }
+        List<UiElementInfo> fuzzy = new ArrayList<>();
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (matchesFromThisDeviceLabel(txt) || matchesFromThisDeviceLabel(desc)) {
+                fuzzy.add(el);
+            }
+        }
+        List<UiElementInfo> deduped = deduplicateThumbnailNodes(fuzzy);
+        return deduped.isEmpty() ? null : deduped.get(0);
+    }
+
+    /**
+     * Returns the tightest enclosing enabled clickable container around target (or target itself)
+     * so non-clickable Compose TextView labels like "From this device" tap reliably inside the real row/card.
+     */
+    public static UiElementInfo resolveClickableParentBounds(
+        List<UiElementInfo> elements,
+        UiElementInfo target
+    ) {
+        if (target == null) return null;
+        if (target.clickable && target.right > target.left && target.bottom > target.top) {
+            return target;
+        }
+        if (elements == null || elements.isEmpty() || target.right <= target.left || target.bottom <= target.top) {
+            return target;
+        }
+        int targetArea = (target.right - target.left) * (target.bottom - target.top);
+        int maxBottom = 0;
+        int maxRight = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (el.bottom > maxBottom) maxBottom = el.bottom;
+            if (el.right > maxRight) maxRight = el.right;
+        }
+        int maxContainerArea = (maxRight > 0 && maxBottom > 0)
+            ? (int) ((long) maxRight * maxBottom * 0.45)
+            : Integer.MAX_VALUE;
+        UiElementInfo best = null;
+        int bestArea = Integer.MAX_VALUE;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.scrollable || el.editable) continue;
+            if (el.right <= el.left || el.bottom <= el.top) continue;
+            boolean encloses = el.left <= target.left + 8
+                && el.top <= target.top + 8
+                && el.right >= target.right - 8
+                && el.bottom >= target.bottom - 8;
+            if (!encloses) continue;
+            int area = (el.right - el.left) * (el.bottom - el.top);
+            if (area >= targetArea && area <= maxContainerArea && area < bestArea) {
+                bestArea = area;
+                best = el;
+            }
+        }
+        return best != null ? best : target;
+    }
+
+    /** Extracts clean deduplicated visible album/category/folder labels for live diagnostics. */
+    public static String extractVisibleAlbumNames(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return "";
+        List<String> names = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable) continue;
+            String raw = !el.text.isEmpty() ? el.text.trim() : el.contentDesc.trim();
+            if (raw.isEmpty() || raw.length() > 48) continue;
+            String lower = raw.toLowerCase(Locale.ROOT);
+            if ("photos".equals(lower) || "collections".equals(lower) || "albums".equals(lower)
+                || "navigate up".equals(lower) || "back".equals(lower) || "more options".equals(lower)
+                || "search".equals(lower) || lower.contains("search google photos")
+                || "add".equals(lower) || "done".equals(lower) || "cancel".equals(lower)
+                || lower.matches("\\d+\\s*(items?|photos?|videos?)?")) {
+                continue;
+            }
+            if (seen.add(lower)) {
+                names.add(raw);
+                if (names.size() >= 12) break;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < names.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(names.get(i));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Extracts distinct unlabeled collection card/row candidates in the main body of an Android 16
+     * Collections root screen (used only as a bounded screenshot-assisted fallback when a11y labels are missing).
+     */
+    public static List<UiElementInfo> extractUnlabeledCollectionCards(List<UiElementInfo> elements) {
+        List<UiElementInfo> cards = new ArrayList<>();
+        if (elements == null || elements.isEmpty()) return cards;
+        int maxBottom = 0;
+        int maxRight = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (el.bottom > maxBottom) maxBottom = el.bottom;
+            if (el.right > maxRight) maxRight = el.right;
+        }
+        if (maxRight <= 0 || maxBottom <= 0) return cards;
+        int minTop = (int) (maxBottom * 0.16);
+        int bottomChromeTop = Integer.MAX_VALUE;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.right <= el.left || el.bottom <= el.top) continue;
+            if (el.top < (int) (maxBottom * 0.80)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("add".equals(txt) || "done".equals(txt) || "cancel".equals(txt)
+                || "select".equals(txt) || desc.contains("add ") || desc.contains("done")) {
+                if (el.top < bottomChromeTop) bottomChromeTop = el.top;
+            }
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || !el.clickable || el.editable || el.scrollable) continue;
+            if (el.right <= el.left || el.bottom <= el.top) continue;
+            if (el.top < minTop) continue;
+            if (bottomChromeTop != Integer.MAX_VALUE && el.bottom > bottomChromeTop + 4) continue;
+            int w = el.right - el.left;
+            int h = el.bottom - el.top;
+            if (w < (int) (maxRight * 0.35) || h < 96 || h > (int) (maxBottom * 0.65)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("photos".equals(txt) || "collections".equals(txt) || "albums".equals(txt)
+                || "people".equals(txt) || "screenshots".equals(txt)
+                || desc.contains("more options") || desc.contains("navigate up")
+                || desc.contains("search")) {
+                continue;
+            }
+            cards.add(el);
+        }
+        return deduplicateThumbnailNodes(cards);
     }
 
     public static UiElementInfo findPickerCollectionsTab(List<UiElementInfo> elements) {
@@ -1583,22 +1943,45 @@ public final class UiCheckHelper {
         return findActionWithPriority(elements, "Photos", "photos_tab", "tab_photos");
     }
 
-    /** Finds a JARVIS_Flow or project-specific album/folder card inside Collections or DocumentsUI. */
+    /**
+     * Finds a JARVIS_Flow or project-specific album/folder card inside Collections, From this device,
+     * Device folders, or DocumentsUI. Supports flattened names (e.g. "JARVIS_Flow / proj_123",
+     * "Pictures/JARVIS_Flow/proj_123", "proj_123") and ranks exact project-specific matches strictly
+     * above generic "JARVIS_Flow" / "JARVIS".
+     */
     public static UiElementInfo findPickerAlbumFolder(List<UiElementInfo> elements, String projectFolderName) {
         if (elements == null || elements.isEmpty()) return null;
         List<String> targets = new ArrayList<>();
-        if (projectFolderName != null && !projectFolderName.trim().isEmpty()) {
-            targets.add(projectFolderName.trim().toLowerCase(Locale.ROOT));
+        String proj = projectFolderName != null ? projectFolderName.trim().toLowerCase(Locale.ROOT) : "";
+        if (!proj.isEmpty()) {
+            targets.add("jarvis_flow/" + proj);
+            targets.add("jarvis_flow / " + proj);
+            targets.add("jarvis_flow_" + proj);
+            targets.add(proj);
         }
         targets.add("jarvis_flow");
         targets.add("jarvis flow");
         targets.add("jarvis");
+        int maxBottom = 0;
+        for (UiElementInfo el : elements) {
+            if (el != null && el.bottom > maxBottom) maxBottom = el.bottom;
+        }
+        int headerLimit = maxBottom > 0 ? (int) (maxBottom * 0.24) : 260;
         for (String target : targets) {
             List<UiElementInfo> matches = new ArrayList<>();
             for (UiElementInfo el : elements) {
                 if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
                 String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
                 String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+                String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+                // Never mistake a scene image file itself or a non-clickable screen header for a folder card
+                if (txt.contains("jarvis_flow_scene_") || desc.contains("jarvis_flow_scene_")) {
+                    continue;
+                }
+                if (!el.clickable && (vid.contains("header") || vid.contains("title")
+                    || (el.bottom > el.top && el.top <= headerLimit))) {
+                    continue;
+                }
                 if (txt.equals(target) || desc.equals(target)
                     || txt.startsWith(target + " ") || desc.startsWith(target + " ")
                     || txt.contains(target) || desc.contains(target)) {

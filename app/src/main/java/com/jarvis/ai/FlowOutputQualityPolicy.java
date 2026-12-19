@@ -49,6 +49,13 @@ final class FlowOutputQualityPolicy {
         return UNKNOWN;
     }
 
+    /** OCR exact orientation words only, never arbitrary prompt text. */
+    static String visualOrientationLabel(String raw) {
+        String ratio = ratioLabel(raw);
+        return LANDSCAPE.equals(ratio) ? "Landscape"
+            : PORTRAIT.equals(ratio) ? "Portrait" : "";
+    }
+
     static String optionRatio(UiElementInfo e) {
         if (e == null || e.editable || e.scrollable || UiCheckHelper.isDurationSelectorElement(e)) return UNKNOWN;
         String id = lower(e.viewId);

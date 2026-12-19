@@ -1812,6 +1812,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             float sx = (float) metrics.widthPixels / shot.getWidth(), sy = (float) metrics.heightPixels / shot.getHeight();
             JSONArray labels = new JSONArray();
             Rect model = null, videos = null, all = null, images = null;
+            Rect composerModel = null;
+            int composerModels = 0;
             boolean menuOrDialog = false;
             FlowDownloadVisualControls.Pixels pixels = shot::getPixel;
             for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
@@ -1820,6 +1822,19 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     Rect b = line.getBoundingBox();
                     if (b == null || b.width() <= 0 || b.height() <= 0
                         || b.top < shot.getHeight() * .035 || b.bottom > shot.getHeight() * .97) continue;
+                    String raw = line.getText().trim();
+                    // The native composer has a compact Veo chip at its lower right.
+                    // The caller still requires a live composer prompt anchor before clicking.
+                    if ("FLOW_VIDEO_MODEL".equals(label) && b.top > shot.getHeight() * .30
+                        && b.left > shot.getWidth() * .35) {
+                        composerModel = b;
+                        composerModels++;
+                    }
+                    String orientation = FlowOutputQualityPolicy.visualOrientationLabel(raw);
+                    if (!orientation.isEmpty()) {
+                        appendFlowVisualLabel(labels, orientation, b, sx, sy,
+                            FlowDownloadVisualControls.selectedChip(pixels, shot.getWidth(), shot.getHeight(), b.left,b.top,b.right,b.bottom));
+                    }
                     if (!label.isEmpty()) {
                         appendFlowVisualLabel(labels, label, b, sx, sy,
                             "Videos".equals(label) && FlowDownloadVisualControls.selectedChip(pixels, shot.getWidth(), shot.getHeight(), b.left,b.top,b.right,b.bottom));
@@ -1846,6 +1861,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
             int w = shot.getWidth(), h = shot.getHeight();
+            if (composerModels == 1 && composerModel != null && model == null && !menuOrDialog) {
+                appendFlowVisualLabel(labels, "Veo settings", composerModel, sx, sy, false);
+            }
             // Real library: All / Images / Videos chips aligned in the upper toolbar.
             if (!menuOrDialog && model == null && videos != null && (all != null || images != null)
                 && videos.top < h*.22 && ((all != null && Math.abs(all.centerY()-videos.centerY()) < h*.025)
@@ -2491,6 +2509,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             int evaluatedNodeCount = 0;
             int imageLikeNodeCount = 0;
             String pendingThumbnailBounds = "";
+            String renderedThumbnailBounds = "";
+            double renderedThumbnailScore = 0.0;
             StringBuilder variantBuf = new StringBuilder();
 
             // Phase 1: evaluate composer-scoped accessibility node bounds using CoordTransform.
@@ -2537,6 +2557,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 variantBuf.toString().contains("DIMMED_NORM")))) continue;
                     }
                     imageLikeNodeCount++;
+                    // The actual Moto G96 composer renders a small, left-aligned rounded
+                    // tile ABOVE the prompt. A high-variance crop here is live occupancy,
+                    // not identity by itself; caller must also have reliable picker evidence.
+                    if (!imeOccluded && promptField != null && p.bottom <= promptField.top + 12
+                        && p.top >= promptField.top - displayW * .42
+                        && Math.abs(p.left - promptField.left) <= displayW * .07
+                        && cw >= sw * .10 && cw <= sw * .24 && ch >= sw * .10 && ch <= sw * .24
+                        && cw / (double) ch >= .82 && cw / (double) ch <= 1.22
+                        && sim >= .25 && otherSim <= sim + .08 && sim >= renderedThumbnailScore) {
+                        renderedThumbnailScore = sim;
+                        renderedThumbnailBounds = l + "," + t + "," + r + "," + (t + ch);
+                    }
                     if (sim > bestNodeScore || (bestNodeBounds.isEmpty() && imageLike)) {
                         bestNodeScore = sim;
                         bestNodeOtherScore = otherSim;
@@ -2578,6 +2610,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
                     "UPLOAD_PENDING (bounds=" + pendingThumbnailBounds
                         + ", reason=GRAY_ATTACHMENT_PLACEHOLDER, " + dimsDiag + ")", PKG_GOOGLE_FLOW);
+            }
+
+            // Evaluate the correctly anchored thumbnail itself before speculative strip boxes.
+            // Use exact current composer geometry and square bounds; never infer attachment
+            // from the larger dimmed background preview or the bottom mode/settings controls.
+            if (!renderedThumbnailBounds.isEmpty()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                    String.format(Locale.US,
+                        "INCONCLUSIVE (best=%.3f, candidates=%d, bounds=%s, method=COMPOSER_NODE_LIVE_THUMBNAIL, reason=INCONCLUSIVE, evidence=LIVE_COMPOSER_THUMBNAIL, %s)",
+                        renderedThumbnailScore, evaluatedNodeCount, renderedThumbnailBounds, dimsDiag),
+                    PKG_GOOGLE_FLOW);
             }
 
             // Phase 2: Bounded Compose-canvas fallback (AT MOST 12 high-variance image-like regions,

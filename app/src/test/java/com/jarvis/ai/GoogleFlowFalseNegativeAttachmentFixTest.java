@@ -151,12 +151,45 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         assertEquals("Failed: " + outcome.waitingReason + " / " + outcome.detail,
             StepOutcome.Type.COMPLETED, outcome.type);
         assertTrue("An empty composer must reopen the picker", driver.pickerOpenCount >= 4);
+        assertTrue("Do not spend the upload budget on an empty composer", driver.initialEmptyChecks <= 3);
         assertEquals("Do not remove anything from an empty composer", 0, driver.removeClicks);
         assertEquals(4, driver.generateClicks);
         assertFalse("Never Generate without a live attachment", driver.generatedWithoutAttachment);
         assertTrue(diags.stream().anyMatch(d -> "STALE_ATTACHMENT_CLEARED_OPEN_PICKER".equals(d.resumeRecoveryDecision)));
         for (String prompt : driver.submittedPrompts) assertEquals(835, prompt.length());
         assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void retryAfterRejectedPortraitClearsOnlyStaleAttemptEvidence() throws Exception {
+        String projectId = "proj-retry-portrait";
+        ProjectRepository repo = createProject(projectId, 4, true);
+        JSONObject before = repo.loadWorkflowArtifacts(projectId);
+        String images = before.getJSONArray("generatedImages").toString();
+        String prompts = before.getJSONArray("chatgptAnimationPrompts").toString();
+        repo.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowStageScene", 1);
+            data.put("googleFlowStage", "DOWNLOAD_IN_PROGRESS");
+            data.put("googleFlowCurrentScene", 1);
+            data.put("googleFlowCheckpoint", "DOWNLOAD_IN_PROGRESS");
+            data.put("googleFlowDownloadBaseline", new JSONObject().put("since", 123));
+            data.put("googleFlowPickerImageScene", 1);
+            data.put("googleFlowPickerImageUri", "content://example");
+            data.put("googleFlowPickerImageName", "scene1.jpg");
+            data.put("googleFlowSelectionEvidence", new JSONObject().put("sceneNumber", 1));
+            data.put("googleFlowGenerationProjectTitleScene", 1);
+            data.put("googleFlowGenerationProjectTitle", "Old project");
+        });
+        assertTrue(GoogleFlowSceneModels.prepareSceneRetry(repo, projectId, 1));
+        JSONObject after = repo.loadWorkflowArtifacts(projectId);
+        assertFalse(after.has("googleFlowStage"));
+        assertFalse(after.has("googleFlowDownloadBaseline"));
+        assertFalse(after.has("googleFlowSelectionEvidence"));
+        assertFalse(after.has("googleFlowPickerImageScene"));
+        assertFalse(after.has("googleFlowGenerationProjectTitle"));
+        assertEquals("COMPOSER_READY", after.getString("googleFlowCheckpoint"));
+        assertEquals(images, after.getJSONArray("generatedImages").toString());
+        assertEquals(prompts, after.getJSONArray("chatgptAnimationPrompts").toString());
     }
 
     @Test
@@ -657,6 +690,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         final List<String> submittedPrompts = new ArrayList<>();
         int removeClicks = 0;
         int pickerOpenCount = 0;
+        int initialEmptyChecks = 0;
         int generateClicks = 0;
         boolean generatedWithoutAttachment = false;
         int keyboardDismissCount = 0;
@@ -785,6 +819,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                     JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
             if ((mode == Mode.STALE_EMPTY_COMPOSER || mode == Mode.DELAYED_RENDER) && !hasAttached) {
+                if (pickerOpenCount == 0) initialEmptyChecks++;
                 // The former production driver returned INCONCLUSIVE even for zero matching image regions.
                 return ActionOutcome.error("ELEMENT_NOT_FOUND",
                     "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=EMPTY_COMPOSER_UI_ONLY)",

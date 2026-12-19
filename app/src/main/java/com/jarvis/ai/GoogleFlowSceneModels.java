@@ -324,8 +324,12 @@ public final class GoogleFlowSceneModels {
             );
             JSONArray out = new JSONArray();
             long now = System.currentTimeMillis();
+            boolean resetGenerationAttempt = data.optInt("googleFlowStageScene", 0) == sceneNumber
+                || data.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber;
             for (JSONObject row : rows) {
                 if (row.optInt("sceneNumber", 0) == sceneNumber) {
+                    resetGenerationAttempt |= row.optLong("generationClickedAtMs", 0L) > 0L
+                        || "FLOW_CLIP_ASPECT_RATIO_MISMATCH".equals(row.optString("lastErrorCode", ""));
                     if (parseState(row.optString("state", "PENDING")) != SceneState.COMPLETED) {
                         row.put("state", SceneState.PENDING.name());
                     }
@@ -350,6 +354,24 @@ public final class GoogleFlowSceneModels {
                 data.remove("googleFlowStageScene");
                 data.remove("googleFlowDownloadBaseline");
                 data.remove("googleFlowGenerationRequestedAtMs");
+            }
+            // Retry is a new generation attempt, not a continuation of a previous downloaded
+            // result or its composer. Keep the published source and verified artifacts intact.
+            JSONObject selection = data.optJSONObject("googleFlowSelectionEvidence");
+            if (resetGenerationAttempt && selection != null && selection.optInt("sceneNumber", 0) == sceneNumber) {
+                data.remove("googleFlowSelectionEvidence");
+            }
+            if (resetGenerationAttempt && data.optInt("googleFlowPickerImageScene", 0) == sceneNumber) {
+                data.remove("googleFlowPickerImageScene");
+                data.remove("googleFlowPickerImageUri");
+                data.remove("googleFlowPickerImageName");
+            }
+            if (data.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber) {
+                data.remove("googleFlowGenerationProjectTitle");
+                data.remove("googleFlowGenerationProjectTitleScene");
+            }
+            if (resetGenerationAttempt && data.optInt("googleFlowCurrentScene", 0) == sceneNumber) {
+                data.put("googleFlowCheckpoint", "COMPOSER_READY");
             }
             data.put("googleFlowCurrentState", SceneState.PENDING.name());
             data.put("googleFlowCurrentScene", sceneNumber);

@@ -1242,20 +1242,8 @@ public class GoogleFlowStepAutomation {
             }
         }
 
-        // Explicit user preference: always set and verify landscape 16:9 before submitting.
         telemetry.flowOutputQualityStatus = driver.supportsFlowOutputQualityPolicy()
             ? "SOURCE_TEXT_LOCK_AND_NONVOCAL_AUDIO_REQUESTED" : "";
-        // This uses only the orientation option, not duration/model/output/quality settings.
-        if (driver.supportsFlowOutputQualityPolicy()) {
-            ActionOutcome ratio = ensureFlowLandscape(fg, telemetry, diagnosticsListener);
-            if (!ratio.ok) {
-                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, ratio.targetPackage,
-                    ratio.code, ratio.detail,
-                    "Flow composer settings में 16:9 Landscape चुनें; Resume पर JARVIS verify करेगा।",
-                    telemetry, diagnosticsListener);
-            }
-            fg = ratio;
-        }
 
         // 10. Enter & verify complete saved scene animation prompt (preserving attached image & all other Flow settings)
         GoogleFlowSceneModels.updateSceneState(
@@ -1608,6 +1596,20 @@ public class GoogleFlowStepAutomation {
             telemetry.lastSuccessfulUiTransition = "PROMPT_VERIFIED";
             persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_VERIFIED, sceneNumber);
             emitLiveDiag(diagnosticsListener, telemetry);
+        }
+
+        // The verified animation prompt must be entered even if the orientation menu is
+        // difficult to recognize. Orientation still MUST be confirmed before Generate.
+        // This uses only the orientation option, not duration/model/output/quality settings.
+        if (driver.supportsFlowOutputQualityPolicy()) {
+            ActionOutcome ratio = ensureFlowLandscape(fg, telemetry, diagnosticsListener);
+            if (!ratio.ok) {
+                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, ratio.targetPackage,
+                    ratio.code, ratio.detail,
+                    "Flow composer settings में 16:9 Landscape चुनें; Resume पर JARVIS verify करेगा।",
+                    telemetry, diagnosticsListener);
+            }
+            fg = ratio;
         }
 
         // Wait for Generate arrow to transition from DISABLED -> ENABLED (dismissing keyboard once if needed).
@@ -2943,6 +2945,8 @@ public class GoogleFlowStepAutomation {
         boolean sawCandidateOrIndicator = false;
         boolean currentVisibleAttachment = false;
         int emptyComposerRounds = 0;
+        int liveThumbnailRounds = 0;
+        String lastLiveThumbnailBounds = "";
         boolean triedKeyboardDismiss = false;
 
         for (int round = 0; round < maxRounds; round++) {
@@ -3015,6 +3019,26 @@ public class GoogleFlowStepAutomation {
             }
 
             boolean isUploadPending = visDetail.contains("UPLOAD_PENDING");
+            // A rendered, composer-scoped thumbnail (not a gray placeholder or speculative
+            // strip) plus exact picker identity & Done evidence can resolve an inconclusive
+            // pixel score. Require successive live visual observations of the same slot.
+            String liveBounds = extractTagValue(visDetail, "bounds");
+            boolean liveThumbnail = !isUploadPending && visDetail.contains("INCONCLUSIVE")
+                && visDetail.contains("evidence=LIVE_COMPOSER_THUMBNAIL")
+                && !liveBounds.isEmpty() && reliableSelectionEvidence && promptField != null;
+            liveThumbnailRounds = liveThumbnail
+                ? (liveBounds.equals(lastLiveThumbnailBounds) ? liveThumbnailRounds + 1 : 1) : 0;
+            lastLiveThumbnailBounds = liveThumbnail ? liveBounds : "";
+            if (liveThumbnailRounds >= 2) {
+                telemetry.uploadStabilizationStatus = "STABILIZED_COMBINED_EVIDENCE";
+                telemetry.attachmentVerificationStatus = "VERIFIED_COMBINED_EVIDENCE";
+                telemetry.attachmentVerificationMethod = "LIVE_THUMBNAIL+PICKER_EVIDENCE";
+                telemetry.verificationConfidence = "MEDIUM_COMBINED";
+                telemetry.attachmentIdentityEvidence = "PICKER_SELECTION+DONE+FLOW_TRANSITION+STABLE_THUMBNAIL";
+                telemetry.attachmentVerificationFailureReason = "";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                return new AttachmentVerificationOutcome(true, fg, "", visDetail);
+            }
             if (isUploadPending) {
                 // A gray rounded preview is a live upload, not a missing attachment.
                 // Extend an ordinary Resume probe too, when it encounters this placeholder.
@@ -3067,6 +3091,12 @@ public class GoogleFlowStepAutomation {
                     if (refreshed.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(refreshed.targetPackage)) fg = refreshed;
                     telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
                 }
+                // A genuinely empty composer on Resume is not an upload. Only freshly
+                // selected images or observed loading placeholders get the full render budget.
+                if (!fromFreshPickerDone && !sawPendingPlaceholder && visualMissing
+                    && emptyComposerRounds >= 2 && !driver.isKeyboardVisible()) {
+                    break;
+                }
             } else if (screenshotUnavailable) {
                 emptyComposerRounds = 0;
                 if (hasIndicator) {
@@ -3104,6 +3134,7 @@ public class GoogleFlowStepAutomation {
                 lastReason = sawCandidateOrIndicator ? "SCREENSHOT_UNAVAILABLE" : "MISSING_ATTACHMENT";
                 lastDetail = visDetail.isEmpty() ? "Screenshot unavailable for unlabeled composer thumbnail" : visDetail;
             } else if (hasIndicator && visDetail.contains("VISUAL_MATCH_FAILED")) {
+                emptyComposerRounds = 0;
                 telemetry.uploadStabilizationStatus = "STABILIZED_INDICATOR";
                 telemetry.attachmentVerificationStatus = "VERIFIED_ATTACHED_INDICATOR";
                 telemetry.attachmentVerificationMethod = "ACCESSIBILITY_INDICATOR";
@@ -3115,6 +3146,7 @@ public class GoogleFlowStepAutomation {
                 emitLiveDiag(diagnosticsListener, telemetry);
                 return new AttachmentVerificationOutcome(true, fg, "", visDetail);
             } else if (isInconclusive) {
+                emptyComposerRounds = 0;
                 lastReason = "INCONCLUSIVE";
                 lastDetail = visDetail;
                 telemetry.attachmentVerificationStatus = "INCONCLUSIVE";
@@ -3440,13 +3472,23 @@ public class GoogleFlowStepAutomation {
         }
         // Persisted combined evidence is identity history, never proof that a thumbnail is still present.
         // Pure canvas-drawn Compose thumbnail (verified via COMPOSER_STRIP_*): re-verify visually.
-        if (telemetry != null && telemetry.attachmentVerificationMethod.startsWith("COMPOSER_STRIP_")
+        if (telemetry != null && (telemetry.attachmentVerificationMethod.startsWith("COMPOSER_STRIP_")
+            || "LIVE_THUMBNAIL+PICKER_EVIDENCE".equals(telemetry.attachmentVerificationMethod))
             && verifiedImageFile != null) {
+            boolean combined = "LIVE_THUMBNAIL+PICKER_EVIDENCE".equals(telemetry.attachmentVerificationMethod);
             ActionOutcome recheck = verifyAttachedImageVisually(
                 verifiedImageFile, sourceImageSha256, java.util.Collections.emptyList(),
                 telemetry, diagnosticsListener
             );
-            return recheck != null && recheck.ok;
+            if (recheck != null && recheck.ok) return true;
+            if (combined && recheck != null && recheck.detail != null
+                && recheck.detail.contains("INCONCLUSIVE")
+                && recheck.detail.contains("evidence=LIVE_COMPOSER_THUMBNAIL")) {
+                telemetry.attachmentVerificationMethod = "LIVE_THUMBNAIL+PICKER_EVIDENCE";
+                telemetry.attachmentVerificationStatus = "VERIFIED_COMBINED_EVIDENCE";
+                return true;
+            }
+            return false;
         }
         return false;
     }
@@ -4357,6 +4399,11 @@ public class GoogleFlowStepAutomation {
             return fg;
         }
         if (!FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+            if (driver.isKeyboardVisible()) {
+                driver.dismissTargetKeyboard("google_flow");
+                ActionOutcome fresh = driver.inspectScreen("google_flow");
+                if (fresh.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fresh.targetPackage)) fg = fresh;
+            }
             UiElementInfo field = UiCheckHelper.findPromptInputField(fg.elements);
             if (field == null) field = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
             UiElementInfo trigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, field);
@@ -4370,6 +4417,12 @@ public class GoogleFlowStepAutomation {
                     trigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, field);
                 }
             }
+            if (trigger == null && driver.supportsFlowVisualDownloadNavigation()) {
+                fg = inspectFlowNavigationWithVisual(fg);
+                field = UiCheckHelper.findPromptInputField(fg.elements);
+                if (field == null) field = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+                trigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, field);
+            }
             if (trigger == null || !fg.ok) {
                 return ActionOutcome.error("FLOW_ORIENTATION_SETTINGS_NOT_FOUND",
                     "16:9 orientation settings chip could not be identified safely.", fg.targetPackage);
@@ -4382,6 +4435,10 @@ public class GoogleFlowStepAutomation {
             }
             fg = waitForScreenMatching("google_flow", FlowOutputQualityPolicy::hasOrientationChoices,
                 Math.min(foregroundTimeoutMs, 3500L));
+        }
+        if (fg.ok && !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
+            && driver.supportsFlowVisualDownloadNavigation()) {
+            fg = inspectFlowNavigationWithVisual(fg);
         }
         if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)
             || !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
@@ -4405,6 +4462,10 @@ public class GoogleFlowStepAutomation {
             fg = waitForScreenMatching("google_flow",
                 els -> FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(els)),
                 Math.min(foregroundTimeoutMs, 3500L));
+            if (fg.ok && !FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))
+                && driver.supportsFlowVisualDownloadNavigation()) {
+                fg = inspectFlowNavigationWithVisual(fg);
+            }
         }
 
         if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)
@@ -4420,7 +4481,8 @@ public class GoogleFlowStepAutomation {
             if (Thread.currentThread().isInterrupted()) return ActionOutcome.error("TASK_INTERRUPTED", "Orientation interrupted.", fg.targetPackage);
             driver.goBack("google_flow");
             fg = waitForScreenMatching("google_flow",
-                els -> !FlowOutputQualityPolicy.hasOrientationChoices(els) && UiCheckHelper.findPromptInputField(els) != null,
+                els -> !FlowOutputQualityPolicy.hasOrientationChoices(els) && (UiCheckHelper.findPromptInputField(els) != null
+                    || UiCheckHelper.findFlowPromptTapTarget(els) != null),
                 Math.min(foregroundTimeoutMs, 1800L));
             if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
                 return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Could not return to Flow composer.", fg.targetPackage);

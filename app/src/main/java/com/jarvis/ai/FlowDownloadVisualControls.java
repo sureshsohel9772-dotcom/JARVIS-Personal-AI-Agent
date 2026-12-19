@@ -1,0 +1,82 @@
+package com.jarvis.ai;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Screen-relative pixel checks for the native Flow library and detail toolbar.
+ * Never guesses a click coordinate without a visible icon. */
+final class FlowDownloadVisualControls {
+    interface Pixels { int get(int x, int y); }
+    private FlowDownloadVisualControls() {}
+
+    private static int gray(Pixels p, int x, int y) {
+        int c = p.get(x,y);
+        return (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10;
+    }
+
+    static boolean selectedChip(Pixels p, int w, int h, int l, int t, int r, int b) {
+        int margin = Math.max(3, w / 100);
+        int y1 = t-margin, y2 = b+margin;
+        if (l < 0 || r >= w || r <= l || y1 < 0 || y2 >= h) return false;
+        int bright = 0, total = 0;
+        for (int x = l; x < r; x += Math.max(2,w/160)) {
+            if (gray(p,x,y1) > 205) bright++;
+            if (gray(p,x,y2) > 205) bright++;
+            total += 2;
+        }
+        return total > 0 && bright >= total * .85;
+    }
+
+    /** Play badges are white discs with a darker center triangle, on the card's left edge. */
+    static List<int[]> playBadges(Pixels p, int w, int h, int tabBottom) {
+        List<int[]> matches = new ArrayList<>();
+        int radius = Math.max(8, Math.round(w * .019f));
+        int step = Math.max(2,w/360);
+        int start = Math.max(tabBottom + radius, (int)(h*.12));
+        int end = (int)(h*.85);
+        for (int col=0; col<2; col++) {
+            int minX = (int)(w*(.018 + .5*col)), maxX=(int)(w*(.078 + .5*col));
+            for (int y=start; y<end; y+=step) for (int x=minX; x<=maxX; x+=step) {
+                if (x-radius*2<0 || x+radius*2>=w || y-radius*2<0 || y+radius*2>=h) continue;
+                if (gray(p,x,y)>205) continue; // dark triangle
+                int ring=0,edge=0;
+                for (int k=0;k<12;k++) {
+                    double a=k*Math.PI/6;
+                    int dx=(int)Math.round(Math.cos(a)*radius*.68),dy=(int)Math.round(Math.sin(a)*radius*.68);
+                    int ox=(int)Math.round(Math.cos(a)*radius*1.27),oy=(int)Math.round(Math.sin(a)*radius*1.27);
+                    int inner=gray(p,x+dx,y+dy), outer=gray(p,x+ox,y+oy);
+                    if(inner>=220) ring++;
+                    if(inner-outer>=28) edge++;
+                }
+                if (ring<11 || edge<9) continue;
+                boolean duplicate=false;
+                for (int[] hit:matches) if (Math.abs(hit[0]-x)<radius*2 && Math.abs(hit[1]-y)<radius*2) {duplicate=true;break;}
+                if(!duplicate) matches.add(new int[]{x,y,radius});
+                if(matches.size()>1) return matches;
+            }
+        }
+        return matches;
+    }
+
+    /** Three vertically aligned bright dots within the model-header toolbar, not the library. */
+    static int[] detailOverflow(Pixels p, int w, int h, int modelTop, int modelBottom) {
+        int spacing=Math.max(6,Math.round(w*.014f)), side=Math.max(4,Math.round(w*.009f));
+        int start=Math.max((int)(h*.04),modelTop-(int)(h*.065));
+        int end=Math.min((int)(h*.13),modelBottom+(int)(h*.01));
+        int[] hit=null;
+        for(int y=start+spacing; y<end-spacing;y+=Math.max(1,w/540)) {
+            for(int x=(int)(w*.83);x<(int)(w*.98);x+=Math.max(1,w/540)) {
+                if(gray(p,x,y)<205 || gray(p,x,y-spacing)<205 || gray(p,x,y+spacing)<205) continue;
+                if(gray(p,x,y-spacing/2)>100 || gray(p,x,y+spacing/2)>100) continue;
+                boolean dark=true;
+                for(int d=-spacing;d<=spacing;d+=spacing) {
+                    if(gray(p,x-side,y+d)>100 || gray(p,x+side,y+d)>100) dark=false;
+                }
+                if(!dark) continue;
+                if(hit!=null && (Math.abs(hit[0]-x)>side || Math.abs(hit[1]-y)>side)) return null;
+                if(hit==null) hit=new int[]{x,y,Math.max(spacing*2,side*2)};
+            }
+        }
+        return hit;
+    }
+}

@@ -1811,23 +1811,62 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
             float sx = (float) metrics.widthPixels / shot.getWidth(), sy = (float) metrics.heightPixels / shot.getHeight();
             JSONArray labels = new JSONArray();
+            Rect model = null, videos = null, all = null, images = null;
+            boolean menuOrDialog = false;
+            FlowDownloadVisualControls.Pixels pixels = shot::getPixel;
             for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
                 for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
                     String label = FlowDownloadRecovery.navigationLabel(line.getText());
                     Rect b = line.getBoundingBox();
-                    if (label.isEmpty() || b == null || b.width() <= 0 || b.height() <= 0) continue;
-                    if (b.top < shot.getHeight() * .035 || b.bottom > shot.getHeight() * .97) continue;
-                    JSONObject item = new JSONObject();
-                    item.put("className", FlowDownloadRecovery.VISUAL_NODE);
-                    item.put("text", label);
-                    item.put("enabled", true);
-                    item.put("clickable", true);
-                    item.put("left", Math.round(b.left * sx));
-                    item.put("top", Math.round(b.top * sy));
-                    item.put("right", Math.round(b.right * sx));
-                    item.put("bottom", Math.round(b.bottom * sy));
-                    labels.put(item);
+                    if (b == null || b.width() <= 0 || b.height() <= 0
+                        || b.top < shot.getHeight() * .035 || b.bottom > shot.getHeight() * .97) continue;
+                    if (!label.isEmpty()) {
+                        appendFlowVisualLabel(labels, label, b, sx, sy,
+                            "Videos".equals(label) && FlowDownloadVisualControls.selectedChip(pixels, shot.getWidth(), shot.getHeight(), b.left,b.top,b.right,b.bottom));
+                        if ("FLOW_VIDEO_MODEL".equals(label) && b.top < shot.getHeight()*.15) model = b;
+                        if ("Videos".equals(label)) videos = b;
+                        if ("All".equals(label)) all = b;
+                        if ("Images".equals(label)) images = b;
+                        if ("Rename".equals(label) || "Reuse prompt".equals(label) || "Download video".equals(label)) menuOrDialog = true;
+                    } else {
+                        // Adjacent chips or menu words can be returned as one OCR line.
+                        for (com.google.mlkit.vision.text.Text.Element word : line.getElements()) {
+                            String wordLabel = FlowDownloadRecovery.navigationLabel(word.getText());
+                            Rect wb = word.getBoundingBox();
+                            if (wb == null || wb.width() <= 0 || wb.height() <= 0) continue;
+                            if ("Videos".equals(wordLabel) || "All".equals(wordLabel) || "Images".equals(wordLabel)) {
+                                if ("Videos".equals(wordLabel)) videos = wb;
+                                if ("All".equals(wordLabel)) all = wb;
+                                if ("Images".equals(wordLabel)) images = wb;
+                                appendFlowVisualLabel(labels, wordLabel, wb, sx, sy,
+                                    "Videos".equals(wordLabel) && FlowDownloadVisualControls.selectedChip(pixels, shot.getWidth(),shot.getHeight(),wb.left,wb.top,wb.right,wb.bottom));
+                            }
+                        }
+                    }
                 }
+            }
+            int w = shot.getWidth(), h = shot.getHeight();
+            // Real library: All / Images / Videos chips aligned in the upper toolbar.
+            if (!menuOrDialog && model == null && videos != null && (all != null || images != null)
+                && videos.top < h*.22 && ((all != null && Math.abs(all.centerY()-videos.centerY()) < h*.025)
+                    || (images != null && Math.abs(images.centerY()-videos.centerY()) < h*.025))) {
+                int bottom = videos.bottom;
+                if (all != null) bottom = Math.max(bottom, all.bottom);
+                if (images != null) bottom = Math.max(bottom, images.bottom);
+                java.util.List<int[]> badges = FlowDownloadVisualControls.playBadges(pixels, w, h, bottom);
+                if (badges.size() == 1) {
+                    int[] hit = badges.get(0);
+                    appendFlowVisualLabel(labels, "Verified video play badge",
+                        new Rect(hit[0]-hit[2],hit[1]-hit[2],hit[0]+hit[2],hit[1]+hit[2]),sx,sy,false);
+                } else if (badges.size() > 1) {
+                    appendFlowVisualLabel(labels, "Ambiguous video play badges", videos, sx, sy, false);
+                }
+            }
+            // Only a top video model header (not a project title) authorizes visual overflow discovery.
+            if (!menuOrDialog && model != null && videos == null) {
+                int[] hit = FlowDownloadVisualControls.detailOverflow(pixels,w,h,model.top,model.bottom);
+                if (hit != null) appendFlowVisualLabel(labels,"More options",
+                    new Rect(hit[0]-hit[2],hit[1]-hit[2],hit[0]+hit[2],hit[1]+hit[2]),sx,sy,false);
             }
             return ActionResult.successWithElements("Local Flow navigation OCR, labels=" + labels.length(), PKG_GOOGLE_FLOW, labels);
         } catch (InterruptedException e) {
@@ -1847,6 +1886,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 shot.recycle();
             }
         }
+    }
+
+    private static void appendFlowVisualLabel(JSONArray labels, String label, Rect b, float sx, float sy, boolean selected)
+        throws org.json.JSONException {
+        JSONObject item = new JSONObject();
+        item.put("className", FlowDownloadRecovery.VISUAL_NODE);
+        item.put("text", label);
+        item.put("enabled", true);
+        item.put("clickable", true);
+        item.put("flowSelected", selected);
+        item.put("left", Math.round(b.left * sx));
+        item.put("top", Math.round(b.top * sy));
+        item.put("right", Math.round(b.right * sx));
+        item.put("bottom", Math.round(b.bottom * sy));
+        labels.put(item);
     }
 
     /** Compares visible Photo Picker thumbnails against the verified source image using ephemeral screen capture. */

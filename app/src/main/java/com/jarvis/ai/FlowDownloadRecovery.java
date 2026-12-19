@@ -59,15 +59,58 @@ final class FlowDownloadRecovery {
         String n = normalize(raw);
         if (n.matches("(?i)^Projects\\s*(?:\\+\\s*New)?$")) return "Projects";
         if (n.matches("(?i)^Google Flow\\s*[^a-z0-9]*$")) return "Google Flow";
+        if (n.matches("(?i)^Veo\\s+\\d+(?:\\.\\d+)?(?:\\s*[-–|].*|\\s+.*)?$")) return "FLOW_VIDEO_MODEL";
+        if (n.matches("(?i)^Choose a resolution to download[.]?$")) return "Choose a resolution to download";
+        if (n.matches("(?i)^720p\\s*(?:[|·-]\\s*)?Original size$")) return "720p Original size";
+        if (n.matches("(?i)^Processing media[.]*$")) return "Processing media";
+        if (n.matches("(?i)^Media downloaded[.]?(?:\\s+.*)?$")) return "Media downloaded";
         String[] labels = {"Google Flow", "Projects", "+ New", "New", "Animate photo", "Edit video", "Edit photo",
             "All", "Images", "Videos", "Download", "Download video", "Save video", "More options", "Play video",
-            "Generating", "Generating video...", "Cancel"};
+            "Generating", "Generating video...", "Cancel", "Edit", "Rename", "Reuse prompt", "Favourite", "Favorite", "Share", "Share link", "Share to YouTube", "Report", "Move to trash", "720p", "Original size"};
         for (String label : labels) if (n.equalsIgnoreCase(label)) return label;
         return "";
     }
 
+    static boolean hasLabel(List<UiElementInfo> elements, String label) {
+        if (elements != null) for (UiElementInfo e : elements) {
+            if (e != null && !e.editable && (exact(e, label)
+                || sameTitle(navigationLabel(e.text), label) || sameTitle(navigationLabel(e.contentDesc), label))) return true;
+        }
+        return false;
+    }
+
+    static boolean isVideoMenu(List<UiElementInfo> elements) {
+        if (!hasLabel(elements, "Download")) return false;
+        int anchors = 0;
+        for (String label : new String[]{"Rename", "Reuse prompt", "Favourite", "Favorite", "Share", "Report"}) {
+            if (hasLabel(elements, label)) anchors++;
+        }
+        return anchors >= 2 && !isHome(elements) && !isProjectLibrary(elements);
+    }
+
+    static boolean isDownloadDialog(List<UiElementInfo> elements) {
+        return hasLabel(elements, "Download video")
+            && (hasLabel(elements, "Choose a resolution to download") || hasLabel(elements, "720p Original size")
+                || (hasLabel(elements, "720p") && hasLabel(elements, "Original size")))
+            && !isHome(elements) && !isProjectLibrary(elements);
+    }
+
+    static boolean isVideoDetail(List<UiElementInfo> elements) {
+        if (elements == null || isHome(elements) || isProjectLibrary(elements)) return false;
+        for (UiElementInfo e : elements) {
+            if (e != null && !e.editable && e.top <= 420
+                && (exact(e, "FLOW_VIDEO_MODEL") || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.text))
+                    || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.contentDesc)))) return true;
+        }
+        return false;
+    }
+
+    static UiElementInfo exactDownload(List<UiElementInfo> elements) {
+        return UiCheckHelper.findActionWithPriority(elements, "Download");
+    }
+
     static boolean isNavigable(List<UiElementInfo> elements) {
-        return isHome(elements) || isProjectLibrary(elements)
+        return isHome(elements) || isProjectLibrary(elements) || isVideoDetail(elements) || isVideoMenu(elements) || isDownloadDialog(elements)
             || UiCheckHelper.findUniqueVideoTile(elements) != null
             || UiCheckHelper.findFlowDownloadAction(elements) != null
             || UiCheckHelper.findMoreOptionsAction(elements) != null
@@ -81,10 +124,11 @@ final class FlowDownloadRecovery {
         if (visual == null) return out;
         for (UiElementInfo v : visual) {
             boolean found = false;
-            for (UiElementInfo e : out) {
+            for (int index = 0; index < out.size(); index++) {
+                UiElementInfo e = out.get(index);
                 if (e == null || e.editable || !overlap(e, v)) continue;
                 if (sameTitle(e.text, v.text) || sameTitle(e.contentDesc, v.text)
-                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), v.text))) { found = true; break; }
+                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), v.text))) { if (v.flowSelected && !e.flowSelected) out.set(index, v); found = true; break; }
             }
             if (!found) out.add(v);
         }
@@ -240,6 +284,15 @@ final class FlowDownloadRecovery {
     /** A single unlabeled wide/tall card is usable only in a confirmed video-only filter. */
     static UiElementInfo uniqueVideoTile(List<UiElementInfo> elements, boolean confirmedVideoFilter) {
         if (isHome(elements)) return null;
+        UiElementInfo visualTile = null;
+        if (isProjectLibrary(elements)) for (UiElementInfo e : elements) {
+            if (isVisual(e) && exact(e, "Verified video play badge")) {
+                if (visualTile != null && !overlap(visualTile, e)) return null;
+                visualTile = e;
+            }
+        }
+        if (hasLabel(elements, "Ambiguous video play badges")) return null;
+        if (visualTile != null) return visualTile;
         UiElementInfo explicit = UiCheckHelper.findUniqueVideoTile(elements);
         if (explicit != null) return explicit;
         if (!confirmedVideoFilter && !videosTabSelected(elements)) return null;

@@ -311,6 +311,35 @@ public class GoogleFlowMasterAutomationTest {
     }
 
     @Test
+    public void recordingPathUsesVisualVideoBadgeThenActualMenuAndResolutionDialog() throws Exception {
+        String projectId = "flow-real-recording-download";
+        ProjectRepository repo = createProject(projectId, 1);
+        java.util.Calendar created = java.util.Calendar.getInstance();
+        created.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
+        final long generation = created.getTimeInMillis();
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("googleFlowStage", "VIDEO_MENU_OPEN");
+            art.put("googleFlowStageScene", 1);
+            art.put("googleFlowCheckpoint", "VIDEO_READY");
+            art.put("googleFlowGenerationRequestedAtMs", generation);
+        });
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.state = FakeScriptedDriver.ScreenState.HOME;
+        driver.hiddenHomeRows = true;
+        driver.nativeRecordingUi = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 5000L), 100L, 400L, 400L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.visualProjectTaps);
+        assertEquals(Arrays.asList("video", "more", "menu-download", "dialog-download"), driver.visualDownloadTaps);
+        assertEquals(0, driver.countClicksMatching("Generate"));
+        assertFalse(driver.clickedViewIds.contains("project_overflow"));
+    }
+
+    @Test
     public void mergedDateLabelsUseBothFieldsAndUnicodeSpaces() {
         java.util.Calendar cal = java.util.Calendar.getInstance();
         cal.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
@@ -646,6 +675,10 @@ public class GoogleFlowMasterAutomationTest {
         ScreenState state = ScreenState.COMPOSER_EMPTY;
         boolean startInVideoLibraryReadyMode = false;
         boolean hiddenHomeRows = false;
+        boolean nativeRecordingUi = false;
+        final List<String> visualDownloadTaps = new ArrayList<>();
+
+        @Override public boolean supportsAdaptiveUiActions() { return nativeRecordingUi; }
         int loadingHomePolls = 0;
         int visualProjectTaps = 0;
         boolean includeDurationControls = false;
@@ -755,12 +788,15 @@ public class GoogleFlowMasterAutomationTest {
                     list.add(el("video_tile_card", "FrameLayout", "Video result 1", "", true, false, false, true, 20, 180, 480, 600));
                     break;
                 case VIDEO_DETAIL:
+                    if (nativeRecordingUi) break;
                     list.add(el("more_options_btn", "ImageButton", "More options", "", true, false, false, true, 880, 40, 980, 120));
                     break;
                 case VIDEO_MENU:
+                    if (nativeRecordingUi) break;
                     list.add(el("menu_download", "TextView", "Download", "Download", true, false, false, true, 600, 200, 960, 280));
                     break;
                 case DOWNLOAD_DIALOG:
+                    if (nativeRecordingUi) break;
                     list.add(el("dialog_download_btn", "Button", "Download", "Download", true, false, false, true, 600, 700, 900, 780));
                     break;
                 default:
@@ -808,6 +844,32 @@ public class GoogleFlowMasterAutomationTest {
 
         @Override
         public ActionOutcome inspectFlowNavigationVisual() {
+            if (nativeRecordingUi && state != ScreenState.HOME) {
+                List<UiElementInfo> result = new ArrayList<>();
+                switch (state) {
+                    case PROJECT_LIBRARY:
+                        result.addAll(inspectScreen("google_flow").elements);
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Verified video play badge", true, false, false, true, 24, 448, 66, 490));
+                        break;
+                    case VIDEO_DETAIL:
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "FLOW_VIDEO_MODEL", true, false, false, true, 180, 205, 430, 235));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "More options", true, false, false, true, 930, 154, 990, 214));
+                        break;
+                    case VIDEO_MENU:
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Rename", true, false, false, true, 600, 310, 900, 380));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Reuse prompt", true, false, false, true, 600, 430, 900, 500));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Download", true, false, false, true, 600, 660, 900, 720));
+                        break;
+                    case DOWNLOAD_DIALOG:
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Download video", true, false, false, true, 300, 940, 780, 1000));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Choose a resolution to download", true, false, false, true, 300, 1030, 780, 1080));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "720p Original size", true, false, false, true, 300, 1140, 780, 1180));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Download", true, false, false, true, 600, 1400, 800, 1450));
+                        break;
+                    default: break;
+                }
+                return ActionOutcome.inspection("recording OCR", JarvisAccessibilityService.PKG_GOOGLE_FLOW, result);
+            }
             if (state != ScreenState.HOME || !hiddenHomeRows) return AutomationDriver.super.inspectFlowNavigationVisual();
             return ActionOutcome.inspection("visual", JarvisAccessibilityService.PKG_GOOGLE_FLOW, Arrays.asList(
                 el("", FlowDownloadRecovery.VISUAL_NODE, "", "Google Flow", true, false, false, true, 20, 60, 300, 100),
@@ -822,6 +884,14 @@ public class GoogleFlowMasterAutomationTest {
             if (state == ScreenState.HOME && hiddenHomeRows && x >= 400 && x <= 800 && y >= 900 && y <= 990) {
                 visualProjectTaps++;
                 state = ScreenState.PROJECT_LIBRARY;
+            } else if (nativeRecordingUi && state == ScreenState.PROJECT_LIBRARY && x < 100 && y > 400 && y < 540) {
+                visualDownloadTaps.add("video"); state = ScreenState.VIDEO_DETAIL;
+            } else if (nativeRecordingUi && state == ScreenState.VIDEO_DETAIL && x > 900 && y < 250) {
+                visualDownloadTaps.add("more"); state = ScreenState.VIDEO_MENU;
+            } else if (nativeRecordingUi && state == ScreenState.VIDEO_MENU && x > 600 && y > 660 && y < 720) {
+                visualDownloadTaps.add("menu-download"); state = ScreenState.DOWNLOAD_DIALOG;
+            } else if (nativeRecordingUi && state == ScreenState.DOWNLOAD_DIALOG && x > 600 && y > 1400 && y < 1450) {
+                visualDownloadTaps.add("dialog-download"); state = ScreenState.COMPOSER_EMPTY;
             }
             return ActionOutcome.success("ok", targetAlias);
         }

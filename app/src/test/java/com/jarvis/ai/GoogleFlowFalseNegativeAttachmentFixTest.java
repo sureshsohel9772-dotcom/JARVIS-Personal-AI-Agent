@@ -160,6 +160,63 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
     }
 
     @Test
+    public void actualMotoG96EmptyComposerVideoChip_isNotImageEvidence() {
+        // 32x32 luminance-only sample of the reported crop (128,1766)-(332,1970)
+        // from the user's real screen recording. No project content or status bar retained.
+        byte[] gray = java.util.Base64.getDecoder().decode(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUV" +
+            "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRAQEBAQEBAQEBASExMTExMTExMTExMTExMTEhEQEBAQEBAQEBAQEBgkLC4u" +
+            "Li4uLi4uLi4uLi4uLi4uLSceERAQEBAQEBAiLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4qFBAQEBAQIi4uLi4uLi4uLi4uLi4uLi4u" +
+            "Li4uLi4uLi4rEBAQEBouLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4QEBAQJy4uLi4xSEhIPS4uLi4uLi4uLi4uLi4uLi4uLhAQ" +
+            "EBIuLi4uLmZqYWGRQC4uVS5VWC43Vy4uLi4uLi4uEBAQFi4uLi4uaTsuLoqoLi5jQXBtYnhncnFNd1UuLi4QEBAVLi4uLi5pOy4u" +
+            "iJwuLjiVTnl3PW+RdHYvdy4uLhAQEBEuLi4uLmB+d3eRNy4uLm4vWU9oT2FeP2xELi4uEBAQECUuLi4uLi4uLi4uLi4uLi4uLi4u" +
+            "Li4uLi4uLi4QEBAQFi0uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLhAQEBAQHC4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uLi4oEBAQ" +
+            "EBAQHS4uLi4uLi4uLi4uLi4uLi4uLi4uLi4uJhIQEBAQEBAQFB8nKywsLCwsLCwsLCwsLCwsLCwpIxkQEBAQEBAQEBAQEBAQEBAQ" +
+            "EBAQEBAQEBAQEBAQEBAQEBAQGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbGxsb" +
+            "GxsbGxwcHBwcHBwcHBwcHBwcHBwcHBwcHBsbGxISEhISEhISEhISExMTExMTExMTExMTExMSEhISEhISERERERISEhISEhISEhIS" +
+            "EhISEhISEhISEhISEhISEhIRERERERERERERERESEhISEhISEhISEhISEREREREREQ=="
+        );
+        int[] px = new int[gray.length];
+        for (int i = 0; i < gray.length; i++) {
+            int g = gray[i] & 255;
+            px[i] = 0xFF000000 | (g << 16) | (g << 8) | g;
+        }
+        assertEquals(32 * 32, px.length);
+        assertTrue(FlowPickerVisualMatcher.isSparseDarkComposerUi(px, 32, 32));
+        assertFalse("Sparse Video chip and prompt glyphs must not count as image pixels",
+            FlowPickerVisualMatcher.isLikelyImageRegion(px, 32, 32));
+        assertTrue(FlowPickerVisualMatcher.isLikelyImageRegion(buildDistinctScene(64, 64, false), 64, 64));
+    }
+
+    @Test
+    public void emptyComposerWithUnlabeledModeNodesAndNoHistory_reopensPicker() throws Exception {
+        String projectId = "proj-real-empty-composer-chrome";
+        ProjectRepository repo = createProject(projectId, 4, false);
+        FalseNegScenarioDriver driver = new FalseNegScenarioDriver(
+            FalseNegScenarioDriver.Mode.STALE_EMPTY_COMPOSER, projectId
+        );
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()),
+            grantedController(), new FakeRichHandoff(), new FakeClipImporter(repo),
+            120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals("Failed: " + outcome.waitingReason + " / " + outcome.detail,
+            StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue(driver.pickerOpenCount >= 4);
+        assertEquals(0, driver.removeClicks);
+        assertEquals(4, driver.generateClicks);
+        assertFalse(driver.generatedWithoutAttachment);
+        assertTrue(diags.stream().anyMatch(d -> "STALE_ATTACHMENT_CLEARED_OPEN_PICKER".equals(d.resumeRecoveryDecision)));
+        for (String prompt : driver.submittedPrompts) assertEquals(835, prompt.length());
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
     public void addMediaComposeControl_isNotAnAttachmentCandidate() {
         UiElementInfo prompt = el("flow_prompt_input", "EditText", "Prompt",
             "", "What do you want to make?", true, true, false, true, 60, 1080, 860, 1220);
@@ -570,6 +627,9 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                     if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
                         els.add(el("empty_project", "TextView", "", "No assets yet", "", false, false, false, true, 280, 350, 780, 440));
                         els.add(el("add_media_slot", "android.view.View", "", "", "", true, false, false, true, 41, 931, 245, 1135));
+                        // Unlabeled mode chrome can have thumbnail-sized accessibility bounds.
+                        els.add(el("", "android.view.View", "", "", "", true, false, false, true, 110, 900, 314, 1104));
+                        els.add(el("media_chip", "android.view.View", "", "", "", true, false, false, true, 415, 910, 565, 1060));
                     }
                     if (hasAttached) {
                         // Exact Moto G96 unlabeled Jetpack Compose thumbnail bounds
@@ -608,7 +668,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
             if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
                 // The former production driver returned INCONCLUSIVE even for zero matching image regions.
                 return ActionOutcome.error("ELEMENT_NOT_FOUND",
-                    "UNVERIFIED: INCONCLUSIVE (best=0.000, candidates=0, reason=MISSING_ATTACHMENT)",
+                    "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=EMPTY_COMPOSER_UI_ONLY)",
                     JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
             if (mode == Mode.STRIP_LOW_SCORE_0174 || mode == Mode.RESUME_INCONCLUSIVE_NO_EVIDENCE) {

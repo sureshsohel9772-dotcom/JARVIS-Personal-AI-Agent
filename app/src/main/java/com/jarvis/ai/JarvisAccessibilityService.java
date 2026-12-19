@@ -2498,9 +2498,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String finalBounds = bestStripScore > bestNodeScore ? bestStripBounds : bestNodeBounds;
             String finalMethod = bestStripScore > bestNodeScore ? bestStripMethod : bestNodeMethod;
             if (imageLikeNodeCount + stripEvaluated == 0) {
+                // A real remove/attached indicator may accompany a very dark or temporarily dimmed
+                // image. Keep it inconclusive rather than treating every dark thumbnail as absent.
+                // In contrast, the real empty Moto G96 composer exposed only dark mode/prompt chrome.
+                boolean explicitAttachment = UiCheckHelper.hasFlowAttachedMediaIndicator(nodes, promptField);
+                if (promptField != null && !explicitAttachment) {
+                    return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                        String.format(Locale.US,
+                            "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=EMPTY_COMPOSER_UI_ONLY, %s)", dimsDiag),
+                        PKG_GOOGLE_FLOW);
+                }
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
-                    String.format(Locale.US,
-                        "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, %s)", dimsDiag),
+                    String.format(Locale.US, "INCONCLUSIVE (best=0.000, candidates=0, reason=INCONCLUSIVE, %s)", dimsDiag),
                     PKG_GOOGLE_FLOW);
             }
             // NEVER emit VERIFIED_WRONG from low score alone or speculative strip fallback!

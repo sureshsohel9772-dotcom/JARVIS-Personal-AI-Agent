@@ -673,24 +673,26 @@ public final class UiCheckHelper {
         if (elements == null || elements.isEmpty()) return null;
         UiElementInfo byId = findActionWithPriority(
             elements, "", "add_media", "add_image", "attach_media", "media_button",
-            "frames_button", "upload_photo", "upload_image", "select_image", "add_photo"
+            "frames_button", "upload_photo", "upload_image", "select_image", "add_photo",
+            "add_attachment", "attach_image", "attach_photo", "add_reference"
         );
         if (byId != null) return byId;
         String[] candidates = {
             "Add media", "Images", "Add image", "Add photo", "Upload photo", "Upload image",
             "Select photo", "Choose photo", "Frame", "Start frame", "First frame",
-            "Reference image", "Attach", "Upload"
+            "Reference image", "Attach", "Add attachment", "Attach image", "Add reference"
         };
         for (String label : candidates) {
             UiElementInfo found = findActionWithPriority(elements, label);
             if (found != null) return found;
         }
-        // Compact '+' button inside composer (never on Home screen)
-        if (findPromptInputField(elements) != null && !isGoogleFlowHomeScreen(elements)) {
+        // Prefer the compact composer '+' over the project Upload button behind the modal.
+        if ((findPromptInputField(elements) != null || findFlowPromptTapTarget(elements) != null)
+            && !isGoogleFlowHomeScreen(elements)) {
             UiElementInfo plusBtn = findActionWithPriority(elements, "+");
             if (plusBtn != null) return plusBtn;
         }
-        return null;
+        return findActionWithPriority(elements, "Upload");
     }
 
     /** Finds Flow's Images / Upload media-source control (prefers Images, then Upload). */
@@ -2202,11 +2204,15 @@ public final class UiCheckHelper {
     ) {
         if (elements == null || elements.isEmpty()) return false;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            if (el == null || !el.enabled || el.editable || isFlowProtectedSettingElement(el)) continue;
             String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
             String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
             String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
             String combined = vid + " " + desc + " " + text;
+            if (vid.contains("creation_mode") || vid.contains("add_media") || vid.contains("add_image")
+                || vid.contains("media_button") || desc.equals("add media") || desc.equals("add image")) continue;
+            if (composer != null && composer.bottom > composer.top && el.bottom > el.top
+                && (el.bottom < composer.top - 440 || el.top > composer.bottom + 300)) continue;
             if (vid.contains("attached_media")
                 || vid.contains("media_preview")
                 || vid.contains("selected_image")

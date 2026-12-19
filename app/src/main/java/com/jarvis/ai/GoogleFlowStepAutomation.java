@@ -1019,7 +1019,7 @@ public class GoogleFlowStepAutomation {
                                         verifiedImageFile, sourceImageSha256, otherSceneImagePaths,
                                         telemetry, diagnosticsListener
                                     );
-                                    if (!isConfirmedWrongAttachment(shareVis)) {
+                                    if (shareVis != null && shareVis.ok) {
                                         fg = afterShare;
                                         telemetry.directIntentStatus = "VERIFIED_ATTACHED";
                                         telemetry.imageSelectionStatus = "SELECTED_VIA_SHARE_INTENT";
@@ -1036,7 +1036,7 @@ public class GoogleFlowStepAutomation {
                                         attachVerified = true;
                                         attachmentVerifiedForScene = true;
                                         break;
-                                    } else {
+                                    } else if (isConfirmedWrongAttachment(shareVis)) {
                                         tryRemoveWrongAttachment(afterShare, telemetry, diagnosticsListener);
                                     }
                                 }
@@ -2946,8 +2946,10 @@ public class GoogleFlowStepAutomation {
                 telemetry.verificationConfidence = "LIVE_EMPTY_COMPOSER";
                 if (!triedKeyboardDismiss && driver.isKeyboardVisible() && round < maxRounds - 1) {
                     triedKeyboardDismiss = true;
-                    ActionOutcome kbHide = driver.dismissTargetKeyboard("google_flow");
-                    if (kbHide != null && kbHide.ok) fg = kbHide;
+                    driver.dismissTargetKeyboard("google_flow");
+                    // A gesture success contains no fresh accessibility tree on a real device.
+                    ActionOutcome refreshed = driver.inspectScreen("google_flow");
+                    if (refreshed.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(refreshed.targetPackage)) fg = refreshed;
                     telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
                 }
             } else if (screenshotUnavailable) {
@@ -3007,10 +3009,9 @@ public class GoogleFlowStepAutomation {
                     triedKeyboardDismiss = true;
                     telemetry.uploadStabilizationStatus = "DISMISSING_KEYBOARD_FOR_VERIFY";
                     emitLiveDiag(diagnosticsListener, telemetry);
-                    ActionOutcome kbHide = driver.dismissTargetKeyboard("google_flow");
-                    if (kbHide != null && kbHide.ok) {
-                        fg = kbHide;
-                    }
+                    driver.dismissTargetKeyboard("google_flow");
+                    ActionOutcome refreshed = driver.inspectScreen("google_flow");
+                    if (refreshed.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(refreshed.targetPackage)) fg = refreshed;
                     telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
                 }
             } else {
@@ -4048,14 +4049,13 @@ public class GoogleFlowStepAutomation {
         // Reject screens that explicitly show empty "Add media" with zero media preview/remove controls
         if (elements == null) return false;
         for (UiElementInfo el : elements) {
-            if (el == null || UiCheckHelper.isDurationSelectorElement(el)) continue;
-            String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
-            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
-            String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
-            if (desc.contains("image") && (desc.contains("attached") || desc.contains("1") || desc.contains("selected"))) {
-                return true;
-            }
-            if (vid.contains("media_chip") || text.contains("1 image") || text.contains("1 photo")) {
+            if (el == null || !el.enabled || el.editable || UiCheckHelper.isFlowProtectedSettingElement(el)) continue;
+            String desc = el.contentDesc == null ? "" : el.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String text = el.text == null ? "" : el.text.trim().toLowerCase(Locale.ROOT);
+            if (inputField != null && inputField.bottom > inputField.top && el.bottom > el.top
+                && (el.bottom < inputField.top - 440 || el.top > inputField.bottom + 300)) continue;
+            // A generic media_chip or "Generate 1 image" is a setting, not evidence of an attachment.
+            if (desc.equals("1 image") || desc.equals("1 photo") || text.equals("1 image") || text.equals("1 photo")) {
                 return true;
             }
         }

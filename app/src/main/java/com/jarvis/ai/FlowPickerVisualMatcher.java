@@ -387,6 +387,10 @@ public final class FlowPickerVisualMatcher {
         if (argb == null || width < 16 || height < 16 || argb.length < (long) width * height) {
             return false;
         }
+        // High variance alone is not image evidence: a gray Video chip, '+' or prompt glyphs
+        // on Flow's near-black surface can be very high contrast with only 2–6% lit pixels.
+        // Use a denser sample before the existing texture check; keep colorful and richly lit art.
+        if (isSparseDarkComposerUi(argb, width, height)) return false;
         int stepX = Math.max(1, width / 16);
         int stepY = Math.max(1, height / 16);
         double lumSum = 0.0, lumSqSum = 0.0;
@@ -413,6 +417,33 @@ public final class FlowPickerVisualMatcher {
         double stdLum = Math.sqrt(Math.max(0.0, (lumSqSum / count) - (meanLum * meanLum)));
         double meanSat = satSum / count;
         return stdLum >= 14.0 || meanSat >= 18.0;
+    }
+
+    /**
+     * A mostly near-black neutral surface with sparse bright glyphs is UI chrome, not a
+     * trustworthy attachment thumbnail. Dense sampling avoids the 16-point stride aliasing
+     * seen on Moto G96: the real Video-mode crop had 97% dark pixels and ~2% lit glyphs.
+     * This is only a candidate rejection heuristic, never proof of a wrong image.
+     */
+    static boolean isSparseDarkComposerUi(int[] argb, int width, int height) {
+        if (argb == null || width < 16 || height < 16 || argb.length < (long) width * height) return false;
+        int sx = Math.max(1, width / 64);
+        int sy = Math.max(1, height / 64);
+        int darkNeutral = 0, bright = 0, colorful = 0, total = 0;
+        for (int y = 0; y < height; y += sy) {
+            for (int x = 0; x < width; x += sx) {
+                int px = argb[y * width + x];
+                int r = (px >>> 16) & 255, g = (px >>> 8) & 255, b = px & 255;
+                int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                int chroma = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                if (lum < 64 && chroma < 24) darkNeutral++;
+                if (lum > 90) bright++;
+                if (chroma > 25) colorful++;
+                total++;
+            }
+        }
+        return total > 0 && darkNeutral >= total * 0.90
+            && bright <= total * 0.08 && colorful <= total * 0.02;
     }
 
     /**

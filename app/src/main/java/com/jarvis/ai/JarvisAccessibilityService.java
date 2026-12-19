@@ -2354,31 +2354,53 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String bestNodeMethod = "COMPOSER_NODE_VISUAL";
             int evaluatedNodeCount = 0;
             int imageLikeNodeCount = 0;
+            String pendingThumbnailBounds = "";
             StringBuilder variantBuf = new StringBuilder();
 
             // Phase 1: evaluate composer-scoped accessibility node bounds using CoordTransform.
             for (AutomationDriver.UiElementInfo p : previews) {
                 int[] mapped = ct.mapBounds(p.left, p.top, p.right, p.bottom);
                 int l = mapped[0], t = mapped[1], r = mapped[2], b = mapped[3];
-                // Never sample inside the visible IME keyboard area.
-                if (t >= keyboardTop) continue;
+                // IME windows can remain listed briefly after the real keyboard vanishes.
+                // In that case only a strong direct match on a live Flow thumbnail node may
+                // be accepted below the reported IME boundary; never use strip or wrong-image
+                // inference in the potentially occluded area.
+                boolean possibleStaleIme = promptField != null
+                    && Math.round(promptField.top * (sh / (float) displayH)) >= keyboardTop
+                    && p.bottom <= promptField.top + 12
+                    && Math.abs(p.left - promptField.left) <= displayW * 0.14;
+                boolean imeOccluded = b > keyboardTop;
+                if (t >= keyboardTop && !possibleStaleIme) continue;
                 int cw = r - l;
-                int ch = Math.min(b, keyboardTop) - t;
+                int ch = possibleStaleIme ? b - t : Math.min(b, keyboardTop) - t;
                 if (cw < 32 || ch < 32) continue;
                 evaluatedNodeCount++;
                 Bitmap crop = Bitmap.createBitmap(screenBmp, l, t, cw, ch);
                 try {
                     int[] px = new int[cw * ch];
                     crop.getPixels(px, 0, cw, 0, 0, cw, ch);
+                    // Confirm a gray rounded placeholder specifically in the left thumbnail slot
+                    // above the prompt, not in mode/settings controls or keyboard.
+                    if (!imeOccluded && promptField != null && p.bottom <= promptField.top + 12
+                        && Math.abs(p.left - promptField.left) <= displayW * 0.14
+                        && cw >= sw * 0.075 && cw <= sw * 0.28
+                        && FlowPickerVisualMatcher.isPendingComposerThumbnail(px, cw, ch)) {
+                        pendingThumbnailBounds = l + "," + t + "," + r + "," + (t + ch);
+                    }
                     boolean imageLike = FlowPickerVisualMatcher.isLikelyImageRegion(px, cw, ch);
                     if (!imageLike) continue;
-                    imageLikeNodeCount++;
                     double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
                         refs, px, cw, ch, variantBuf
                     );
                     double otherSim = otherSceneRefs.isEmpty() ? 0.0
                         : FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
                             otherSceneRefs, px, cw, ch, new StringBuilder());
+                    if (imeOccluded) {
+                        if (!possibleStaleIme || !FlowPickerVisualMatcher.VERDICT_VERIFIED_CORRECT.equals(
+                            FlowPickerVisualMatcher.classifyAttachmentIdentity(sim, otherSim, false, true,
+                                variantBuf.toString().contains("DIMMED_NORM")))) continue;
+                    }
+                    imageLikeNodeCount++;
                     if (sim > bestNodeScore || (bestNodeBounds.isEmpty() && imageLike)) {
                         bestNodeScore = sim;
                         bestNodeOtherScore = otherSim;
@@ -2414,6 +2436,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         PKG_GOOGLE_FLOW
                     );
                 }
+            }
+
+            if (!pendingThumbnailBounds.isEmpty()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                    "UPLOAD_PENDING (bounds=" + pendingThumbnailBounds
+                        + ", reason=GRAY_ATTACHMENT_PLACEHOLDER, " + dimsDiag + ")", PKG_GOOGLE_FLOW);
             }
 
             // Phase 2: Bounded Compose-canvas fallback (AT MOST 12 high-variance image-like regions,
@@ -3936,6 +3964,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
         try {
             lookup = findNodeByPriority(root, viewId, contentDesc, text, true);
+            if (PKG_GOOGLE_FLOW.equals(pkg) && !lookup.securityRejected && lookup.node == null) {
+                AccessibilityNodeInfo focused = findSafeFocusedFlowEditable(root);
+                if (focused != null) lookup = NodeLookupResult.found(focused, "flow_focused_editable");
+            }
             if (lookup.securityRejected) {
                 return ActionResult.error(
                     ResultCode.SECURITY_REJECTED,
@@ -3984,7 +4016,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
             sleepQuietly(80L);
             if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
-            editableNode.refresh();
+            if (!editableNode.refresh() && PKG_GOOGLE_FLOW.equals(pkg)) {
+                AccessibilityNodeInfo refreshed = findCurrentFocusedFlowEditable();
+                if (refreshed != null) {
+                    if (editableNode != root && editableNode != lookup.node) safeRecycle(editableNode);
+                    editableNode = refreshed;
+                }
+            }
 
             if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
             Bundle args = new Bundle();
@@ -4148,7 +4186,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return ActionResult.error(ResultCode.SECURITY_REJECTED, "Sensitive field rejected.", pkg);
             }
             if (lookup.node == null) {
-                AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                AccessibilityNodeInfo focused = PKG_GOOGLE_FLOW.equals(pkg)
+                    ? findSafeFocusedFlowEditable(root) : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
                 if (focused != null && !isSensitiveNode(focused) && focused.isEditable()) {
                     editableNode = focused;
                 } else {
@@ -4171,7 +4210,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
             sleepQuietly(120L);
             if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
-            editableNode.refresh();
+            if (!editableNode.refresh() && PKG_GOOGLE_FLOW.equals(pkg)) {
+                AccessibilityNodeInfo refreshed = findCurrentFocusedFlowEditable();
+                if (refreshed != null) {
+                    if (editableNode != root && editableNode != lookup.node) safeRecycle(editableNode);
+                    editableNode = refreshed;
+                }
+            }
 
             // Clear any partial leftover text first so paste NEVER duplicates text.
             boolean showingHintBefore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -4253,6 +4298,30 @@ public class JarvisAccessibilityService extends AccessibilityService {
             }
             safeRecycle(root);
         }
+    }
+
+    /** Flow-only safe fallback after Jetpack Compose replaces a focused virtual node. */
+    private AccessibilityNodeInfo findSafeFocusedFlowEditable(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        AccessibilityNodeInfo node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node == null) return null;
+        String id = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
+        String hint = Build.VERSION.SDK_INT >= 26 && node.getHintText() != null ? node.getHintText().toString() : "";
+        String desc = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
+        String identity = (id + " " + hint + " " + desc).toLowerCase(Locale.ROOT);
+        if (node.isEditable() && node.isEnabled() && node.isVisibleToUser() && !isSensitiveNode(node)
+            && PKG_GOOGLE_FLOW.contentEquals(node.getPackageName() == null ? "" : node.getPackageName())
+            && !identity.contains("search") && !identity.contains("password")) return node;
+        if (node != root) safeRecycle(node);
+        return null;
+    }
+
+    private AccessibilityNodeInfo findCurrentFocusedFlowEditable() {
+        WindowValidation current = validateActiveTargetWindow("google_flow");
+        if (!current.ok) { safeRecycle(current.root); return null; }
+        AccessibilityNodeInfo node = findSafeFocusedFlowEditable(current.root);
+        if (node != current.root) safeRecycle(current.root);
+        return node;
     }
 
     static TextVerificationOutcome verifyEnteredText(

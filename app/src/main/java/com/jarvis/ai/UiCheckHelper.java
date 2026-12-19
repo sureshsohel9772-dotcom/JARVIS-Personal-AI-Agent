@@ -2314,7 +2314,7 @@ public final class UiCheckHelper {
                 continue;
             }
             String combined = combinedLower(el);
-            if (combined.contains("search")) {
+            if (isFlowSearchField(el)) {
                 continue;
             }
             if (combined.contains("what do you want to make")
@@ -2339,7 +2339,7 @@ public final class UiCheckHelper {
             int anchorCy = (placeholderAnchor.top + placeholderAnchor.bottom) / 2;
             for (UiElementInfo el : elements) {
                 if (el == null || !el.editable || !el.enabled || isDurationSelectorElement(el)) continue;
-                if (isBrowserAddressBar(el) || combinedLower(el).contains("search")) continue;
+                if (isBrowserAddressBar(el) || isFlowSearchField(el)) continue;
                 if (el.bottom <= el.top) continue;
                 int dist = Math.abs(((el.top + el.bottom) / 2) - anchorCy);
                 if (dist < bestDist) {
@@ -2350,6 +2350,14 @@ public final class UiCheckHelper {
             if (closest != null) return closest;
         }
         return firstEditable;
+    }
+
+    private static boolean isFlowSearchField(UiElementInfo el) {
+        if (el == null) return false;
+        // Search is the field's identity, not arbitrary text entered into a video prompt.
+        String identity = (el.viewId + " " + el.hintText + " " + el.contentDesc).toLowerCase(Locale.ROOT);
+        String text = el.text.trim().toLowerCase(Locale.ROOT);
+        return identity.contains("search") || text.equals("search") || text.equals("search google photos");
     }
 
     private static boolean isFlowPromptHintKeyword(String lower) {

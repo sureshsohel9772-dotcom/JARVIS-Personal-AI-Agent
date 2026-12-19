@@ -61,7 +61,7 @@ public class GoogleFlowStepAutomation {
     private static final long FOREGROUND_TIMEOUT_MS = 8000L;
     private static final long TRANSITION_TIMEOUT_MS = 6500L;
     private static final long PICKER_OPEN_TIMEOUT_MS = 9000L;
-    private static final long UPLOAD_SETTLE_TIMEOUT_MS = 12000L;
+    private static final long UPLOAD_SETTLE_TIMEOUT_MS = 45000L;
     private static final long GENERATION_WAIT_MS = 180000L;
     private static final long DOWNLOAD_WAIT_MS = 120000L;
     private static final long POLL_INTERVAL_MS = 700L;
@@ -909,6 +909,13 @@ public class GoogleFlowStepAutomation {
                     emitLiveDiag(diagnosticsListener, telemetry);
                     ActionOutcome cleared = tryRemoveWrongAttachment(fg, telemetry, diagnosticsListener);
                     if (cleared != null && cleared.ok) fg = cleared;
+                } else if ("UPLOAD_PENDING".equals(resumeCheck.failureReason)) {
+                    telemetry.imageUploadStatus = "UPLOAD_STILL_IN_PROGRESS";
+                    telemetry.nextAutomaticAction = "Keep the already selected image and wait for upload";
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_IMAGE_UPLOAD_TIMEOUT", "Scene " + sceneNumber + " thumbnail is still rendering.",
+                        "Image को दोबारा select न करें; thumbnail आने पर Resume दबाएँ।", telemetry, diagnosticsListener);
                 } else if ("MISSING_ATTACHMENT".equals(resumeCheck.failureReason)) {
                     if (!clearMissingAttachmentCheckpoint(projectId, sceneNumber, telemetry, diagnosticsListener)) {
                         return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -1403,6 +1410,19 @@ public class GoogleFlowStepAutomation {
                         "google_flow"
                     );
                 }
+                // Focusing can move the composer and replace its virtual Compose node.
+                // Read current selectors after IME/recomposition, never type using stale placeholder text.
+                ActionOutcome focusedScreen = waitForScreenMatching(
+                    "google_flow", els -> UiCheckHelper.findPromptInputField(els) != null,
+                    Math.min(foregroundTimeoutMs, 2000L)
+                );
+                if (focusedScreen.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(focusedScreen.targetPackage)) {
+                    UiElementInfo focusedField = UiCheckHelper.findPromptInputField(focusedScreen.elements);
+                    if (focusedField != null) {
+                        fg = focusedScreen;
+                        inputField = focusedField;
+                    }
+                }
                 telemetry.promptFocusStatus = (focusClick != null && focusClick.ok) ? "FOCUS_CLICKED" : "UNFOCUSED";
                 telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_FOCUSED;
                 persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_FOCUSED, sceneNumber);
@@ -1461,7 +1481,15 @@ public class GoogleFlowStepAutomation {
 
                 // Re-inspect FRESH accessibility nodes to verify the complete entered prompt (never trusting placeholder!).
                 sleepQuietly(Math.min(pollIntervalMs, 180L));
-                ActionOutcome afterInsert = driver.inspectScreen("google_flow");
+                // Compose may acknowledge SET_TEXT/Paste before its semantic text is updated.
+                ActionOutcome afterInsert = waitForScreenMatching(
+                    "google_flow", els -> {
+                        UiElementInfo field = UiCheckHelper.findPromptInputField(els);
+                        if (field == null) return false;
+                        String result = UiCheckHelper.verifyFlowPromptText(animationPrompt, field.text, field.hintText);
+                        return "VERIFIED_EXACT".equals(result) || "VERIFIED_NORMALIZED".equals(result);
+                    }, Math.min(foregroundTimeoutMs, 3500L)
+                );
                 if (afterInsert.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(afterInsert.targetPackage)) {
                     fg = afterInsert;
                 }
@@ -1600,7 +1628,18 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        // Final safety check before spending credits: attached image + Video mode + non-protected button.
+        // Final safety check before spending credits: prompt must still be complete after IME/UI transitions.
+        if (driver.supportsAdaptiveUiActions()) {
+            String finalVerification = finalPromptField == null ? "EMPTY"
+                : UiCheckHelper.verifyFlowPromptText(animationPrompt, finalPromptField.text, finalPromptField.hintText);
+            if (!"VERIFIED_EXACT".equals(finalVerification) && !"VERIFIED_NORMALIZED".equals(finalVerification)) {
+                telemetry.promptVerificationStatus = finalVerification;
+                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                    "FLOW_PROMPT_ENTRY_FAILED", "Prompt changed or disappeared before Generate (" + finalVerification + ").",
+                    "Resume to restore and verify the complete scene prompt.", telemetry, diagnosticsListener);
+            }
+        }
+        // Attached image + Video mode + non-protected button.
         if (UiCheckHelper.isFlowProtectedSettingElement(generateButton)) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -2768,7 +2807,7 @@ public class GoogleFlowStepAutomation {
         telemetry.attachmentVerificationStatus = "WAITING_UPLOAD_COMPLETE";
         telemetry.currentAction = "WAITING_IMAGE_UPLOAD_FINISH";
         emitLiveDiag(diagnosticsListener, telemetry);
-        long deadline = System.currentTimeMillis() + Math.min(foregroundTimeoutMs * 2L, UPLOAD_SETTLE_TIMEOUT_MS);
+        long deadline = System.currentTimeMillis() + Math.min(foregroundTimeoutMs * 5L, UPLOAD_SETTLE_TIMEOUT_MS);
         while (UiCheckHelper.isFlowImageUploadInProgress(fg.elements)
             && System.currentTimeMillis() < deadline
             && !Thread.currentThread().isInterrupted()) {
@@ -2835,8 +2874,16 @@ public class GoogleFlowStepAutomation {
             return new AttachmentVerificationOutcome(false, fg, "UPLOAD_PENDING", "Upload spinner still active");
         }
 
-        // Bounded polling loop waiting for delayed thumbnail rendering & dimmed preview stabilization.
-        final int maxRounds = fromFreshPickerDone ? 4 : 3;
+        // On the real Moto G96, Done returned to Flow immediately but the 180px gray
+        // attachment placeholder only became the real thumbnail ~12 seconds later.
+        // Use an elapsed-time budget, not four 450ms polls. Scale with constructor timeouts
+        // for deterministic fast JVM tests; production grants up to 40 seconds.
+        final long renderPollMs = Math.max(pollIntervalMs, Math.min(1000L, foregroundTimeoutMs / 4L));
+        final long renderBudgetMs = Math.min(UPLOAD_SETTLE_TIMEOUT_MS, foregroundTimeoutMs * 5L);
+        final long renderStartMs = System.currentTimeMillis();
+        boolean awaitingFreshRender = fromFreshPickerDone || reliableSelectionEvidence;
+        boolean sawPendingPlaceholder = false;
+        int maxRounds = awaitingFreshRender ? Math.max(4, (int) (renderBudgetMs / renderPollMs) + 1) : 3;
         String lastReason = "MISSING_ATTACHMENT";
         String lastDetail = "No attachment indicator or visual match found";
         boolean sawCandidateOrIndicator = false;
@@ -2845,6 +2892,12 @@ public class GoogleFlowStepAutomation {
         boolean triedKeyboardDismiss = false;
 
         for (int round = 0; round < maxRounds; round++) {
+            if (Thread.currentThread().isInterrupted()) {
+                return new AttachmentVerificationOutcome(false, fg, "UPLOAD_PENDING", "Attachment rendering interrupted; selection retained");
+            }
+            telemetry.actualForegroundApp = fg.targetPackage;
+            telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+            telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
             UiElementInfo promptField = UiCheckHelper.findPromptInputField(fg.elements);
             if (promptField == null) {
                 promptField = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
@@ -2887,12 +2940,12 @@ public class GoogleFlowStepAutomation {
 
             if (isConfirmedWrongAttachment(visRes)) {
                 // On the first stabilization round after Done, preview may still be fading/rendering.
-                if (round < maxRounds - 1) {
+                if (round < 2 && round < maxRounds - 1) {
                     lastReason = "WRONG_ATTACHMENT";
                     lastDetail = visDetail;
                     telemetry.uploadStabilizationStatus = "STABILIZING_RETRY_" + (round + 1);
                     emitLiveDiag(diagnosticsListener, telemetry);
-                    sleepQuietly(Math.min(pollIntervalMs, 450L));
+                    sleepQuietly(awaitingFreshRender ? renderPollMs : Math.min(pollIntervalMs, 450L));
                     ActionOutcome next = driver.inspectScreen("google_flow");
                     if (next.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(next.targetPackage)) {
                         fg = next;
@@ -2909,13 +2962,21 @@ public class GoogleFlowStepAutomation {
 
             boolean isUploadPending = visDetail.contains("UPLOAD_PENDING");
             if (isUploadPending) {
+                // A gray rounded preview is a live upload, not a missing attachment.
+                // Extend an ordinary Resume probe too, when it encounters this placeholder.
+                sawPendingPlaceholder = true;
+                awaitingFreshRender = true;
+                maxRounds = Math.max(maxRounds, Math.max(4, (int) (renderBudgetMs / renderPollMs) + 1));
                 lastReason = "UPLOAD_PENDING";
                 lastDetail = visDetail;
                 telemetry.uploadStabilizationStatus = "UPLOAD_PENDING_RETRY_" + (round + 1);
                 telemetry.verificationConfidence = "PENDING_UPLOAD";
+                telemetry.currentAction = "WAITING_ATTACHMENT_THUMBNAIL_RENDER";
+                telemetry.imageUploadStatus = "UPLOADING";
+                telemetry.nextAutomaticAction = "Keep selection; wait for gray thumbnail to render";
                 emitLiveDiag(diagnosticsListener, telemetry);
-                if (round < maxRounds - 1) {
-                    sleepQuietly(Math.min(pollIntervalMs, 450L));
+                if (round < maxRounds - 1 && System.currentTimeMillis() - renderStartMs < renderBudgetMs) {
+                    sleepQuietly(awaitingFreshRender ? renderPollMs : Math.min(pollIntervalMs, 450L));
                     ActionOutcome next = driver.inspectScreen("google_flow");
                     if (next.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(next.targetPackage)) {
                         fg = next;
@@ -3019,11 +3080,18 @@ public class GoogleFlowStepAutomation {
                 lastDetail = visDetail;
             }
 
-            if (round < maxRounds - 1) {
-                telemetry.uploadStabilizationStatus = "STABILIZING_RETRY_" + (round + 1);
+            if (round < maxRounds - 1
+                && (!awaitingFreshRender || System.currentTimeMillis() - renderStartMs < renderBudgetMs)) {
+                telemetry.uploadStabilizationStatus = awaitingFreshRender
+                    ? "WAITING_THUMBNAIL_RENDER_" + (round + 1)
+                    : "STABILIZING_RETRY_" + (round + 1);
+                if (awaitingFreshRender) {
+                    telemetry.currentAction = "WAITING_ATTACHMENT_THUMBNAIL_RENDER";
+                    telemetry.nextAutomaticAction = "Wait for actual attached thumbnail before reopening picker";
+                }
                 telemetry.attachmentVerificationFailureReason = lastReason;
                 emitLiveDiag(diagnosticsListener, telemetry);
-                sleepQuietly(Math.min(pollIntervalMs, 450L));
+                sleepQuietly(awaitingFreshRender ? renderPollMs : Math.min(pollIntervalMs, 450L));
                 ActionOutcome next = driver.inspectScreen("google_flow");
                 if (next.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(next.targetPackage)) {
                     fg = next;
@@ -3032,7 +3100,19 @@ public class GoogleFlowStepAutomation {
                 if (moreUpload != null && moreUpload.ok) {
                     fg = moreUpload;
                 }
+            } else {
+                break;
             }
+        }
+
+        // Do not discard a selected image while a real preview is still loading or
+        // when a temporarily blank screenshot follows an observed loading placeholder.
+        if (sawPendingPlaceholder && ("UPLOAD_PENDING".equals(lastReason) || "MISSING_ATTACHMENT".equals(lastReason))) {
+            telemetry.uploadStabilizationStatus = "UPLOAD_PENDING";
+            telemetry.attachmentVerificationFailureReason = "UPLOAD_PENDING";
+            telemetry.verificationConfidence = "PENDING_UPLOAD";
+            emitLiveDiag(diagnosticsListener, telemetry);
+            return new AttachmentVerificationOutcome(false, fg, "UPLOAD_PENDING", "Attachment thumbnail still rendering: " + lastDetail);
         }
 
         // Combined evidence fallback: ONLY when visual result was INCONCLUSIVE (never VERIFIED_WRONG),

@@ -447,6 +447,40 @@ public final class FlowPickerVisualMatcher {
     }
 
     /**
+     * Flow's rounded gray placeholder during upload is a genuine occupied slot, NOT an
+     * image identity match and NOT an empty composer. Use only on a known composer
+     * thumbnail-sized region above the prompt. The center is flat gray, corners darker.
+     */
+    static boolean isPendingComposerThumbnail(int[] argb, int width, int height) {
+        if (argb == null || width < 48 || height < 48 || argb.length < (long) width * height
+            || width / (double) height < 0.8 || width / (double) height > 1.25) return false;
+        double sum = 0, sumSq = 0, chroma = 0;
+        int n = 0;
+        for (int y = height / 4; y < height * 3 / 4; y += Math.max(1, height / 24)) {
+            for (int x = width / 4; x < width * 3 / 4; x += Math.max(1, width / 24)) {
+                int p = argb[y * width + x], r = (p >>> 16) & 255, g = (p >>> 8) & 255, b = p & 255;
+                double l = (r + g + b) / 3.0;
+                sum += l; sumSq += l * l; chroma += Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b)); n++;
+            }
+        }
+        if (n == 0) return false;
+        double mean = sum / n;
+        double std = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+        if (mean < 28 || mean > 105 || std > 7 || chroma / n > 18) return false;
+        // Rounded corners should expose the darker composer background.
+        double corners = 0;
+        int count = 0;
+        for (int y = 0; y < Math.max(2, height / 10); y++) {
+            for (int x = 0; x < Math.max(2, width / 10); x++) {
+                int[] p = {argb[y * width + x], argb[y * width + width - 1 - x],
+                    argb[(height - 1 - y) * width + x], argb[(height - 1 - y) * width + width - 1 - x]};
+                for (int c : p) { corners += (((c >>> 16) & 255) + ((c >>> 8) & 255) + (c & 255)) / 3.0; count++; }
+            }
+        }
+        return count > 0 && mean - corners / count >= 10;
+    }
+
+    /**
      * Detects and trims uniform padding/letterbox bands around a fit-cropped thumbnail inside a
      * rounded square container. Returns [x, y, w, h] or null if no significant padding exists.
      */

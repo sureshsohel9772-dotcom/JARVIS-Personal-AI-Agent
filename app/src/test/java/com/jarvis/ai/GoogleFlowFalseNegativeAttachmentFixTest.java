@@ -217,6 +217,110 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
     }
 
     @Test
+    public void realGrayAttachmentPlaceholder_isPendingNotMissingOrVerified() {
+        // Grayscale-only 64x64 crop of the real Moto G96 loading slot at 27s.
+        byte[] gray = java.util.Base64.getDecoder().decode(
+            "EBAQEBAQEBAVGyQqLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCgiGBAQEBAQEBAQEBAQEBAQEBUlLCws" +
+            "LCwtLCwsLCwsLCssLCwsLCwsLCwsLCwsLCwsKywtKywsLCwsLCwsLCwsLCwnHBIQEBAQEBAQEBAQEBgrLCwsLCwsLSwsLC0sLC0s" +
+            "LCwsLCwsLCwsLCwsLSwsLSwsLSwsLCwtLCwsLC0sLCwtLCwoExAQEBAQEBAQEBgqLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCYSEBAQEBAQEBgrLCwsLCwsLCwtLCwsLCwsLCssLCwsLCwsLCwsLCwsLCwsKywtKyws" +
+            "LCwsLCwsLCwsKywrLCwrKRIQEBAQEBkrLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLC0sLCws" +
+            "LCwsLCwmERAQEBUrLCwsLCwsLCwrLCwrLCwsLSwsLCwsLCwsLCssLCssLCwsLCwsLCwsLCwsLCwsKywsKywsLCssLCssLCQREBAi" +
+            "LCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsGxASLCwsLCwsLSwsLSws" +
+            "LSwsLC0sLC0sLCwsLCwtLCwtLCwsLCwsLSwsLSwsLC0sLC0sLC0sLCwtLCwtLCwsLCcQHCwsLCwsLCwsLCwrLCwrLCwsLSwsLCws" +
+            "LCwsLCssLCssLCwsLCwsLCwsLCwsLCwsKywsKywsLCssLCssLCwrEyUsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsLBoqLCwsLCwsLCwsLCssLSssLCwsLCwsLCwsLCwsKywsKywsLCwsLCwsLSwsLCws" +
+            "LCwrLC0rLCwsKywsKywsLCwhLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwtLCwsLCws" +
+            "LCwsLCwsJSwsLCwsLSwsLSwsLCwsLCwsLCwsLCwtLCwtLCwsLCwsLCwsLCwsLC0sLC0sLC0sLC0sLCwsLCwsLCwsLSwsLSYsLCws" +
+            "LCwsLCwsLCssLSssLCwsLCwsLCwsLCwsKywsKywsLCwsLCwsLSwsLCwsLCwrLC0rLCwsKywsKywsLCwnLCwsLCwsLCwsLCwsLC0s" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwtLCwsLCwsLCwsLCwsJywrLCwrLCwsLSwsLCwsLCwsLCwsLCssLCws" +
+            "LCwsLCwsLCwsLCwsKywsKywsLC0sLCwsLCssLCwrLCwrLCwsLCcsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwnLSwsLSwsLC0sLC0sLC0sLCwtLCwtLCwsLCwsLSwsLSwsLCwsLC0sLC0sLCwtLCwt" +
+            "LCwtLCwsLSwsLSwsLCwsJywrLCwrLCwsLSwsLCwsLCwsLCwsLCssLCwsLCwsLCwsLCwsLCwsKywsKywsLC0sLCwsLCssLCwrLCwr" +
+            "LCwsLCcsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwnLCssLCss" +
+            "LCwsLCwsLC0sLCwsLCwsKywsLCwsLCwsLCwsLCwsLCwrLC0rLCwsLCwsLCwtKywsLCssLCssLCwsJywsLCwsLCwsLCwsLCwtLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCcsLCwsLCwsLCwsLCssLCssLCwtLCwsLCwsLCws" +
+            "KywsKywsLCwsLCwsLCwsLCwsLCwrLCwrLCwsKywsKywsLCwnLCwsLCwtLCwtLCwsLC0sLCwsLCwsLC0sLC0sLCwsLCwsLCwsLCws" +
+            "LS0sLSwsLSwsLCwtLCwsLCwsLCwtLCwtJywsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCws" +
+            "LSwsLCwsLCwsLCwsLCcsLCwsLCwsLCwsLCssLCssLCwtLCwsLCwsLCwsKywsKywsLCwsLCwsLCwsLCwsLCwrLCwrLCwsKywsKyws" +
+            "LCwnLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsJywsLCwsLCws" +
+            "LCwsKywtKywsLCwsLCwsLCwsLCwrLCwrLCwsLCwsLCwtLCwsLCwsLCssLSssLCwrLCwrLCwsLCcsLCwsLCwsLSwsLSwsLSwsLCwt" +
+            "LCwsLCwsLCwtLCwtLCwsLCwsLCwsLSwsLC0sLC0sLC0sLCwsLCwsLCwsLCwnLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsJywsLCwsLCwsLCwsKywtKywsLCwsLCwsLCwsLCwrLCwrLCwsLCwsLCwt" +
+            "LCwsLCwsLCssLSssLCwrLCwrLCwsLCcsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLC0s" +
+            "LCwsLCwsLCwsLCwnLCssLCssLCwtLCwsLCwsLCwsLCwsKywsLCwsLCwsLCwsLCwsLCwrLCwrLCwsLSwsLCwsKywsLCssLCssLCws" +
+            "JywsLCwsLCwsLCwsLC0tLC0sLC0sLCwsLCwsLCwsLCwsLSwsLSwsLCwtLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCgsLCwsLCwsLCws" +
+            "LCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLC0sLCwsLCwsLCwsLCwnLCssLCssLCwtLCwsLCwsLCwsLCws" +
+            "KywsLCwsLCwsLCwsLCwsLCwrLCwrLCwsLSwsLCwsKywsLCssLCssLCwsJywsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCcsKywsKywsLCwsLCwsLSwsLCwsLCwrLCwsLCwsLCwsLCwsLCwsLCssLSss" +
+            "LCwsLCwsLC0rLCwsKywsKywsLCwnLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwtLCws" +
+            "LCwsLCwsLCwsJywsLCwsLCwsLCwsLC0sLC0sLC0sLCwsLCwsLCwsLCwsLSwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCcs" +
+            "KywsKywsLCwsLCwsLSwsLCwsLCwrLCwsLCwsLCwsLCwsLCwsLCssLSssLCwsLCwsLC0rLCwsKywsKywsLCwnLCwsLCwsLCwsLCws" +
+            "LC0sLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLC0sLCwsLCwsLCwtLCwsLCwsLCwsLCwsJywsLCwsLCwsLCwsKywsKywsLC0sLCws" +
+            "LCwsLCwrLCwrLCwsLCwsLCwsLCwsLCwsLCssLCssLCwrLCwrLCwsLCcsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwnLSwsLSwsLC0sLC0sLC0sLCwtLCwtLCwsLCwsLSwsLSwsLCwsLC0sLC0sLCwt" +
+            "LCwtLCwtLCwsLSwsLSwsLCwsKCwsLCwsLCwsLCwsKywsKywsLC0sLCwsLCwsLCwrLCwrLCwsLCwsLCwsLCwsLCwsLCssLCssLCwr" +
+            "LCwrLCwsLCcsLCwsLCwsLC0sLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwnLCws" +
+            "LCwsLCwsLCwrLC0rLCwsLCwsLCwsLCwsLCssLCssLCwsLCwsLC0sLCwsLCwsKywtKywsLCssLCssLCwsJywsLCwsLCwsLCwsLCwt" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCcsLCwsLC0sLC0sLCwsLCwsLCwsLCwsLSws" +
+            "LSwsLCwsLCwsLCwsLCwtLCwtLCwtLCwtLCwsLCwsLCwsLC0sLC0mLCwsLCwsLCwsLCwrLC0rLCwsLCwsLCwsLCwsLCssLCssLCws" +
+            "LCwsLC0sLCwsLCwsKywtKywsLCssLCssLCwsJCgsLCwsLCwsLCwsLCwtLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwtLCwsLCws" +
+            "LCwsLSwsLCwsLCwsLCwsLB8iKywsKywsLC0sLCwsLCwsLCwsLCwrLCwsLCwsLCwsLCwsLCwsLCssLCssLCwtLCwsLCwrLCwsKyws" +
+            "KywsLCwYGCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwqEREoLCwr" +
+            "LCwsLCwsLCwtLCwsLCwsLCssLCwsLCwsLCwsLCwsLCwsKywtKywsLCwsLCwsLSssLCwrLCwrLCwsHhAQHiwtLCwsLC0sLCwsLSws" +
+            "LC0sLC0sLCwsLCwsLCwsLCwsLCwsLSwsLSwsLCwtLCwsLC0sLCwtLCwtLCwsLBIQEBInLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCws" +
+            "LCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLBwQEBAQEycrLCwsLCwsLCwtLCwsLCwsLCssLCwsLCwsLCwsLCwsLCws" +
+            "KywtKywsLCwsLCwsLSssLCwrLCwrLB4QEBAQEBATKCwsLCwsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCws" +
+            "LC0sLCwsLCwsLCIQEBAQEBAQEBImLCwsLCwrLCwrLCwsLSwsLCwsLCwsLCssLCssLCwsLCwsLCwsLCwsLCwsKywsKywsLCssLB4Q" +
+            "EBAQEBAQEBAQESQsLSwsLCwtLCwsLCwsLCwtLCwtLCwsLCwsLCwsLCwsLC0tLC0sLC0sLCwsLSwsLCwsLBwQEBAQEBAQEBAQEBAQ" +
+            "GSUsLCwsLSwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLSwsLCwsLCwsLC0sLCwrIBUQEBAQEBAQEBAQEBAQEBAQEhwgJScnKCcn" +
+            "KCcnJycnJycnJycnJycoJycoJycnJygnJycnJycoJyclIx8YERAQEBAQEBAQEA=="
+        );
+        int[] px = new int[gray.length];
+        for (int i = 0; i < gray.length; i++) {
+            int g = gray[i] & 255;
+            px[i] = 0xFF000000 | (g << 16) | (g << 8) | g;
+        }
+        assertEquals(64 * 64, px.length);
+        assertTrue(FlowPickerVisualMatcher.isPendingComposerThumbnail(px, 64, 64));
+        assertFalse(FlowPickerVisualMatcher.isLikelyImageRegion(px, 64, 64));
+        assertFalse(FlowPickerVisualMatcher.isPendingComposerThumbnail(buildDistinctScene(64, 64, false), 64, 64));
+        Arrays.fill(px, 0xFF111111);
+        assertFalse(FlowPickerVisualMatcher.isPendingComposerThumbnail(px, 64, 64));
+    }
+
+    @Test
+    public void delayedGrayRenderBeyondFourPolls_thenRefocusedComposerCompletesAllFourScenes() throws Exception {
+        String projectId = "proj-moto-delayed-render";
+        ProjectRepository repo = createProject(projectId, 4, false);
+        FalseNegScenarioDriver driver = new FalseNegScenarioDriver(FalseNegScenarioDriver.Mode.DELAYED_RENDER, projectId);
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()),
+            grantedController(), new FakeRichHandoff(), new FakeClipImporter(repo),
+            250L, 750L, 750L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals("Failed: " + outcome.waitingReason + " / " + outcome.detail,
+            StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals("Never reopen picker merely because the selected thumbnail is still gray", 4, driver.pickerOpenCount);
+        assertTrue(driver.pendingRenderChecks >= 48);
+        assertEquals(0, driver.removeClicks);
+        assertEquals(4, driver.generateClicks);
+        assertFalse(driver.generatedWithoutAttachment);
+        assertTrue(diags.stream().anyMatch(d -> "WAITING_ATTACHMENT_THUMBNAIL_RENDER".equals(d.currentAction)));
+        for (String prompt : driver.submittedPrompts) assertEquals(835, prompt.length());
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void enteredAnimationContainingSearchWordRemainsThePromptField() {
+        UiElementInfo prompt = el("flow_prompt_input", "EditText", "Prompt",
+            "Show a customer searching for a water purifier.", "", true, true, false, true, 60, 1080, 860, 1220);
+        assertEquals(prompt, UiCheckHelper.findPromptInputField(Collections.singletonList(prompt)));
+    }
+
+    @Test
     public void addMediaComposeControl_isNotAnAttachmentCandidate() {
         UiElementInfo prompt = el("flow_prompt_input", "EditText", "Prompt",
             "", "What do you want to make?", true, true, false, true, 60, 1080, 860, 1220);
@@ -540,7 +644,8 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
             STRIP_LOW_SCORE_0174,
             RESUME_INCONCLUSIVE_NO_EVIDENCE,
             VERIFIED_WRONG_THEN_CORRECT,
-            STALE_EMPTY_COMPOSER
+            STALE_EMPTY_COMPOSER,
+            DELAYED_RENDER
         }
 
         private enum Screen { FLOW_COMPOSER, PICKER_PROJECT_FOLDER, FLOW_GENERATING, FLOW_VIDEO_READY }
@@ -556,6 +661,9 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         boolean generatedWithoutAttachment = false;
         int keyboardDismissCount = 0;
         boolean hasAttached = false;
+        int pendingRenderPolls = 0;
+        int pendingRenderChecks = 0;
+        boolean promptRefocused = false;
         boolean wrongImageVisible = false;
         boolean keyboardOpen = true;
         int activeScene = 1;
@@ -634,15 +742,17 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                     if (hasAttached) {
                         // Exact Moto G96 unlabeled Jetpack Compose thumbnail bounds
                         els.add(el("", "android.view.View", "", "", "", true, false, false, true, 41, 931, 245, 1135));
-                        els.add(el("remove_media_btn", "ImageButton", "Remove media", "", "", true, false, false, true, 210, 920, 260, 970));
+                        if (pendingRenderPolls == 0) {
+                            els.add(el("remove_media_btn", "ImageButton", "Remove media", "", "", true, false, false, true, 210, 920, 260, 970));
+                        }
                     }
-                    els.add(el("flow_prompt_input", "EditText", "Prompt",
+                    els.add(el(mode == Mode.DELAYED_RENDER && promptRefocused ? "flow_prompt_focused" : "flow_prompt_input", "EditText", "Prompt",
                         composerText, "What do you want to make?",
                         true, true, false, true, 60, 1080, 860, 1220));
                     boolean hasPrompt = !UiCheckHelper.isFlowPromptPlaceholderText(composerText, "")
                         && composerText.length() >= 100;
                     els.add(el("generate_btn", "ImageButton", "Generate", "", "",
-                        true, false, false, hasAttached && !wrongImageVisible && hasPrompt,
+                        true, false, false, hasAttached && pendingRenderPolls == 0 && !wrongImageVisible && hasPrompt,
                         900, 1100, 1040, 1240));
                     break;
                 case PICKER_PROJECT_FOLDER:
@@ -665,7 +775,16 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
             String expectedImagePath, String expectedImageSha256,
             String fallbackJpegRef, List<String> otherSceneImagePaths
         ) {
-            if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
+            if (mode == Mode.DELAYED_RENDER && hasAttached && pendingRenderPolls > 0) {
+                pendingRenderChecks++;
+                pendingRenderPolls--;
+                return ActionOutcome.error("ELEMENT_NOT_FOUND",
+                    pendingRenderPolls % 3 == 0
+                        ? "MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT)"
+                        : "UPLOAD_PENDING (bounds=73,1778,253,1958, reason=GRAY_ATTACHMENT_PLACEHOLDER)",
+                    JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
+            if ((mode == Mode.STALE_EMPTY_COMPOSER || mode == Mode.DELAYED_RENDER) && !hasAttached) {
                 // The former production driver returned INCONCLUSIVE even for zero matching image regions.
                 return ActionOutcome.error("ELEMENT_NOT_FOUND",
                     "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=EMPTY_COMPOSER_UI_ONLY)",
@@ -698,7 +817,9 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
 
         @Override
         public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
-            if ("flow_prompt_input".equals(viewId)) {
+            if (mode == Mode.DELAYED_RENDER ? "flow_prompt_focused".equals(viewId)
+                : "flow_prompt_input".equals(viewId)) {
+                if (pendingRenderPolls > 0) return ActionOutcome.error("ACTION_FAILED", "still loading", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
                 composerText = inputText;
                 seq.incrementAndGet();
                 return ActionOutcome.success("ok", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
@@ -721,8 +842,14 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                 screen = Screen.PICKER_PROJECT_FOLDER;
                 return ActionOutcome.success("picker", JarvisAccessibilityService.PKG_GOOGLE_PHOTOPICKER);
             }
+            if (mode == Mode.DELAYED_RENDER && "flow_prompt_input".equals(viewId)) {
+                promptRefocused = true;
+                return ActionOutcome.success("focused new Compose node", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
             if ("canonical_scene_img".equals(viewId)) {
                 hasAttached = true;
+                if (mode == Mode.DELAYED_RENDER) pendingRenderPolls = 12;
+                promptRefocused = false;
                 wrongImageVisible = false;
                 keyboardOpen = true;
                 composerText = "What do you want to make?";
@@ -730,7 +857,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                 return ActionOutcome.success("Done", JarvisAccessibilityService.PKG_GOOGLE_PHOTOPICKER);
             }
             if ("generate_btn".equals(viewId)) {
-                if (!hasAttached) generatedWithoutAttachment = true;
+                if (!hasAttached || pendingRenderPolls > 0) generatedWithoutAttachment = true;
                 generateClicks++;
                 submittedPrompts.add(composerText);
                 genTicks = 1;

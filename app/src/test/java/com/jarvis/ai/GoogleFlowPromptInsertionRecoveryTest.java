@@ -437,7 +437,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     }
 
     @Test
-    public void productionQualityPolicy_unconfirmedLandscapeNeverSubmits() throws Exception {
+    public void productionQualityPolicy_unconfirmedLandscapeFillsPromptButNeverGenerates() throws Exception {
         String projectId = "proj-quality-unconfirmed";
         ProjectRepository repo = createProject(projectId, 1, true);
         PromptScenarioDriver driver = new PromptScenarioDriver(PromptScenarioDriver.Mode.QUALITY_UNCONFIRMED, projectId);
@@ -448,8 +448,13 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         );
         StepOutcome outcome = automation.execute(projectId, 0, d -> {});
         assertEquals("FLOW_ASPECT_RATIO_NOT_VERIFIED", outcome.waitingReason);
+        // Prompt typing itself does not submit a paid generation. It must finish even if
+        // orientation cannot be verified; Generate is still strictly blocked.
         assertEquals(0, driver.generateClicks);
-        assertEquals(0, driver.setTextCalls);
+        assertTrue("Saved prompt is entered before orientation recovery", driver.setTextCalls > 0);
+        assertEquals(FlowOutputQualityPolicy.guardedPrompt(
+            repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptAnimationPrompts").getString(0)),
+            driver.composerText);
         assertNoProtectedSettingTouched(driver);
     }
 

@@ -109,7 +109,8 @@ public final class GoogleFlowClipImportService {
 
         String extension = name.endsWith(".mov") ? ".mov"
             : (name.endsWith(".webm") ? ".webm" : (name.endsWith(".m4v") ? ".m4v" : ".mp4"));
-        String fileName = String.format(java.util.Locale.US, "scene_%04d%s", sceneNumber, extension);
+        // A rejected older artifact can still exist; do not overwrite it during a retry.
+        String fileName = String.format(java.util.Locale.US, "scene_%04d_%d%s", sceneNumber, System.currentTimeMillis(), extension);
         File saved;
         try {
             saved = repository.saveArtifactFromUri(appContext, projectId, "clips", fileName, video.uri);
@@ -129,11 +130,12 @@ public final class GoogleFlowClipImportService {
         }
 
         if (artifactVerifier != null) {
-            ArtifactVerifier.ArtifactCheckResult videoCheck = artifactVerifier.verifyVideoClipFile(saved, sha);
+            ArtifactVerifier.ArtifactCheckResult videoCheck = artifactVerifier.verifyFlowLandscapeClipFile(saved, sha);
             if (!videoCheck.verified) {
                 saved.delete();
                 return failure(
-                    "FLOW_CLIP_INVALID_MEDIA",
+                    "FLOW_CLIP_ASPECT_RATIO_MISMATCH".equals(videoCheck.status)
+                        ? videoCheck.status : "FLOW_CLIP_INVALID_MEDIA",
                     "Downloaded video metadata verification failed: " + videoCheck.detail
                 );
             }
@@ -152,8 +154,19 @@ public final class GoogleFlowClipImportService {
             entry.put("sizeBytes", size);
             entry.put("sha256", sha);
             entry.put("source", "google_flow_mediastore_download");
-            clips.put(entry);
-            data.put("generatedClips", clips);
+            // A rejected earlier scene may be regenerated while later verified clips exist.
+            JSONArray ordered = new JSONArray();
+            boolean inserted = false;
+            for (int i = 0; i < clips.length(); i++) {
+                JSONObject prior = clips.optJSONObject(i);
+                if (!inserted && prior != null && prior.optInt("sceneNumber", i + 1) > sceneNumber) {
+                    ordered.put(entry);
+                    inserted = true;
+                }
+                if (prior != null) ordered.put(prior);
+            }
+            if (!inserted) ordered.put(entry);
+            data.put("generatedClips", ordered);
             data.put("googleFlowLastImportedScene", sceneNumber);
             data.put("googleFlowLastImportedAtMs", System.currentTimeMillis());
         });

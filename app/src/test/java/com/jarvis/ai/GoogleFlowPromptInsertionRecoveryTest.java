@@ -411,6 +411,68 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         assertEquals("EMPTY", FlowPromptReadback.capture(expected, "", true).verify(expected));
     }
 
+    @Test
+    public void productionQualityPolicy_selectsLandscapeThenGuardsExactPromptAndMovesAll4Scenes() throws Exception {
+        String projectId = "proj-quality-landscape";
+        ProjectRepository repo = createProject(projectId, 4, true);
+        JSONArray originals = repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptAnimationPrompts");
+        PromptScenarioDriver driver = new PromptScenarioDriver(PromptScenarioDriver.Mode.QUALITY_POLICY, projectId);
+        driver.hasAttached = true;
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe(true)), grantedController(),
+            new FakeRichHandoff(repo), new FakeClipImporter(repo), 120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals(outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(4, driver.generateClicks);
+        assertEquals(1, Collections.frequency(driver.clickedIds, "orientation_landscape"));
+        assertTrue(driver.clickedIds.indexOf("orientation_landscape") < driver.clickedIds.indexOf("generate_btn"));
+        for (int i = 0; i < 4; i++) {
+            assertEquals(FlowOutputQualityPolicy.guardedPrompt(originals.getString(i)), driver.submittedPrompts.get(i));
+        }
+        assertEquals(originals.toString(), repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptAnimationPrompts").toString());
+        assertTrue(diags.stream().anyMatch(d -> FlowOutputQualityPolicy.LANDSCAPE.equals(d.flowAspectRatioStatus)));
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void productionQualityPolicy_unconfirmedLandscapeNeverSubmits() throws Exception {
+        String projectId = "proj-quality-unconfirmed";
+        ProjectRepository repo = createProject(projectId, 1, true);
+        PromptScenarioDriver driver = new PromptScenarioDriver(PromptScenarioDriver.Mode.QUALITY_UNCONFIRMED, projectId);
+        driver.hasAttached = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe(true)), grantedController(),
+            new FakeRichHandoff(repo), new FakeClipImporter(repo), 120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> {});
+        assertEquals("FLOW_ASPECT_RATIO_NOT_VERIFIED", outcome.waitingReason);
+        assertEquals(0, driver.generateClicks);
+        assertEquals(0, driver.setTextCalls);
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void flowOutputPolicy_rejectsPortraitAndPreservesOriginalPrompt() throws Exception {
+        assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1280, 720));
+        assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1920, 1080));
+        assertFalse(FlowOutputQualityPolicy.isLandscape16By9(720, 1280));
+        assertFalse(FlowOutputQualityPolicy.isLandscape16By9(1080, 1080));
+        File sample = tempFolder.newFile("probe.mp4");
+        Files.write(sample.toPath(), "video sample".getBytes(StandardCharsets.UTF_8));
+        String sha = ProjectRepository.computeSha256Hex(sample);
+        assertEquals("FLOW_CLIP_ASPECT_RATIO_MISMATCH",
+            new ArtifactVerifier(new FakeMediaProbe()).verifyFlowLandscapeClipFile(sample, sha).status);
+        assertTrue(new ArtifactVerifier(new FakeMediaProbe(true)).verifyFlowLandscapeClipFile(sample, sha).verified);
+        String original = "Animate भाई सुनो...";
+        String guarded = FlowOutputQualityPolicy.guardedPrompt(original);
+        assertTrue(guarded.endsWith(original));
+        assertTrue(guarded.contains("no human/synthetic voice"));
+        assertTrue(guarded.contains("do NOT render, redraw, retype"));
+        assertTrue(guarded.contains("16:9 landscape"));
+    }
+
     private ProjectRepository createProject(String projectId, int sceneCount, boolean markImageAttached) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.newFolder(projectId + "-store"));
         StringBuilder script = new StringBuilder();
@@ -478,11 +540,14 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     }
 
     private static final class FakeMediaProbe implements ArtifactVerifier.MediaProbe {
+        private final boolean landscape;
+        FakeMediaProbe() { this(false); }
+        FakeMediaProbe(boolean landscape) { this.landscape = landscape; }
         @Override public ImageProbeResult inspectImage(File file) {
             return new ImageProbeResult(true, 1080, 1920, "image/jpeg", "ok");
         }
         @Override public VideoProbeResult inspectVideo(File file) {
-            return new VideoProbeResult(true, true, false, 5000L, 1080, 1920, "video/mp4", "ok");
+            return new VideoProbeResult(true, true, false, 5000L, landscape ? 1920 : 1080, landscape ? 1080 : 1920, "video/mp4", "ok");
         }
     }
 
@@ -554,6 +619,8 @@ public class GoogleFlowPromptInsertionRecoveryTest {
 
     private static final class PromptScenarioDriver implements AutomationDriver {
         enum Mode {
+            QUALITY_POLICY,
+            QUALITY_UNCONFIRMED,
             REDACTED_READBACK,
             NORMAL_SET_TEXT,
             SET_TEXT_FAILS_PASTE_SUCCEEDS,
@@ -585,6 +652,8 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         boolean hasAttached = false;
         boolean keyboardOpen = true;
         boolean composerFieldFocused = false;
+        boolean settingsOpen = false;
+        boolean landscape = false;
         String composerText = "What do you want to make?"; // Exact Android 16 placeholder initially!
         int genTicks = 0;
 
@@ -596,6 +665,9 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         @Override public boolean isAccessibilityRegistered() { return true; }
         @Override public boolean isAccessibilityConnected() { return true; }
         @Override public boolean supportsAdaptiveUiActions() { return true; }
+        @Override public boolean supportsFlowOutputQualityPolicy() {
+            return mode == Mode.QUALITY_POLICY || mode == Mode.QUALITY_UNCONFIRMED;
+        }
         @Override public boolean isKeyboardVisible() { return keyboardOpen; }
         @Override public boolean launchApp(String targetAlias) { return true; }
         @Override public boolean launchUrl(String url, String targetAlias) { return false; }
@@ -633,8 +705,21 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                     els.add(el("mode_video", "Button", "Video selected", "Video", "", true, false, false, true, 60, 960, 260, 1040));
                     // Protected settings that must NEVER be touched
                     els.add(el("dur_8s", "Button", "8s", "8s", "", true, false, false, true, 280, 960, 390, 1040));
-                    els.add(el("ratio_916", "Button", "9:16", "9:16", "", true, false, false, true, 410, 960, 530, 1040));
-                    els.add(el("model_veo", "Button", "Veo 3", "Veo 3", "", true, false, false, true, 550, 960, 710, 1040));
+                    if (supportsFlowOutputQualityPolicy()) {
+                        els.add(el("generation_settings", "Button", "Veo 3.1 Lite, " + (landscape ? "16:9" : "9:16"), "", "",
+                            true, false, false, true, 550, 1260, 850, 1380));
+                        if (settingsOpen) {
+                            els.add(new UiElementInfo("orientation_landscape", "RadioButton", "Landscape", "16:9", "",
+                                true, false, false, true, 100, 490, 450, 650, false, null, landscape, landscape,
+                                landscape ? "Selected" : "Not selected"));
+                            els.add(new UiElementInfo("orientation_portrait", "RadioButton", "Portrait", "9:16", "",
+                                true, false, false, true, 480, 490, 820, 650, false, null, !landscape, !landscape,
+                                !landscape ? "Selected" : "Not selected"));
+                        }
+                    } else {
+                        els.add(el("ratio_916", "Button", "9:16", "9:16", "", true, false, false, true, 410, 960, 530, 1040));
+                        els.add(el("model_veo", "Button", "Veo 3", "Veo 3", "", true, false, false, true, 550, 960, 710, 1040));
+                    }
                     els.add(el("out_2x", "Button", "2x", "2x", "", true, false, false, true, 730, 960, 830, 1040));
                     els.add(el("add_media_btn", "ImageButton", "Add media", "", "", true, false, false, true, 60, 1260, 180, 1380));
                     if (hasAttached) {
@@ -642,7 +727,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                         els.add(el("remove_media_btn", "ImageButton", "Remove media", "", "", true, false, false, true, 240, 720, 310, 790));
                     }
                     // Real Compose prompt box showing placeholder until real text is inserted
-                    if (mode == Mode.REDACTED_READBACK) {
+                    if (mode == Mode.REDACTED_READBACK || supportsFlowOutputQualityPolicy()) {
                         // Exercise the same serialization and parser as a real device; text remains blank.
                         try {
                             JSONObject item = new JSONObject()
@@ -733,6 +818,14 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
             clickedIds.add(viewId);
             seq.incrementAndGet();
+            if ("generation_settings".equals(viewId)) {
+                settingsOpen = true;
+                return ActionOutcome.success("settings", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
+            if ("orientation_landscape".equals(viewId)) {
+                if (mode == Mode.QUALITY_POLICY) landscape = true;
+                return ActionOutcome.success("landscape tap", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
             if ("add_media_btn".equals(viewId)) {
                 pickerOpenCount++;
                 screen = Screen.PICKER_PROJECT_FOLDER;
@@ -746,6 +839,9 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                 return ActionOutcome.success("selected", JarvisAccessibilityService.PKG_GOOGLE_PHOTOPICKER);
             }
             if ("generate_btn".equals(viewId)) {
+                if (supportsFlowOutputQualityPolicy()) {
+                    assertTrue("Generate must wait for confirmed landscape and closed settings", landscape && !settingsOpen);
+                }
                 generateClicks++;
                 submittedPrompts.add(composerText);
                 genTicks = 1;
@@ -766,6 +862,10 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         @Override public ActionOutcome scroll(String d, String t) { return ActionOutcome.success("ok", getVerifiedPackage(t)); }
         @Override public ActionOutcome swipe(String d, String t) { return ActionOutcome.success("ok", getVerifiedPackage(t)); }
         @Override public ActionOutcome goBack(String t) {
+            if (settingsOpen) {
+                settingsOpen = false;
+                return ActionOutcome.success("settings closed", getVerifiedPackage(t));
+            }
             if (keyboardOpen) {
                 keyboardOpen = false;
                 return ActionOutcome.success("kb_back", getVerifiedPackage(t));

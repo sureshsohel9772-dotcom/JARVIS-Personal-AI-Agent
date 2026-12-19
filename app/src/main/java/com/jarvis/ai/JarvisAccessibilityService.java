@@ -3310,6 +3310,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                     node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                                 ));
                                 item.put("enabled", node.isEnabled());
+                                if (includeFlowReadback && !editable && PKG_GOOGLE_FLOW.equals(pkg)) {
+                                    item.put("flowSelected", node.isSelected());
+                                    item.put("flowChecked", node.isCheckable() && node.isChecked());
+                                    if (Build.VERSION.SDK_INT >= 30) item.put("flowControlState", sanitizePreview(node.getStateDescription()));
+                                }
                                 // Generic inspection intentionally hides editable text. The Flow workflow needs
                                 // full readback, but only the length and fingerprints of non-sensitive Flow inputs.
                                 if (includeFlowReadback && editable && node.isEnabled()

@@ -240,6 +240,16 @@ public class ArtifactVerifier {
         return verifyVideoInternal(file, expectedSha256, false);
     }
 
+    /** Flow delivery contract: metadata must be readable and displayed aspect ratio must be 16:9. */
+    public ArtifactCheckResult verifyFlowLandscapeClipFile(File file, String expectedSha256) {
+        ArtifactCheckResult verified = verifyVideoClipFile(file, expectedSha256);
+        if (verified.verified && !FlowOutputQualityPolicy.isLandscape16By9(verified.width, verified.height)) {
+            return ArtifactCheckResult.fail("FLOW_CLIP_ASPECT_RATIO_MISMATCH",
+                "Expected landscape 16:9; downloaded video is " + verified.width + "x" + verified.height + ".", file);
+        }
+        return verified;
+    }
+
     public ArtifactCheckResult verifyFinalMp4Output(File file, String expectedSha256) {
         return verifyVideoInternal(file, expectedSha256, true);
     }
@@ -385,6 +395,12 @@ public class ArtifactVerifier {
                 long durationMs = parseLongSafe(durationStr);
                 int width = parseIntSafe(widthStr);
                 int height = parseIntSafe(heightStr);
+                int rotation = parseIntSafe(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+                if (Math.floorMod(rotation, 180) == 90) {
+                    int originalWidth = width;
+                    width = height;
+                    height = originalWidth;
+                }
                 boolean hasVideo = "yes".equalsIgnoreCase(hasVideoMeta) || (width > 0 && height > 0);
                 boolean hasAudio = "yes".equalsIgnoreCase(hasAudioMeta);
 

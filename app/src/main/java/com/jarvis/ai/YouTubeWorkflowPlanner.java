@@ -155,7 +155,7 @@ public final class YouTubeWorkflowPlanner {
             + "Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. "
             + "Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. "
             + "Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. "
-            + "No human voice or background music; sound effects only. "
+            + "Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or background music; sound effects only. No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
             + "{\"prompts\":[{\"scene_number\":" + sceneNumber
             + ",\"prompt\":\"complete animation instructions\"}]}. "
@@ -191,7 +191,7 @@ public final class YouTubeWorkflowPlanner {
             .append("Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. ")
             .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. ")
             .append("Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. ")
-            .append("No human voice or background music; sound effects only. ")
+            .append("Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or background music; sound effects only. No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. ")
             .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete animation instructions\"}]}. ")
             .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL animation prompt as one JSON string.\n\n");
         for (int i = 0; i < scenes.size(); i++) {

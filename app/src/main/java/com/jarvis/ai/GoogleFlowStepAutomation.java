@@ -29,7 +29,7 @@ import org.json.JSONObject;
  * - Dynamically navigates Flow Home (+ New, Animate photo, announcement banner dismissal,
  *   media-first or composer-first flows) without relying solely on legacy Create > Video labels.
  * - Preserves original verified project images; publishes picker copies under Pictures/JARVIS.
- * - Strictly excludes Google Flow duration controls (4/6/8s), model, aspect ratio, and quality.
+ * - Selects and confirms only 16:9 orientation; preserves duration controls (4/6/8s), model and quality.
  * - Resumes active Flow sub-stages without double-clicking Generate, and auto-advances 1..N -> Step 8.
  */
 public class GoogleFlowStepAutomation {
@@ -185,6 +185,8 @@ public class GoogleFlowStepAutomation {
         String promptVerificationStatus = "";
         String generateButtonState = "";
         String generationConfirmationStatus = "";
+        String flowAspectRatioStatus = "";
+        String flowOutputQualityStatus = "";
         int attachmentCandidateCount;
         String composerThumbnailBounds = "";
         String attachmentVisualMatchScore = "";
@@ -461,7 +463,9 @@ public class GoogleFlowStepAutomation {
                 return StepOutcome.waitingUser(
                     "Google Flow Clip Verification विफल: " + clipSummary.failureDetail,
                     "CLIP_ARTIFACT_VERIFICATION_FAILED",
-                    "गलत/अधूरे clips हटाकर सही Scene order में valid video files Import करें।"
+                    clipSummary.failureDetail.contains("use Retry Failed Scene")
+                        ? "Retry Failed Scene दबाएँ। पुराने clip की file सुरक्षित है।"
+                        : "गलत/अधूरे clips हटाकर सही Scene order में valid video files Import करें।"
                 );
             }
             if (clipSummary.verifiedCount > animationPrompts.size()) {
@@ -509,6 +513,8 @@ public class GoogleFlowStepAutomation {
             telemetry.imageUploadStatus = "PENDING";
             telemetry.promptSubmissionStatus = "PENDING";
             telemetry.videoGenerationStatus = "IDLE";
+            telemetry.flowAspectRatioStatus = "";
+            telemetry.flowOutputQualityStatus = "";
             telemetry.downloadDetectionStatus = "IDLE";
             telemetry.lastError = "";
             telemetry.currentAction = "INITIALIZING_SCENE_" + sceneNumber;
@@ -1236,11 +1242,30 @@ public class GoogleFlowStepAutomation {
             }
         }
 
-        // 10. Enter & verify complete saved scene animation prompt (preserving attached image & all Flow settings)
+        // Explicit user preference: always set and verify landscape 16:9 before submitting.
+        telemetry.flowOutputQualityStatus = driver.supportsFlowOutputQualityPolicy()
+            ? "SOURCE_TEXT_LOCK_AND_NONVOCAL_AUDIO_REQUESTED" : "";
+        // This uses only the orientation option, not duration/model/output/quality settings.
+        if (driver.supportsFlowOutputQualityPolicy()) {
+            ActionOutcome ratio = ensureFlowLandscape(fg, telemetry, diagnosticsListener);
+            if (!ratio.ok) {
+                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, ratio.targetPackage,
+                    ratio.code, ratio.detail,
+                    "Flow composer settings में 16:9 Landscape चुनें; Resume पर JARVIS verify करेगा।",
+                    telemetry, diagnosticsListener);
+            }
+            fg = ratio;
+        }
+
+        // 10. Enter & verify complete saved scene animation prompt (preserving attached image & all other Flow settings)
         GoogleFlowSceneModels.updateSceneState(
             projectRepository, projectId, sceneNumber, SceneState.ENTERING_PROMPT, null, null, null, null
         );
-        final String animationPrompt = animationPrompts.get(sceneIndex);
+        // Preserve the original verified saved prompt. Apply quality guard at submission so
+        // already existing projects benefit without regenerating script, photos or ChatGPT prompts.
+        final String animationPrompt = driver.supportsFlowOutputQualityPolicy()
+            ? FlowOutputQualityPolicy.guardedPrompt(animationPrompts.get(sceneIndex))
+            : animationPrompts.get(sceneIndex);
         telemetry.expectedPromptLength = animationPrompt != null ? animationPrompt.length() : 0;
         telemetry.insertedPromptLength = 0;
         telemetry.promptInsertionMethod = "NONE";
@@ -1309,7 +1334,7 @@ public class GoogleFlowStepAutomation {
             );
         }
 
-        // Check if Video mode is confirmed (without ever changing model/ratio/output/duration controls).
+        // Check Video mode without changing model/output/duration controls.
         if (!UiCheckHelper.isFlowVideoModeSelected(fg.elements)) {
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -1677,6 +1702,18 @@ public class GoogleFlowStepAutomation {
             );
         }
 
+        if (driver.supportsFlowOutputQualityPolicy()) {
+            String liveRatio = FlowOutputQualityPolicy.readSelectedRatio(fg.elements);
+            if (!FlowOutputQualityPolicy.LANDSCAPE.equals(telemetry.flowAspectRatioStatus)
+                || FlowOutputQualityPolicy.PORTRAIT.equals(liveRatio)
+                || FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+                telemetry.flowAspectRatioStatus = "UNCONFIRMED_BEFORE_GENERATE";
+                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                    "FLOW_ASPECT_RATIO_NOT_VERIFIED", "16:9 landscape नहीं मिला; Generate नहीं दबाया गया।",
+                    "16:9 Landscape चुनकर Resume करें।", telemetry, diagnosticsListener);
+            }
+        }
+
         // 11. Single-click Generate guard: verify not already clicked, persist state, click ONCE
         final long clickTimestamp = System.currentTimeMillis();
         boolean stageSaved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
@@ -1899,6 +1936,11 @@ public class GoogleFlowStepAutomation {
                 activeCheckpoint = CHECKPOINT_PROJECT_READY;
                 telemetry.sceneCheckpoint = CHECKPOINT_PROJECT_READY;
                 persistActiveProjectInfo(projectId, sceneNumber, fg.elements);
+            }
+
+            if (driver.supportsFlowOutputQualityPolicy() && FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+                // Resume can reopen a settings sheet left visible by a previous attempt.
+                return ensureFlowLandscape(fg, telemetry, diagnosticsListener);
             }
 
             // Composer already visible -> done!
@@ -3887,6 +3929,12 @@ public class GoogleFlowStepAutomation {
         telemetry.mediaStoreQuerySummary = clipImportService.getLastMediaScanSummary();
         if (!imported.imported) {
             telemetry.downloadDetectionStatus = imported.code;
+            if ("FLOW_CLIP_ASPECT_RATIO_MISMATCH".equals(imported.code)) {
+                telemetry.flowOutputQualityStatus = "REJECTED_NON_16_9";
+                return failOrWaitScene(projectId, sceneNumber, SceneState.FAILED, "",
+                    imported.code, imported.detail, "Retry Failed Scene दबाएँ; अगली generation 16:9 verify करके ही होगी।",
+                    telemetry, diagnosticsListener);
+            }
             return failOrWaitScene(
                 projectId, sceneNumber, SceneState.WAITING_USER, "",
                 imported.code,
@@ -3903,7 +3951,9 @@ public class GoogleFlowStepAutomation {
         emitLiveDiag(diagnosticsListener, telemetry);
 
         // Strict read-back verification immediately after import (do not rely on memory alone)
-        ArtifactCheckResult verifySaved = artifactVerifier.verifyVideoClipFile(imported.file, imported.sha256);
+        ArtifactCheckResult verifySaved = driver.supportsFlowOutputQualityPolicy()
+            ? artifactVerifier.verifyFlowLandscapeClipFile(imported.file, imported.sha256)
+            : artifactVerifier.verifyVideoClipFile(imported.file, imported.sha256);
         if (!verifySaved.verified) {
             telemetry.downloadDetectionStatus = "READBACK_VERIFY_FAILED";
             return failOrWaitScene(
@@ -3938,6 +3988,10 @@ public class GoogleFlowStepAutomation {
         );
         telemetry.downloadDetectionStatus = "VERIFIED";
         telemetry.videoGenerationStatus = "VERIFIED";
+        if (driver.supportsFlowOutputQualityPolicy()) {
+            telemetry.flowOutputQualityStatus = "DIMENSIONS_VERIFIED_" + verifySaved.width + "x" + verifySaved.height
+                + "; text/audio instructed, content not machine-verified";
+        }
         telemetry.sceneCheckpoint = CHECKPOINT_VIDEO_VERIFIED;
         telemetry.verifiedClipCount = telemetry.verifiedClipCount + 1;
         emitLiveDiag(diagnosticsListener, telemetry);
@@ -3951,6 +4005,103 @@ public class GoogleFlowStepAutomation {
         }
         // Return null so execute() automatically moves to the next scene or completes Step 7!
         return null;
+    }
+
+    /** Open only the composer settings chip; choose a uniquely identified Landscape option and read back its state. */
+    private ActionOutcome ensureFlowLandscape(ActionOutcome initial, FlowTelemetry telemetry, DiagnosticsListener listener) {
+        ActionOutcome fg = initial;
+        telemetry.currentAction = "VERIFYING_FLOW_LANDSCAPE_16_9";
+        telemetry.flowAspectRatioStatus = "CHECKING";
+        emitLiveDiag(listener, telemetry);
+        if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+            return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Flow foreground not verified.", fg.targetPackage);
+        }
+        if (FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))
+            && !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+            telemetry.flowAspectRatioStatus = FlowOutputQualityPolicy.LANDSCAPE;
+            emitLiveDiag(listener, telemetry);
+            return fg;
+        }
+        if (!FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+            UiElementInfo field = UiCheckHelper.findPromptInputField(fg.elements);
+            if (field == null) field = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+            UiElementInfo trigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, field);
+            if (trigger == null && driver.isKeyboardVisible()) {
+                driver.dismissTargetKeyboard("google_flow");
+                ActionOutcome refreshed = driver.inspectScreen("google_flow");
+                if (refreshed.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(refreshed.targetPackage)) {
+                    fg = refreshed;
+                    field = UiCheckHelper.findPromptInputField(fg.elements);
+                    if (field == null) field = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+                    trigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, field);
+                }
+            }
+            if (trigger == null || !fg.ok) {
+                return ActionOutcome.error("FLOW_ORIENTATION_SETTINGS_NOT_FOUND",
+                    "16:9 orientation settings chip could not be identified safely.", fg.targetPackage);
+            }
+            recordClickedControl(telemetry, trigger);
+            telemetry.currentAction = "OPENING_FLOW_ORIENTATION_SETTINGS";
+            emitLiveDiag(listener, telemetry);
+            if (!clickFlowElement(trigger, "google_flow").ok) {
+                return ActionOutcome.error("FLOW_ORIENTATION_SETTINGS_NOT_FOUND", "Could not open orientation settings.", fg.targetPackage);
+            }
+            fg = waitForScreenMatching("google_flow", FlowOutputQualityPolicy::hasOrientationChoices,
+                Math.min(foregroundTimeoutMs, 3500L));
+        }
+        if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)
+            || !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)) {
+            telemetry.flowAspectRatioStatus = "OPTIONS_NOT_FOUND";
+            emitLiveDiag(listener, telemetry);
+            return ActionOutcome.error("FLOW_ORIENTATION_OPTIONS_NOT_FOUND",
+                "Landscape and Portrait choices were not both found; no other setting changed.", fg.targetPackage);
+        }
+
+        if (!FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))) {
+            UiElementInfo landscape = FlowOutputQualityPolicy.findLandscapeOption(fg.elements);
+            if (landscape == null) {
+                return ActionOutcome.error("FLOW_LANDSCAPE_OPTION_NOT_FOUND", "16:9 Landscape option missing or ambiguous.", fg.targetPackage);
+            }
+            recordClickedControl(telemetry, landscape);
+            telemetry.currentAction = "SELECTING_FLOW_LANDSCAPE_16_9";
+            emitLiveDiag(listener, telemetry);
+            if (!clickFlowElement(landscape, "google_flow").ok) {
+                return ActionOutcome.error("FLOW_LANDSCAPE_SELECT_FAILED", "16:9 Landscape selection failed.", fg.targetPackage);
+            }
+            fg = waitForScreenMatching("google_flow",
+                els -> FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(els)),
+                Math.min(foregroundTimeoutMs, 3500L));
+        }
+
+        if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)
+            || !FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))) {
+            telemetry.flowAspectRatioStatus = "SELECTION_UNCONFIRMED";
+            emitLiveDiag(listener, telemetry);
+            return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED",
+                "Clicked Landscape, but live selected state is unconfirmed; Generate blocked.", fg.targetPackage);
+        }
+
+        // Close only a confirmed still-open settings sheet, never press Back blindly in composer.
+        for (int i = 0; i < 2 && FlowOutputQualityPolicy.hasOrientationChoices(fg.elements); i++) {
+            if (Thread.currentThread().isInterrupted()) return ActionOutcome.error("TASK_INTERRUPTED", "Orientation interrupted.", fg.targetPackage);
+            driver.goBack("google_flow");
+            fg = waitForScreenMatching("google_flow",
+                els -> !FlowOutputQualityPolicy.hasOrientationChoices(els) && UiCheckHelper.findPromptInputField(els) != null,
+                Math.min(foregroundTimeoutMs, 1800L));
+            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+                return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Could not return to Flow composer.", fg.targetPackage);
+            }
+        }
+        if (FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
+            || (UiCheckHelper.findPromptInputField(fg.elements) == null && UiCheckHelper.findFlowPromptTapTarget(fg.elements) == null)
+            || FlowOutputQualityPolicy.PORTRAIT.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))) {
+            return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Landscape selection was not retained when returning to composer.", fg.targetPackage);
+        }
+        telemetry.flowAspectRatioStatus = FlowOutputQualityPolicy.LANDSCAPE;
+        telemetry.flowOutputQualityStatus = "SOURCE_TEXT_LOCK_AND_NONVOCAL_AUDIO_REQUESTED";
+        telemetry.nextAutomaticAction = "Preserve artwork and enter full quality-guarded animation prompt";
+        emitLiveDiag(listener, telemetry);
+        return fg;
     }
 
     private ActionOutcome waitForScreenMatching(
@@ -4235,6 +4386,8 @@ public class GoogleFlowStepAutomation {
         d.promptVerificationStatus = t.promptVerificationStatus;
         d.generateButtonState = t.generateButtonState;
         d.generationConfirmationStatus = t.generationConfirmationStatus;
+        d.flowAspectRatioStatus = t.flowAspectRatioStatus;
+        d.flowOutputQualityStatus = t.flowOutputQualityStatus;
         d.attachmentCandidateCount = t.attachmentCandidateCount;
         d.composerThumbnailBounds = t.composerThumbnailBounds;
         d.attachmentVisualMatchScore = t.attachmentVisualMatchScore;
@@ -4407,6 +4560,12 @@ public class GoogleFlowStepAutomation {
             }
         }
 
+        // Rejected clips are gaps to regenerate, not completed/skipped scenes.
+        JSONArray rejectedRows = artifacts.optJSONArray("googleFlowRejectedClips");
+        if (rejectedRows != null) for (int i = 0; i < rejectedRows.length(); i++) {
+            JSONObject row = rejectedRows.optJSONObject(i);
+            if (row != null) skippedScenes.add(row.optInt("sceneNumber", 0));
+        }
         int verifiedCount = 0;
         int prevSceneNumber = 0;
         for (int i = 0; i < clips.length(); i++) {
@@ -4436,7 +4595,38 @@ public class GoogleFlowStepAutomation {
             String path = entry.optString("relativePath", entry.optString("filePath", ""));
             String expectedSha = entry.optString("sha256", "");
             File resolved = projectRepository.resolveArtifactFile(projectId, path);
-            ArtifactCheckResult check = artifactVerifier.verifyVideoClipFile(resolved, expectedSha);
+            ArtifactCheckResult check = driver.supportsFlowOutputQualityPolicy()
+                ? artifactVerifier.verifyFlowLandscapeClipFile(resolved, expectedSha)
+                : artifactVerifier.verifyVideoClipFile(resolved, expectedSha);
+            if (!check.verified && "FLOW_CLIP_ASPECT_RATIO_MISMATCH".equals(check.status)) {
+                // Preserve the old file and its hash, but remove it from approved delivery.
+                final int rejectedScene = storedSceneNumber;
+                final String rejection = check.detail;
+                boolean quarantined = projectRepository.updateWorkflowArtifacts(projectId, data -> {
+                    JSONArray current = data.optJSONArray("generatedClips");
+                    JSONArray valid = new JSONArray();
+                    JSONArray rejected = data.optJSONArray("googleFlowRejectedClips");
+                    if (rejected == null) rejected = new JSONArray();
+                    if (current != null) for (int k = 0; k < current.length(); k++) {
+                        JSONObject item = current.optJSONObject(k);
+                        if (item != null && item.optInt("sceneNumber", k + 1) == rejectedScene) {
+                            JSONObject copy = new JSONObject(item.toString());
+                            copy.put("rejectionReason", rejection);
+                            rejected.put(copy);
+                        } else if (item != null) {
+                            valid.put(item);
+                        }
+                    }
+                    data.put("generatedClips", valid);
+                    data.put("googleFlowRejectedClips", rejected);
+                });
+                if (quarantined) {
+                    GoogleFlowSceneModels.updateSceneState(projectRepository, projectId, rejectedScene, SceneState.FAILED,
+                        "FLOW_CLIP_ASPECT_RATIO_MISMATCH", rejection, null, null);
+                    return new ClipVerificationSummary(verifiedCount, false,
+                        "Scene " + rejectedScene + ": " + rejection + " Old clip retained; use Retry Failed Scene.", verifiedNums);
+                }
+            }
             if (!check.verified) {
                 return new ClipVerificationSummary(
                     verifiedCount,

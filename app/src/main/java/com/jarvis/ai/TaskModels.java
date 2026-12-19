@@ -250,6 +250,8 @@ public final class TaskModels {
         public String promptVerificationStatus = "";
         public String generateButtonState = "";
         public String generationConfirmationStatus = "";
+        public String flowAspectRatioStatus = "";
+        public String flowOutputQualityStatus = "";
         public int attachmentCandidateCount;
         public String composerThumbnailBounds = "";
         public String attachmentVisualMatchScore = "";
@@ -338,6 +340,8 @@ public final class TaskModels {
             d.promptVerificationStatus = promptVerificationStatus != null ? promptVerificationStatus : "";
             d.generateButtonState = generateButtonState != null ? generateButtonState : "";
             d.generationConfirmationStatus = generationConfirmationStatus != null ? generationConfirmationStatus : "";
+            d.flowAspectRatioStatus = flowAspectRatioStatus != null ? flowAspectRatioStatus : "";
+            d.flowOutputQualityStatus = flowOutputQualityStatus != null ? flowOutputQualityStatus : "";
             d.attachmentCandidateCount = attachmentCandidateCount;
             d.composerThumbnailBounds = composerThumbnailBounds != null ? composerThumbnailBounds : "";
             d.attachmentVisualMatchScore = attachmentVisualMatchScore != null ? attachmentVisualMatchScore : "";
@@ -426,6 +430,8 @@ public final class TaskModels {
                 json.put("promptVerificationStatus", promptVerificationStatus != null ? promptVerificationStatus : "");
                 json.put("generateButtonState", generateButtonState != null ? generateButtonState : "");
                 json.put("generationConfirmationStatus", generationConfirmationStatus != null ? generationConfirmationStatus : "");
+                json.put("flowAspectRatioStatus", flowAspectRatioStatus != null ? flowAspectRatioStatus : "");
+                json.put("flowOutputQualityStatus", flowOutputQualityStatus != null ? flowOutputQualityStatus : "");
                 json.put("attachmentCandidateCount", attachmentCandidateCount);
                 json.put("composerThumbnailBounds", composerThumbnailBounds != null ? composerThumbnailBounds : "");
                 json.put("attachmentVisualMatchScore", attachmentVisualMatchScore != null ? attachmentVisualMatchScore : "");
@@ -518,6 +524,8 @@ public final class TaskModels {
             d.promptVerificationStatus = json.optString("promptVerificationStatus", "");
             d.generateButtonState = json.optString("generateButtonState", "");
             d.generationConfirmationStatus = json.optString("generationConfirmationStatus", "");
+            d.flowAspectRatioStatus = json.optString("flowAspectRatioStatus", "");
+            d.flowOutputQualityStatus = json.optString("flowOutputQualityStatus", "");
             d.attachmentCandidateCount = json.optInt("attachmentCandidateCount", 0);
             d.composerThumbnailBounds = json.optString("composerThumbnailBounds", "");
             d.attachmentVisualMatchScore = json.optString("attachmentVisualMatchScore", "");

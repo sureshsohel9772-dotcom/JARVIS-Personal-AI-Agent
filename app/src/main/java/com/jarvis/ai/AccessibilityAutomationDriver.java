@@ -35,6 +35,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override public boolean supportsAdaptiveUiActions() { return true; }
+    @Override public boolean supportsFlowOutputQualityPolicy() { return true; }
 
     @Override public String readVerifiedControl(String targetPackage, String action) {
         return appContext.getSharedPreferences("jarvis_verified_ui_actions", Context.MODE_PRIVATE)
@@ -917,7 +918,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optInt("right", 0),
                 obj.optInt("bottom", 0),
                 obj.optBoolean("canScrollForward", false),
-                FlowPromptReadback.fromJson(obj)
+                FlowPromptReadback.fromJson(obj), obj.optBoolean("flowSelected", false),
+                obj.optBoolean("flowChecked", false), obj.optString("flowControlState", "")
             ));
         }
         return list;

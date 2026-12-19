@@ -1630,6 +1630,12 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.generateButtonState) {
         diagLines.push("<strong>Generate Button State:</strong> " + escapeHtmlSafe(d.generateButtonState));
       }
+      if (d.flowAspectRatioStatus) {
+        diagLines.push("<strong>Flow Aspect Ratio:</strong> " + escapeHtmlSafe(d.flowAspectRatioStatus));
+      }
+      if (d.flowOutputQualityStatus) {
+        diagLines.push("<strong>Flow Output Quality:</strong> " + escapeHtmlSafe(d.flowOutputQualityStatus));
+      }
       if (d.generationConfirmationStatus) {
         diagLines.push("<strong>Generation Confirmation:</strong> " + escapeHtmlSafe(d.generationConfirmationStatus));
       }

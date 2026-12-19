@@ -27,6 +27,9 @@ public interface AutomationDriver {
         public final int right;
         public final int bottom;
         final FlowPromptReadback flowPromptReadback;
+        final boolean flowSelected;
+        final boolean flowChecked;
+        final String flowControlState;
 
         public UiElementInfo(
             String viewId,
@@ -108,7 +111,20 @@ public interface AutomationDriver {
             int left, int top, int right, int bottom, boolean canScrollForward,
             FlowPromptReadback flowPromptReadback
         ) {
+            this(viewId, className, contentDesc, text, hintText, clickable, editable, scrollable,
+                enabled, left, top, right, bottom, canScrollForward, flowPromptReadback, false, false, "");
+        }
+
+        UiElementInfo(
+            String viewId, String className, String contentDesc, String text, String hintText,
+            boolean clickable, boolean editable, boolean scrollable, boolean enabled,
+            int left, int top, int right, int bottom, boolean canScrollForward,
+            FlowPromptReadback flowPromptReadback, boolean flowSelected, boolean flowChecked, String flowControlState
+        ) {
             this.flowPromptReadback = flowPromptReadback;
+            this.flowSelected = flowSelected;
+            this.flowChecked = flowChecked;
+            this.flowControlState = flowControlState == null ? "" : flowControlState;
             this.viewId = viewId != null ? viewId : "";
             this.className = className != null ? className : "";
             this.contentDesc = contentDesc != null ? contentDesc : "";
@@ -283,6 +299,9 @@ public interface AutomationDriver {
 
     /** Reusable action memory and optional device-side recovery capabilities. */
     default boolean supportsAdaptiveUiActions() { return false; }
+
+    /** Native Flow driver exposes live orientation settings; legacy/headless drivers need not emulate them. */
+    default boolean supportsFlowOutputQualityPolicy() { return false; }
     default String readVerifiedControl(String targetPackage, String action) { return ""; }
     default void rememberVerifiedControl(String targetPackage, String action, UiElementInfo control) {}
     default String chatGptDraftState(String expected) { return "UNKNOWN"; }

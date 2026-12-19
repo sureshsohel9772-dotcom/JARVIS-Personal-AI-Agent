@@ -27,6 +27,54 @@ final class FlowDownloadVisualControls {
         return total > 0 && bright >= total * .85;
     }
 
+    /**
+     * Native Flow dark settings sheet: two adjacent, exact OCR ratio labels,
+     * selected label is near-white on a slightly lighter dark tile; unselected
+     * is gray. Require both independent cues, or a uniquely bright filled chip.
+     * Returns 0 for unknown, 1 for landscape and 2 for portrait.
+     */
+    static int orientationPairSelection(Pixels p, int w, int h, int[] landscape, int[] portrait) {
+        if (!orientationPairGeometry(w, h, landscape, portrait)) return 0;
+        boolean lightL = selectedChip(p,w,h,landscape[0],landscape[1],landscape[2],landscape[3]);
+        boolean lightP = selectedChip(p,w,h,portrait[0],portrait[1],portrait[2],portrait[3]);
+        if (lightL != lightP) return lightL ? 1 : 2;
+        int[] l = orientationTileTones(p,w,h,landscape), r = orientationTileTones(p,w,h,portrait);
+        if (l[0] < 0 || r[0] < 0 || l[0] > 90 || r[0] > 90) return 0;
+        if (l[0] >= r[0]+4 && l[1] >= 195 && l[1] >= r[1]+35 && r[1] <= 180) return 1;
+        if (r[0] >= l[0]+4 && r[1] >= 195 && r[1] >= l[1]+35 && l[1] <= 180) return 2;
+        return 0;
+    }
+
+    static boolean orientationPairGeometry(int w, int h, int[] l, int[] r) {
+        if (w <= 0 || h <= 0 || l == null || r == null || l.length != 4 || r.length != 4) return false;
+        for (int[] a : new int[][]{l,r}) {
+            if (a[0]<0 || a[1]<h*.45 || a[2]>=w || a[3]>=h*.96
+                || a[2]<=a[0] || a[3]<=a[1] || a[3]-a[1]>h*.065 || a[2]-a[0]>w*.4) return false;
+        }
+        int lx=(l[0]+l[2])/2, rx=(r[0]+r[2])/2;
+        int ly=(l[1]+l[3])/2, ry=(r[1]+r[3])/2;
+        return lx<w*.49 && rx>w*.51 && rx-lx>w*.22 && Math.abs(ly-ry)<h*.025;
+    }
+
+    private static int[] orientationTileTones(Pixels p,int w,int h,int[] a) {
+        int margin=Math.max(4,(a[3]-a[1])/3);
+        if (a[1]-margin<0 || a[3]+margin>=h) return new int[]{-1,-1};
+        int[] hist=new int[256], bg=new int[256];
+        int n=0, m=0;
+        for(int x=a[0];x<a[2];x+=2) {
+            bg[gray(p,x,a[1]-margin)]++; bg[gray(p,x,a[3]+margin)]++; m+=2;
+            for(int y=a[1];y<a[3];y+=2) {hist[gray(p,x,y)]++; n++;}
+        }
+        if(n==0 || m==0) return new int[]{-1,-1};
+        return new int[]{percentile(bg,m,.5), percentile(hist,n,.94)};
+    }
+
+    private static int percentile(int[] hist,int n,double q) {
+        int sum=0;
+        for(int i=0;i<hist.length;i++) {sum+=hist[i]; if(sum>=Math.ceil(n*q)) return i;}
+        return 255;
+    }
+
     /** Play badges are white discs with a darker center triangle, on the card's left edge. */
     static List<int[]> playBadges(Pixels p, int w, int h, int tabBottom) {
         List<int[]> matches = new ArrayList<>();

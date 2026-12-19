@@ -148,6 +148,44 @@ final class FlowOutputQualityPolicy {
         return uniqueControl(matches);
     }
 
+    // Only a live, uniquely identified compact settings chip near the prompt can
+    // receive a touch fallback; never use the neighboring Generate/media buttons.
+    static boolean safeSettingsTouch(List<UiElementInfo> elements, UiElementInfo chip, UiElementInfo prompt) {
+        if (chip == null || prompt == null || hasOrientationChoices(elements)
+            || chip.right <= chip.left || chip.bottom <= chip.top || chip.editable || !chip.enabled) return false;
+        String id = identity(chip);
+        if (!(id.contains("generation_settings") || id.contains("creation_settings")
+            || id.contains("generation_options") || id.contains("video_settings")
+            || id.contains("aspect_ratio_selector") || id.contains("orientation_selector")
+            || id.contains("veo") || PORTRAIT.equals(optionRatio(chip)))) return false;
+        UiElementInfo generate = UiCheckHelper.findFlowGenerateButtonLookup(elements, prompt).button;
+        if (containsCenter(generate, chip)) return false;
+        for (UiElementInfo e : elements) {
+            if (e == chip || !containsCenter(e, chip)) continue;
+            String name = identity(e);
+            if (UiCheckHelper.isDurationSelectorElement(e) || name.contains("add media")
+                || name.contains("remove media") || name.matches(".*\\bout_[0-9].*")) return false;
+        }
+        return true;
+    }
+
+    static boolean safeLandscapeTouch(List<UiElementInfo> elements, UiElementInfo landscape) {
+        if (landscape == null || !landscape.enabled || landscape.right <= landscape.left
+            || landscape.bottom <= landscape.top || !LANDSCAPE.equals(optionRatio(landscape))
+            || !hasOrientationChoices(elements)) return false;
+        for (UiElementInfo e : elements) {
+            if (e == landscape || !containsCenter(e, landscape)) continue;
+            if (PORTRAIT.equals(optionRatio(e)) || UiCheckHelper.isDurationSelectorElement(e)) return false;
+        }
+        return true;
+    }
+
+    private static boolean containsCenter(UiElementInfo outer, UiElementInfo inner) {
+        if (outer == null || inner == null) return false;
+        int x = (inner.left + inner.right) / 2, y = (inner.top + inner.bottom) / 2;
+        return outer.left <= x && x < outer.right && outer.top <= y && y < outer.bottom;
+    }
+
     private static UiElementInfo uniqueControl(List<UiElementInfo> matches) {
         if (matches.isEmpty()) return null;
         UiElementInfo best = matches.get(0);

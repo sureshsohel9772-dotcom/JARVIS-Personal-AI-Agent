@@ -1814,6 +1814,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             Rect model = null, videos = null, all = null, images = null;
             Rect composerModel = null;
             int composerModels = 0;
+            Rect landscapeRatio = null, portraitRatio = null;
+            int landscapeLabels = 0, portraitLabels = 0;
             boolean menuOrDialog = false;
             FlowDownloadVisualControls.Pixels pixels = shot::getPixel;
             for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
@@ -1831,9 +1833,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         composerModels++;
                     }
                     String orientation = FlowOutputQualityPolicy.visualOrientationLabel(raw);
-                    if (!orientation.isEmpty()) {
-                        appendFlowVisualLabel(labels, orientation, b, sx, sy,
-                            FlowDownloadVisualControls.selectedChip(pixels, shot.getWidth(), shot.getHeight(), b.left,b.top,b.right,b.bottom));
+                    if ("Landscape".equals(orientation)) {
+                        landscapeRatio = b;
+                        landscapeLabels++;
+                    } else if ("Portrait".equals(orientation)) {
+                        portraitRatio = b;
+                        portraitLabels++;
+                    } else {
+                        // OCR can combine both adjacent labels into one line on this native sheet.
+                        for (com.google.mlkit.vision.text.Text.Element word : line.getElements()) {
+                            Rect wb = word.getBoundingBox();
+                            if (wb == null || wb.width() <= 0 || wb.height() <= 0) continue;
+                            String ratioWord = FlowOutputQualityPolicy.visualOrientationLabel(word.getText());
+                            if ("Landscape".equals(ratioWord)) { landscapeRatio = wb; landscapeLabels++; }
+                            if ("Portrait".equals(ratioWord)) { portraitRatio = wb; portraitLabels++; }
+                        }
                     }
                     if (!label.isEmpty()) {
                         appendFlowVisualLabel(labels, label, b, sx, sy,
@@ -1861,6 +1875,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
             int w = shot.getWidth(), h = shot.getHeight();
+            if (landscapeLabels == 1 && portraitLabels == 1 && landscapeRatio != null && portraitRatio != null) {
+                int[] lr = {landscapeRatio.left,landscapeRatio.top,landscapeRatio.right,landscapeRatio.bottom};
+                int[] pr = {portraitRatio.left,portraitRatio.top,portraitRatio.right,portraitRatio.bottom};
+                if (FlowDownloadVisualControls.orientationPairGeometry(w,h,lr,pr)) {
+                    int selected = FlowDownloadVisualControls.orientationPairSelection(pixels,w,h,lr,pr);
+                    appendFlowVisualLabel(labels,"Landscape",landscapeRatio,sx,sy,selected==1);
+                    appendFlowVisualLabel(labels,"Portrait",portraitRatio,sx,sy,selected==2);
+                }
+            }
             if (composerModels == 1 && composerModel != null && model == null && !menuOrDialog) {
                 appendFlowVisualLabel(labels, "Veo settings", composerModel, sx, sy, false);
             }

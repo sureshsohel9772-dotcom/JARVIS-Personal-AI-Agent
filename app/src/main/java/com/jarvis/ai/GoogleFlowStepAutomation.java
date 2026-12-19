@@ -4430,11 +4430,29 @@ public class GoogleFlowStepAutomation {
             recordClickedControl(telemetry, trigger);
             telemetry.currentAction = "OPENING_FLOW_ORIENTATION_SETTINGS";
             emitLiveDiag(listener, telemetry);
-            if (!clickFlowElement(trigger, "google_flow").ok) {
-                return ActionOutcome.error("FLOW_ORIENTATION_SETTINGS_NOT_FOUND", "Could not open orientation settings.", fg.targetPackage);
+            ActionOutcome open = clickFlowElement(trigger, "google_flow");
+            fg = awaitFlowOrientationState(open, FlowOutputQualityPolicy::hasOrientationChoices);
+            // ACTION_CLICK on the native Compose Veo text/parent can fail or report success
+            // without opening the bottom sheet. Reacquire the live chip, then touch its actual
+            // bounds once. Never use stored screen coordinates or tap the Generate arrow.
+            if (isLiveFlow(fg) && !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
+                && !Thread.currentThread().isInterrupted() && !FlowDownloadRecovery.isVisual(trigger)) {
+                UiElementInfo freshField = UiCheckHelper.findPromptInputField(fg.elements);
+                if (freshField == null) freshField = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
+                UiElementInfo freshTrigger = FlowOutputQualityPolicy.findSettingsTrigger(fg.elements, freshField);
+                if (FlowOutputQualityPolicy.safeSettingsTouch(fg.elements, freshTrigger, freshField)) {
+                    recordClickedControl(telemetry, freshTrigger);
+                    telemetry.currentAction = "TOUCHING_FLOW_ORIENTATION_SETTINGS";
+                    telemetry.watchdogRecoveryStatus = "SETTINGS_TOUCH_FALLBACK";
+                    emitLiveDiag(listener, telemetry);
+                    ActionOutcome touch = tapFlowOrientationControl(freshTrigger);
+                    fg = awaitFlowOrientationState(touch, FlowOutputQualityPolicy::hasOrientationChoices);
+                }
             }
-            fg = waitForScreenMatching("google_flow", FlowOutputQualityPolicy::hasOrientationChoices,
-                Math.min(foregroundTimeoutMs, 3500L));
+            if (!open.ok && (!isLiveFlow(fg) || !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements))) {
+                return ActionOutcome.error("FLOW_ORIENTATION_SETTINGS_NOT_FOUND",
+                    "Veo settings did not open after bounded live-control recovery.", fg.targetPackage);
+            }
         }
         if (fg.ok && !FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
             && driver.supportsFlowVisualDownloadNavigation()) {
@@ -4456,15 +4474,23 @@ public class GoogleFlowStepAutomation {
             recordClickedControl(telemetry, landscape);
             telemetry.currentAction = "SELECTING_FLOW_LANDSCAPE_16_9";
             emitLiveDiag(listener, telemetry);
-            if (!clickFlowElement(landscape, "google_flow").ok) {
-                return ActionOutcome.error("FLOW_LANDSCAPE_SELECT_FAILED", "16:9 Landscape selection failed.", fg.targetPackage);
-            }
-            fg = waitForScreenMatching("google_flow",
-                els -> FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(els)),
-                Math.min(foregroundTimeoutMs, 3500L));
-            if (fg.ok && !FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements))
-                && driver.supportsFlowVisualDownloadNavigation()) {
-                fg = inspectFlowNavigationWithVisual(fg);
+            ScreenCondition landscapeSelected =
+                els -> FlowOutputQualityPolicy.LANDSCAPE.equals(FlowOutputQualityPolicy.readSelectedRatio(els));
+            ActionOutcome select = clickFlowElement(landscape, "google_flow");
+            fg = awaitFlowOrientationState(select, landscapeSelected);
+            // A selected 9:16 option after a semantic click proves the requested change
+            // has not occurred. Retry only the uniquely identified live 16:9 option.
+            if (isLiveFlow(fg) && FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
+                && !landscapeSelected.matches(fg.elements) && !Thread.currentThread().isInterrupted()
+                && !FlowDownloadRecovery.isVisual(landscape)
+                && (!select.ok || FlowOutputQualityPolicy.PORTRAIT.equals(FlowOutputQualityPolicy.readSelectedRatio(fg.elements)))) {
+                UiElementInfo freshLandscape = FlowOutputQualityPolicy.findLandscapeOption(fg.elements);
+                if (FlowOutputQualityPolicy.safeLandscapeTouch(fg.elements, freshLandscape)) {
+                    recordClickedControl(telemetry, freshLandscape);
+                    telemetry.watchdogRecoveryStatus = "LANDSCAPE_TOUCH_FALLBACK";
+                    emitLiveDiag(listener, telemetry);
+                    fg = awaitFlowOrientationState(tapFlowOrientationControl(freshLandscape), landscapeSelected);
+                }
             }
         }
 
@@ -4484,8 +4510,14 @@ public class GoogleFlowStepAutomation {
                 els -> !FlowOutputQualityPolicy.hasOrientationChoices(els) && (UiCheckHelper.findPromptInputField(els) != null
                     || UiCheckHelper.findFlowPromptTapTarget(els) != null),
                 Math.min(foregroundTimeoutMs, 1800L));
-            if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+            if (!isLiveFlow(fg)) {
                 return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Could not return to Flow composer.", fg.targetPackage);
+            }
+            if (driver.supportsFlowVisualDownloadNavigation()) {
+                fg = inspectFlowNavigationWithVisual(fg);
+                if (!isLiveFlow(fg)) {
+                    return ActionOutcome.error("FLOW_ASPECT_RATIO_NOT_VERIFIED", "Flow changed while closing settings.", fg.targetPackage);
+                }
             }
         }
         if (FlowOutputQualityPolicy.hasOrientationChoices(fg.elements)
@@ -4498,6 +4530,30 @@ public class GoogleFlowStepAutomation {
         telemetry.nextAutomaticAction = "Preserve artwork and enter full quality-guarded animation prompt";
         emitLiveDiag(listener, telemetry);
         return fg;
+    }
+
+    private boolean isLiveFlow(ActionOutcome outcome) {
+        return outcome != null && outcome.ok
+            && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(outcome.targetPackage);
+    }
+
+    private ActionOutcome tapFlowOrientationControl(UiElementInfo control) {
+        if (Thread.currentThread().isInterrupted() || control == null
+            || control.right <= control.left || control.bottom <= control.top) {
+            return ActionOutcome.error("FLOW_ORIENTATION_TOUCH_UNSAFE", "No live touch target.", "");
+        }
+        return driver.tapAt((control.left + control.right) / 2f,
+            (control.top + control.bottom) / 2f, "google_flow");
+    }
+
+    private ActionOutcome awaitFlowOrientationState(ActionOutcome action, ScreenCondition condition) {
+        ActionOutcome current = waitForScreenMatching("google_flow", condition,
+            Math.min(foregroundTimeoutMs, action.ok ? 3500L : 500L));
+        if (isLiveFlow(current) && !condition.matches(current.elements)
+            && driver.supportsFlowVisualDownloadNavigation()) {
+            current = inspectFlowNavigationWithVisual(current);
+        }
+        return current;
     }
 
     private ActionOutcome waitForScreenMatching(

@@ -459,6 +459,61 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     }
 
     @Test
+    public void nativeVeoSettingsTouchFallback_verifiesLandscapeAndGenerates() throws Exception {
+        runNativeSettingsRecovery(PromptScenarioDriver.Mode.QUALITY_NATIVE_TOUCH, true);
+    }
+
+    @Test
+    public void nativeVeoSettingsFalseSuccess_recoversWithTouch() throws Exception {
+        runNativeSettingsRecovery(PromptScenarioDriver.Mode.QUALITY_NATIVE_SEMANTIC_NO_EFFECT, true);
+    }
+
+    @Test
+    public void nativeLandscapeTouchWithoutSelection_neverGenerates() throws Exception {
+        runNativeSettingsRecovery(PromptScenarioDriver.Mode.QUALITY_NATIVE_TOUCH_NO_EFFECT, false);
+    }
+
+    private void runNativeSettingsRecovery(PromptScenarioDriver.Mode mode, boolean shouldGenerate) throws Exception {
+        String projectId = "proj-real-native-" + mode.name();
+        ProjectRepository repo = createProject(projectId, 1, true);
+        PromptScenarioDriver driver = new PromptScenarioDriver(mode, projectId);
+        driver.hasAttached = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe(true)), grantedController(),
+            new FakeRichHandoff(repo), new FakeClipImporter(repo), 120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> {});
+        if (shouldGenerate) {
+            assertEquals(outcome.waitingReason + " / " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+            assertEquals(1, driver.generateClicks);
+        } else {
+            assertEquals("FLOW_ASPECT_RATIO_NOT_VERIFIED", outcome.waitingReason);
+            assertEquals(0, driver.generateClicks);
+        }
+        assertEquals(1, driver.settingsTouches);
+        assertEquals(1, driver.landscapeTouches);
+        assertEquals(0, driver.pickerOpenCount);
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void nativeDarkSettingsSheet_recognizesSelectedRatioAndRejectsAmbiguousPair() {
+        int[] l = {230,1900,340,1930}, r = {745,1900,855,1930};
+        // Approximate screenshot tones: selected tile #28292b/white, inactive #202124/gray.
+        FlowDownloadVisualControls.Pixels portrait = (x,y) -> {
+            boolean glyph = y>=1900 && y<1930 && x%6<2;
+            int gray = x<540 ? (glyph?128:32) : (glyph?235:40);
+            return (gray<<16)|(gray<<8)|gray;
+        };
+        FlowDownloadVisualControls.Pixels landscape = (x,y) -> portrait.get(1080-x,y);
+        FlowDownloadVisualControls.Pixels ambiguous = (x,y) -> 0x282828;
+        assertEquals(2, FlowDownloadVisualControls.orientationPairSelection(portrait,1080,2400,l,r));
+        assertEquals(1, FlowDownloadVisualControls.orientationPairSelection(landscape,1080,2400,l,r));
+        assertEquals(0, FlowDownloadVisualControls.orientationPairSelection(ambiguous,1080,2400,l,r));
+        assertFalse(FlowDownloadVisualControls.orientationPairGeometry(1080,2400,r,l));
+    }
+
+    @Test
     public void flowOutputPolicy_rejectsPortraitAndPreservesOriginalPrompt() throws Exception {
         assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1280, 720));
         assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1920, 1080));
@@ -626,6 +681,9 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         enum Mode {
             QUALITY_POLICY,
             QUALITY_UNCONFIRMED,
+            QUALITY_NATIVE_TOUCH,
+            QUALITY_NATIVE_TOUCH_NO_EFFECT,
+            QUALITY_NATIVE_SEMANTIC_NO_EFFECT,
             REDACTED_READBACK,
             NORMAL_SET_TEXT,
             SET_TEXT_FAILS_PASTE_SUCCEEDS,
@@ -651,6 +709,8 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         int setTextCalls = 0;
         int keyboardDismissCalls = 0;
         int generateClicks = 0;
+        int settingsTouches = 0;
+        int landscapeTouches = 0;
 
         Screen screen = Screen.FLOW_COMPOSER;
         int activeScene = 1;
@@ -671,7 +731,11 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         @Override public boolean isAccessibilityConnected() { return true; }
         @Override public boolean supportsAdaptiveUiActions() { return true; }
         @Override public boolean supportsFlowOutputQualityPolicy() {
-            return mode == Mode.QUALITY_POLICY || mode == Mode.QUALITY_UNCONFIRMED;
+            return mode == Mode.QUALITY_POLICY || mode == Mode.QUALITY_UNCONFIRMED || nativeTouchMode();
+        }
+        private boolean nativeTouchMode() {
+            return mode == Mode.QUALITY_NATIVE_TOUCH || mode == Mode.QUALITY_NATIVE_TOUCH_NO_EFFECT
+                || mode == Mode.QUALITY_NATIVE_SEMANTIC_NO_EFFECT;
         }
         @Override public boolean isKeyboardVisible() { return keyboardOpen; }
         @Override public boolean launchApp(String targetAlias) { return true; }
@@ -711,8 +775,14 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                     // Protected settings that must NEVER be touched
                     els.add(el("dur_8s", "Button", "8s", "8s", "", true, false, false, true, 280, 960, 390, 1040));
                     if (supportsFlowOutputQualityPolicy()) {
-                        els.add(el("generation_settings", "Button", "Veo 3.1 Lite, " + (landscape ? "16:9" : "9:16"), "", "",
-                            true, false, false, true, 550, 1260, 850, 1380));
+                        if (nativeTouchMode()) {
+                            // Real native screenshot: no view id, model/count text on a combined chip.
+                            els.add(el("", "TextView", "", "Veo 3.1 - Lite x1", "",
+                                false, false, false, true, 539, 1297, 887, 1416));
+                        } else {
+                            els.add(el("generation_settings", "Button", "Veo 3.1 Lite, " + (landscape ? "16:9" : "9:16"), "", "",
+                                true, false, false, true, 550, 1260, 850, 1380));
+                        }
                         if (settingsOpen) {
                             els.add(new UiElementInfo("orientation_landscape", "RadioButton", "Landscape", "16:9", "",
                                 true, false, false, true, 100, 490, 450, 650, false, null, landscape, landscape,
@@ -823,11 +893,17 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
             clickedIds.add(viewId);
             seq.incrementAndGet();
+            if (nativeTouchMode() && "Veo 3.1 - Lite x1".equals(text)) {
+                return mode == Mode.QUALITY_NATIVE_SEMANTIC_NO_EFFECT
+                    ? ActionOutcome.success("no transition", JarvisAccessibilityService.PKG_GOOGLE_FLOW)
+                    : ActionOutcome.error("ACTION_FAILED", "native text action rejected", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
             if ("generation_settings".equals(viewId)) {
                 settingsOpen = true;
                 return ActionOutcome.success("settings", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
             if ("orientation_landscape".equals(viewId)) {
+                if (nativeTouchMode()) return ActionOutcome.error("ACTION_FAILED", "native radio action rejected", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
                 if (mode == Mode.QUALITY_POLICY) landscape = true;
                 return ActionOutcome.success("landscape tap", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
@@ -877,7 +953,18 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             }
             return ActionOutcome.success("back", getVerifiedPackage(t));
         }
-        @Override public ActionOutcome tapAt(float x, float y, String t) { return ActionOutcome.success("tap", getVerifiedPackage(t)); }
+        @Override public ActionOutcome tapAt(float x, float y, String t) {
+            if (nativeTouchMode() && screen == Screen.FLOW_COMPOSER) {
+                if (!settingsOpen && x >= 539 && x <= 887 && y >= 1297 && y <= 1416) {
+                    settingsTouches++;
+                    settingsOpen = true;
+                } else if (settingsOpen && x >= 100 && x <= 450 && y >= 490 && y <= 650) {
+                    landscapeTouches++;
+                    if (mode != Mode.QUALITY_NATIVE_TOUCH_NO_EFFECT) landscape = true;
+                }
+            }
+            return ActionOutcome.success("tap", getVerifiedPackage(t));
+        }
         @Override public ActionOutcome captureVisibleResponse(String t) { return ActionOutcome.error("UNSUPPORTED", "", ""); }
         @Override public ActionOutcome verifyFlowAttachmentVisualMatch(String path, String sha) {
             return ActionOutcome.success("MATCH (score=0.96)", JarvisAccessibilityService.PKG_GOOGLE_FLOW);

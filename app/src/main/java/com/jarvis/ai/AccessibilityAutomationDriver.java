@@ -153,7 +153,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String expectedImagePath,
         String expectedImageSha256
     ) {
-        return verifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256, "");
+        return verifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256, "", null);
     }
 
     @Override
@@ -162,11 +162,21 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         String expectedImageSha256,
         String fallbackJpegPath
     ) {
+        return verifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256, fallbackJpegPath, null);
+    }
+
+    @Override
+    public ActionOutcome verifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        java.util.List<String> otherSceneImagePaths
+    ) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("google_flow");
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.verifyFlowAttachmentVisualMatch(
-            appContext, expectedImagePath, expectedImageSha256, fallbackJpegPath, res -> {
+            appContext, expectedImagePath, expectedImageSha256, fallbackJpegRef, otherSceneImagePaths, res -> {
                 ref.set(res); latch.countDown();
             });
         if (!awaitLatch(latch)) return awaitFailure();

@@ -339,6 +339,20 @@ public interface AutomationDriver {
     }
 
     /**
+     * Full composer visual identity check comparing against verified source image, fallback JPEG
+     * (local file OR content:// MediaStore URI), and optional other project scene images so
+     * VERIFIED_WRONG requires genuine contradictory identity evidence.
+     */
+    default ActionOutcome verifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        List<String> otherSceneImagePaths
+    ) {
+        return verifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256, fallbackJpegRef);
+    }
+
+    /**
      * When Collections root exposes unlabeled category cards (missing accessibility text), uses an
      * ephemeral in-memory screenshot + card/label-strip contrast heuristics to return ranked candidate
      * bounds for "From this device". Callers MUST verify the resulting screen after every tap.

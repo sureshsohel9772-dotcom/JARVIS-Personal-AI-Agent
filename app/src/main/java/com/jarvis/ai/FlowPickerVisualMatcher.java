@@ -29,6 +29,57 @@ public final class FlowPickerVisualMatcher {
     /** Lower confidence bound when matched after luminance/dimming normalization with strong structural dHash. */
     public static final double ATTACHMENT_DIMMED_MIN_CONFIDENCE = 0.70;
     public static final double ATTACHMENT_DIMMED_MIN_DHASH = 0.75;
+    /** Contradictory-scene identity threshold required before EVER claiming VERIFIED_WRONG. */
+    public static final double CONTRADICTORY_SCENE_MIN_SCORE = 0.78;
+    public static final double CONTRADICTORY_SCENE_MIN_MARGIN = 0.14;
+
+    public static final String VERDICT_VERIFIED_CORRECT = "VERIFIED_CORRECT";
+    public static final String VERDICT_VERIFIED_WRONG = "VERIFIED_WRONG";
+    public static final String VERDICT_INCONCLUSIVE = "INCONCLUSIVE";
+    public static final String VERDICT_UPLOAD_PENDING = "UPLOAD_PENDING";
+    public static final String VERDICT_SCREENSHOT_UNAVAILABLE = "SCREENSHOT_UNAVAILABLE";
+
+    /** Maps accessibility display coordinates into screenshot bitmap pixel coordinates safely. */
+    public static final class CoordTransform {
+        public final int displayW;
+        public final int displayH;
+        public final int screenshotW;
+        public final int screenshotH;
+        public final double scaleX;
+        public final double scaleY;
+        public final int offsetX;
+        public final int offsetY;
+
+        public CoordTransform(
+            int displayW, int displayH, int screenshotW, int screenshotH, int offsetX, int offsetY
+        ) {
+            this.displayW = displayW > 0 ? displayW : screenshotW;
+            this.displayH = displayH > 0 ? displayH : screenshotH;
+            this.screenshotW = screenshotW > 0 ? screenshotW : this.displayW;
+            this.screenshotH = screenshotH > 0 ? screenshotH : this.displayH;
+            this.offsetX = offsetX;
+            this.offsetY = offsetY;
+            this.scaleX = this.displayW > 0 ? (this.screenshotW / (double) this.displayW) : 1.0;
+            this.scaleY = this.displayH > 0 ? (this.screenshotH / (double) this.displayH) : 1.0;
+        }
+
+        public int[] mapBounds(int left, int top, int right, int bottom) {
+            int l = (int) Math.round((left - offsetX) * scaleX);
+            int t = (int) Math.round((top - offsetY) * scaleY);
+            int r = (int) Math.round((right - offsetX) * scaleX);
+            int b = (int) Math.round((bottom - offsetY) * scaleY);
+            l = Math.max(0, Math.min(l, Math.max(0, screenshotW - 1)));
+            t = Math.max(0, Math.min(t, Math.max(0, screenshotH - 1)));
+            r = Math.max(l + 1, Math.min(r, Math.max(1, screenshotW)));
+            b = Math.max(t + 1, Math.min(b, Math.max(1, screenshotH)));
+            return new int[]{l, t, r, b};
+        }
+
+        public String toDiagnosticString() {
+            return String.format(java.util.Locale.US,
+                "sx=%.3f,sy=%.3f,ox=%d,oy=%d", scaleX, scaleY, offsetX, offsetY);
+        }
+    }
 
     private FlowPickerVisualMatcher() {
     }
@@ -329,6 +380,128 @@ public final class FlowPickerVisualMatcher {
     }
 
     /**
+     * Returns true when a pixel crop has meaningful visual detail (rejects flat dark UI backgrounds,
+     * keyboard backdrops, solid toolbar strips, and empty rounded cards).
+     */
+    public static boolean isLikelyImageRegion(int[] argb, int width, int height) {
+        if (argb == null || width < 16 || height < 16 || argb.length < (long) width * height) {
+            return false;
+        }
+        int stepX = Math.max(1, width / 16);
+        int stepY = Math.max(1, height / 16);
+        double lumSum = 0.0, lumSqSum = 0.0;
+        double satSum = 0.0;
+        int count = 0;
+        for (int y = height / 10; y < height - height / 10; y += stepY) {
+            int row = y * width;
+            for (int x = width / 10; x < width - width / 10; x += stepX) {
+                int px = argb[row + x];
+                int r = (px >>> 16) & 0xFF;
+                int g = (px >>> 8) & 0xFF;
+                int b = px & 0xFF;
+                double lum = (0.299 * r) + (0.587 * g) + (0.114 * b);
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                lumSum += lum;
+                lumSqSum += lum * lum;
+                satSum += (maxC - minC);
+                count++;
+            }
+        }
+        if (count < 16) return false;
+        double meanLum = lumSum / count;
+        double stdLum = Math.sqrt(Math.max(0.0, (lumSqSum / count) - (meanLum * meanLum)));
+        double meanSat = satSum / count;
+        return stdLum >= 14.0 || meanSat >= 18.0;
+    }
+
+    /**
+     * Detects and trims uniform padding/letterbox bands around a fit-cropped thumbnail inside a
+     * rounded square container. Returns [x, y, w, h] or null if no significant padding exists.
+     */
+    public static int[] detectTrimmedContentRect(int[] argb, int width, int height) {
+        if (argb == null || width < 24 || height < 24 || argb.length < (long) width * height) {
+            return null;
+        }
+        // Sample border reference color from midpoint edges (avoids rounded corner cutouts).
+        int top = 0, bottom = height - 1, left = 0, right = width - 1;
+        int maxTrimY = height / 4;
+        int maxTrimX = width / 4;
+        while (top < maxTrimY && isRowNearlyUniform(argb, width, top, width / 6, width - width / 6)) {
+            top++;
+        }
+        while (bottom > height - 1 - maxTrimY && isRowNearlyUniform(argb, width, bottom, width / 6, width - width / 6)) {
+            bottom--;
+        }
+        while (left < maxTrimX && isColNearlyUniform(argb, width, height, left, height / 6, height - height / 6)) {
+            left++;
+        }
+        while (right > width - 1 - maxTrimX && isColNearlyUniform(argb, width, height, right, height / 6, height - height / 6)) {
+            right--;
+        }
+        int tw = right - left + 1;
+        int th = bottom - top + 1;
+        if (tw < width / 2 || th < height / 2) return null;
+        if (top == 0 && left == 0 && tw == width && th == height) return null;
+        return new int[]{left, top, tw, th};
+    }
+
+    private static boolean isRowNearlyUniform(int[] argb, int width, int y, int x0, int x1) {
+        int base = argb[y * width + Math.max(0, x0)];
+        int br = (base >>> 16) & 0xFF, bg = (base >>> 8) & 0xFF, bb = base & 0xFF;
+        int step = Math.max(1, (x1 - x0) / 16);
+        for (int x = x0; x < x1; x += step) {
+            int px = argb[y * width + x];
+            int diff = Math.abs(((px >>> 16) & 0xFF) - br)
+                + Math.abs(((px >>> 8) & 0xFF) - bg)
+                + Math.abs((px & 0xFF) - bb);
+            if (diff > 28) return false;
+        }
+        return true;
+    }
+
+    private static boolean isColNearlyUniform(int[] argb, int width, int height, int x, int y0, int y1) {
+        int base = argb[Math.max(0, y0) * width + x];
+        int br = (base >>> 16) & 0xFF, bg = (base >>> 8) & 0xFF, bb = base & 0xFF;
+        int step = Math.max(1, (y1 - y0) / 16);
+        for (int y = y0; y < y1; y += step) {
+            int px = argb[y * width + x];
+            int diff = Math.abs(((px >>> 16) & 0xFF) - br)
+                + Math.abs(((px >>> 8) & 0xFF) - bg)
+                + Math.abs((px & 0xFF) - bb);
+            if (diff > 28) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Classifies attachment identity into VERIFIED_CORRECT, VERIFIED_WRONG, or INCONCLUSIVE.
+     * NEVER classifies a low similarity score alone (e.g. 0.174 on a dark/cropped strip) as VERIFIED_WRONG;
+     * requires reliable contradictory evidence (a different scene clearly beating the expected scene).
+     */
+    public static String classifyAttachmentIdentity(
+        double expectedScore,
+        double bestOtherSceneScore,
+        boolean fromSpeculativeStrip,
+        boolean candidateIsImageLike,
+        boolean dimmedNormalized
+    ) {
+        double threshold = dimmedNormalized ? ATTACHMENT_DIMMED_MIN_CONFIDENCE : ATTACHMENT_MIN_CONFIDENCE;
+        if (expectedScore >= threshold
+            && (bestOtherSceneScore < CONTRADICTORY_SCENE_MIN_SCORE
+                || expectedScore >= bestOtherSceneScore - 0.04)) {
+            return VERDICT_VERIFIED_CORRECT;
+        }
+        if (!fromSpeculativeStrip
+            && candidateIsImageLike
+            && bestOtherSceneScore >= CONTRADICTORY_SCENE_MIN_SCORE
+            && (bestOtherSceneScore - expectedScore) >= CONTRADICTORY_SCENE_MIN_MARGIN) {
+            return VERDICT_VERIFIED_WRONG;
+        }
+        return VERDICT_INCONCLUSIVE;
+    }
+
+    /**
      * Brightness/contrast-tolerant similarity for dimmed, darkened, or semi-transparent
      * upload/preview thumbnails in Google Flow composer while still rejecting unrelated images
      * or flat uniform placeholders.
@@ -374,8 +547,8 @@ public final class FlowPickerVisualMatcher {
 
     /**
      * Evaluates a composer thumbnail candidate against one or more reference signature sets
-     * (e.g., original source + published JPEG fallback) using raw, rounded-corner inset, and
-     * dimmed-preview-normalized comparisons.
+     * (e.g., original source + published JPEG fallback) using raw, fit-padded trim, rounded-corner
+     * inset, and dimmed-preview-normalized comparisons.
      */
     public static double bestComposerAttachmentSimilarity(
         List<ImageSignature> referenceSignatures,
@@ -391,6 +564,13 @@ public final class FlowPickerVisualMatcher {
         ImageSignature candFull = computeSignature(candidateArgb, candWidth, candHeight);
         ImageSignature candInset10 = computeInsetSignature(candidateArgb, candWidth, candHeight, 0.10);
         ImageSignature candInset16 = computeInsetSignature(candidateArgb, candWidth, candHeight, 0.16);
+        ImageSignature candFitTrim = null;
+        int[] trim = detectTrimmedContentRect(candidateArgb, candWidth, candHeight);
+        if (trim != null) {
+            candFitTrim = computeRegionSignature(
+                candidateArgb, candWidth, candHeight, trim[0], trim[1], trim[2], trim[3]
+            );
+        }
         ImageSignature candSqInset = null;
         double aspect = candWidth / (double) Math.max(1, candHeight);
         if (aspect > 1.25 || aspect < 0.80) {
@@ -405,8 +585,8 @@ public final class FlowPickerVisualMatcher {
         }
         double best = 0.0;
         String variant = "NONE";
-        ImageSignature[] candVars = {candFull, candInset10, candInset16, candSqInset};
-        String[] varNames = {"FULL", "ROUNDED_INSET_10", "ROUNDED_INSET_16", "CENTER_SQ_INSET"};
+        ImageSignature[] candVars = {candFull, candFitTrim, candInset10, candInset16, candSqInset};
+        String[] varNames = {"FULL", "FIT_TRIM", "ROUNDED_INSET_10", "ROUNDED_INSET_16", "CENTER_SQ_INSET"};
         for (ImageSignature ref : referenceSignatures) {
             if (ref == null) continue;
             for (int i = 0; i < candVars.length; i++) {

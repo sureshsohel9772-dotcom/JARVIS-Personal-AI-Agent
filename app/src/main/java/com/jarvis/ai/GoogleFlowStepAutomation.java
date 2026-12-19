@@ -193,6 +193,12 @@ public class GoogleFlowStepAutomation {
         String attachmentVerificationMethod = "";
         String attachmentVerificationFailureReason = "";
         String resumeRecoveryDecision = "";
+        String screenshotDimensions = "";
+        String displayDimensions = "";
+        String coordinateTransform = "";
+        String pickerIdentityEvidence = "";
+        String verificationConfidence = "";
+        String promptInsertionResult = "";
         String lastError = "";
         String nextAction = "";
     }
@@ -869,10 +875,21 @@ public class GoogleFlowStepAutomation {
                 && sceneIndicatorUnconflicted
                 && (hasVisibleCandidateOrIndicator || checkpointMatchesScene);
 
+            boolean reliableSelectionEvidence = hasReliableSelectionEvidence(
+                artifacts, projectId, sceneNumber, sourceImageSha256
+            );
+            List<String> otherSceneImagePaths = collectOtherSceneImagePaths(
+                projectId, images, sceneNumber
+            );
+            if (reliableSelectionEvidence) {
+                telemetry.pickerIdentityEvidence = formatSelectionEvidenceSummary(artifacts, sceneNumber);
+            }
+
             if (shouldProbeExistingComposer) {
                 AttachmentVerificationOutcome resumeCheck = stabilizeAndVerifyComposerAttachment(
                     fg, existingPrompt, verifiedImageFile, sourceImageSha256,
-                    false, checkpointMatchesScene, telemetry, diagnosticsListener
+                    otherSceneImagePaths, false, checkpointMatchesScene, reliableSelectionEvidence,
+                    telemetry, diagnosticsListener
                 );
                 if (resumeCheck.updatedFg != null) fg = resumeCheck.updatedFg;
                 if (resumeCheck.verified) {
@@ -889,6 +906,19 @@ public class GoogleFlowStepAutomation {
                     emitLiveDiag(diagnosticsListener, telemetry);
                     ActionOutcome cleared = tryRemoveWrongAttachment(fg, telemetry, diagnosticsListener);
                     if (cleared != null && cleared.ok) fg = cleared;
+                } else if ("INCONCLUSIVE".equals(resumeCheck.failureReason) && hasVisibleCandidateOrIndicator) {
+                    telemetry.resumeRecoveryDecision = "INCONCLUSIVE_ATTACHMENT_PRESERVED_NO_REMOVE";
+                    telemetry.attachmentVerificationFailureReason = "INCONCLUSIVE";
+                    telemetry.imageUploadStatus = "ATTACH_INCONCLUSIVE_PRESERVED";
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    return failOrWaitScene(
+                        projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_ATTACHED_IMAGE_NOT_VERIFIED",
+                        "Scene " + sceneNumber + " की attached image सुरक्षित रखी गई है लेकिन visual verification inconclusive है ("
+                            + resumeCheck.detail + ")।",
+                        "Composer में सही Scene " + sceneNumber + " image हो तो keyboard बंद करके Resume दबाएँ।",
+                        telemetry, diagnosticsListener
+                    );
                 } else {
                     telemetry.resumeRecoveryDecision = "NO_VERIFIED_ATTACHMENT_OPEN_PICKER";
                     telemetry.attachmentVerificationFailureReason = resumeCheck.failureReason;
@@ -906,7 +936,10 @@ public class GoogleFlowStepAutomation {
                 for (int attachAttempt = 0; attachAttempt <= MAX_PICKER_RECOVERY_ATTEMPTS && !attachVerified; attachAttempt++) {
                     if (attachAttempt > 0) {
                         telemetry.recoveryAttempt = attachAttempt;
+                        boolean alreadyHasReadableJpeg = !telemetry.jpegFallbackUri.isEmpty()
+                            && "READABLE".equals(telemetry.uriReadable);
                         boolean shouldEscalateJpeg = !triedJpegFallback
+                            && !alreadyHasReadableJpeg
                             && (GoogleFlowImageHandoff.isWebpFormat(telemetry.originalMimeType, telemetry.publishedFilename)
                                 || GoogleFlowImageHandoff.STATUS_REUSED_EXISTING.equals(telemetry.mediaStorePublishStatus)
                                 || attachAttempt == 1);
@@ -972,15 +1005,18 @@ public class GoogleFlowStepAutomation {
                                     && hasComposerAttachedImageAfterPicker(afterShare.elements, sharePrompt)
                                     && !UiCheckHelper.isFlowImageUploadInProgress(afterShare.elements)) {
                                     ActionOutcome shareVis = verifyAttachedImageVisually(
-                                        verifiedImageFile, sourceImageSha256, telemetry, diagnosticsListener
+                                        verifiedImageFile, sourceImageSha256, otherSceneImagePaths,
+                                        telemetry, diagnosticsListener
                                     );
-                                    if (shareVis == null || shareVis.ok || !shareVis.detail.contains("WRONG_IMAGE_MISMATCH")) {
+                                    if (!isConfirmedWrongAttachment(shareVis)) {
                                         fg = afterShare;
                                         telemetry.directIntentStatus = "VERIFIED_ATTACHED";
                                         telemetry.imageSelectionStatus = "SELECTED_VIA_SHARE_INTENT";
                                         telemetry.imageUploadStatus = "UPLOAD_VERIFIED";
                                         telemetry.attachmentVerificationStatus = (shareVis != null && shareVis.ok)
                                             ? "VERIFIED_VISUAL_MATCH" : "VERIFIED_ATTACHED_INDICATOR";
+                                        telemetry.verificationConfidence = (shareVis != null && shareVis.ok)
+                                            ? "HIGH_VISUAL" : "MEDIUM_COMBINED";
                                         telemetry.attachmentIdentityEvidence = (shareVis != null && shareVis.ok)
                                             ? "SHARE_INTENT+VISUAL_MATCH" : "SHARE_INTENT+INDICATOR";
                                         telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOAD_VERIFIED;
@@ -1067,9 +1103,19 @@ public class GoogleFlowStepAutomation {
                         }
                     }
 
+                    JSONObject postPickerArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+                    if (postPickerArtifacts != null) {
+                        artifacts = postPickerArtifacts;
+                    }
+                    boolean postPickerEvidence = hasReliableSelectionEvidence(
+                        artifacts, projectId, sceneNumber, sourceImageSha256
+                    );
+                    if (postPickerEvidence) {
+                        telemetry.pickerIdentityEvidence = formatSelectionEvidenceSummary(artifacts, sceneNumber);
+                    }
                     AttachmentVerificationOutcome verifyOutcome = stabilizeAndVerifyComposerAttachment(
                         fg, postUploadPrompt, verifiedImageFile, sourceImageSha256,
-                        true, true, telemetry, diagnosticsListener
+                        otherSceneImagePaths, true, true, postPickerEvidence, telemetry, diagnosticsListener
                     );
                     if (verifyOutcome.updatedFg != null) {
                         fg = verifyOutcome.updatedFg;
@@ -1106,6 +1152,22 @@ public class GoogleFlowStepAutomation {
                                 "FLOW_WRONG_IMAGE_ATTACHED",
                                 "Scene " + sceneNumber + " में गलत image attach हुई थी और हटा दी गई।",
                                 "सही Scene " + sceneNumber + " image सुनिश्चित करके Resume दबाएँ।",
+                                telemetry, diagnosticsListener
+                            );
+                        }
+                        if ("INCONCLUSIVE".equals(verifyOutcome.failureReason)) {
+                            // Never remove a potentially valid attachment on inconclusive visual score!
+                            telemetry.imageUploadStatus = "ATTACH_INCONCLUSIVE_PRESERVED";
+                            telemetry.attachmentVerificationStatus = "INCONCLUSIVE";
+                            telemetry.verificationConfidence = "LOW_INCONCLUSIVE";
+                            telemetry.nextAutomaticAction = "Preserve attached image; inspect composer and Resume";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                            return failOrWaitScene(
+                                projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                                "FLOW_ATTACHED_IMAGE_NOT_VERIFIED",
+                                "Scene " + sceneNumber + " की attached image सुरक्षित रखी गई है लेकिन visual verification inconclusive रहा ("
+                                    + verifyOutcome.detail + ")।",
+                                "Google Flow composer में सही Scene " + sceneNumber + " image देखकर Resume दबाएँ।",
                                 telemetry, diagnosticsListener
                             );
                         }
@@ -1246,6 +1308,7 @@ public class GoogleFlowStepAutomation {
             telemetry.promptVerificationStatus = existingVerify;
             telemetry.promptFocusStatus = "FOCUSED";
             telemetry.promptSubmissionStatus = "VERIFIED";
+            telemetry.promptInsertionResult = "VERIFIED_ALREADY_PRESENT";
             telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_VERIFIED;
             persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_VERIFIED, sceneNumber);
             emitLiveDiag(diagnosticsListener, telemetry);
@@ -1443,6 +1506,7 @@ public class GoogleFlowStepAutomation {
 
             if (!promptVerified) {
                 telemetry.promptSubmissionStatus = "ENTRY_FAILED";
+                telemetry.promptInsertionResult = "FAILED_" + lastVerifyStatus;
                 telemetry.promptVerificationStatus = lastVerifyStatus;
                 return failOrWaitScene(
                     projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -1459,6 +1523,7 @@ public class GoogleFlowStepAutomation {
                 || "PENDING".equals(telemetry.promptVerificationStatus))
                 ? "VERIFIED_EXACT" : telemetry.promptVerificationStatus;
             telemetry.promptSubmissionStatus = "VERIFIED";
+            telemetry.promptInsertionResult = "VERIFIED_INSERTED_" + telemetry.insertedPromptLength;
             telemetry.sceneCheckpoint = CHECKPOINT_PROMPT_VERIFIED;
             telemetry.lastSuccessfulUiTransition = "PROMPT_VERIFIED";
             persistFlowCheckpoint(projectId, CHECKPOINT_PROMPT_VERIFIED, sceneNumber);
@@ -2452,6 +2517,9 @@ public class GoogleFlowStepAutomation {
             expectedImageName + " via " + located.matchMethod + " (" + located.strategyUsed + ")");
 
         // Some Android Photo Picker variants require tapping Add / Done after selecting thumbnail
+        boolean doneClicked = false;
+        String doneLabel = "";
+        long doneClickedAtMs = 0L;
         ActionOutcome returnedToFlow = driver.waitForForeground("google_flow", Math.min(foregroundTimeoutMs, 2500L));
         if (!returnedToFlow.ok) {
             ActionOutcome stillPicker = driver.inspectScreen("file_picker");
@@ -2459,10 +2527,20 @@ public class GoogleFlowStepAutomation {
                 UiElementInfo confirmBtn = UiCheckHelper.findPickerConfirmAction(stillPicker.elements);
                 if (confirmBtn != null) {
                     recordClickedControl(telemetry, confirmBtn);
-                    navigator.clickPickerElement(confirmBtn);
+                    ActionOutcome doneOutcome = navigator.clickPickerElement(confirmBtn);
+                    doneClicked = doneOutcome != null && doneOutcome.ok;
+                    doneLabel = confirmBtn.text != null && !confirmBtn.text.trim().isEmpty()
+                        ? confirmBtn.text.trim()
+                        : (confirmBtn.contentDesc != null ? confirmBtn.contentDesc.trim() : "Done");
+                    doneClickedAtMs = System.currentTimeMillis();
                 }
             }
             returnedToFlow = driver.waitForForeground("google_flow", foregroundTimeoutMs);
+        } else {
+            // Single-select auto-return Photo Picker confirmed selection directly into Flow.
+            doneClicked = true;
+            doneLabel = "AUTO_RETURN_SELECTED";
+            doneClickedAtMs = System.currentTimeMillis();
         }
 
         if (!returnedToFlow.ok
@@ -2495,6 +2573,13 @@ public class GoogleFlowStepAutomation {
                 telemetry, diagnosticsListener
             );
         }
+        persistSelectionEvidence(
+            projectId, sceneNumber, telemetry, doneClicked, doneLabel, doneClickedAtMs, true
+        );
+        telemetry.pickerIdentityEvidence = formatSelectionEvidenceSummary(
+            projectRepository.loadWorkflowArtifacts(projectId), sceneNumber
+        );
+        emitLiveDiag(diagnosticsListener, telemetry);
         return null;
     }
 
@@ -2691,18 +2776,19 @@ public class GoogleFlowStepAutomation {
     }
 
     /**
-     * Bounded upload + rendering stabilization + identity verification loop for Google Flow composer.
-     * Supports unlabeled Android 16 Compose thumbnails via visual matching (source + JPEG fallback),
-     * distinguishes MISSING_ATTACHMENT / UPLOAD_PENDING / WRONG_ATTACHMENT / SCREENSHOT_UNAVAILABLE /
-     * VISUAL_MATCH_FAILED, and never marks an unrelated or missing image as verified.
+     * Bounded upload + rendering stabilization + 5-state identity verification loop for Google Flow composer.
+     * Distinguishes VERIFIED_CORRECT, VERIFIED_WRONG, INCONCLUSIVE, UPLOAD_PENDING, SCREENSHOT_UNAVAILABLE.
+     * Never treats a low visual score or speculative strip scan alone as proof of a wrong image.
      */
     private AttachmentVerificationOutcome stabilizeAndVerifyComposerAttachment(
         ActionOutcome initialFg,
         UiElementInfo initialPromptField,
         File verifiedImageFile,
         String sourceImageSha256,
+        List<String> otherSceneImagePaths,
         boolean fromFreshPickerDone,
         boolean pickerIdentityConfirmed,
+        boolean reliableSelectionEvidence,
         FlowTelemetry telemetry,
         DiagnosticsListener diagnosticsListener
     ) {
@@ -2719,6 +2805,7 @@ public class GoogleFlowStepAutomation {
         if (UiCheckHelper.isFlowImageUploadInProgress(fg.elements)) {
             telemetry.uploadStabilizationStatus = "UPLOAD_PENDING";
             telemetry.attachmentVerificationFailureReason = "UPLOAD_PENDING";
+            telemetry.verificationConfidence = "PENDING_UPLOAD";
             emitLiveDiag(diagnosticsListener, telemetry);
             return new AttachmentVerificationOutcome(false, fg, "UPLOAD_PENDING", "Upload spinner still active");
         }
@@ -2728,6 +2815,7 @@ public class GoogleFlowStepAutomation {
         String lastReason = "MISSING_ATTACHMENT";
         String lastDetail = "No attachment indicator or visual match found";
         boolean sawCandidateOrIndicator = false;
+        boolean triedKeyboardDismiss = false;
 
         for (int round = 0; round < maxRounds; round++) {
             UiElementInfo promptField = UiCheckHelper.findPromptInputField(fg.elements);
@@ -2749,7 +2837,7 @@ public class GoogleFlowStepAutomation {
 
             // Always run visual match verification when a verified source file is available.
             ActionOutcome visRes = verifyAttachedImageVisually(
-                verifiedImageFile, sourceImageSha256, telemetry, diagnosticsListener
+                verifiedImageFile, sourceImageSha256, otherSceneImagePaths, telemetry, diagnosticsListener
             );
             String visDetail = (visRes != null && visRes.detail != null) ? visRes.detail : "";
             String visCode = (visRes != null && visRes.code != null) ? visRes.code : "";
@@ -2758,7 +2846,8 @@ public class GoogleFlowStepAutomation {
             if (visRes != null && visRes.ok) {
                 telemetry.uploadStabilizationStatus = "STABILIZED";
                 telemetry.attachmentVerificationStatus = "VERIFIED_VISUAL_MATCH";
-                telemetry.attachmentIdentityEvidence = fromFreshPickerDone
+                telemetry.verificationConfidence = "HIGH_VISUAL";
+                telemetry.attachmentIdentityEvidence = (fromFreshPickerDone || reliableSelectionEvidence)
                     ? "PICKER_SELECTION+DONE+FLOW_TRANSITION+VISUAL_MATCH"
                     : "COMPOSER_VISUAL_MATCH";
                 if (telemetry.attachmentVerificationMethod.isEmpty()) {
@@ -2769,7 +2858,7 @@ public class GoogleFlowStepAutomation {
                 return new AttachmentVerificationOutcome(true, fg, "", visDetail);
             }
 
-            if (visRes != null && visDetail.contains("WRONG_IMAGE_MISMATCH")) {
+            if (isConfirmedWrongAttachment(visRes)) {
                 // On the first stabilization round after Done, preview may still be fading/rendering.
                 if (round < maxRounds - 1) {
                     lastReason = "WRONG_ATTACHMENT";
@@ -2785,9 +2874,28 @@ public class GoogleFlowStepAutomation {
                 }
                 telemetry.uploadStabilizationStatus = "FAILED_WRONG_IMAGE";
                 telemetry.attachmentVerificationStatus = "WRONG_IMAGE_MISMATCH";
+                telemetry.verificationConfidence = "HIGH_CONTRADICTORY";
                 telemetry.attachmentVerificationFailureReason = "WRONG_ATTACHMENT";
                 emitLiveDiag(diagnosticsListener, telemetry);
                 return new AttachmentVerificationOutcome(false, fg, "WRONG_ATTACHMENT", visDetail);
+            }
+
+            boolean isUploadPending = visDetail.contains("UPLOAD_PENDING");
+            if (isUploadPending) {
+                lastReason = "UPLOAD_PENDING";
+                lastDetail = visDetail;
+                telemetry.uploadStabilizationStatus = "UPLOAD_PENDING_RETRY_" + (round + 1);
+                telemetry.verificationConfidence = "PENDING_UPLOAD";
+                emitLiveDiag(diagnosticsListener, telemetry);
+                if (round < maxRounds - 1) {
+                    sleepQuietly(Math.min(pollIntervalMs, 450L));
+                    ActionOutcome next = driver.inspectScreen("google_flow");
+                    if (next.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(next.targetPackage)) {
+                        fg = next;
+                    }
+                    continue;
+                }
+                break;
             }
 
             boolean screenshotUnavailable = "UNSUPPORTED_ON_API_LEVEL".equals(visCode)
@@ -2795,20 +2903,23 @@ public class GoogleFlowStepAutomation {
                 || visDetail.contains("SCREENSHOT_ERROR")
                 || visRes == null;
 
+            boolean isInconclusive = visDetail.contains("INCONCLUSIVE")
+                || (visDetail.contains("WRONG_IMAGE_MISMATCH") && isSpeculativeStripMethod(telemetry.attachmentVerificationMethod));
+
             if (screenshotUnavailable) {
                 if (hasIndicator) {
                     telemetry.uploadStabilizationStatus = "STABILIZED_NO_SCREENSHOT";
                     telemetry.attachmentVerificationStatus = "VERIFIED_ATTACHED_INDICATOR";
                     telemetry.attachmentVerificationMethod = "ACCESSIBILITY_INDICATOR";
-                    telemetry.attachmentIdentityEvidence = fromFreshPickerDone
+                    telemetry.verificationConfidence = "MEDIUM_COMBINED";
+                    telemetry.attachmentIdentityEvidence = (fromFreshPickerDone || reliableSelectionEvidence)
                         ? "PICKER_SELECTION+DONE+FLOW_TRANSITION+INDICATOR"
                         : "ACCESSIBILITY_INDICATOR";
                     telemetry.attachmentVerificationFailureReason = "";
                     emitLiveDiag(diagnosticsListener, telemetry);
                     return new AttachmentVerificationOutcome(true, fg, "", "Verified via indicator");
                 }
-                if (fromFreshPickerDone && pickerIdentityConfirmed && !candidates.isEmpty()) {
-                    // Wait one extra tick on fresh Done so thumbnail settles before accepting structural evidence.
+                if ((fromFreshPickerDone && pickerIdentityConfirmed || reliableSelectionEvidence) && !candidates.isEmpty()) {
                     if (round == 0) {
                         telemetry.uploadStabilizationStatus = "STABILIZING_THUMBNAIL";
                         emitLiveDiag(diagnosticsListener, telemetry);
@@ -2822,6 +2933,7 @@ public class GoogleFlowStepAutomation {
                     telemetry.uploadStabilizationStatus = "STABILIZED_NO_SCREENSHOT";
                     telemetry.attachmentVerificationStatus = "VERIFIED_THUMBNAIL_WITH_PICKER_EVIDENCE";
                     telemetry.attachmentVerificationMethod = "COMPOSER_THUMBNAIL+PICKER_EVIDENCE";
+                    telemetry.verificationConfidence = "MEDIUM_COMBINED";
                     telemetry.attachmentIdentityEvidence = "PICKER_SELECTION+DONE+FLOW_TRANSITION+STABLE_THUMBNAIL";
                     telemetry.attachmentVerificationFailureReason = "";
                     emitLiveDiag(diagnosticsListener, telemetry);
@@ -2833,16 +2945,32 @@ public class GoogleFlowStepAutomation {
                 lastReason = "MISSING_ATTACHMENT";
                 lastDetail = visDetail;
             } else if (hasIndicator && visDetail.contains("VISUAL_MATCH_FAILED")) {
-                // Explicit attachment indicator exists inside Flow composer, and no WRONG_IMAGE_MISMATCH occurred.
                 telemetry.uploadStabilizationStatus = "STABILIZED_INDICATOR";
                 telemetry.attachmentVerificationStatus = "VERIFIED_ATTACHED_INDICATOR";
                 telemetry.attachmentVerificationMethod = "ACCESSIBILITY_INDICATOR";
-                telemetry.attachmentIdentityEvidence = fromFreshPickerDone
+                telemetry.verificationConfidence = "MEDIUM_COMBINED";
+                telemetry.attachmentIdentityEvidence = (fromFreshPickerDone || reliableSelectionEvidence)
                     ? "PICKER_SELECTION+DONE+FLOW_TRANSITION+INDICATOR"
                     : "ACCESSIBILITY_INDICATOR";
                 telemetry.attachmentVerificationFailureReason = "";
                 emitLiveDiag(diagnosticsListener, telemetry);
                 return new AttachmentVerificationOutcome(true, fg, "", visDetail);
+            } else if (isInconclusive) {
+                lastReason = "INCONCLUSIVE";
+                lastDetail = visDetail;
+                telemetry.attachmentVerificationStatus = "INCONCLUSIVE";
+                telemetry.verificationConfidence = "LOW_INCONCLUSIVE";
+                // Dismiss keyboard once during retries so thumbnail renders cleanly above the composer.
+                if (!triedKeyboardDismiss && driver.isKeyboardVisible() && round < maxRounds - 1) {
+                    triedKeyboardDismiss = true;
+                    telemetry.uploadStabilizationStatus = "DISMISSING_KEYBOARD_FOR_VERIFY";
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    ActionOutcome kbHide = driver.dismissTargetKeyboard("google_flow");
+                    if (kbHide != null && kbHide.ok) {
+                        fg = kbHide;
+                    }
+                    telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
+                }
             } else {
                 lastReason = sawCandidateOrIndicator ? "VISUAL_MATCH_FAILED" : "MISSING_ATTACHMENT";
                 lastDetail = visDetail;
@@ -2864,6 +2992,24 @@ public class GoogleFlowStepAutomation {
             }
         }
 
+        // Combined evidence fallback: ONLY when visual result was INCONCLUSIVE (never VERIFIED_WRONG),
+        // AND persisted picker selection evidence matches project/scene/URI/SHA-256/Done/composer transition,
+        // AND composer visibly shows the attached thumbnail or indicator.
+        if ("INCONCLUSIVE".equals(lastReason)
+            && reliableSelectionEvidence
+            && (sawCandidateOrIndicator || fromFreshPickerDone)) {
+            telemetry.uploadStabilizationStatus = "STABILIZED_COMBINED_EVIDENCE";
+            telemetry.attachmentVerificationStatus = "VERIFIED_COMBINED_EVIDENCE";
+            telemetry.verificationConfidence = "MEDIUM_COMBINED";
+            if (telemetry.pickerIdentityEvidence.isEmpty()) {
+                telemetry.pickerIdentityEvidence = "PROJECT+SCENE+URI+SHA256+PICKER+DONE+COMPOSER";
+            }
+            telemetry.attachmentIdentityEvidence = "PROJECT+SCENE+URI+SHA256+PICKER+DONE+COMPOSER";
+            telemetry.attachmentVerificationFailureReason = "";
+            emitLiveDiag(diagnosticsListener, telemetry);
+            return new AttachmentVerificationOutcome(true, fg, "", lastDetail);
+        }
+
         telemetry.uploadStabilizationStatus = "FAILED_" + lastReason;
         telemetry.attachmentVerificationStatus = lastReason;
         telemetry.attachmentVerificationFailureReason = lastReason;
@@ -2874,6 +3020,7 @@ public class GoogleFlowStepAutomation {
     private ActionOutcome verifyAttachedImageVisually(
         File verifiedImageFile,
         String sourceImageSha256,
+        List<String> otherSceneImagePaths,
         FlowTelemetry telemetry,
         DiagnosticsListener diagnosticsListener
     ) {
@@ -2882,33 +3029,154 @@ public class GoogleFlowStepAutomation {
         }
         telemetry.currentAction = "VERIFYING_ATTACHED_IMAGE";
         emitLiveDiag(diagnosticsListener, telemetry);
-        String fallbackLocalPath = resolveLocalFallbackJpegPath(telemetry);
+        String fallbackRef = resolveFallbackImageRef(telemetry);
         ActionOutcome res = driver.verifyFlowAttachmentVisualMatch(
-            verifiedImageFile.getAbsolutePath(), sourceImageSha256, fallbackLocalPath
+            verifiedImageFile.getAbsolutePath(),
+            sourceImageSha256,
+            fallbackRef,
+            otherSceneImagePaths != null ? otherSceneImagePaths : java.util.Collections.emptyList()
         );
-        if (res != null && res.ok) {
+        if (res != null) {
             applyParsedVisualVerifyFields(res.detail, telemetry);
-            telemetry.attachmentVerificationStatus = "VERIFIED_VISUAL_MATCH";
+            if (res.ok) {
+                telemetry.attachmentVerificationStatus = "VERIFIED_VISUAL_MATCH";
+                telemetry.verificationConfidence = "HIGH_VISUAL";
+            }
             emitLiveDiag(diagnosticsListener, telemetry);
         }
         return res;
     }
 
-    private static String resolveLocalFallbackJpegPath(FlowTelemetry telemetry) {
-        if (telemetry == null || telemetry.jpegFallbackUri == null || telemetry.jpegFallbackUri.isEmpty()) {
+    private static String resolveFallbackImageRef(FlowTelemetry telemetry) {
+        if (telemetry == null) {
             return "";
         }
-        String raw = telemetry.jpegFallbackUri.trim();
-        if (raw.startsWith("file://")) {
-            raw = raw.substring("file://".length());
+        if (telemetry.publishedMediaStoreUri != null
+            && telemetry.publishedMediaStoreUri.trim().startsWith("content://")) {
+            return telemetry.publishedMediaStoreUri.trim();
         }
-        if (raw.startsWith("/")) {
-            File f = new File(raw);
-            if (f.isFile() && f.canRead()) {
-                return f.getAbsolutePath();
+        if (telemetry.jpegFallbackUri != null && !telemetry.jpegFallbackUri.trim().isEmpty()) {
+            String raw = telemetry.jpegFallbackUri.trim();
+            if (raw.startsWith("content://")) {
+                return raw;
+            }
+            if (raw.startsWith("file://")) {
+                raw = raw.substring("file://".length());
+            }
+            if (raw.startsWith("/")) {
+                File f = new File(raw);
+                if (f.isFile() && f.canRead()) {
+                    return f.getAbsolutePath();
+                }
             }
         }
         return "";
+    }
+
+    private static boolean isSpeculativeStripMethod(String method) {
+        return method != null && method.startsWith("COMPOSER_STRIP_");
+    }
+
+    private static boolean isConfirmedWrongAttachment(ActionOutcome visRes) {
+        if (visRes == null || visRes.ok) {
+            return false;
+        }
+        String detail = visRes.detail != null ? visRes.detail : "";
+        if (detail.contains("VERIFIED_WRONG")) {
+            return true;
+        }
+        if (detail.contains("INCONCLUSIVE")) {
+            return false;
+        }
+        if (detail.contains("WRONG_IMAGE_MISMATCH")) {
+            String method = extractTagValue(detail, "method");
+            return !isSpeculativeStripMethod(method);
+        }
+        return false;
+    }
+
+    private List<String> collectOtherSceneImagePaths(
+        String projectId,
+        JSONArray images,
+        int currentSceneNumber
+    ) {
+        List<String> paths = new ArrayList<>();
+        if (images == null) {
+            return paths;
+        }
+        for (int i = 0; i < images.length(); i++) {
+            int entryScene = i + 1;
+            JSONObject entry = images.optJSONObject(i);
+            if (entry == null) continue;
+            int storedScene = entry.optInt("sceneNumber", entryScene);
+            if (storedScene == currentSceneNumber) continue;
+            String rel = entry.optString("relativePath", entry.optString("filePath", ""));
+            if (rel.trim().isEmpty()) continue;
+            File f = projectRepository.resolveArtifactFile(projectId, rel);
+            if (f != null && f.isFile() && f.canRead()) {
+                paths.add(f.getAbsolutePath());
+            }
+        }
+        return paths;
+    }
+
+    private void persistSelectionEvidence(
+        String projectId,
+        int sceneNumber,
+        FlowTelemetry telemetry,
+        boolean doneClicked,
+        String doneLabel,
+        long doneClickedAtMs,
+        boolean verifiedComposerTransition
+    ) {
+        if (telemetry == null) return;
+        projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            JSONObject evidence = new JSONObject();
+            evidence.put("projectId", projectId);
+            evidence.put("sceneNumber", sceneNumber);
+            evidence.put("canonicalUri", telemetry.publishedMediaStoreUri != null ? telemetry.publishedMediaStoreUri : "");
+            evidence.put("sourceSha256", telemetry.sourceSha256 != null ? telemetry.sourceSha256 : "");
+            evidence.put("publishedSha256", telemetry.publishedSha256 != null ? telemetry.publishedSha256 : "");
+            evidence.put("pickerMatchMethod", telemetry.imageMatchMethod != null ? telemetry.imageMatchMethod : "");
+            evidence.put("pickerStrategy", telemetry.pickerSearchStrategy != null ? telemetry.pickerSearchStrategy : "");
+            evidence.put("doneClicked", doneClicked);
+            evidence.put("doneLabel", doneLabel != null ? doneLabel : "");
+            evidence.put("doneClickedAtMs", doneClickedAtMs);
+            evidence.put("verifiedComposerTransition", verifiedComposerTransition);
+            data.put("googleFlowSelectionEvidence", evidence);
+        });
+    }
+
+    private static boolean hasReliableSelectionEvidence(
+        JSONObject artifacts,
+        String projectId,
+        int sceneNumber,
+        String expectedSourceSha256
+    ) {
+        if (artifacts == null) return false;
+        JSONObject ev = artifacts.optJSONObject("googleFlowSelectionEvidence");
+        if (ev == null) return false;
+        if (!projectId.equals(ev.optString("projectId", ""))) return false;
+        if (ev.optInt("sceneNumber", 0) != sceneNumber) return false;
+        String evSha = ev.optString("sourceSha256", "");
+        if (expectedSourceSha256 == null || expectedSourceSha256.isEmpty() || !expectedSourceSha256.equals(evSha)) {
+            return false;
+        }
+        String canonicalUri = ev.optString("canonicalUri", "");
+        if (canonicalUri.isEmpty()) return false;
+        return ev.optBoolean("doneClicked", false) && ev.optBoolean("verifiedComposerTransition", false);
+    }
+
+    private static String formatSelectionEvidenceSummary(JSONObject artifacts, int sceneNumber) {
+        if (artifacts == null) return "";
+        JSONObject ev = artifacts.optJSONObject("googleFlowSelectionEvidence");
+        if (ev == null || ev.optInt("sceneNumber", 0) != sceneNumber) return "";
+        String match = ev.optString("pickerMatchMethod", "");
+        String strat = ev.optString("pickerStrategy", "");
+        String label = ev.optString("doneLabel", "Done");
+        return "SCENE_" + sceneNumber + "+" + (match.isEmpty() ? "MATCH" : match)
+            + "+" + (strat.isEmpty() ? "PICKER" : strat)
+            + "+" + label + "+COMPOSER";
     }
 
     private static void applyParsedVisualVerifyFields(String detail, FlowTelemetry telemetry) {
@@ -2941,6 +3209,18 @@ public class GoogleFlowStepAutomation {
         if (!reason.isEmpty()) {
             telemetry.attachmentVerificationFailureReason = reason;
         }
+        String shot = extractTagValue(detail, "shot");
+        if (!shot.isEmpty()) {
+            telemetry.screenshotDimensions = shot;
+        }
+        String disp = extractTagValue(detail, "disp");
+        if (!disp.isEmpty()) {
+            telemetry.displayDimensions = disp;
+        }
+        String tf = extractTagValue(detail, "tf");
+        if (!tf.isEmpty()) {
+            telemetry.coordinateTransform = tf;
+        }
     }
 
     private static String extractTagValue(String text, String key) {
@@ -2952,7 +3232,7 @@ public class GoogleFlowStepAutomation {
         while (end < text.length()) {
             char c = text.charAt(end);
             if (c == ' ' || c == ')' || c == ';') break;
-            if (c == ',' && !"bounds".equals(key)) break;
+            if (c == ',' && !"bounds".equals(key) && !"tf".equals(key)) break;
             end++;
         }
         return text.substring(start, end).trim();
@@ -2980,13 +3260,18 @@ public class GoogleFlowStepAutomation {
         if (!UiCheckHelper.findFlowComposerAttachmentCandidates(elements, inputField).isEmpty()) {
             return true;
         }
+        if (telemetry != null && "VERIFIED_COMBINED_EVIDENCE".equals(telemetry.attachmentVerificationStatus)) {
+            // Preserve attachment accepted via reliable combined evidence unless genuine contradiction occurs.
+            return true;
+        }
         // Pure canvas-drawn Compose thumbnail (verified via COMPOSER_STRIP_*): re-verify visually.
         if (telemetry != null && telemetry.attachmentVerificationMethod.startsWith("COMPOSER_STRIP_")
             && verifiedImageFile != null) {
             ActionOutcome recheck = verifyAttachedImageVisually(
-                verifiedImageFile, sourceImageSha256, telemetry, diagnosticsListener
+                verifiedImageFile, sourceImageSha256, java.util.Collections.emptyList(),
+                telemetry, diagnosticsListener
             );
-            return recheck != null && recheck.ok;
+            return recheck != null && !isConfirmedWrongAttachment(recheck);
         }
         return false;
     }
@@ -3832,6 +4117,12 @@ public class GoogleFlowStepAutomation {
         d.attachmentVerificationMethod = t.attachmentVerificationMethod;
         d.attachmentVerificationFailureReason = t.attachmentVerificationFailureReason;
         d.resumeRecoveryDecision = t.resumeRecoveryDecision;
+        d.screenshotDimensions = t.screenshotDimensions;
+        d.displayDimensions = t.displayDimensions;
+        d.coordinateTransform = t.coordinateTransform;
+        d.pickerIdentityEvidence = t.pickerIdentityEvidence;
+        d.verificationConfidence = t.verificationConfidence;
+        d.promptInsertionResult = t.promptInsertionResult;
         d.lastError = t.lastError;
         d.nextAction = t.nextAction;
         d.updatedAtMs = System.currentTimeMillis();

@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1582,6 +1582,21 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.resumeRecoveryDecision) {
         diagLines.push("<strong>Resume Recovery Decision:</strong> " + escapeHtmlSafe(d.resumeRecoveryDecision));
       }
+      if (d.screenshotDimensions) {
+        diagLines.push("<strong>Screenshot Dimensions:</strong> " + escapeHtmlSafe(d.screenshotDimensions));
+      }
+      if (d.displayDimensions) {
+        diagLines.push("<strong>Display Dimensions:</strong> " + escapeHtmlSafe(d.displayDimensions));
+      }
+      if (d.coordinateTransform) {
+        diagLines.push("<strong>Coordinate Transform:</strong> " + escapeHtmlSafe(d.coordinateTransform));
+      }
+      if (d.pickerIdentityEvidence) {
+        diagLines.push("<strong>Picker Identity Evidence:</strong> " + escapeHtmlSafe(d.pickerIdentityEvidence));
+      }
+      if (d.verificationConfidence) {
+        diagLines.push("<strong>Verification Confidence:</strong> " + escapeHtmlSafe(d.verificationConfidence));
+      }
       if (typeof d.recoveryAttempt === "number" && d.recoveryAttempt > 0) {
         diagLines.push("<strong>Recovery Attempt:</strong> " + escapeHtmlSafe(String(d.recoveryAttempt)));
       }
@@ -1602,6 +1617,9 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.promptInsertionMethod) {
         diagLines.push("<strong>Prompt Insertion Method:</strong> " + escapeHtmlSafe(d.promptInsertionMethod));
+      }
+      if (d.promptInsertionResult) {
+        diagLines.push("<strong>Prompt Insertion Result:</strong> " + escapeHtmlSafe(d.promptInsertionResult));
       }
       if (d.promptVerificationStatus) {
         diagLines.push("<strong>Prompt Verification:</strong> " + escapeHtmlSafe(d.promptVerificationStatus));

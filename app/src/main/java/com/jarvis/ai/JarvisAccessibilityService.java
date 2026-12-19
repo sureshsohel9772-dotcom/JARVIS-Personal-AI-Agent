@@ -23,6 +23,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.net.Uri;
 import java.io.File;
 import android.os.Build;
 import android.os.Bundle;
@@ -1800,9 +1801,23 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String fallbackJpegPath,
         ActionCallback callback
     ) {
+        verifyFlowAttachmentVisualMatch(
+            context, expectedImagePath, expectedImageSha256, fallbackJpegPath, null, callback
+        );
+    }
+
+    /** Full visual verification comparing against source, local/content:// JPEG fallback, and optional other scene images. */
+    public static void verifyFlowAttachmentVisualMatch(
+        Context context,
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        List<String> otherSceneImagePaths,
+        ActionCallback callback
+    ) {
         runWorkerTask(context, callback, service ->
             service.performVerifyFlowAttachmentVisualMatch(
-                expectedImagePath, expectedImageSha256, fallbackJpegPath
+                expectedImagePath, expectedImageSha256, fallbackJpegRef, otherSceneImagePaths
             )
         );
     }
@@ -2188,7 +2203,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private ActionResult performVerifyFlowAttachmentVisualMatch(
         String expectedImagePath,
         String expectedImageSha256,
-        String fallbackJpegPath
+        String fallbackJpegRef,
+        List<String> otherSceneImagePaths
     ) {
         if (Build.VERSION.SDK_INT < 30) {
             return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
@@ -2236,7 +2252,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             safeRecycle(window.root);
         }
 
-        // Anchor strictly to the Google Flow composer (excludes toolbar icons, top bars, and unrelated gallery previews).
+        // Anchor strictly to the Google Flow composer (excludes toolbar icons, top bars, keyboard, and unrelated gallery previews).
         AutomationDriver.UiElementInfo promptField = UiCheckHelper.findPromptInputField(nodes);
         if (promptField == null) {
             promptField = UiCheckHelper.findFlowPromptTapTarget(nodes);
@@ -2245,14 +2261,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             UiCheckHelper.findFlowComposerAttachmentCandidates(nodes, promptField);
 
         Bitmap sourceBmp = decodeDownsampledBitmap(sourceFile, 256);
-        Bitmap fallbackBmp = null;
-        if (!isBlank(fallbackJpegPath)) {
-            File fbFile = new File(fallbackJpegPath);
-            if (fbFile.isFile() && fbFile.canRead()
-                && !fbFile.getAbsolutePath().equals(sourceFile.getAbsolutePath())) {
-                fallbackBmp = decodeDownsampledBitmap(fbFile, 256);
-            }
-        }
+        Bitmap fallbackBmp = decodeBitmapFromRef(fallbackJpegRef, sourceFile.getAbsolutePath(), 256);
         if (sourceBmp == null && fallbackBmp == null) {
             return ActionResult.error(ResultCode.ACTION_FAILED,
                 String.format(Locale.US, "UNVERIFIED: SOURCE_DECODE_FAILED (candidates=%d, reason=SOURCE_DECODE_FAILED)",
@@ -2260,15 +2269,31 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 PKG_GOOGLE_FLOW);
         }
 
+        // Optionally load other verified scenes from this project so VERIFIED_WRONG requires genuine contradiction.
+        List<FlowPickerVisualMatcher.ImageSignature> otherSceneRefs = new ArrayList<>();
+        if (otherSceneImagePaths != null) {
+            int loaded = 0;
+            for (String p : otherSceneImagePaths) {
+                if (loaded >= 4 || isBlank(p) || p.equals(sourceFile.getAbsolutePath())) continue;
+                File of = new File(p);
+                if (!of.isFile() || !of.canRead()) continue;
+                Bitmap ob = decodeDownsampledBitmap(of, 192);
+                if (ob != null) {
+                    try {
+                        addComposerRefsFromBitmap(otherSceneRefs, ob);
+                        loaded++;
+                    } finally {
+                        ob.recycle();
+                    }
+                }
+            }
+        }
+
         Bitmap screenBmp = null;
         try {
             List<FlowPickerVisualMatcher.ImageSignature> refs = new ArrayList<>();
-            if (sourceBmp != null) {
-                addComposerRefsFromBitmap(refs, sourceBmp);
-            }
-            if (fallbackBmp != null) {
-                addComposerRefsFromBitmap(refs, fallbackBmp);
-            }
+            if (sourceBmp != null) addComposerRefsFromBitmap(refs, sourceBmp);
+            if (fallbackBmp != null) addComposerRefsFromBitmap(refs, fallbackBmp);
 
             screenBmp = captureEphemeralScreen();
             if (screenBmp == null) {
@@ -2282,73 +2307,161 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
             int sw = screenBmp.getWidth();
             int sh = screenBmp.getHeight();
-            double bestScore = 0.0;
-            String bestBounds = "";
-            String bestMethod = "COMPOSER_NODE_VISUAL";
-            int evaluatedCount = 0;
+            int displayW = sw;
+            int displayH = sh;
+            int keyboardTop = sh;
+            try {
+                android.view.WindowManager wm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm != null && Build.VERSION.SDK_INT >= 30) {
+                    Rect wb = wm.getCurrentWindowMetrics().getBounds();
+                    if (wb.width() > 0 && wb.height() > 0) {
+                        displayW = wb.width();
+                        displayH = wb.height();
+                    }
+                }
+                List<AccessibilityWindowInfo> windows = getWindows();
+                if (windows != null) {
+                    for (AccessibilityWindowInfo wi : windows) {
+                        if (wi == null) continue;
+                        try {
+                            if (wi.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                                Rect kb = new Rect();
+                                wi.getBoundsInScreen(kb);
+                                if (!kb.isEmpty() && kb.top > 0 && kb.top < keyboardTop) {
+                                    keyboardTop = kb.top;
+                                }
+                            }
+                        } finally {
+                            wi.recycle();
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+
+            FlowPickerVisualMatcher.CoordTransform ct =
+                new FlowPickerVisualMatcher.CoordTransform(displayW, displayH, sw, sh, 0, 0);
+            String dimsDiag = String.format(Locale.US,
+                "shot=%dx%d,disp=%dx%d,tf=%s", sw, sh, displayW, displayH, ct.toDiagnosticString());
+
+            double bestNodeScore = 0.0;
+            double bestNodeOtherScore = 0.0;
+            boolean bestNodeImageLike = false;
+            String bestNodeBounds = "";
+            String bestNodeMethod = "COMPOSER_NODE_VISUAL";
+            int evaluatedNodeCount = 0;
             StringBuilder variantBuf = new StringBuilder();
 
-            // Phase 1: evaluate composer-scoped accessibility node bounds (including unlabeled Compose previews).
+            // Phase 1: evaluate composer-scoped accessibility node bounds using CoordTransform.
             for (AutomationDriver.UiElementInfo p : previews) {
-                int l = Math.max(0, Math.min(p.left, sw - 1));
-                int t = Math.max(0, Math.min(p.top, sh - 1));
-                int r = Math.max(l + 1, Math.min(p.right, sw));
-                int b = Math.max(t + 1, Math.min(p.bottom, sh));
+                int[] mapped = ct.mapBounds(p.left, p.top, p.right, p.bottom);
+                int l = mapped[0], t = mapped[1], r = mapped[2], b = mapped[3];
+                // Never sample inside the visible IME keyboard area.
+                if (t >= keyboardTop) continue;
                 int cw = r - l;
-                int ch = b - t;
+                int ch = Math.min(b, keyboardTop) - t;
                 if (cw < 32 || ch < 32) continue;
-                evaluatedCount++;
+                evaluatedNodeCount++;
                 Bitmap crop = Bitmap.createBitmap(screenBmp, l, t, cw, ch);
                 try {
                     int[] px = new int[cw * ch];
                     crop.getPixels(px, 0, cw, 0, 0, cw, ch);
+                    boolean imageLike = FlowPickerVisualMatcher.isLikelyImageRegion(px, cw, ch);
+                    if (!imageLike) continue;
                     double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
                         refs, px, cw, ch, variantBuf
                     );
-                    if (sim > bestScore) {
-                        bestScore = sim;
-                        bestBounds = l + "," + t + "," + r + "," + b;
-                        bestMethod = "COMPOSER_NODE_" + variantBuf;
+                    double otherSim = otherSceneRefs.isEmpty() ? 0.0
+                        : FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
+                            otherSceneRefs, px, cw, ch, new StringBuilder());
+                    if (sim > bestNodeScore || (bestNodeBounds.isEmpty() && imageLike)) {
+                        bestNodeScore = sim;
+                        bestNodeOtherScore = otherSim;
+                        bestNodeImageLike = true;
+                        bestNodeBounds = l + "," + t + "," + r + "," + (t + ch);
+                        bestNodeMethod = "COMPOSER_NODE_" + variantBuf;
                     }
                 } finally {
                     crop.recycle();
                 }
             }
 
-            // Phase 2: Compose-canvas fallback ONLY inside the tight composer preview strip immediately
-            // above/beside the prompt field when accessibility omits thumbnail node bounds entirely.
-            if (bestScore < FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE
-                && promptField != null && promptField.bottom > promptField.top && promptField.right > promptField.left) {
-                int stripTop = Math.max((int) (sh * 0.16), promptField.top - Math.min(460, Math.max(220, sh / 5)));
-                int stripBottom = Math.min(sh - 1, Math.max(promptField.top + 12, stripTop + 80));
-                int stripLeft = Math.max(0, promptField.left - 32);
-                int stripRight = Math.min(sw, Math.max(promptField.right, stripLeft + 260));
+            if (bestNodeScore > 0.0) {
+                boolean dimmed = bestNodeMethod.contains("DIMMED_NORM");
+                String verdict = FlowPickerVisualMatcher.classifyAttachmentIdentity(
+                    bestNodeScore, bestNodeOtherScore, false, bestNodeImageLike, dimmed
+                );
+                if (FlowPickerVisualMatcher.VERDICT_VERIFIED_CORRECT.equals(verdict)) {
+                    return ActionResult.success(
+                        String.format(Locale.US,
+                            "VERIFIED_CORRECT (score=%.3f, other=%.3f, candidates=%d, bounds=%s, method=%s, %s)",
+                            bestNodeScore, bestNodeOtherScore, evaluatedNodeCount, bestNodeBounds, bestNodeMethod, dimsDiag),
+                        PKG_GOOGLE_FLOW,
+                        "visual_attachment_verify"
+                    );
+                }
+                if (FlowPickerVisualMatcher.VERDICT_VERIFIED_WRONG.equals(verdict)) {
+                    return ActionResult.error(
+                        ResultCode.ELEMENT_NOT_FOUND,
+                        String.format(Locale.US,
+                            "VERIFIED_WRONG (best=%.3f, other=%.3f, candidates=%d, bounds=%s, method=%s, reason=VERIFIED_WRONG, %s)",
+                            bestNodeScore, bestNodeOtherScore, evaluatedNodeCount, bestNodeBounds, bestNodeMethod, dimsDiag),
+                        PKG_GOOGLE_FLOW
+                    );
+                }
+            }
+
+            // Phase 2: Bounded Compose-canvas fallback (AT MOST 12 high-variance image-like regions,
+            // NEVER 71 blind boxes, strictly excluding keyboard, top bar, and upper dimmed background).
+            double bestStripScore = 0.0;
+            String bestStripBounds = "";
+            String bestStripMethod = "COMPOSER_STRIP";
+            int stripEvaluated = 0;
+            if (promptField != null && promptField.bottom > promptField.top && promptField.right > promptField.left) {
+                int[] pMapped = ct.mapBounds(promptField.left, promptField.top, promptField.right, promptField.bottom);
+                int pLeft = pMapped[0], pTop = pMapped[1], pRight = pMapped[2], pBottom = pMapped[3];
+                int stripTop = Math.max((int) (sh * 0.22), pTop - Math.min(340, Math.max(180, sh / 7)));
+                int stripBottom = Math.min(Math.min(sh - 1, keyboardTop - 4), Math.max(pTop + 80, Math.min(pBottom, pTop + 200)));
+                int stripLeft = Math.max(0, pLeft - 24);
+                int stripRight = Math.min(sw, Math.max(stripLeft + 260, pRight));
                 int stripW = stripRight - stripLeft;
                 int stripH = stripBottom - stripTop;
-                if (stripW >= 96 && stripH >= 72) {
+                if (stripW >= 80 && stripH >= 72) {
                     int[] boxSizes = {
-                        Math.max(84, Math.min(stripH, Math.round(sh * 0.085f))),
-                        Math.max(108, Math.min(stripH, Math.round(sh * 0.12f))),
-                        Math.max(140, Math.min(stripH, Math.round(sh * 0.16f)))
+                        Math.max(88, Math.min(stripH, Math.round(sh * 0.085f))),
+                        Math.max(120, Math.min(stripH, Math.round(sh * 0.115f)))
                     };
+                    // Focus on left-aligned composer slots (where Google Flow renders attached thumbnail).
+                    int[] xOffsets = {0, Math.max(36, stripW / 12), Math.max(72, stripW / 6)};
+                    int maxStripBoxes = 12;
+                    outer:
                     for (int box : boxSizes) {
                         if (box > stripW || box > stripH) continue;
-                        int stepX = Math.max(28, box / 3);
-                        int stepY = Math.max(28, box / 3);
-                        for (int y = stripTop; y + box <= stripBottom; y += stepY) {
-                            for (int x = stripLeft; x + box <= stripRight; x += stepX) {
-                                evaluatedCount++;
+                        int[] yPositions = {
+                            stripTop,
+                            Math.max(stripTop, stripBottom - box),
+                            Math.max(stripTop, stripTop + (stripH - box) / 2)
+                        };
+                        for (int y : yPositions) {
+                            for (int xOff : xOffsets) {
+                                int x = Math.min(stripRight - box, stripLeft + xOff);
+                                if (x < stripLeft || y < stripTop || x + box > stripRight || y + box > stripBottom) continue;
+                                if (stripEvaluated >= maxStripBoxes) break outer;
                                 Bitmap crop = Bitmap.createBitmap(screenBmp, x, y, box, box);
                                 try {
                                     int[] px = new int[box * box];
                                     crop.getPixels(px, 0, box, 0, 0, box, box);
+                                    if (!FlowPickerVisualMatcher.isLikelyImageRegion(px, box, box)) {
+                                        continue;
+                                    }
+                                    stripEvaluated++;
                                     double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
                                         refs, px, box, box, variantBuf
                                     );
-                                    if (sim > bestScore) {
-                                        bestScore = sim;
-                                        bestBounds = x + "," + y + "," + (x + box) + "," + (y + box);
-                                        bestMethod = "COMPOSER_STRIP_" + variantBuf;
+                                    if (sim > bestStripScore) {
+                                        bestStripScore = sim;
+                                        bestStripBounds = x + "," + y + "," + (x + box) + "," + (y + box);
+                                        bestStripMethod = "COMPOSER_STRIP_" + variantBuf;
                                     }
                                 } finally {
                                     crop.recycle();
@@ -2359,36 +2472,38 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
 
-            double threshold = bestMethod.contains("DIMMED_NORM")
-                ? FlowPickerVisualMatcher.ATTACHMENT_DIMMED_MIN_CONFIDENCE
-                : FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE;
+            int totalEvaluated = evaluatedNodeCount + stripEvaluated;
+            if (bestStripScore > bestNodeScore) {
+                boolean dimmed = bestStripMethod.contains("DIMMED_NORM");
+                double threshold = dimmed
+                    ? FlowPickerVisualMatcher.ATTACHMENT_DIMMED_MIN_CONFIDENCE
+                    : FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE;
+                if (bestStripScore >= threshold) {
+                    return ActionResult.success(
+                        String.format(Locale.US,
+                            "VERIFIED_CORRECT (score=%.3f, candidates=%d, bounds=%s, method=%s, %s)",
+                            bestStripScore, totalEvaluated, bestStripBounds, bestStripMethod, dimsDiag),
+                        PKG_GOOGLE_FLOW,
+                        "visual_attachment_verify"
+                    );
+                }
+            }
 
-            if (evaluatedCount == 0) {
-                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
-                    "UNVERIFIED: MISSING_ATTACHMENT (candidates=0, reason=MISSING_ATTACHMENT)",
-                    PKG_GOOGLE_FLOW);
-            }
-            if (bestScore >= threshold) {
-                return ActionResult.success(
-                    String.format(Locale.US,
-                        "MATCH (score=%.3f, candidates=%d, bounds=%s, method=%s)",
-                        bestScore, evaluatedCount, bestBounds, bestMethod),
-                    PKG_GOOGLE_FLOW,
-                    "visual_attachment_verify"
-                );
-            }
-            if (previews.isEmpty()) {
+            double finalBest = Math.max(bestNodeScore, bestStripScore);
+            String finalBounds = bestStripScore > bestNodeScore ? bestStripBounds : bestNodeBounds;
+            String finalMethod = bestStripScore > bestNodeScore ? bestStripMethod : bestNodeMethod;
+            if (totalEvaluated == 0) {
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
                     String.format(Locale.US,
-                        "UNVERIFIED: VISUAL_MATCH_FAILED (best=%.3f < %.3f, candidates=%d, bounds=%s, method=%s, reason=VISUAL_MATCH_FAILED)",
-                        bestScore, threshold, evaluatedCount, bestBounds, bestMethod),
+                        "UNVERIFIED: INCONCLUSIVE (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, %s)", dimsDiag),
                     PKG_GOOGLE_FLOW);
             }
+            // NEVER emit VERIFIED_WRONG from low score alone or speculative strip fallback!
             return ActionResult.error(
                 ResultCode.ELEMENT_NOT_FOUND,
                 String.format(Locale.US,
-                    "WRONG_IMAGE_MISMATCH (best=%.3f < %.3f, candidates=%d, bounds=%s, method=%s, reason=WRONG_ATTACHMENT)",
-                    bestScore, threshold, evaluatedCount, bestBounds, bestMethod),
+                    "INCONCLUSIVE (best=%.3f, candidates=%d, bounds=%s, method=%s, reason=INCONCLUSIVE, %s)",
+                    finalBest, totalEvaluated, finalBounds, finalMethod, dimsDiag),
                 PKG_GOOGLE_FLOW
             );
         } catch (RuntimeException e) {
@@ -2401,6 +2516,45 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (fallbackBmp != null) fallbackBmp.recycle();
             if (sourceBmp != null) sourceBmp.recycle();
         }
+    }
+
+    private Bitmap decodeBitmapFromRef(String ref, String skipAbsolutePath, int maxDim) {
+        if (isBlank(ref)) return null;
+        String trimmed = ref.trim();
+        if (trimmed.startsWith("content://")) {
+            java.io.InputStream in = null;
+            try {
+                Uri uri = Uri.parse(trimmed);
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                in = getContentResolver().openInputStream(uri);
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, bounds);
+                in.close();
+                in = null;
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+                int sample = 1;
+                int maxSrc = Math.max(bounds.outWidth, bounds.outHeight);
+                while (maxSrc / (sample * 2) >= maxDim) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                in = getContentResolver().openInputStream(uri);
+                return in == null ? null : BitmapFactory.decodeStream(in, null, opts);
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                if (in != null) {
+                    try { in.close(); } catch (java.io.IOException ignored) {}
+                }
+            }
+        }
+        String path = trimmed.startsWith("file://") ? trimmed.substring("file://".length()) : trimmed;
+        File f = new File(path);
+        if (!f.isFile() || !f.canRead() || f.getAbsolutePath().equals(skipAbsolutePath)) {
+            return null;
+        }
+        return decodeDownsampledBitmap(f, maxDim);
     }
 
     private static void addComposerRefsFromBitmap(

@@ -2309,7 +2309,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             int sh = screenBmp.getHeight();
             int displayW = sw;
             int displayH = sh;
-            int keyboardTop = sh;
+            int keyboardTop = Integer.MAX_VALUE;
             try {
                 android.view.WindowManager wm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
                 if (wm != null && Build.VERSION.SDK_INT >= 30) {
@@ -2341,6 +2341,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
             FlowPickerVisualMatcher.CoordTransform ct =
                 new FlowPickerVisualMatcher.CoordTransform(displayW, displayH, sw, sh, 0, 0);
+            // IME bounds are in display coordinates; the screenshot may be scaled.
+            keyboardTop = keyboardTop == Integer.MAX_VALUE ? sh
+                : Math.min(sh, Math.round(keyboardTop * (sh / (float) displayH)));
             String dimsDiag = String.format(Locale.US,
                 "shot=%dx%d,disp=%dx%d,tf=%s", sw, sh, displayW, displayH, ct.toDiagnosticString());
 
@@ -2350,6 +2353,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String bestNodeBounds = "";
             String bestNodeMethod = "COMPOSER_NODE_VISUAL";
             int evaluatedNodeCount = 0;
+            int imageLikeNodeCount = 0;
             StringBuilder variantBuf = new StringBuilder();
 
             // Phase 1: evaluate composer-scoped accessibility node bounds using CoordTransform.
@@ -2368,6 +2372,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     crop.getPixels(px, 0, cw, 0, 0, cw, ch);
                     boolean imageLike = FlowPickerVisualMatcher.isLikelyImageRegion(px, cw, ch);
                     if (!imageLike) continue;
+                    imageLikeNodeCount++;
                     double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
                         refs, px, cw, ch, variantBuf
                     );
@@ -2492,10 +2497,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
             double finalBest = Math.max(bestNodeScore, bestStripScore);
             String finalBounds = bestStripScore > bestNodeScore ? bestStripBounds : bestNodeBounds;
             String finalMethod = bestStripScore > bestNodeScore ? bestStripMethod : bestNodeMethod;
-            if (totalEvaluated == 0) {
+            if (imageLikeNodeCount + stripEvaluated == 0) {
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
                     String.format(Locale.US,
-                        "UNVERIFIED: INCONCLUSIVE (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, %s)", dimsDiag),
+                        "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, %s)", dimsDiag),
                     PKG_GOOGLE_FLOW);
             }
             // NEVER emit VERIFIED_WRONG from low score alone or speculative strip fallback!

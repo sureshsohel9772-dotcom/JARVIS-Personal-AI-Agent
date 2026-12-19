@@ -2935,6 +2935,16 @@ public final class UiCheckHelper {
             String txt = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
             String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
             String combined = (vid + " " + desc + " " + txt).trim();
+            String normalizedControl = combined.replace('_', ' ').replace('-', ' ');
+            // An empty media slot can be a large unlabeled Compose View or an add_media resource ID.
+            // It is an action, never evidence of an attached image.
+            if (normalizedControl.contains("add media") || normalizedControl.contains("add image")
+                || normalizedControl.contains("add photo") || normalizedControl.contains("attach media")
+                || normalizedControl.contains("select image") || normalizedControl.contains("upload image")
+                || normalizedControl.contains("upload photo") || normalizedControl.contains("media button")
+                || normalizedControl.contains("frames button") || "+".equals(combined)) {
+                continue;
+            }
 
             // Skip known non-attachment controls (buttons, labels, modes, toolbar icons, remove X).
             if (!txt.isEmpty() && !combined.contains("jarvis_flow_scene")

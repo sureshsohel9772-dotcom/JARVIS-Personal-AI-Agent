@@ -123,6 +123,51 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         assertFalse(ev.optString("canonicalUri").isEmpty());
     }
 
+    @Test
+    public void resumeStaleSelectionEvidence_emptyComposerReopensPickerAndCompletesAllScenes() throws Exception {
+        String projectId = "proj-resume-empty-composer";
+        ProjectRepository repo = createProject(projectId, 4, true);
+        JSONObject firstImage = repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").getJSONObject(0);
+        String sha = firstImage.getString("sha256");
+        repo.updateWorkflowArtifacts(projectId, data -> {
+            data.put("googleFlowPickerImageScene", 1);
+            data.put("googleFlowSelectionEvidence", new JSONObject()
+                .put("projectId", projectId).put("sceneNumber", 1)
+                .put("canonicalUri", "content://media/external/images/media/1000242821")
+                .put("sourceSha256", sha).put("publishedSha256", sha)
+                .put("pickerMatchMethod", "VISUAL_PERCEPTUAL_HASH")
+                .put("doneClicked", true).put("verifiedComposerTransition", true));
+        });
+        FalseNegScenarioDriver driver = new FalseNegScenarioDriver(
+            FalseNegScenarioDriver.Mode.STALE_EMPTY_COMPOSER, projectId
+        );
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()),
+            grantedController(), new FakeRichHandoff(), new FakeClipImporter(repo),
+            120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals("Failed: " + outcome.waitingReason + " / " + outcome.detail,
+            StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue("An empty composer must reopen the picker", driver.pickerOpenCount >= 4);
+        assertEquals("Do not remove anything from an empty composer", 0, driver.removeClicks);
+        assertEquals(4, driver.generateClicks);
+        assertFalse("Never Generate without a live attachment", driver.generatedWithoutAttachment);
+        assertTrue(diags.stream().anyMatch(d -> "STALE_ATTACHMENT_CLEARED_OPEN_PICKER".equals(d.resumeRecoveryDecision)));
+        for (String prompt : driver.submittedPrompts) assertEquals(835, prompt.length());
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void addMediaComposeControl_isNotAnAttachmentCandidate() {
+        UiElementInfo prompt = el("flow_prompt_input", "EditText", "Prompt",
+            "", "What do you want to make?", true, true, false, true, 60, 1080, 860, 1220);
+        UiElementInfo add = el("add_media_btn", "android.view.View", "", "", "",
+            true, false, false, true, 41, 931, 245, 1135);
+        assertTrue(UiCheckHelper.findFlowComposerAttachmentCandidates(Arrays.asList(prompt, add), prompt).isEmpty());
+    }
+
     // -------------------------------------------------------------------------
     // 2. Resume with visible attachment and INCONCLUSIVE visual result (no saved
     //    selection evidence) preserves the image and NEVER calls remove_media_btn.
@@ -437,7 +482,8 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         enum Mode {
             STRIP_LOW_SCORE_0174,
             RESUME_INCONCLUSIVE_NO_EVIDENCE,
-            VERIFIED_WRONG_THEN_CORRECT
+            VERIFIED_WRONG_THEN_CORRECT,
+            STALE_EMPTY_COMPOSER
         }
 
         private enum Screen { FLOW_COMPOSER, PICKER_PROJECT_FOLDER, FLOW_GENERATING, FLOW_VIDEO_READY }
@@ -450,6 +496,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
         int removeClicks = 0;
         int pickerOpenCount = 0;
         int generateClicks = 0;
+        boolean generatedWithoutAttachment = false;
         int keyboardDismissCount = 0;
         boolean hasAttached = false;
         boolean wrongImageVisible = false;
@@ -520,6 +567,10 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                     els.add(el("model_veo", "Button", "Veo 3", "Veo 3", "", true, false, false, true, 550, 960, 710, 1040));
                     els.add(el("out_2x", "Button", "2x", "2x", "", true, false, false, true, 730, 960, 830, 1040));
                     els.add(el("add_media_btn", "ImageButton", "Add media", "", "", true, false, false, true, 60, 1260, 180, 1380));
+                    if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
+                        els.add(el("empty_project", "TextView", "", "No assets yet", "", false, false, false, true, 280, 350, 780, 440));
+                        els.add(el("add_media_slot", "android.view.View", "", "", "", true, false, false, true, 41, 931, 245, 1135));
+                    }
                     if (hasAttached) {
                         // Exact Moto G96 unlabeled Jetpack Compose thumbnail bounds
                         els.add(el("", "android.view.View", "", "", "", true, false, false, true, 41, 931, 245, 1135));
@@ -554,6 +605,12 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
             String expectedImagePath, String expectedImageSha256,
             String fallbackJpegRef, List<String> otherSceneImagePaths
         ) {
+            if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
+                // The former production driver returned INCONCLUSIVE even for zero matching image regions.
+                return ActionOutcome.error("ELEMENT_NOT_FOUND",
+                    "UNVERIFIED: INCONCLUSIVE (best=0.000, candidates=0, reason=MISSING_ATTACHMENT)",
+                    JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
             if (mode == Mode.STRIP_LOW_SCORE_0174 || mode == Mode.RESUME_INCONCLUSIVE_NO_EVIDENCE) {
                 return ActionOutcome.error(
                     "ELEMENT_NOT_FOUND",
@@ -613,6 +670,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                 return ActionOutcome.success("Done", JarvisAccessibilityService.PKG_GOOGLE_PHOTOPICKER);
             }
             if ("generate_btn".equals(viewId)) {
+                if (!hasAttached) generatedWithoutAttachment = true;
                 generateClicks++;
                 submittedPrompts.add(composerText);
                 genTicks = 1;

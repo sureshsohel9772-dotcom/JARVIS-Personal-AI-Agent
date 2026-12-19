@@ -827,6 +827,7 @@ public class GoogleFlowStepAutomation {
             int cpScene = artifacts.optInt("googleFlowCurrentScene", 0);
             boolean keepHigherCp = cpScene == sceneNumber && (
                 CHECKPOINT_IMAGE_ATTACHED.equals(cpNow)
+                    || CHECKPOINT_IMAGE_SELECTED.equals(cpNow)
                     || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(cpNow)
                     || CHECKPOINT_PROMPT_FOCUSED.equals(cpNow)
                     || CHECKPOINT_PROMPT_INSERTED.equals(cpNow)
@@ -851,6 +852,7 @@ public class GoogleFlowStepAutomation {
             int savedCpScene = artifacts.optInt("googleFlowCurrentScene", 0);
             boolean checkpointMatchesScene = savedCpScene == sceneNumber && (
                 CHECKPOINT_IMAGE_ATTACHED.equals(savedCp)
+                    || CHECKPOINT_IMAGE_SELECTED.equals(savedCp)
                     || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(savedCp)
                     || CHECKPOINT_IMAGE_UPLOADED.equals(savedCp)
                     || CHECKPOINT_THUMBNAIL_VISIBLE.equals(savedCp)
@@ -906,7 +908,15 @@ public class GoogleFlowStepAutomation {
                     emitLiveDiag(diagnosticsListener, telemetry);
                     ActionOutcome cleared = tryRemoveWrongAttachment(fg, telemetry, diagnosticsListener);
                     if (cleared != null && cleared.ok) fg = cleared;
-                } else if ("INCONCLUSIVE".equals(resumeCheck.failureReason) && hasVisibleCandidateOrIndicator) {
+                } else if ("MISSING_ATTACHMENT".equals(resumeCheck.failureReason)) {
+                    if (!clearMissingAttachmentCheckpoint(projectId, sceneNumber, telemetry, diagnosticsListener)) {
+                        return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                            "FLOW_ATTACHMENT_RECOVERY_SAVE_FAILED", "Could not save empty composer recovery.",
+                            "Resume to safely retry the current scene.", telemetry, diagnosticsListener);
+                    }
+                    JSONObject recovered = projectRepository.loadWorkflowArtifacts(projectId);
+                    if (recovered != null) artifacts = recovered;
+                } else if ("INCONCLUSIVE".equals(resumeCheck.failureReason)) {
                     telemetry.resumeRecoveryDecision = "INCONCLUSIVE_ATTACHMENT_PRESERVED_NO_REMOVE";
                     telemetry.attachmentVerificationFailureReason = "INCONCLUSIVE";
                     telemetry.imageUploadStatus = "ATTACH_INCONCLUSIVE_PRESERVED";
@@ -1170,6 +1180,16 @@ public class GoogleFlowStepAutomation {
                                 "Google Flow composer में सही Scene " + sceneNumber + " image देखकर Resume दबाएँ।",
                                 telemetry, diagnosticsListener
                             );
+                        }
+                        // A returned picker does not guarantee that the composer contains an image.
+                        if ("MISSING_ATTACHMENT".equals(verifyOutcome.failureReason)) {
+                            if (!clearMissingAttachmentCheckpoint(projectId, sceneNumber, telemetry, diagnosticsListener)) {
+                                return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                                    "FLOW_ATTACHMENT_RECOVERY_SAVE_FAILED", "Could not save empty composer recovery.",
+                                    "Resume to safely retry the current scene.", telemetry, diagnosticsListener);
+                            }
+                            JSONObject recovered = projectRepository.loadWorkflowArtifacts(projectId);
+                            if (recovered != null) artifacts = recovered;
                         }
                         // Missing / screenshot unavailable / visual match failed -> retry boundedly WITHOUT setting IMAGE_ATTACHED!
                         telemetry.imageUploadStatus = "ATTACH_UNVERIFIED";
@@ -2815,6 +2835,8 @@ public class GoogleFlowStepAutomation {
         String lastReason = "MISSING_ATTACHMENT";
         String lastDetail = "No attachment indicator or visual match found";
         boolean sawCandidateOrIndicator = false;
+        boolean currentVisibleAttachment = false;
+        int emptyComposerRounds = 0;
         boolean triedKeyboardDismiss = false;
 
         for (int round = 0; round < maxRounds; round++) {
@@ -2822,18 +2844,18 @@ public class GoogleFlowStepAutomation {
             if (promptField == null) {
                 promptField = UiCheckHelper.findFlowPromptTapTarget(fg.elements);
             }
-            if (promptField == null) {
-                promptField = initialPromptField;
-            }
-            boolean hasIndicator = hasComposerAttachedImageAfterPicker(fg.elements, promptField);
-            List<UiElementInfo> candidates = UiCheckHelper.findFlowComposerAttachmentCandidates(fg.elements, promptField);
+            // Do not transplant stale prompt/thumbnail bounds into a newly inspected window.
+            boolean hasIndicator = promptField != null && hasComposerAttachedImageAfterPicker(fg.elements, promptField);
+            List<UiElementInfo> candidates = promptField == null ? java.util.Collections.emptyList()
+                : UiCheckHelper.findFlowComposerAttachmentCandidates(fg.elements, promptField);
             telemetry.attachmentCandidateCount = candidates.size();
             if (!candidates.isEmpty()) {
                 telemetry.composerThumbnailBounds = UiCheckHelper.formatElementBounds(candidates.get(0));
             }
-            if (hasIndicator || !candidates.isEmpty()) {
-                sawCandidateOrIndicator = true;
-            }
+            currentVisibleAttachment = promptField != null && (hasIndicator || !candidates.isEmpty());
+            if (currentVisibleAttachment) sawCandidateOrIndicator = true;
+            boolean emptySlot = promptField != null && !hasIndicator
+                && candidates.isEmpty() && UiCheckHelper.findFlowMediaTriggerAction(fg.elements) != null;
 
             // Always run visual match verification when a verified source file is available.
             ActionOutcome visRes = verifyAttachedImageVisually(
@@ -2906,7 +2928,25 @@ public class GoogleFlowStepAutomation {
             boolean isInconclusive = visDetail.contains("INCONCLUSIVE")
                 || (visDetail.contains("WRONG_IMAGE_MISMATCH") && isSpeculativeStripMethod(telemetry.attachmentVerificationMethod));
 
-            if (screenshotUnavailable) {
+            // A confirmed empty slot wins over historical picker evidence and speculative low scores.
+            // Require a live composer and a successful screenshot result (not a missing screenshot).
+            boolean visualMissing = visDetail.contains("MISSING_ATTACHMENT");
+            if (promptField != null && !hasIndicator && !screenshotUnavailable
+                && (visualMissing || (emptySlot && isInconclusive))) {
+                currentVisibleAttachment = false;
+                emptyComposerRounds++;
+                lastReason = "MISSING_ATTACHMENT";
+                lastDetail = visDetail;
+                telemetry.attachmentVerificationStatus = "MISSING_ATTACHMENT";
+                telemetry.verificationConfidence = "LIVE_EMPTY_COMPOSER";
+                if (!triedKeyboardDismiss && driver.isKeyboardVisible() && round < maxRounds - 1) {
+                    triedKeyboardDismiss = true;
+                    ActionOutcome kbHide = driver.dismissTargetKeyboard("google_flow");
+                    if (kbHide != null && kbHide.ok) fg = kbHide;
+                    telemetry.keyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
+                }
+            } else if (screenshotUnavailable) {
+                emptyComposerRounds = 0;
                 if (hasIndicator) {
                     telemetry.uploadStabilizationStatus = "STABILIZED_NO_SCREENSHOT";
                     telemetry.attachmentVerificationStatus = "VERIFIED_ATTACHED_INDICATOR";
@@ -2941,9 +2981,6 @@ public class GoogleFlowStepAutomation {
                 }
                 lastReason = sawCandidateOrIndicator ? "SCREENSHOT_UNAVAILABLE" : "MISSING_ATTACHMENT";
                 lastDetail = visDetail.isEmpty() ? "Screenshot unavailable for unlabeled composer thumbnail" : visDetail;
-            } else if (visDetail.contains("MISSING_ATTACHMENT") && !hasIndicator) {
-                lastReason = "MISSING_ATTACHMENT";
-                lastDetail = visDetail;
             } else if (hasIndicator && visDetail.contains("VISUAL_MATCH_FAILED")) {
                 telemetry.uploadStabilizationStatus = "STABILIZED_INDICATOR";
                 telemetry.attachmentVerificationStatus = "VERIFIED_ATTACHED_INDICATOR";
@@ -2997,7 +3034,8 @@ public class GoogleFlowStepAutomation {
         // AND composer visibly shows the attached thumbnail or indicator.
         if ("INCONCLUSIVE".equals(lastReason)
             && reliableSelectionEvidence
-            && (sawCandidateOrIndicator || fromFreshPickerDone)) {
+            && currentVisibleAttachment
+            && emptyComposerRounds == 0) {
             telemetry.uploadStabilizationStatus = "STABILIZED_COMBINED_EVIDENCE";
             telemetry.attachmentVerificationStatus = "VERIFIED_COMBINED_EVIDENCE";
             telemetry.verificationConfidence = "MEDIUM_COMBINED";
@@ -3251,19 +3289,16 @@ public class GoogleFlowStepAutomation {
         FlowTelemetry telemetry,
         DiagnosticsListener diagnosticsListener
     ) {
+        if (!alreadyVerifiedForScene || inputField == null) {
+            return false;
+        }
         if (hasComposerAttachedImageAfterPicker(elements, inputField)) {
             return true;
-        }
-        if (!alreadyVerifiedForScene) {
-            return false;
         }
         if (!UiCheckHelper.findFlowComposerAttachmentCandidates(elements, inputField).isEmpty()) {
             return true;
         }
-        if (telemetry != null && "VERIFIED_COMBINED_EVIDENCE".equals(telemetry.attachmentVerificationStatus)) {
-            // Preserve attachment accepted via reliable combined evidence unless genuine contradiction occurs.
-            return true;
-        }
+        // Persisted combined evidence is identity history, never proof that a thumbnail is still present.
         // Pure canvas-drawn Compose thumbnail (verified via COMPOSER_STRIP_*): re-verify visually.
         if (telemetry != null && telemetry.attachmentVerificationMethod.startsWith("COMPOSER_STRIP_")
             && verifiedImageFile != null) {
@@ -3271,7 +3306,7 @@ public class GoogleFlowStepAutomation {
                 verifiedImageFile, sourceImageSha256, java.util.Collections.emptyList(),
                 telemetry, diagnosticsListener
             );
-            return recheck != null && !isConfirmedWrongAttachment(recheck);
+            return recheck != null && recheck.ok;
         }
         return false;
     }
@@ -4335,6 +4370,34 @@ public class GoogleFlowStepAutomation {
             data.put("googleFlowStageScene", sceneNumber);
             data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
         });
+    }
+
+    /** Clear only the pending scene's stale attachment evidence. Source assets and post-Generate state stay intact. */
+    private boolean clearMissingAttachmentCheckpoint(
+        String projectId, int sceneNumber, FlowTelemetry telemetry, DiagnosticsListener listener
+    ) {
+        boolean saved = projectRepository.updateWorkflowArtifacts(projectId, data -> {
+            JSONObject evidence = data.optJSONObject("googleFlowSelectionEvidence");
+            if (evidence != null && evidence.optInt("sceneNumber", 0) == sceneNumber) {
+                data.remove("googleFlowSelectionEvidence");
+            }
+            data.put("googleFlowCheckpoint", CHECKPOINT_COMPOSER_READY);
+            data.put("googleFlowCurrentScene", sceneNumber);
+            data.put("googleFlowStageUpdatedAtMs", System.currentTimeMillis());
+        });
+        if (saved) {
+            telemetry.sceneCheckpoint = CHECKPOINT_COMPOSER_READY;
+            telemetry.resumeRecoveryDecision = "STALE_ATTACHMENT_CLEARED_OPEN_PICKER";
+            telemetry.attachmentVerificationStatus = "MISSING_ATTACHMENT";
+            telemetry.imageSelectionStatus = "PENDING";
+            telemetry.imageUploadStatus = "OPENING_PICKER";
+            telemetry.pickerIdentityEvidence = "";
+            telemetry.attachmentIdentityEvidence = "";
+            telemetry.currentAction = "RECOVERING_EMPTY_COMPOSER";
+            telemetry.nextAutomaticAction = "Open Add media and select verified scene image";
+            emitLiveDiag(listener, telemetry);
+        }
+        return saved;
     }
 
     private boolean persistFlowCheckpoint(String projectId, String checkpoint, int sceneNumber) {

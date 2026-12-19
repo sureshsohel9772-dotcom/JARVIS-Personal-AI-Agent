@@ -326,6 +326,30 @@ public interface AutomationDriver {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual attachment verification unavailable.", "");
     }
 
+    /** Returns true if an Android soft-keyboard (TYPE_INPUT_METHOD) window is currently visible. */
+    default boolean isKeyboardVisible() {
+        return false;
+    }
+
+    /** Safely dismisses an open soft keyboard while inside Photo Picker without exiting the picker. */
+    default ActionOutcome dismissPickerKeyboard() {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Keyboard dismiss unavailable.", "file_picker");
+    }
+
+    /** Performs IME Search / Enter on the currently focused editable search field if supported. */
+    default ActionOutcome submitSearchAction(String targetAlias) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "IME search submit unavailable.", targetAlias);
+    }
+
+    /**
+     * Probes at runtime whether Google Flow declares an ACTION_SEND image receiver; launches it ONLY
+     * if declared. Never fakes success or bypasses Android security. Returns detail="UNSUPPORTED_NOT_DECLARED"
+     * when Google Flow does not expose a share-intent receiver.
+     */
+    default ActionOutcome tryLaunchFlowShareIntent(String contentUriString, String mimeType) {
+        return ActionOutcome.error("UNSUPPORTED_NOT_DECLARED", "Direct Flow share intent unavailable.", "");
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

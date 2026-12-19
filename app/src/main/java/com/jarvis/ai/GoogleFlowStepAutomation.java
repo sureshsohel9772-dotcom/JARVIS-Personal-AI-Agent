@@ -85,6 +85,16 @@ public class GoogleFlowStepAutomation {
         ) {
             return priorPersisted;
         }
+
+        /** Exports and verifies a high-quality JPEG compatibility copy (preserving original SHA-256 separately). */
+        default GoogleFlowImageHandoff.PublishResult publishJpegFallback(
+            File source,
+            String projectId,
+            int sceneNumber,
+            GoogleFlowImageHandoff.PublishResult priorPersisted
+        ) throws IOException {
+            return null;
+        }
     }
 
     public interface ClipImportBridge {
@@ -142,6 +152,17 @@ public class GoogleFlowStepAutomation {
         String attachmentVerificationStatus = "";
         int recoveryAttempt;
         String nextAutomaticAction = "";
+        String uriReadable = "";
+        String decodedImageDimensions = "";
+        String originalMimeType = "";
+        String convertedMimeType = "";
+        String jpegFallbackUri = "";
+        String mediaStoreIndexingStatus = "";
+        String actualPickerScreen = "";
+        String searchSubmissionStatus = "";
+        String keyboardState = "";
+        String collectionVisibility = "";
+        String directIntentStatus = "";
         String lastError = "";
         String nextAction = "";
     }
@@ -239,6 +260,16 @@ public class GoogleFlowStepAutomation {
                 String expectedSourceSha256
             ) {
                 return realHandoff.verifyPublishedRecord(priorPersisted, expectedSourceSha256);
+            }
+
+            @Override
+            public GoogleFlowImageHandoff.PublishResult publishJpegFallback(
+                File source,
+                String projectId,
+                int sceneNumber,
+                GoogleFlowImageHandoff.PublishResult priorPersisted
+            ) throws IOException {
+                return realHandoff.publishJpegCompatibilityFallback(source, projectId, sceneNumber, priorPersisted);
             }
         };
         this.clipImportService = new ClipImportBridge() {
@@ -783,24 +814,104 @@ public class GoogleFlowStepAutomation {
                 emitLiveDiag(diagnosticsListener, telemetry);
             } else {
                 boolean attachVerified = false;
+                boolean triedDirectIntent = false;
+                boolean triedJpegFallback = false;
                 StepOutcome lastAttachFailure = null;
                 for (int attachAttempt = 0; attachAttempt <= MAX_PICKER_RECOVERY_ATTEMPTS && !attachVerified; attachAttempt++) {
                     if (attachAttempt > 0) {
                         telemetry.recoveryAttempt = attachAttempt;
-                        telemetry.currentAction = "RECOVERING_IMAGE_ATTACHMENT_" + attachAttempt;
-                        telemetry.nextAutomaticAction = "Re-verify published copy and reopen Photo Picker";
-                        emitLiveDiag(diagnosticsListener, telemetry);
-                        // Re-verify staging copy in MediaStore before reopening picker
-                        GoogleFlowImageHandoff.PublishResult recheck = publishOrReuseSceneImage(
-                            projectId, artifacts, sceneNumber, verifiedImageFile, sourceImageSha256,
-                            telemetry, diagnosticsListener
-                        );
-                        if (recheck != null && recheck.isUsable()) {
-                            JSONObject refreshed = projectRepository.loadWorkflowArtifacts(projectId);
-                            if (refreshed != null) artifacts = refreshed;
+                        boolean shouldEscalateJpeg = !triedJpegFallback
+                            && (GoogleFlowImageHandoff.isWebpFormat(telemetry.originalMimeType, telemetry.publishedFilename)
+                                || GoogleFlowImageHandoff.STATUS_REUSED_EXISTING.equals(telemetry.mediaStorePublishStatus)
+                                || attachAttempt == 1);
+                        if (shouldEscalateJpeg) {
+                            triedJpegFallback = true;
+                            telemetry.currentAction = "EXPORTING_JPEG_COMPATIBILITY_FALLBACK";
+                            telemetry.nextAutomaticAction = "Export high-quality JPEG copy, index in MediaStore, and reopen picker";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                            GoogleFlowImageHandoff.PublishResult jpegRes = publishOrReuseSceneImage(
+                                projectId, artifacts, sceneNumber, verifiedImageFile, sourceImageSha256,
+                                telemetry, diagnosticsListener, true
+                            );
+                            if (jpegRes != null && jpegRes.isUsable()) {
+                                JSONObject refreshed = projectRepository.loadWorkflowArtifacts(projectId);
+                                if (refreshed != null) artifacts = refreshed;
+                                // Reset direct-intent flag only if a fresh JPEG URI was just produced.
+                                triedDirectIntent = false;
+                            }
+                        } else {
+                            telemetry.currentAction = "RECOVERING_IMAGE_ATTACHMENT_" + attachAttempt;
+                            telemetry.nextAutomaticAction = "Re-verify published copy and reopen Photo Picker";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                            GoogleFlowImageHandoff.PublishResult recheck = publishOrReuseSceneImage(
+                                projectId, artifacts, sceneNumber, verifiedImageFile, sourceImageSha256,
+                                telemetry, diagnosticsListener, false
+                            );
+                            if (recheck != null && recheck.isUsable()) {
+                                JSONObject refreshed = projectRepository.loadWorkflowArtifacts(projectId);
+                                if (refreshed != null) artifacts = refreshed;
+                            }
                         }
                         ActionOutcome refreshedFlow = inspectFlowOrPicker();
                         if (refreshedFlow.ok) fg = refreshedFlow;
+                    }
+
+                    // Probe runtime-declared ACTION_SEND share intent ONCE if Google Flow genuinely declares it.
+                    if (!triedDirectIntent && !telemetry.publishedMediaStoreUri.isEmpty()) {
+                        triedDirectIntent = true;
+                        String shareMime = !telemetry.convertedMimeType.isEmpty()
+                            ? telemetry.convertedMimeType : telemetry.originalMimeType;
+                        ActionOutcome shareProbe = driver.tryLaunchFlowShareIntent(
+                            telemetry.publishedMediaStoreUri, shareMime
+                        );
+                        if (shareProbe != null && shareProbe.ok) {
+                            telemetry.directIntentStatus = "LAUNCHED";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                            ActionOutcome afterShare = waitForScreenMatching(
+                                "google_flow",
+                                els -> {
+                                    UiCheckHelper.FlowScreenState st =
+                                        UiCheckHelper.classifyGoogleFlowScreenState(els, JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+                                    return st == UiCheckHelper.FlowScreenState.VIDEO_COMPOSER
+                                        || st == UiCheckHelper.FlowScreenState.PROJECT_WITH_ASSETS
+                                        || st == UiCheckHelper.FlowScreenState.IMAGE_UPLOADING;
+                                },
+                                Math.min(foregroundTimeoutMs, 3500L)
+                            );
+                            if (afterShare.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(afterShare.targetPackage)) {
+                                ActionOutcome doneUpload = waitForUploadComplete(afterShare, telemetry, diagnosticsListener);
+                                if (doneUpload != null && doneUpload.ok) afterShare = doneUpload;
+                                UiElementInfo sharePrompt = UiCheckHelper.findPromptInputField(afterShare.elements);
+                                if (sharePrompt != null
+                                    && hasComposerAttachedImageAfterPicker(afterShare.elements, sharePrompt)
+                                    && !UiCheckHelper.isFlowImageUploadInProgress(afterShare.elements)) {
+                                    ActionOutcome shareVis = verifyAttachedImageVisually(
+                                        verifiedImageFile, sourceImageSha256, telemetry, diagnosticsListener
+                                    );
+                                    if (shareVis == null || shareVis.ok || !shareVis.detail.contains("WRONG_IMAGE_MISMATCH")) {
+                                        fg = afterShare;
+                                        telemetry.directIntentStatus = "VERIFIED_ATTACHED";
+                                        telemetry.imageSelectionStatus = "SELECTED_VIA_SHARE_INTENT";
+                                        telemetry.imageUploadStatus = "UPLOAD_VERIFIED";
+                                        telemetry.attachmentVerificationStatus = (shareVis != null && shareVis.ok)
+                                            ? "VERIFIED_VISUAL_MATCH" : "VERIFIED_ATTACHED_INDICATOR";
+                                        telemetry.sceneCheckpoint = CHECKPOINT_IMAGE_UPLOAD_VERIFIED;
+                                        persistFlowCheckpoint(projectId, CHECKPOINT_IMAGE_UPLOAD_VERIFIED, sceneNumber);
+                                        emitLiveDiag(diagnosticsListener, telemetry);
+                                        attachVerified = true;
+                                        break;
+                                    } else {
+                                        tryRemoveWrongAttachment(afterShare, telemetry, diagnosticsListener);
+                                    }
+                                }
+                            }
+                            telemetry.directIntentStatus = "LAUNCHED_UNVERIFIED_FALLBACK";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                        } else {
+                            telemetry.directIntentStatus = (shareProbe != null && !shareProbe.code.isEmpty())
+                                ? shareProbe.code : "UNSUPPORTED_NOT_DECLARED";
+                            emitLiveDiag(diagnosticsListener, telemetry);
+                        }
                     }
 
                     GoogleFlowSceneModels.updateSceneState(
@@ -811,7 +922,7 @@ public class GoogleFlowStepAutomation {
                     );
                     if (imageAttachOutcome != null) {
                         lastAttachFailure = imageAttachOutcome;
-                        // Retry once automatically on delayed visibility / picker miss before asking user.
+                        // Retry automatically on delayed visibility / invisible WebP / empty Search before asking user.
                         if (attachAttempt < MAX_PICKER_RECOVERY_ATTEMPTS
                             && "FLOW_SCENE_IMAGE_NOT_UNIQUELY_IDENTIFIED".equals(imageAttachOutcome.waitingReason)) {
                             // Close picker cleanly if still open so next attempt can refresh/reopen it.
@@ -1729,18 +1840,43 @@ public class GoogleFlowStepAutomation {
             projectFolderName,
             sourceAbsPath,
             sourceImageSha256,
-            (tab, strategy, matched, deduped, method, action, nextAuto, pkg) -> {
-                telemetry.pickerCurrentTab = tab;
-                telemetry.pickerSearchStrategy = strategy;
-                telemetry.matchedThumbnailCount = matched;
-                telemetry.deduplicatedCandidateCount = deduped;
-                if (!method.isEmpty()) telemetry.imageMatchMethod = method;
-                telemetry.currentAction = action;
-                telemetry.nextAutomaticAction = nextAuto;
-                if (!pkg.isEmpty()) telemetry.actualForegroundApp = pkg;
-                emitLiveDiag(diagnosticsListener, telemetry);
+            new FlowPhotoPickerNavigator.StatusCallback() {
+                @Override
+                public void onUpdate(
+                    String tab, String strategy, int matched, int deduped,
+                    String method, String action, String nextAuto, String pkg
+                ) {
+                    telemetry.pickerCurrentTab = tab;
+                    telemetry.pickerSearchStrategy = strategy;
+                    telemetry.matchedThumbnailCount = matched;
+                    telemetry.deduplicatedCandidateCount = deduped;
+                    if (!method.isEmpty()) telemetry.imageMatchMethod = method;
+                    telemetry.currentAction = action;
+                    telemetry.nextAutomaticAction = nextAuto;
+                    if (!pkg.isEmpty()) telemetry.actualForegroundApp = pkg;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                }
+
+                @Override
+                public void onExtendedDiagnostics(
+                    String actualPickerScreen,
+                    String searchSubmissionStatus,
+                    String keyboardState,
+                    String collectionVisibility
+                ) {
+                    if (!actualPickerScreen.isEmpty()) telemetry.actualPickerScreen = actualPickerScreen;
+                    if (!searchSubmissionStatus.isEmpty()) telemetry.searchSubmissionStatus = searchSubmissionStatus;
+                    if (!keyboardState.isEmpty()) telemetry.keyboardState = keyboardState;
+                    if (!collectionVisibility.isEmpty()) telemetry.collectionVisibility = collectionVisibility;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                }
             }
         );
+
+        if (!located.actualPickerScreen.isEmpty()) telemetry.actualPickerScreen = located.actualPickerScreen;
+        if (!located.searchSubmissionStatus.isEmpty()) telemetry.searchSubmissionStatus = located.searchSubmissionStatus;
+        if (!located.keyboardState.isEmpty()) telemetry.keyboardState = located.keyboardState;
+        if (!located.collectionVisibility.isEmpty()) telemetry.collectionVisibility = located.collectionVisibility;
 
         if (!located.found || located.element == null) {
             telemetry.imageUploadStatus = "PICKER_IMAGE_NOT_FOUND";
@@ -1847,25 +1983,50 @@ public class GoogleFlowStepAutomation {
         FlowTelemetry telemetry,
         DiagnosticsListener diagnosticsListener
     ) {
-        telemetry.currentAction = "PUBLISHING_SCENE_IMAGE";
+        return publishOrReuseSceneImage(
+            projectId, artifacts, sceneNumber, verifiedImageFile, sourceImageSha256,
+            telemetry, diagnosticsListener, false
+        );
+    }
+
+    private GoogleFlowImageHandoff.PublishResult publishOrReuseSceneImage(
+        String projectId,
+        JSONObject artifacts,
+        int sceneNumber,
+        File verifiedImageFile,
+        String sourceImageSha256,
+        FlowTelemetry telemetry,
+        DiagnosticsListener diagnosticsListener,
+        boolean forceJpegFallback
+    ) {
+        telemetry.currentAction = forceJpegFallback ? "EXPORTING_JPEG_COMPATIBILITY_FALLBACK" : "PUBLISHING_SCENE_IMAGE";
         telemetry.imageUploadStatus = "PUBLISHING";
-        telemetry.nextAutomaticAction = "Publish or reuse verified MediaStore copy";
+        telemetry.nextAutomaticAction = forceJpegFallback
+            ? "Convert original image to high-quality JPEG and confirm MediaStore indexing"
+            : "Publish or reuse verified MediaStore copy";
         emitLiveDiag(diagnosticsListener, telemetry);
 
         GoogleFlowImageHandoff.PublishResult prior = loadPersistedPublishResult(artifacts, sceneNumber);
         try {
-            GoogleFlowImageHandoff.PublishResult result;
+            GoogleFlowImageHandoff.PublishResult result = null;
             if (imageHandoff instanceof RichImageHandoffBridge) {
                 RichImageHandoffBridge rich = (RichImageHandoffBridge) imageHandoff;
-                if (prior != null && prior.isUsable() && sourceImageSha256.equalsIgnoreCase(prior.sourceSha256)) {
-                    GoogleFlowImageHandoff.PublishResult liveCheck = rich.verifyPersistedCopy(prior, sourceImageSha256);
-                    if (liveCheck != null && liveCheck.isUsable()) {
-                        result = liveCheck;
+                if (forceJpegFallback) {
+                    result = rich.publishJpegFallback(verifiedImageFile, projectId, sceneNumber, prior);
+                }
+                if (result == null) {
+                    if (!forceJpegFallback && prior != null && prior.isUsable()
+                        && sourceImageSha256.equalsIgnoreCase(prior.originalSourceSha256)) {
+                        String expectedSha = prior.isJpegFallback() ? prior.publishedSha256 : sourceImageSha256;
+                        GoogleFlowImageHandoff.PublishResult liveCheck = rich.verifyPersistedCopy(prior, expectedSha);
+                        if (liveCheck != null && liveCheck.isUsable()) {
+                            result = liveCheck;
+                        } else {
+                            result = rich.publishSceneImageRich(verifiedImageFile, projectId, sceneNumber, prior);
+                        }
                     } else {
                         result = rich.publishSceneImageRich(verifiedImageFile, projectId, sceneNumber, prior);
                     }
-                } else {
-                    result = rich.publishSceneImageRich(verifiedImageFile, projectId, sceneNumber, prior);
                 }
             } else {
                 Uri pickerUri = imageHandoff.publishSceneImage(verifiedImageFile, sceneNumber);
@@ -1894,9 +2055,16 @@ public class GoogleFlowStepAutomation {
                 telemetry.publishedMediaStoreUri = result.uriString;
                 telemetry.publishedFilename = result.displayName;
                 telemetry.publishedFolder = result.relativePath;
-                telemetry.sourceSha256 = result.sourceSha256;
+                telemetry.sourceSha256 = result.originalSourceSha256;
                 telemetry.publishedSha256 = result.publishedSha256;
                 telemetry.mediaStorePublishStatus = result.status;
+                telemetry.uriReadable = result.uriReadable ? "READABLE" : "UNREADABLE";
+                telemetry.decodedImageDimensions = (result.width > 0 && result.height > 0)
+                    ? (result.width + "x" + result.height) : "";
+                telemetry.originalMimeType = result.originalMimeType;
+                telemetry.convertedMimeType = result.convertedMimeType;
+                telemetry.jpegFallbackUri = result.jpegFallbackUri;
+                telemetry.mediaStoreIndexingStatus = result.mediaStoreIndexingStatus;
                 if (result.isUsable()) {
                     final String priorCp = artifacts != null ? artifacts.optString("googleFlowCheckpoint", "") : "";
                     final int priorCpScene = artifacts != null ? artifacts.optInt("googleFlowCurrentScene", 0) : 0;
@@ -2800,6 +2968,17 @@ public class GoogleFlowStepAutomation {
         d.attachmentVerificationStatus = t.attachmentVerificationStatus;
         d.recoveryAttempt = t.recoveryAttempt;
         d.nextAutomaticAction = t.nextAutomaticAction;
+        d.uriReadable = t.uriReadable;
+        d.decodedImageDimensions = t.decodedImageDimensions;
+        d.originalMimeType = t.originalMimeType;
+        d.convertedMimeType = t.convertedMimeType;
+        d.jpegFallbackUri = t.jpegFallbackUri;
+        d.mediaStoreIndexingStatus = t.mediaStoreIndexingStatus;
+        d.actualPickerScreen = t.actualPickerScreen;
+        d.searchSubmissionStatus = t.searchSubmissionStatus;
+        d.keyboardState = t.keyboardState;
+        d.collectionVisibility = t.collectionVisibility;
+        d.directIntentStatus = t.directIntentStatus;
         d.lastError = t.lastError;
         d.nextAction = t.nextAction;
         d.updatedAtMs = System.currentTimeMillis();

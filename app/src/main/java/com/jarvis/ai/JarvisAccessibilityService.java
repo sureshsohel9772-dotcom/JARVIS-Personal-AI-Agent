@@ -1752,6 +1752,120 @@ public class JarvisAccessibilityService extends AccessibilityService {
         );
     }
 
+    /** Returns true when a real Android soft-keyboard (TYPE_INPUT_METHOD) window is currently visible. */
+    public static boolean isInputMethodWindowVisible(Context context) {
+        JarvisAccessibilityService service = instance;
+        if (service == null) {
+            return false;
+        }
+        try {
+            List<AccessibilityWindowInfo> windows = service.getWindows();
+            if (windows == null) return false;
+            boolean visible = false;
+            for (AccessibilityWindowInfo w : windows) {
+                if (w == null) continue;
+                try {
+                    Rect bounds = new Rect();
+                    w.getBoundsInScreen(bounds);
+                    if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !bounds.isEmpty()) {
+                        visible = true;
+                    }
+                } finally {
+                    w.recycle();
+                }
+            }
+            return visible;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** Dismisses an open soft keyboard while inside Photo Picker without exiting the picker itself. */
+    public static void dismissPickerKeyboard(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, JarvisAccessibilityService::performDismissPickerKeyboard);
+    }
+
+    /** Dispatches IME Search/Enter action on the focused editable field inside the target window. */
+    public static void submitSearchAction(Context context, String targetApp, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performSubmitSearchAction(targetApp));
+    }
+
+    private ActionResult performDismissPickerKeyboard() {
+        WindowValidation window = validateActiveTargetWindow("file_picker");
+        String pkg = window.ok ? window.packageName : PKG_GOOGLE_PHOTOPICKER;
+        safeRecycle(window.root);
+        if (!window.ok) {
+            return window.errorResult;
+        }
+        if (!isInputMethodWindowVisible(this)) {
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                "No visible Android keyboard inside picker; Back not pressed.", pkg);
+        }
+        if (isAutomationOperationCancelled()) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Cancelled before hiding keyboard.", pkg);
+        }
+        return performGlobalAction(GLOBAL_ACTION_BACK)
+            ? ActionResult.success("Visible picker keyboard dismissed.", pkg, "ime_back")
+            : ActionResult.error(ResultCode.ACTION_FAILED, "Picker keyboard was not dismissed.", pkg);
+    }
+
+    private ActionResult performSubmitSearchAction(String targetApp) {
+        WindowValidation window = validateActiveTargetWindow(targetApp);
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        String pkg = window.packageName;
+        AccessibilityNodeInfo root = window.root;
+        try {
+            if (root == null) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Target root unavailable.", pkg);
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+                    "ACTION_IME_ENTER requires Android 11+ (API 30).", pkg);
+            }
+            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused == null) {
+                focused = findFirstEditableNode(root);
+            }
+            if (focused == null) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No editable search input found.", pkg);
+            }
+            try {
+                boolean ok = focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                return ok
+                    ? ActionResult.success("IME search submitted.", pkg, "ime_enter")
+                    : ActionResult.error(ResultCode.ACTION_FAILED, "IME search action rejected by view.", pkg);
+            } finally {
+                safeRecycle(focused);
+            }
+        } finally {
+            safeRecycle(root);
+        }
+    }
+
+    private static AccessibilityNodeInfo findFirstEditableNode(AccessibilityNodeInfo root) {
+        if (root == null) return null;
+        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+        q.add(root);
+        int seen = 0;
+        while (!q.isEmpty() && seen < MAX_INSPECTED_NODES) {
+            AccessibilityNodeInfo n = q.poll();
+            if (n == null) continue;
+            seen++;
+            if (n.isVisibleToUser() && n.isEditable() && !n.isPassword()) {
+                return AccessibilityNodeInfo.obtain(n);
+            }
+            int cc = n.getChildCount();
+            for (int i = 0; i < cc; i++) {
+                AccessibilityNodeInfo c = n.getChild(i);
+                if (c != null) q.add(c);
+            }
+        }
+        return null;
+    }
+
     private ActionResult performFindFlowPickerVisualThumbnail(
         String expectedImagePath,
         String expectedImageSha256,

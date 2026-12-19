@@ -1356,11 +1356,169 @@ public final class UiCheckHelper {
         PHOTOS,
         COLLECTIONS,
         SEARCH,
+        SEARCH_EMPTY,
+        SEARCH_LOADING,
+        OVERFLOW_MENU,
+        LOADING,
         DOCUMENTS_UI,
         UNKNOWN
     }
 
-    /** Identifies whether the picker is currently on Photos, Collections, Search, or DocumentsUI. */
+    /** True when Photo Picker has an active Google Photos Search bar containing a user/JARVIS query. */
+    public static boolean isPickerSearchActive(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim();
+            String lowerTxt = txt.toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String hint = (el.hintText == null ? "" : el.hintText).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            boolean isSearchBox = vid.contains("search")
+                || desc.contains("search")
+                || hint.contains("search")
+                || lowerTxt.contains("jarvis_flow_scene");
+            if (!isSearchBox) continue;
+            if (el.editable || lowerTxt.contains("jarvis_flow_scene")) {
+                if (!txt.isEmpty()
+                    && !txt.equalsIgnoreCase(el.hintText != null ? el.hintText.trim() : "")
+                    && !lowerTxt.equals("search")
+                    && !lowerTxt.contains("search google photos")
+                    && !lowerTxt.contains("search photos")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** True when an open Photo Picker overflow popup menu (Browse / Cloud media / Settings) is visible. */
+    public static boolean isPickerOverflowMenuOpen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        boolean hasBrowse = findPickerBrowseOrFilesOption(elements) != null;
+        boolean hasSettingsOrCloud = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            if ("cloud media app".equals(txt) || "settings".equals(txt) || "browse...".equals(txt)
+                || "browse".equals(txt) || "help & feedback".equals(txt)) {
+                hasSettingsOrCloud = true;
+                break;
+            }
+        }
+        return hasBrowse || (hasSettingsOrCloud && elements.size() <= 12);
+    }
+
+    /** True when Photo Picker is displaying a loading spinner with no thumbnail tiles yet. */
+    public static boolean isPickerLoadingScreen(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        if (!extractPickerThumbnailCandidates(elements).isEmpty()) return false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String cls = (el.className == null ? "" : el.className).toLowerCase(Locale.ROOT);
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (cls.contains("progressbar") || txt.contains("loading") || desc.contains("loading")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when Google Photos Search inside Photo Picker shows zero results (either explicit
+     * empty-state text OR an active search query with zero thumbnail tiles and zero filename matches).
+     */
+    public static boolean isPickerEmptySearchResults(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return false;
+        boolean explicitEmptyText = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String combined = txt + " " + desc;
+            if (combined.contains("no results")
+                || combined.contains("no photos")
+                || combined.contains("no items")
+                || combined.contains("nothing found")
+                || combined.contains("no matching")
+                || combined.contains("try another search")
+                || combined.contains("try a different search")) {
+                explicitEmptyText = true;
+                break;
+            }
+        }
+        if (explicitEmptyText) {
+            return true;
+        }
+        if (!isPickerSearchActive(elements)) {
+            return false;
+        }
+        if (isPickerLoadingScreen(elements)) {
+            return false;
+        }
+        return extractPickerThumbnailCandidates(elements).isEmpty();
+    }
+
+    /** Finds a Close / Clear / Navigate-up / Back control inside Google Photos Search bar. */
+    public static UiElementInfo findPickerSearchCloseOrBackAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        String[] labels = {
+            "Navigate up", "Back", "Close search", "Collapse", "Exit search",
+            "Clear query", "Clear search", "Clear", "Cancel", "Close"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(
+                elements, label,
+                "search_close_btn", "search_back", "btn_back", "clear_button",
+                "action_clear", "close_button", "collapse_button"
+            );
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** Human-readable diagnostic label describing the live Android 16 Photo Picker screen + keyboard state. */
+    public static String describePickerScreen(
+        List<UiElementInfo> elements,
+        String targetPackage,
+        boolean keyboardVisible
+    ) {
+        PickerTab tab = detectPickerCurrentTab(elements, targetPackage);
+        String base;
+        switch (tab) {
+            case SEARCH_EMPTY:
+                base = "SEARCH_EMPTY";
+                break;
+            case SEARCH_LOADING:
+                base = "SEARCH_LOADING";
+                break;
+            case SEARCH:
+                base = "SEARCH_RESULTS";
+                break;
+            case OVERFLOW_MENU:
+                base = "OVERFLOW_MENU";
+                break;
+            case LOADING:
+                base = "LOADING";
+                break;
+            case COLLECTIONS:
+                base = "COLLECTIONS_LIST";
+                break;
+            case PHOTOS:
+                base = "PHOTOS_GRID";
+                break;
+            case DOCUMENTS_UI:
+                base = "DOCUMENTS_UI";
+                break;
+            default:
+                base = "UNKNOWN";
+                break;
+        }
+        return keyboardVisible ? (base + "_KEYBOARD_OPEN") : base;
+    }
+
+    /** Identifies whether the picker is currently on Photos, Collections, Search, Empty Search, Overflow Menu, Loading, or DocumentsUI. */
     public static PickerTab detectPickerCurrentTab(List<UiElementInfo> elements, String targetPackage) {
         if (JarvisAccessibilityService.PKG_DOCUMENTS_UI_GOOGLE.equalsIgnoreCase(targetPackage)) {
             return PickerTab.DOCUMENTS_UI;
@@ -1368,7 +1526,19 @@ public final class UiCheckHelper {
         if (elements == null || elements.isEmpty()) {
             return PickerTab.UNKNOWN;
         }
-        boolean hasSearchResults = false;
+        if (isPickerOverflowMenuOpen(elements)) {
+            return PickerTab.OVERFLOW_MENU;
+        }
+        boolean searchActive = isPickerSearchActive(elements);
+        boolean loading = isPickerLoadingScreen(elements);
+        if (searchActive) {
+            if (loading) return PickerTab.SEARCH_LOADING;
+            if (isPickerEmptySearchResults(elements)) return PickerTab.SEARCH_EMPTY;
+            return PickerTab.SEARCH;
+        }
+        if (loading) {
+            return PickerTab.LOADING;
+        }
         boolean hasCollectionsHeader = false;
         boolean hasPhotosTab = false;
         boolean hasCollectionsTab = false;
@@ -1387,21 +1557,14 @@ public final class UiCheckHelper {
                 hasAlbumCard = true;
             }
             if (vid.contains("album") || vid.contains("collection")) hasCollectionsHeader = true;
-            if (el.editable && (desc.contains("search") || txt.contains("search")
-                || el.hintText.toLowerCase(Locale.ROOT).contains("search"))) {
-                if (!el.text.trim().isEmpty()
-                    && !el.text.trim().equalsIgnoreCase(el.hintText.trim())
-                    && !el.text.toLowerCase(Locale.ROOT).contains("search google photos")
-                    && !el.text.toLowerCase(Locale.ROOT).equals("search")) {
-                    hasSearchResults = true;
-                }
-            }
         }
-        if (hasSearchResults) return PickerTab.SEARCH;
         if (hasCollectionsHeader || (hasAlbumCard && !hasPhotosTab) || (hasAlbumCard && hasCollectionsTab)) {
             return PickerTab.COLLECTIONS;
         }
         if (hasPhotosTab) return PickerTab.PHOTOS;
+        if (findPickerSearchBar(elements) != null && !extractPickerThumbnailCandidates(elements).isEmpty()) {
+            return PickerTab.PHOTOS;
+        }
         return PickerTab.UNKNOWN;
     }
 
@@ -1549,7 +1712,20 @@ public final class UiCheckHelper {
             return raw;
         }
         int minTopChrome = (int) (maxBottom * 0.14);
-        int maxBottomChrome = (int) (maxBottom * 0.94);
+        int bottomChromeTop = Integer.MAX_VALUE;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.right <= el.left || el.bottom <= el.top) continue;
+            if (el.top < (int) (maxBottom * 0.80)) continue;
+            int h = el.bottom - el.top;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            boolean isBottomBarAction = "add".equals(txt) || "done".equals(txt) || "cancel".equals(txt)
+                || "select".equals(txt) || desc.contains("add ") || desc.contains("done")
+                || (h < maxRight * 0.14 && el.clickable);
+            if (isBottomBarAction && el.top < bottomChromeTop) {
+                bottomChromeTop = el.top;
+            }
+        }
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || el.editable || el.scrollable) continue;
             if (el.right <= el.left || el.bottom <= el.top) continue;
@@ -1558,7 +1734,8 @@ public final class UiCheckHelper {
             // Grid thumbnails are roughly square and roughly 1/4 to 1/2 screen width (3-column or 2-column grid).
             if (w < maxRight * 0.18 || w > maxRight * 0.56) continue;
             if (h < maxRight * 0.16 || h > maxRight * 0.72) continue;
-            if (el.top < minTopChrome || el.bottom > maxBottomChrome) continue;
+            if (el.top < minTopChrome) continue;
+            if (bottomChromeTop != Integer.MAX_VALUE && el.bottom > bottomChromeTop + 4) continue;
             double ratio = w / (double) h;
             if (ratio < 0.55 || ratio > 1.85) continue;
             String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);

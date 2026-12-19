@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.pickerCurrentTab || d.pickerSearchStrategy || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1480,11 +1480,44 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.mediaStorePublishStatus) {
         diagLines.push("<strong>MediaStore Publish Status:</strong> " + escapeHtmlSafe(d.mediaStorePublishStatus));
       }
+      if (d.uriReadable) {
+        diagLines.push("<strong>URI Readability:</strong> " + escapeHtmlSafe(d.uriReadable));
+      }
+      if (d.decodedImageDimensions) {
+        diagLines.push("<strong>Decoded Image Dimensions:</strong> " + escapeHtmlSafe(d.decodedImageDimensions));
+      }
+      if (d.originalMimeType) {
+        diagLines.push("<strong>Original MIME Type:</strong> " + escapeHtmlSafe(d.originalMimeType));
+      }
+      if (d.convertedMimeType) {
+        diagLines.push("<strong>Converted MIME Type:</strong> " + escapeHtmlSafe(d.convertedMimeType));
+      }
+      if (d.jpegFallbackUri) {
+        diagLines.push("<strong>JPEG Fallback URI:</strong> " + escapeHtmlSafe(d.jpegFallbackUri));
+      }
+      if (d.mediaStoreIndexingStatus) {
+        diagLines.push("<strong>MediaStore Indexing Status:</strong> " + escapeHtmlSafe(d.mediaStoreIndexingStatus));
+      }
+      if (d.directIntentStatus) {
+        diagLines.push("<strong>Direct Intent Status:</strong> " + escapeHtmlSafe(d.directIntentStatus));
+      }
       if (d.pickerCurrentTab) {
         diagLines.push("<strong>Picker Current Tab:</strong> " + escapeHtmlSafe(d.pickerCurrentTab));
       }
+      if (d.actualPickerScreen) {
+        diagLines.push("<strong>Actual Picker Screen:</strong> " + escapeHtmlSafe(d.actualPickerScreen));
+      }
       if (d.pickerSearchStrategy) {
         diagLines.push("<strong>Picker Search Strategy:</strong> " + escapeHtmlSafe(d.pickerSearchStrategy));
+      }
+      if (d.searchSubmissionStatus) {
+        diagLines.push("<strong>Search Submission Status:</strong> " + escapeHtmlSafe(d.searchSubmissionStatus));
+      }
+      if (d.keyboardState) {
+        diagLines.push("<strong>Keyboard State:</strong> " + escapeHtmlSafe(d.keyboardState));
+      }
+      if (d.collectionVisibility) {
+        diagLines.push("<strong>Collection Visibility:</strong> " + escapeHtmlSafe(d.collectionVisibility));
       }
       if (typeof d.matchedThumbnailCount === "number" && (d.pickerSearchStrategy || d.matchedThumbnailCount > 0)) {
         diagLines.push("<strong>Matched Thumbnail Count:</strong> " + escapeHtmlSafe(String(d.matchedThumbnailCount)));

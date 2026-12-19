@@ -165,6 +165,72 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public boolean isKeyboardVisible() {
+        return JarvisAccessibilityService.isInputMethodWindowVisible(appContext);
+    }
+
+    @Override
+    public ActionOutcome dismissPickerKeyboard() {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("file_picker");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.dismissPickerKeyboard(appContext, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome submitSearchAction(String targetAlias) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.submitSearchAction(appContext, targetAlias, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome tryLaunchFlowShareIntent(String contentUriString, String mimeType) {
+        if (contentUriString == null || contentUriString.trim().isEmpty()) {
+            return ActionOutcome.error("INVALID_ARGUMENT", "Missing content URI.", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        }
+        String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "image/*";
+        try {
+            Uri uri = Uri.parse(contentUriString.trim());
+            if (!"content".equalsIgnoreCase(uri.getScheme())) {
+                return ActionOutcome.error("SECURITY_REJECTED", "Only content:// URIs allowed for Flow share.", "");
+            }
+            PackageManager pm = appContext.getPackageManager();
+            if (pm == null) {
+                return ActionOutcome.error("UNSUPPORTED_NOT_DECLARED", "PackageManager unavailable.", "");
+            }
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setPackage(JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            sendIntent.setType(safeMime);
+            sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
+            sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            android.content.ComponentName resolved = sendIntent.resolveActivity(pm);
+            if (resolved == null) {
+                return ActionOutcome.error(
+                    "UNSUPPORTED_NOT_DECLARED",
+                    "UNSUPPORTED_NOT_DECLARED: Google Flow does not expose an ACTION_SEND receiver for " + safeMime + ".",
+                    JarvisAccessibilityService.PKG_GOOGLE_FLOW
+                );
+            }
+            appContext.startActivity(sendIntent);
+            return ActionOutcome.success("LAUNCHED", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        } catch (ActivityNotFoundException e) {
+            return ActionOutcome.error("UNSUPPORTED_NOT_DECLARED", "UNSUPPORTED_NOT_DECLARED", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        } catch (RuntimeException e) {
+            return ActionOutcome.error("ACTION_FAILED", "Share intent failed: " + e.getMessage(), JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        }
+    }
+
+    @Override
     public void cancelPendingOperations() {
         JarvisAccessibilityService.cancelPendingAutomationOperations();
     }

@@ -5,7 +5,10 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +16,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,6 +26,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -32,9 +39,12 @@ import org.json.JSONObject;
  * Guarantees:
  * - Never moves, modifies, or deletes original verified project artifacts or user personal photos.
  * - Detects real image format (magic bytes) so extension and MIME type always match.
- * - Verifies insert, byte write, close, IS_PENDING == 0 clearance, size, dimensions, and SHA-256.
- * - Reuses a valid already-published copy on Resume without creating duplicate MediaStore entries.
- * - Cleans up only duplicate or corrupt JARVIS staging copies inside the same project folder.
+ * - Verifies insert, byte write, close, IS_PENDING == 0, IS_TRASHED == 0, MIME type match,
+ *   stream readability, size, dimensions, actual pixel decoding, and SHA-256.
+ * - Confirms MediaScanner indexing via callback latch before returning.
+ * - Provides a verified high-quality JPEG compatibility fallback (preserving original WebP/PNG
+ *   and its originalSourceSha256 separately from the converted JPEG's publishedSha256).
+ * - Cleans up only duplicate, trashed, or corrupt JARVIS staging copies inside the same project folder.
  */
 public final class GoogleFlowImageHandoff {
 
@@ -42,12 +52,26 @@ public final class GoogleFlowImageHandoff {
     public static final String STATUS_VERIFIED_PUBLISHED = "VERIFIED_PUBLISHED";
     public static final String STATUS_REUSED_EXISTING = "REUSED_EXISTING";
     public static final String STATUS_PENDING_STUCK = "PENDING_STUCK";
+    public static final String STATUS_TRASHED_REJECTED = "TRASHED_REJECTED";
     public static final String STATUS_INVALID_COPY = "INVALID_COPY";
     public static final String STATUS_SOURCE_INVALID = "SOURCE_INVALID";
     public static final String STATUS_PUBLISH_FAILED = "PUBLISH_FAILED";
 
+    public static final String INDEX_SCAN_CONFIRMED = "SCAN_CONFIRMED";
+    public static final String INDEX_SCAN_TIMED_OUT = "SCAN_TIMED_OUT";
+    public static final String INDEX_REUSED_VERIFIED = "REUSED_VERIFIED";
+    public static final String INDEX_FALLBACK_JPEG_INDEXED = "FALLBACK_JPEG_INDEXED";
+    public static final String INDEX_FALLBACK_JPEG_SCAN_TIMEOUT = "FALLBACK_JPEG_SCAN_TIMEOUT";
+    public static final String INDEX_TRASHED_REJECTED = "TRASHED_REJECTED";
+    public static final String INDEX_PENDING_STUCK = "PENDING_STUCK";
+    public static final String INDEX_MIME_MISMATCH = "MIME_MISMATCH";
+    public static final String INDEX_DECODE_FAILED = "DECODE_FAILED";
+    public static final String INDEX_UNREADABLE = "UNREADABLE";
+
     private static final long VERIFY_POLL_INTERVAL_MS = 250L;
-    private static final long VERIFY_TIMEOUT_MS = 3000L;
+    private static final long VERIFY_TIMEOUT_MS = 4000L;
+    private static final long SCAN_CALLBACK_TIMEOUT_MS = 3500L;
+    private static final int JPEG_FALLBACK_QUALITY = 95;
 
     private final Context context;
 
@@ -60,13 +84,20 @@ public final class GoogleFlowImageHandoff {
         public final String relativePath;
         public final String folderName;
         public final String mimeType;
+        public final String originalMimeType;
+        public final String convertedMimeType;
         public final long sizeBytes;
         public final int width;
         public final int height;
         public final String sourceSha256;
+        public final String originalSourceSha256;
         public final String publishedSha256;
+        public final String jpegFallbackUri;
         public final boolean reusedExisting;
         public final boolean isPendingCleared;
+        public final boolean uriReadable;
+        public final boolean isTrashed;
+        public final String mediaStoreIndexingStatus;
         public final String status;
         public final String detail;
         public final long verifiedAtMs;
@@ -90,6 +121,44 @@ public final class GoogleFlowImageHandoff {
             String detail,
             long verifiedAtMs
         ) {
+            this(
+                uri, uriString, mediaStoreId, displayName, relativePath, folderName,
+                mimeType, mimeType, "",
+                sizeBytes, width, height,
+                sourceSha256, sourceSha256, publishedSha256, "",
+                reusedExisting, isPendingCleared,
+                sizeBytes > 0L && width > 0 && height > 0, false,
+                reusedExisting ? INDEX_REUSED_VERIFIED : (isPendingCleared ? INDEX_SCAN_CONFIRMED : INDEX_PENDING_STUCK),
+                status, detail, verifiedAtMs
+            );
+        }
+
+        public PublishResult(
+            Uri uri,
+            String uriString,
+            long mediaStoreId,
+            String displayName,
+            String relativePath,
+            String folderName,
+            String mimeType,
+            String originalMimeType,
+            String convertedMimeType,
+            long sizeBytes,
+            int width,
+            int height,
+            String sourceSha256,
+            String originalSourceSha256,
+            String publishedSha256,
+            String jpegFallbackUri,
+            boolean reusedExisting,
+            boolean isPendingCleared,
+            boolean uriReadable,
+            boolean isTrashed,
+            String mediaStoreIndexingStatus,
+            String status,
+            String detail,
+            long verifiedAtMs
+        ) {
             this.uri = uri;
             this.uriString = uriString != null ? uriString : (uri != null ? uri.toString() : "");
             this.mediaStoreId = mediaStoreId;
@@ -97,28 +166,51 @@ public final class GoogleFlowImageHandoff {
             this.relativePath = relativePath != null ? relativePath : "";
             this.folderName = folderName != null ? folderName : "";
             this.mimeType = mimeType != null ? mimeType : "";
+            this.originalMimeType = originalMimeType != null && !originalMimeType.isEmpty()
+                ? originalMimeType : this.mimeType;
+            this.convertedMimeType = convertedMimeType != null ? convertedMimeType : "";
             this.sizeBytes = sizeBytes;
             this.width = width;
             this.height = height;
             this.sourceSha256 = sourceSha256 != null ? sourceSha256 : "";
+            this.originalSourceSha256 = originalSourceSha256 != null && !originalSourceSha256.isEmpty()
+                ? originalSourceSha256 : this.sourceSha256;
             this.publishedSha256 = publishedSha256 != null ? publishedSha256 : "";
+            this.jpegFallbackUri = jpegFallbackUri != null ? jpegFallbackUri : "";
             this.reusedExisting = reusedExisting;
             this.isPendingCleared = isPendingCleared;
+            this.uriReadable = uriReadable;
+            this.isTrashed = isTrashed;
+            this.mediaStoreIndexingStatus = mediaStoreIndexingStatus != null ? mediaStoreIndexingStatus : "";
             this.status = status != null ? status : STATUS_PUBLISH_FAILED;
             this.detail = detail != null ? detail : "";
             this.verifiedAtMs = verifiedAtMs;
         }
 
+        public boolean isJpegFallback() {
+            return !convertedMimeType.isEmpty() || !jpegFallbackUri.isEmpty();
+        }
+
         public boolean isUsable() {
-            return (STATUS_VERIFIED_PUBLISHED.equals(status) || STATUS_REUSED_EXISTING.equals(status))
+            boolean statusOk = STATUS_VERIFIED_PUBLISHED.equals(status) || STATUS_REUSED_EXISTING.equals(status);
+            // For direct copies, publishedSha256 matches sourceSha256.
+            // For JPEG compatibility fallbacks, publishedSha256 is the converted JPEG's own verified SHA-256
+            // while originalSourceSha256 preserves the original WebP/PNG SHA-256.
+            boolean shaOk = !publishedSha256.isEmpty() && !originalSourceSha256.isEmpty()
+                && (isJpegFallback()
+                    ? !sourceSha256.isEmpty() && sourceSha256.equalsIgnoreCase(publishedSha256)
+                    : sourceSha256.equalsIgnoreCase(publishedSha256));
+            return statusOk
                 && !uriString.isEmpty()
                 && !displayName.isEmpty()
                 && isPendingCleared
+                && !isTrashed
+                && uriReadable
                 && sizeBytes > 0L
                 && width > 0
                 && height > 0
-                && !sourceSha256.isEmpty()
-                && sourceSha256.equalsIgnoreCase(publishedSha256);
+                && !mimeType.isEmpty()
+                && shaOk;
         }
 
         public JSONObject toJson() {
@@ -130,13 +222,20 @@ public final class GoogleFlowImageHandoff {
                 obj.put("relativePath", relativePath);
                 obj.put("folderName", folderName);
                 obj.put("mimeType", mimeType);
+                obj.put("originalMimeType", originalMimeType);
+                obj.put("convertedMimeType", convertedMimeType);
                 obj.put("sizeBytes", sizeBytes);
                 obj.put("width", width);
                 obj.put("height", height);
                 obj.put("sourceSha256", sourceSha256);
+                obj.put("originalSourceSha256", originalSourceSha256);
                 obj.put("publishedSha256", publishedSha256);
+                obj.put("jpegFallbackUri", jpegFallbackUri);
                 obj.put("reusedExisting", reusedExisting);
                 obj.put("isPendingCleared", isPendingCleared);
+                obj.put("uriReadable", uriReadable);
+                obj.put("isTrashed", isTrashed);
+                obj.put("mediaStoreIndexingStatus", mediaStoreIndexingStatus);
                 obj.put("status", status);
                 obj.put("detail", detail);
                 obj.put("verifiedAtMs", verifiedAtMs);
@@ -150,6 +249,19 @@ public final class GoogleFlowImageHandoff {
                 return null;
             }
             String uriStr = obj.optString("uri", "");
+            String mime = obj.optString("mimeType", "");
+            String origMime = obj.optString("originalMimeType", mime);
+            String convMime = obj.optString("convertedMimeType", "");
+            String srcSha = obj.optString("sourceSha256", "");
+            String origSha = obj.optString("originalSourceSha256", srcSha);
+            long sz = obj.optLong("sizeBytes", 0L);
+            int w = obj.optInt("width", 0);
+            int h = obj.optInt("height", 0);
+            boolean pendingCleared = obj.optBoolean("isPendingCleared", false);
+            boolean readable = obj.has("uriReadable")
+                ? obj.optBoolean("uriReadable", false)
+                : (pendingCleared && sz > 0L && w > 0 && h > 0);
+            boolean trashed = obj.optBoolean("isTrashed", false);
             return new PublishResult(
                 null,
                 uriStr,
@@ -157,14 +269,21 @@ public final class GoogleFlowImageHandoff {
                 obj.optString("displayName", ""),
                 obj.optString("relativePath", ""),
                 obj.optString("folderName", ""),
-                obj.optString("mimeType", ""),
-                obj.optLong("sizeBytes", 0L),
-                obj.optInt("width", 0),
-                obj.optInt("height", 0),
-                obj.optString("sourceSha256", ""),
+                mime,
+                origMime,
+                convMime,
+                sz,
+                w,
+                h,
+                srcSha,
+                origSha,
                 obj.optString("publishedSha256", ""),
+                obj.optString("jpegFallbackUri", ""),
                 obj.optBoolean("reusedExisting", false),
-                obj.optBoolean("isPendingCleared", false),
+                pendingCleared,
+                readable,
+                trashed,
+                obj.optString("mediaStoreIndexingStatus", ""),
                 obj.optString("status", STATUS_INVALID_COPY),
                 obj.optString("detail", ""),
                 obj.optLong("verifiedAtMs", 0L)
@@ -211,6 +330,13 @@ public final class GoogleFlowImageHandoff {
     public static String buildDisplayName(int sceneNumber, String extension) {
         String safeExt = (extension != null && extension.startsWith(".")) ? extension : ".png";
         return String.format(Locale.US, "JARVIS_Flow_Scene_%04d%s", sceneNumber, safeExt);
+    }
+
+    /** True when the given MIME type or filename represents WebP (which may fail indexing/search in Photo Picker). */
+    public static boolean isWebpFormat(String mimeType, String displayName) {
+        String m = mimeType != null ? mimeType.toLowerCase(Locale.ROOT) : "";
+        String f = displayName != null ? displayName.toLowerCase(Locale.ROOT) : "";
+        return m.contains("webp") || f.endsWith(".webp");
     }
 
     /** Detects real image format from magic bytes, falling back to file extension. */
@@ -280,12 +406,133 @@ public final class GoogleFlowImageHandoff {
             throw new IOException("Scene number must be positive.");
         }
 
-        final String sourceSha256 = ProjectRepository.computeSha256Hex(source);
-        final long sourceSize = source.length();
-        final ImageFormat format = detectImageFormat(source);
+        final String originalSha256 = ProjectRepository.computeSha256Hex(source);
+        final ImageFormat originalFormat = detectImageFormat(source);
         final int[] sourceDims = decodeImageDimensions(source);
         if (sourceDims[0] <= 0 || sourceDims[1] <= 0) {
             throw new IOException("Source scene image dimensions could not be decoded.");
+        }
+
+        // If a verified JPEG compatibility fallback was already published for this exact original SHA-256,
+        // verify it live and keep using it so we never downgrade back to an invisible WebP copy.
+        if (priorPersisted != null && priorPersisted.isJpegFallback()
+            && originalSha256.equalsIgnoreCase(priorPersisted.originalSourceSha256)) {
+            PublishResult liveJpeg = verifyPublishedRecord(priorPersisted, priorPersisted.publishedSha256);
+            if (liveJpeg != null && liveJpeg.isUsable()) {
+                return liveJpeg;
+            }
+        }
+
+        return publishFileInternal(
+            source,
+            projectId,
+            sceneNumber,
+            originalFormat,
+            originalFormat.mimeType,
+            "",
+            originalSha256,
+            originalSha256,
+            false,
+            priorPersisted
+        );
+    }
+
+    /**
+     * Decodes the original verified scene image (e.g. WebP) and exports a high-quality JPEG
+     * compatibility copy into Pictures/JARVIS_Flow/<Project_ID>/JARVIS_Flow_Scene_000X.jpg.
+     * Preserves the original file and its SHA-256 separately from the exported JPEG SHA-256.
+     */
+    public PublishResult publishJpegCompatibilityFallback(
+        File source,
+        String projectId,
+        int sceneNumber,
+        PublishResult priorPersisted
+    ) throws IOException {
+        if (source == null || !source.isFile() || !source.canRead() || source.length() <= 0L) {
+            throw new IOException("Original scene image is not readable for JPEG conversion.");
+        }
+        if (sceneNumber < 1) {
+            throw new IOException("Scene number must be positive.");
+        }
+
+        final ImageFormat originalFormat = detectImageFormat(source);
+        final String originalSha256 = ProjectRepository.computeSha256Hex(source);
+
+        // Decode original pixels safely and composite over solid white so alpha WebP/PNG never turns black.
+        Bitmap decoded = BitmapFactory.decodeFile(source.getAbsolutePath());
+        if (decoded == null || decoded.getWidth() <= 0 || decoded.getHeight() <= 0) {
+            return new PublishResult(
+                null, "", 0L,
+                buildDisplayName(sceneNumber, ".jpg"),
+                buildRelativeFolderPath(projectId),
+                sanitizeProjectFolderSegment(projectId),
+                "image/jpeg", originalFormat.mimeType, "image/jpeg",
+                0L, 0, 0,
+                "", originalSha256, "", "",
+                false, false, false, false, INDEX_DECODE_FAILED,
+                STATUS_INVALID_COPY, "Unable to decode original " + originalFormat.mimeType + " image for JPEG export.",
+                System.currentTimeMillis()
+            );
+        }
+
+        File tempJpeg = new File(context.getCacheDir(),
+            String.format(Locale.US, "jarvis_flow_compat_scene_%04d_%d.jpg", sceneNumber, System.currentTimeMillis()));
+        try {
+            Bitmap rgbBitmap = Bitmap.createBitmap(decoded.getWidth(), decoded.getHeight(), Bitmap.Config.ARGB_8888);
+            try {
+                Canvas canvas = new Canvas(rgbBitmap);
+                canvas.drawColor(Color.WHITE);
+                canvas.drawBitmap(decoded, 0f, 0f, null);
+                try (FileOutputStream fos = new FileOutputStream(tempJpeg)) {
+                    boolean ok = rgbBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_FALLBACK_QUALITY, fos);
+                    fos.flush();
+                    if (!ok || !tempJpeg.isFile() || tempJpeg.length() <= 0L) {
+                        throw new IOException("JPEG compression failed.");
+                    }
+                }
+            } finally {
+                rgbBitmap.recycle();
+            }
+
+            final String convertedSha256 = ProjectRepository.computeSha256Hex(tempJpeg);
+            return publishFileInternal(
+                tempJpeg,
+                projectId,
+                sceneNumber,
+                new ImageFormat(".jpg", "image/jpeg"),
+                originalFormat.mimeType,
+                "image/jpeg",
+                convertedSha256,
+                originalSha256,
+                true,
+                priorPersisted
+            );
+        } finally {
+            decoded.recycle();
+            if (tempJpeg.exists()) {
+                // Best-effort cleanup of temp cache JPEG (original artifact is never touched)
+                //noinspection ResultOfMethodCallIgnored
+                tempJpeg.delete();
+            }
+        }
+    }
+
+    private PublishResult publishFileInternal(
+        File payloadFile,
+        String projectId,
+        int sceneNumber,
+        ImageFormat format,
+        String originalMimeType,
+        String convertedMimeType,
+        String payloadSha256,
+        String originalSourceSha256,
+        boolean isJpegFallback,
+        PublishResult priorPersisted
+    ) throws IOException {
+        final long payloadSize = payloadFile.length();
+        final int[] payloadDims = decodeImageDimensions(payloadFile);
+        if (payloadDims[0] <= 0 || payloadDims[1] <= 0) {
+            throw new IOException("Payload image dimensions could not be decoded.");
         }
 
         final String projectFolder = sanitizeProjectFolderSegment(projectId);
@@ -294,68 +541,80 @@ public final class GoogleFlowImageHandoff {
         final String relativePathWithSlash = relativePath + "/";
         final ContentResolver resolver = context.getContentResolver();
 
-        // 1. Check whether a prior persisted record or existing MediaStore row in THIS project folder
-        //    is already complete, pending-cleared, and matches SHA-256 + dimensions.
+        // 1. Inspect existing rows inside THIS project's JARVIS_Flow subfolder.
         List<ExistingRow> existingRows = queryProjectStagingRows(resolver, displayName, relativePath, relativePathWithSlash);
         ExistingRow canonicalReusable = null;
         List<ExistingRow> rowsToDelete = new ArrayList<>();
 
         for (ExistingRow row : existingRows) {
-            if (canonicalReusable == null && !row.isPending && row.id > 0L) {
+            if (!isJpegFallback && canonicalReusable == null && !row.isPending && !row.isTrashed && row.id > 0L) {
                 Uri rowUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, row.id);
-                VerifiedStreamInfo info = verifyMediaStoreStream(resolver, rowUri, sourceSha256, sourceSize);
-                if (info.valid && info.width > 0 && info.height > 0) {
-                    canonicalReusable = row;
-                    continue;
+                RowMeta meta = queryRowMeta(resolver, rowUri);
+                if (meta != null && !meta.isPending && !meta.isTrashed && mimeMatches(meta.mimeType, format.mimeType)) {
+                    VerifiedStreamInfo info = verifyMediaStoreStream(resolver, rowUri, payloadSha256, payloadSize, true);
+                    if (info.valid && info.width > 0 && info.height > 0) {
+                        canonicalReusable = row;
+                        continue;
+                    }
                 }
             }
+            // When forcing JPEG fallback OR row is trashed/pending/corrupt/duplicate, remove ONLY this app-owned staging copy.
             rowsToDelete.add(row);
         }
 
-        // Remove ONLY duplicate/corrupt JARVIS staging rows inside this project's JARVIS_Flow subfolder.
         for (ExistingRow stale : rowsToDelete) {
-            try {
-                Uri staleUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, stale.id);
-                resolver.delete(staleUri, null, null);
-            } catch (RuntimeException ignored) {
-            }
+            safeDeleteStagingUri(resolver, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, stale.id));
         }
 
         if (canonicalReusable != null) {
             Uri reuseUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, canonicalReusable.id);
-            VerifiedStreamInfo info = verifyMediaStoreStream(resolver, reuseUri, sourceSha256, sourceSize);
-            if (info.valid) {
-                return new PublishResult(
-                    reuseUri,
-                    reuseUri.toString(),
-                    canonicalReusable.id,
-                    displayName,
-                    relativePath,
-                    projectFolder,
-                    format.mimeType,
-                    info.sizeBytes,
-                    info.width > 0 ? info.width : sourceDims[0],
-                    info.height > 0 ? info.height : sourceDims[1],
-                    sourceSha256,
-                    info.sha256,
-                    true,
-                    true,
-                    STATUS_REUSED_EXISTING,
-                    "Reused verified existing staging copy (" + info.width + "x" + info.height + ").",
-                    System.currentTimeMillis()
-                );
+            RowMeta meta = queryRowMeta(resolver, reuseUri);
+            if (meta != null && !meta.isPending && !meta.isTrashed && mimeMatches(meta.mimeType, format.mimeType)) {
+                VerifiedStreamInfo info = verifyMediaStoreStream(resolver, reuseUri, payloadSha256, payloadSize, true);
+                if (info.valid) {
+                    boolean scanOk = waitForMediaScan(meta.dataPath, format.mimeType);
+                    return new PublishResult(
+                        reuseUri,
+                        reuseUri.toString(),
+                        canonicalReusable.id,
+                        displayName,
+                        relativePath,
+                        projectFolder,
+                        meta.mimeType.isEmpty() ? format.mimeType : meta.mimeType,
+                        originalMimeType,
+                        convertedMimeType,
+                        info.sizeBytes,
+                        info.width > 0 ? info.width : payloadDims[0],
+                        info.height > 0 ? info.height : payloadDims[1],
+                        payloadSha256,
+                        originalSourceSha256,
+                        info.sha256,
+                        isJpegFallback ? reuseUri.toString() : "",
+                        true,
+                        true,
+                        true,
+                        false,
+                        scanOk ? INDEX_REUSED_VERIFIED : INDEX_SCAN_TIMED_OUT,
+                        STATUS_REUSED_EXISTING,
+                        "Reused verified existing staging copy (" + info.width + "x" + info.height + ", " + format.mimeType + ").",
+                        System.currentTimeMillis()
+                    );
+                }
             }
         }
 
-        // Also check prior persisted URI directly in case relative-path query returned empty on an OEM ROM.
-        if (priorPersisted != null && priorPersisted.mediaStoreId > 0L
+        // Also check prior persisted URI directly (skip when forcing fresh JPEG fallback).
+        if (!isJpegFallback && priorPersisted != null && priorPersisted.mediaStoreId > 0L
             && displayName.equals(priorPersisted.displayName)
-            && sourceSha256.equalsIgnoreCase(priorPersisted.sourceSha256)) {
+            && payloadSha256.equalsIgnoreCase(priorPersisted.sourceSha256)) {
             Uri priorUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, priorPersisted.mediaStoreId);
             RowMeta meta = queryRowMeta(resolver, priorUri);
-            if (meta != null && !meta.isPending && matchesProjectFolder(meta.relativePath, meta.dataPath, projectFolder)) {
-                VerifiedStreamInfo info = verifyMediaStoreStream(resolver, priorUri, sourceSha256, sourceSize);
+            if (meta != null && !meta.isPending && !meta.isTrashed
+                && mimeMatches(meta.mimeType, format.mimeType)
+                && matchesProjectFolder(meta.relativePath, meta.dataPath, projectFolder)) {
+                VerifiedStreamInfo info = verifyMediaStoreStream(resolver, priorUri, payloadSha256, payloadSize, true);
                 if (info.valid) {
+                    boolean scanOk = waitForMediaScan(meta.dataPath, format.mimeType);
                     return new PublishResult(
                         priorUri,
                         priorUri.toString(),
@@ -363,14 +622,21 @@ public final class GoogleFlowImageHandoff {
                         displayName,
                         relativePath,
                         projectFolder,
-                        format.mimeType,
+                        meta.mimeType.isEmpty() ? format.mimeType : meta.mimeType,
+                        originalMimeType,
+                        convertedMimeType,
                         info.sizeBytes,
-                        info.width > 0 ? info.width : sourceDims[0],
-                        info.height > 0 ? info.height : sourceDims[1],
-                        sourceSha256,
+                        info.width > 0 ? info.width : payloadDims[0],
+                        info.height > 0 ? info.height : payloadDims[1],
+                        payloadSha256,
+                        originalSourceSha256,
                         info.sha256,
+                        "",
                         true,
                         true,
+                        true,
+                        false,
+                        scanOk ? INDEX_REUSED_VERIFIED : INDEX_SCAN_TIMED_OUT,
                         STATUS_REUSED_EXISTING,
                         "Reused verified persisted MediaStore URI.",
                         System.currentTimeMillis()
@@ -383,6 +649,7 @@ public final class GoogleFlowImageHandoff {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName);
         values.put(MediaStore.Images.Media.MIME_TYPE, format.mimeType);
+        values.put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.put(MediaStore.Images.Media.RELATIVE_PATH, relativePath);
             values.put(MediaStore.Images.Media.IS_PENDING, 1);
@@ -402,7 +669,7 @@ public final class GoogleFlowImageHandoff {
 
         boolean writeComplete = false;
         try {
-            try (FileInputStream input = new FileInputStream(source);
+            try (FileInputStream input = new FileInputStream(payloadFile);
                  OutputStream output = resolver.openOutputStream(insertedUri, "w")) {
                 if (output == null) {
                     throw new IOException("Cannot open MediaStore output stream for " + displayName + ".");
@@ -420,35 +687,27 @@ public final class GoogleFlowImageHandoff {
                 ready.put(MediaStore.Images.Media.IS_PENDING, 0);
                 int updated = resolver.update(insertedUri, ready, null, null);
                 if (updated <= 0) {
-                    // Retry once in case MediaStore transiently returned 0 before stream close settled.
                     sleepQuietly(150L);
                     resolver.update(insertedUri, ready, null, null);
                 }
             }
 
-            // Best-effort MediaScanner notification so Photo Picker / Collections sees the album faster.
+            // Confirm indexing with a bounded MediaScannerConnection callback latch.
             RowMeta preScanMeta = queryRowMeta(resolver, insertedUri);
-            if (preScanMeta != null && preScanMeta.dataPath != null && !preScanMeta.dataPath.isEmpty()) {
-                try {
-                    MediaScannerConnection.scanFile(
-                        context,
-                        new String[]{preScanMeta.dataPath},
-                        new String[]{format.mimeType},
-                        null
-                    );
-                } catch (RuntimeException ignored) {
-                }
-            }
+            boolean scanConfirmed = waitForMediaScan(
+                preScanMeta != null ? preScanMeta.dataPath : "", format.mimeType
+            );
 
-            // 3. Bounded read-back verification: IS_PENDING == 0, readable bytes, size, SHA-256, dimensions.
+            // 3. Bounded read-back verification: IS_PENDING == 0, IS_TRASHED == 0, MIME match,
+            //    readable stream, size, SHA-256, dimensions, and actual bitmap pixel decoding.
             long deadline = System.currentTimeMillis() + VERIFY_TIMEOUT_MS;
             RowMeta verifiedMeta = null;
             VerifiedStreamInfo streamInfo = null;
             while (System.currentTimeMillis() <= deadline) {
                 verifiedMeta = queryRowMeta(resolver, insertedUri);
-                boolean pendingCleared = verifiedMeta != null && !verifiedMeta.isPending;
-                if (pendingCleared) {
-                    streamInfo = verifyMediaStoreStream(resolver, insertedUri, sourceSha256, sourceSize);
+                boolean metaReady = verifiedMeta != null && !verifiedMeta.isPending && !verifiedMeta.isTrashed;
+                if (metaReady) {
+                    streamInfo = verifyMediaStoreStream(resolver, insertedUri, payloadSha256, payloadSize, true);
                     if (streamInfo.valid && streamInfo.width > 0 && streamInfo.height > 0) {
                         break;
                     }
@@ -457,50 +716,64 @@ public final class GoogleFlowImageHandoff {
             }
 
             long mediaStoreId = parseIdSafely(insertedUri);
+            if (verifiedMeta != null && verifiedMeta.isTrashed) {
+                return new PublishResult(
+                    insertedUri, insertedUri.toString(), mediaStoreId,
+                    displayName, relativePath, projectFolder,
+                    format.mimeType, originalMimeType, convertedMimeType,
+                    0L, 0, 0, payloadSha256, originalSourceSha256, "", "",
+                    false, !verifiedMeta.isPending, false, true, INDEX_TRASHED_REJECTED,
+                    STATUS_TRASHED_REJECTED, "Published MediaStore row is marked IS_TRASHED=1.",
+                    System.currentTimeMillis()
+                );
+            }
             if (verifiedMeta == null || verifiedMeta.isPending) {
                 return new PublishResult(
-                    insertedUri,
-                    insertedUri.toString(),
-                    mediaStoreId,
-                    displayName,
-                    relativePath,
-                    projectFolder,
-                    format.mimeType,
-                    0L,
-                    0,
-                    0,
-                    sourceSha256,
-                    "",
-                    false,
-                    false,
-                    STATUS_PENDING_STUCK,
-                    "Published MediaStore copy remained IS_PENDING=1 after verification wait.",
+                    insertedUri, insertedUri.toString(), mediaStoreId,
+                    displayName, relativePath, projectFolder,
+                    format.mimeType, originalMimeType, convertedMimeType,
+                    0L, 0, 0, payloadSha256, originalSourceSha256, "", "",
+                    false, false, false, false, INDEX_PENDING_STUCK,
+                    STATUS_PENDING_STUCK, "Published MediaStore copy remained IS_PENDING=1 after verification wait.",
                     System.currentTimeMillis()
                 );
             }
             if (streamInfo == null || !streamInfo.valid) {
+                String idx = (streamInfo != null && streamInfo.detail.contains("decode"))
+                    ? INDEX_DECODE_FAILED : INDEX_UNREADABLE;
                 return new PublishResult(
-                    insertedUri,
-                    insertedUri.toString(),
-                    mediaStoreId,
-                    displayName,
-                    relativePath,
-                    projectFolder,
-                    format.mimeType,
+                    insertedUri, insertedUri.toString(), mediaStoreId,
+                    displayName, relativePath, projectFolder,
+                    verifiedMeta.mimeType.isEmpty() ? format.mimeType : verifiedMeta.mimeType,
+                    originalMimeType, convertedMimeType,
                     streamInfo != null ? streamInfo.sizeBytes : 0L,
                     streamInfo != null ? streamInfo.width : 0,
                     streamInfo != null ? streamInfo.height : 0,
-                    sourceSha256,
-                    streamInfo != null ? streamInfo.sha256 : "",
-                    false,
-                    true,
+                    payloadSha256, originalSourceSha256,
+                    streamInfo != null ? streamInfo.sha256 : "", "",
+                    false, true, false, false, idx,
+                    STATUS_INVALID_COPY, streamInfo != null ? streamInfo.detail : "MediaStore read-back failed.",
+                    System.currentTimeMillis()
+                );
+            }
+            if (!mimeMatches(verifiedMeta.mimeType, format.mimeType)) {
+                return new PublishResult(
+                    insertedUri, insertedUri.toString(), mediaStoreId,
+                    displayName, relativePath, projectFolder,
+                    verifiedMeta.mimeType, originalMimeType, convertedMimeType,
+                    streamInfo.sizeBytes, streamInfo.width, streamInfo.height,
+                    payloadSha256, originalSourceSha256, streamInfo.sha256, "",
+                    false, true, true, false, INDEX_MIME_MISMATCH,
                     STATUS_INVALID_COPY,
-                    streamInfo != null ? streamInfo.detail : "MediaStore read-back failed.",
+                    "MIME mismatch: got " + verifiedMeta.mimeType + ", expected " + format.mimeType,
                     System.currentTimeMillis()
                 );
             }
 
             writeComplete = true;
+            String indexStatus = isJpegFallback
+                ? (scanConfirmed ? INDEX_FALLBACK_JPEG_INDEXED : INDEX_FALLBACK_JPEG_SCAN_TIMEOUT)
+                : (scanConfirmed ? INDEX_SCAN_CONFIRMED : INDEX_SCAN_TIMED_OUT);
             return new PublishResult(
                 insertedUri,
                 insertedUri.toString(),
@@ -508,24 +781,30 @@ public final class GoogleFlowImageHandoff {
                 displayName,
                 relativePath,
                 projectFolder,
-                format.mimeType,
+                verifiedMeta.mimeType.isEmpty() ? format.mimeType : verifiedMeta.mimeType,
+                originalMimeType,
+                convertedMimeType,
                 streamInfo.sizeBytes,
                 streamInfo.width,
                 streamInfo.height,
-                sourceSha256,
+                payloadSha256,
+                originalSourceSha256,
                 streamInfo.sha256,
+                isJpegFallback ? insertedUri.toString() : "",
                 false,
                 true,
+                true,
+                false,
+                indexStatus,
                 STATUS_VERIFIED_PUBLISHED,
-                "Published and SHA-256 verified (" + streamInfo.width + "x" + streamInfo.height + ", " + streamInfo.sizeBytes + " bytes).",
+                (isJpegFallback ? "JPEG fallback published & verified (" : "Published & verified (")
+                    + streamInfo.width + "x" + streamInfo.height + ", " + streamInfo.sizeBytes
+                    + " bytes, scan=" + (scanConfirmed ? "ok" : "timeout") + ").",
                 System.currentTimeMillis()
             );
         } finally {
             if (!writeComplete) {
-                try {
-                    resolver.delete(insertedUri, null, null);
-                } catch (RuntimeException ignored) {
-                }
+                safeDeleteStagingUri(resolver, insertedUri);
             }
         }
     }
@@ -533,40 +812,99 @@ public final class GoogleFlowImageHandoff {
     /** Re-verifies an already persisted PublishResult directly against live MediaStore state. */
     public PublishResult verifyPublishedRecord(PublishResult record, String expectedSourceSha256) {
         if (record == null || record.uriString.isEmpty()) {
-            return new PublishResult(null, "", 0L, "", "", "", "", 0L, 0, 0,
-                expectedSourceSha256, "", false, false, STATUS_INVALID_COPY, "No published URI.", System.currentTimeMillis());
+            return new PublishResult(null, "", 0L, "", "", "", "", "", "", 0L, 0, 0,
+                expectedSourceSha256, expectedSourceSha256, "", "",
+                false, false, false, false, INDEX_UNREADABLE,
+                STATUS_INVALID_COPY, "No published URI.", System.currentTimeMillis());
         }
         Uri uri;
         try {
             uri = record.uri != null ? record.uri : Uri.parse(record.uriString);
         } catch (RuntimeException e) {
             return new PublishResult(null, record.uriString, record.mediaStoreId, record.displayName,
-                record.relativePath, record.folderName, record.mimeType, 0L, 0, 0,
-                expectedSourceSha256, "", false, false, STATUS_INVALID_COPY, "Invalid URI.", System.currentTimeMillis());
+                record.relativePath, record.folderName, record.mimeType, record.originalMimeType, record.convertedMimeType,
+                0L, 0, 0, expectedSourceSha256, record.originalSourceSha256, "", record.jpegFallbackUri,
+                false, false, false, false, INDEX_UNREADABLE,
+                STATUS_INVALID_COPY, "Invalid URI.", System.currentTimeMillis());
         }
         ContentResolver resolver = context.getContentResolver();
         RowMeta meta = queryRowMeta(resolver, uri);
         if (meta == null) {
             return new PublishResult(uri, record.uriString, record.mediaStoreId, record.displayName,
-                record.relativePath, record.folderName, record.mimeType, 0L, 0, 0,
-                expectedSourceSha256, "", false, false, STATUS_INVALID_COPY, "MediaStore row missing.", System.currentTimeMillis());
+                record.relativePath, record.folderName, record.mimeType, record.originalMimeType, record.convertedMimeType,
+                0L, 0, 0, expectedSourceSha256, record.originalSourceSha256, "", record.jpegFallbackUri,
+                false, false, false, false, INDEX_UNREADABLE,
+                STATUS_INVALID_COPY, "MediaStore row missing.", System.currentTimeMillis());
+        }
+        if (meta.isTrashed) {
+            return new PublishResult(uri, record.uriString, record.mediaStoreId, record.displayName,
+                record.relativePath, record.folderName, meta.mimeType, record.originalMimeType, record.convertedMimeType,
+                0L, 0, 0, expectedSourceSha256, record.originalSourceSha256, "", record.jpegFallbackUri,
+                false, !meta.isPending, false, true, INDEX_TRASHED_REJECTED,
+                STATUS_TRASHED_REJECTED, "MediaStore row is IS_TRASHED=1.", System.currentTimeMillis());
         }
         if (meta.isPending) {
             return new PublishResult(uri, record.uriString, record.mediaStoreId, record.displayName,
-                record.relativePath, record.folderName, record.mimeType, 0L, 0, 0,
-                expectedSourceSha256, "", false, false, STATUS_PENDING_STUCK, "MediaStore row still IS_PENDING=1.", System.currentTimeMillis());
+                record.relativePath, record.folderName, meta.mimeType, record.originalMimeType, record.convertedMimeType,
+                0L, 0, 0, expectedSourceSha256, record.originalSourceSha256, "", record.jpegFallbackUri,
+                false, false, false, false, INDEX_PENDING_STUCK,
+                STATUS_PENDING_STUCK, "MediaStore row still IS_PENDING=1.", System.currentTimeMillis());
         }
-        String shaToCheck = (expectedSourceSha256 != null && !expectedSourceSha256.isEmpty())
-            ? expectedSourceSha256 : record.sourceSha256;
-        VerifiedStreamInfo info = verifyMediaStoreStream(resolver, uri, shaToCheck, -1L);
-        if (!info.valid) {
+        if (!record.mimeType.isEmpty() && !mimeMatches(meta.mimeType, record.mimeType)) {
             return new PublishResult(uri, record.uriString, record.mediaStoreId, record.displayName,
-                record.relativePath, record.folderName, record.mimeType, info.sizeBytes, info.width, info.height,
-                shaToCheck, info.sha256, false, true, STATUS_INVALID_COPY, info.detail, System.currentTimeMillis());
+                record.relativePath, record.folderName, meta.mimeType, record.originalMimeType, record.convertedMimeType,
+                meta.size, 0, 0, expectedSourceSha256, record.originalSourceSha256, "", record.jpegFallbackUri,
+                false, true, false, false, INDEX_MIME_MISMATCH,
+                STATUS_INVALID_COPY, "MIME mismatch: got " + meta.mimeType + ", expected " + record.mimeType,
+                System.currentTimeMillis());
+        }
+        String shaToCheck = (record.isJpegFallback() && !record.publishedSha256.isEmpty())
+            ? record.publishedSha256
+            : ((expectedSourceSha256 != null && !expectedSourceSha256.isEmpty()) ? expectedSourceSha256 : record.sourceSha256);
+        VerifiedStreamInfo info = verifyMediaStoreStream(resolver, uri, shaToCheck, -1L, true);
+        if (!info.valid) {
+            String idx = info.detail.contains("decode") ? INDEX_DECODE_FAILED : INDEX_UNREADABLE;
+            return new PublishResult(uri, record.uriString, record.mediaStoreId, record.displayName,
+                record.relativePath, record.folderName, meta.mimeType, record.originalMimeType, record.convertedMimeType,
+                info.sizeBytes, info.width, info.height, shaToCheck, record.originalSourceSha256, info.sha256,
+                record.jpegFallbackUri, false, true, false, false, idx,
+                STATUS_INVALID_COPY, info.detail, System.currentTimeMillis());
         }
         return new PublishResult(uri, record.uriString, parseIdSafely(uri), record.displayName,
-            record.relativePath, record.folderName, record.mimeType, info.sizeBytes, info.width, info.height,
-            shaToCheck, info.sha256, true, true, STATUS_REUSED_EXISTING, "Live MediaStore copy verified.", System.currentTimeMillis());
+            record.relativePath, record.folderName,
+            meta.mimeType.isEmpty() ? record.mimeType : meta.mimeType,
+            record.originalMimeType, record.convertedMimeType,
+            info.sizeBytes, info.width, info.height,
+            shaToCheck, record.originalSourceSha256, info.sha256, record.jpegFallbackUri,
+            true, true, true, false,
+            record.isJpegFallback() ? INDEX_FALLBACK_JPEG_INDEXED : INDEX_REUSED_VERIFIED,
+            STATUS_REUSED_EXISTING,
+            "Live MediaStore copy verified (" + info.width + "x" + info.height + ", " + meta.mimeType + ").",
+            System.currentTimeMillis());
+    }
+
+    private boolean waitForMediaScan(String dataPath, String mimeType) {
+        if (dataPath == null || dataPath.trim().isEmpty()) {
+            return false;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean scanned = new AtomicBoolean(false);
+        try {
+            MediaScannerConnection.scanFile(
+                context,
+                new String[]{dataPath},
+                new String[]{mimeType},
+                (path, uri) -> {
+                    scanned.set(uri != null);
+                    latch.countDown();
+                }
+            );
+            latch.await(SCAN_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException ignored) {
+        }
+        return scanned.get();
     }
 
     private List<ExistingRow> queryProjectStagingRows(
@@ -579,7 +917,19 @@ public final class GoogleFlowImageHandoff {
         String[] projection;
         String selection;
         String[] args;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.IS_TRASHED,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.DISPLAY_NAME
+            };
+            selection = MediaStore.Images.Media.DISPLAY_NAME + " = ? AND ("
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ?)";
+            args = new String[]{displayName, relativePath, relativePathWithSlash};
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection = new String[]{
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.IS_PENDING,
@@ -607,15 +957,19 @@ public final class GoogleFlowImageHandoff {
                     long id = cursor.getLong(0);
                     if (id <= 0L) continue;
                     boolean isPending = false;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    boolean isTrashed = false;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        isPending = cursor.getInt(1) != 0;
+                        isTrashed = cursor.getInt(2) != 0;
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         isPending = cursor.getInt(1) != 0;
                     } else {
                         String data = cursor.getString(1);
                         if (data == null || !data.contains(ROOT_FOLDER_NAME)) {
-                            continue; // Never touch non-JARVIS files on pre-Q devices
+                            continue;
                         }
                     }
-                    rows.add(new ExistingRow(id, isPending));
+                    rows.add(new ExistingRow(id, isPending, isTrashed));
                 }
             }
         } catch (RuntimeException ignored) {
@@ -624,27 +978,51 @@ public final class GoogleFlowImageHandoff {
     }
 
     private RowMeta queryRowMeta(ContentResolver resolver, Uri uri) {
-        String[] projection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            ? new String[]{
+        String[] projection;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.IS_TRASHED,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.SIZE
+            };
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection = new String[]{
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.IS_PENDING,
                 MediaStore.Images.Media.RELATIVE_PATH,
                 MediaStore.Images.Media.DATA,
                 MediaStore.Images.Media.MIME_TYPE,
                 MediaStore.Images.Media.SIZE
-            }
-            : new String[]{
+            };
+        } else {
+            projection = new String[]{
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DATA,
                 MediaStore.Images.Media.MIME_TYPE,
                 MediaStore.Images.Media.SIZE
             };
+        }
         try (Cursor cursor = resolver.query(uri, projection, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     return new RowMeta(
                         cursor.getLong(0),
                         cursor.getInt(1) != 0,
+                        cursor.getInt(2) != 0,
+                        cursor.getString(3),
+                        cursor.getString(4),
+                        cursor.getString(5),
+                        cursor.getLong(6)
+                    );
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    return new RowMeta(
+                        cursor.getLong(0),
+                        cursor.getInt(1) != 0,
+                        false,
                         cursor.getString(2),
                         cursor.getString(3),
                         cursor.getString(4),
@@ -653,6 +1031,7 @@ public final class GoogleFlowImageHandoff {
                 } else {
                     return new RowMeta(
                         cursor.getLong(0),
+                        false,
                         false,
                         "",
                         cursor.getString(1),
@@ -670,7 +1049,8 @@ public final class GoogleFlowImageHandoff {
         ContentResolver resolver,
         Uri uri,
         String expectedSha256,
-        long expectedSize
+        long expectedSize,
+        boolean verifyPixelDecode
     ) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -711,11 +1091,61 @@ public final class GoogleFlowImageHandoff {
             } catch (RuntimeException ignored) {
             }
             if (width <= 0 || height <= 0) {
-                return new VerifiedStreamInfo(false, total, width, height, actualSha, "Published image dimensions unreadable.");
+                return new VerifiedStreamInfo(false, total, width, height, actualSha,
+                    "Published image decode failed (dimensions unreadable).");
+            }
+            if (verifyPixelDecode) {
+                boolean decodedOk = false;
+                try (InputStream pxIn = resolver.openInputStream(uri)) {
+                    if (pxIn != null) {
+                        BitmapFactory.Options pxOpts = new BitmapFactory.Options();
+                        pxOpts.inSampleSize = computeSafeSampleSize(width, height, 256);
+                        Bitmap sample = BitmapFactory.decodeStream(pxIn, null, pxOpts);
+                        if (sample != null) {
+                            decodedOk = sample.getWidth() > 0 && sample.getHeight() > 0;
+                            sample.recycle();
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+                if (!decodedOk) {
+                    return new VerifiedStreamInfo(false, total, width, height, actualSha,
+                        "Published image pixel decode failed.");
+                }
             }
             return new VerifiedStreamInfo(true, total, width, height, actualSha, "OK");
         } catch (IOException | SecurityException | NoSuchAlgorithmException e) {
             return VerifiedStreamInfo.fail("Read-back error: " + e.getMessage());
+        }
+    }
+
+    private static int computeSafeSampleSize(int width, int height, int maxDim) {
+        int sample = 1;
+        while ((width / sample) > maxDim || (height / sample) > maxDim) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    private static boolean mimeMatches(String actual, String expected) {
+        if (actual == null || actual.trim().isEmpty()) {
+            return false;
+        }
+        if (expected == null || expected.trim().isEmpty()) {
+            return actual.toLowerCase(Locale.ROOT).startsWith("image/");
+        }
+        String a = actual.trim().toLowerCase(Locale.ROOT);
+        String e = expected.trim().toLowerCase(Locale.ROOT);
+        if (a.equals(e)) return true;
+        return ("image/jpg".equals(a) && "image/jpeg".equals(e))
+            || ("image/jpeg".equals(a) && "image/jpg".equals(e));
+    }
+
+    private static void safeDeleteStagingUri(ContentResolver resolver, Uri uri) {
+        if (resolver == null || uri == null) return;
+        try {
+            resolver.delete(uri, null, null);
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -769,24 +1199,28 @@ public final class GoogleFlowImageHandoff {
     private static final class ExistingRow {
         final long id;
         final boolean isPending;
+        final boolean isTrashed;
 
-        ExistingRow(long id, boolean isPending) {
+        ExistingRow(long id, boolean isPending, boolean isTrashed) {
             this.id = id;
             this.isPending = isPending;
+            this.isTrashed = isTrashed;
         }
     }
 
     private static final class RowMeta {
         final long id;
         final boolean isPending;
+        final boolean isTrashed;
         final String relativePath;
         final String dataPath;
         final String mimeType;
         final long size;
 
-        RowMeta(long id, boolean isPending, String relativePath, String dataPath, String mimeType, long size) {
+        RowMeta(long id, boolean isPending, boolean isTrashed, String relativePath, String dataPath, String mimeType, long size) {
             this.id = id;
             this.isPending = isPending;
+            this.isTrashed = isTrashed;
             this.relativePath = relativePath != null ? relativePath : "";
             this.dataPath = dataPath != null ? dataPath : "";
             this.mimeType = mimeType != null ? mimeType : "";

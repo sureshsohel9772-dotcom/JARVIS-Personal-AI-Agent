@@ -829,6 +829,8 @@ public class GoogleFlowStepAutomation {
                 CHECKPOINT_IMAGE_ATTACHED.equals(cpNow)
                     || CHECKPOINT_IMAGE_SELECTED.equals(cpNow)
                     || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(cpNow)
+                    || CHECKPOINT_IMAGE_UPLOADED.equals(cpNow)
+                    || CHECKPOINT_THUMBNAIL_VISIBLE.equals(cpNow)
                     || CHECKPOINT_PROMPT_FOCUSED.equals(cpNow)
                     || CHECKPOINT_PROMPT_INSERTED.equals(cpNow)
                     || CHECKPOINT_PROMPT_VERIFIED.equals(cpNow)
@@ -873,13 +875,12 @@ public class GoogleFlowStepAutomation {
                 telemetry.composerThumbnailBounds = UiCheckHelper.formatElementBounds(composerCandidates.get(0));
             }
             boolean hasVisibleCandidateOrIndicator = hasExplicitIndicator || !composerCandidates.isEmpty();
-            boolean shouldProbeExistingComposer = existingPrompt != null
-                && sceneIndicatorUnconflicted
-                && (hasVisibleCandidateOrIndicator || checkpointMatchesScene);
-
             boolean reliableSelectionEvidence = hasReliableSelectionEvidence(
                 artifacts, projectId, sceneNumber, sourceImageSha256
             );
+            boolean shouldProbeExistingComposer = existingPrompt != null
+                && sceneIndicatorUnconflicted
+                && (hasVisibleCandidateOrIndicator || checkpointMatchesScene || reliableSelectionEvidence);
             List<String> otherSceneImagePaths = collectOtherSceneImagePaths(
                 projectId, images, sceneNumber
             );
@@ -2703,8 +2704,12 @@ public class GoogleFlowStepAutomation {
                         || CHECKPOINT_PICKER_OPENED.equals(priorCp)
                         || CHECKPOINT_IMAGE_IDENTIFIED.equals(priorCp)
                         || CHECKPOINT_IMAGE_SELECTED.equals(priorCp)
+                        || CHECKPOINT_THUMBNAIL_VISIBLE.equals(priorCp)
+                        || CHECKPOINT_IMAGE_ATTACHED.equals(priorCp)
                         || CHECKPOINT_IMAGE_UPLOAD_VERIFIED.equals(priorCp)
                         || CHECKPOINT_IMAGE_UPLOADED.equals(priorCp)
+                        || CHECKPOINT_PROMPT_FOCUSED.equals(priorCp)
+                        || CHECKPOINT_PROMPT_VERIFIED.equals(priorCp)
                         || CHECKPOINT_PROMPT_INSERTED.equals(priorCp)
                         || CHECKPOINT_PROMPT_SUBMITTED.equals(priorCp)
                         || CHECKPOINT_GENERATION_SUBMITTED.equals(priorCp)

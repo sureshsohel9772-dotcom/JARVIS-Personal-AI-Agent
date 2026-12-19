@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.pickerCurrentTab || d.pickerSearchStrategy || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1458,6 +1458,54 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.imageUploadStatus) {
         diagLines.push("<strong>Image Upload Status:</strong> " + escapeHtmlSafe(d.imageUploadStatus));
+      }
+      if (d.originalSceneImageUri) {
+        diagLines.push("<strong>Original Scene Image URI:</strong> " + escapeHtmlSafe(d.originalSceneImageUri));
+      }
+      if (d.publishedMediaStoreUri) {
+        diagLines.push("<strong>Published MediaStore URI:</strong> " + escapeHtmlSafe(d.publishedMediaStoreUri));
+      }
+      if (d.publishedFilename) {
+        diagLines.push("<strong>Published Filename:</strong> " + escapeHtmlSafe(d.publishedFilename));
+      }
+      if (d.publishedFolder) {
+        diagLines.push("<strong>Published Folder:</strong> " + escapeHtmlSafe(d.publishedFolder));
+      }
+      if (d.sourceSha256) {
+        diagLines.push("<strong>Source SHA-256:</strong> " + escapeHtmlSafe(d.sourceSha256));
+      }
+      if (d.publishedSha256) {
+        diagLines.push("<strong>Published SHA-256:</strong> " + escapeHtmlSafe(d.publishedSha256));
+      }
+      if (d.mediaStorePublishStatus) {
+        diagLines.push("<strong>MediaStore Publish Status:</strong> " + escapeHtmlSafe(d.mediaStorePublishStatus));
+      }
+      if (d.pickerCurrentTab) {
+        diagLines.push("<strong>Picker Current Tab:</strong> " + escapeHtmlSafe(d.pickerCurrentTab));
+      }
+      if (d.pickerSearchStrategy) {
+        diagLines.push("<strong>Picker Search Strategy:</strong> " + escapeHtmlSafe(d.pickerSearchStrategy));
+      }
+      if (typeof d.matchedThumbnailCount === "number" && (d.pickerSearchStrategy || d.matchedThumbnailCount > 0)) {
+        diagLines.push("<strong>Matched Thumbnail Count:</strong> " + escapeHtmlSafe(String(d.matchedThumbnailCount)));
+      }
+      if (typeof d.deduplicatedCandidateCount === "number" && (d.pickerSearchStrategy || d.deduplicatedCandidateCount > 0)) {
+        diagLines.push("<strong>Deduplicated Candidate Count:</strong> " + escapeHtmlSafe(String(d.deduplicatedCandidateCount)));
+      }
+      if (d.imageMatchMethod) {
+        diagLines.push("<strong>Image Match Method:</strong> " + escapeHtmlSafe(d.imageMatchMethod));
+      }
+      if (d.imageSelectionStatus) {
+        diagLines.push("<strong>Image Selection Status:</strong> " + escapeHtmlSafe(d.imageSelectionStatus));
+      }
+      if (d.attachmentVerificationStatus) {
+        diagLines.push("<strong>Attachment Verification Status:</strong> " + escapeHtmlSafe(d.attachmentVerificationStatus));
+      }
+      if (typeof d.recoveryAttempt === "number" && d.recoveryAttempt > 0) {
+        diagLines.push("<strong>Recovery Attempt:</strong> " + escapeHtmlSafe(String(d.recoveryAttempt)));
+      }
+      if (d.nextAutomaticAction) {
+        diagLines.push("<strong>Next Automatic Action:</strong> " + escapeHtmlSafe(d.nextAutomaticAction));
       }
       if (d.promptSubmissionStatus) {
         diagLines.push("<strong>Prompt Submission Status:</strong> " + escapeHtmlSafe(d.promptSubmissionStatus));

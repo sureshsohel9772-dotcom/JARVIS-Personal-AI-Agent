@@ -131,6 +131,40 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome findFlowPickerVisualThumbnail(
+        String expectedImagePath,
+        String expectedImageSha256,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("file_picker");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.findFlowPickerVisualThumbnail(
+            appContext, expectedImagePath, expectedImageSha256, sceneNumber, expectedDisplayName, res -> {
+                ref.set(res); latch.countDown();
+            });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
+    public ActionOutcome verifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256
+    ) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("google_flow");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.verifyFlowAttachmentVisualMatch(
+            appContext, expectedImagePath, expectedImageSha256, res -> {
+                ref.set(res); latch.countDown();
+            });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public void cancelPendingOperations() {
         JarvisAccessibilityService.cancelPendingAutomationOperations();
     }

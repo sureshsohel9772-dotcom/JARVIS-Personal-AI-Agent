@@ -302,6 +302,30 @@ public interface AutomationDriver {
         return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual download recognition unavailable.", "");
     }
 
+    /**
+     * Compares visible Photo Picker thumbnails against the verified source image using ephemeral
+     * on-device visual matching (never saved or transmitted). Returns one unique matched element.
+     */
+    default ActionOutcome findFlowPickerVisualThumbnail(
+        String expectedImagePath,
+        String expectedImageSha256,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual picker matching unavailable.", "");
+    }
+
+    /**
+     * Verifies the currently attached media preview inside Google Flow composer visually matches
+     * the expected scene image (returns MATCH, WRONG_IMAGE_MISMATCH, or UNVERIFIED).
+     */
+    default ActionOutcome verifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256
+    ) {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual attachment verification unavailable.", "");
+    }
+
     boolean isAccessibilityRegistered();
 
     boolean isAccessibilityConnected();

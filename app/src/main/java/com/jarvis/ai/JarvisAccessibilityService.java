@@ -17,9 +17,11 @@ import android.view.Display;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.BitmapFactory;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import java.io.File;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -1720,6 +1722,364 @@ public class JarvisAccessibilityService extends AccessibilityService {
         Bitmap stale=bitmap.getAndSet(null);
         if(stale!=null) stale.recycle();
         return null;
+    }
+
+    /** Compares visible Photo Picker thumbnails against the verified source image using ephemeral screen capture. */
+    public static void findFlowPickerVisualThumbnail(
+        Context context,
+        String expectedImagePath,
+        String expectedImageSha256,
+        int sceneNumber,
+        String expectedDisplayName,
+        ActionCallback callback
+    ) {
+        runWorkerTask(context, callback, service ->
+            service.performFindFlowPickerVisualThumbnail(
+                expectedImagePath, expectedImageSha256, sceneNumber, expectedDisplayName
+            )
+        );
+    }
+
+    /** Visually verifies whether the attached media preview inside Google Flow composer matches the expected scene image. */
+    public static void verifyFlowAttachmentVisualMatch(
+        Context context,
+        String expectedImagePath,
+        String expectedImageSha256,
+        ActionCallback callback
+    ) {
+        runWorkerTask(context, callback, service ->
+            service.performVerifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256)
+        );
+    }
+
+    private ActionResult performFindFlowPickerVisualThumbnail(
+        String expectedImagePath,
+        String expectedImageSha256,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+                "Visual Photo Picker matching requires Android 11+ (API 30).", "");
+        }
+        WindowValidation window = validateActiveTargetWindow("file_picker");
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        String pkg = window.packageName;
+        if (isBlank(expectedImagePath)) {
+            safeRecycle(window.root);
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT, "Source image path missing.", pkg);
+        }
+        File sourceFile = new File(expectedImagePath);
+        if (!sourceFile.isFile() || !sourceFile.canRead()) {
+            safeRecycle(window.root);
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Source scene image unreadable.", pkg);
+        }
+        if (!isBlank(expectedImageSha256)) {
+            try {
+                String actualSha = ProjectRepository.computeSha256Hex(sourceFile);
+                if (!expectedImageSha256.equalsIgnoreCase(actualSha)) {
+                    safeRecycle(window.root);
+                    return ActionResult.error(ResultCode.SECURITY_REJECTED, "Source image SHA-256 mismatch.", pkg);
+                }
+            } catch (java.io.IOException e) {
+                safeRecycle(window.root);
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Unable to hash source image.", pkg);
+            }
+        }
+
+        // Collect live picker thumbnail bounds from validated active window before taking ephemeral screenshot
+        List<AutomationDriver.UiElementInfo> nodes;
+        try {
+            if (window.root == null) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Picker root unavailable.", pkg);
+            }
+            nodes = collectUiElementsSnapshot(window.root);
+        } finally {
+            safeRecycle(window.root);
+        }
+        List<AutomationDriver.UiElementInfo> tiles = UiCheckHelper.extractPickerThumbnailCandidates(nodes);
+        if (tiles.isEmpty()) {
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No Photo Picker thumbnail tiles found.", pkg);
+        }
+
+        Bitmap sourceBmp = decodeDownsampledBitmap(sourceFile, 256);
+        if (sourceBmp == null) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Cannot decode source scene image.", pkg);
+        }
+        Bitmap screenBmp = null;
+        try {
+            FlowPickerVisualMatcher.ImageSignature sourceFull = bitmapToSignature(sourceBmp, false);
+            FlowPickerVisualMatcher.ImageSignature sourceSquare = bitmapToSignature(sourceBmp, true);
+
+            screenBmp = captureEphemeralScreen();
+            if (screenBmp == null || isAutomationOperationCancelled()) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Ephemeral screenshot unavailable.", pkg);
+            }
+            int sw = screenBmp.getWidth();
+            int sh = screenBmp.getHeight();
+
+            List<FlowPickerVisualMatcher.CandidateThumbnail> candidates = new ArrayList<>();
+            for (AutomationDriver.UiElementInfo tile : tiles) {
+                int l = Math.max(0, Math.min(tile.left, sw - 1));
+                int t = Math.max(0, Math.min(tile.top, sh - 1));
+                int r = Math.max(l + 1, Math.min(tile.right, sw));
+                int b = Math.max(t + 1, Math.min(tile.bottom, sh));
+                // Trim slight outer padding/selection border so rounded corners or badges don't distort color match.
+                int insetX = Math.max(2, (r - l) / 14);
+                int insetY = Math.max(2, (b - t) / 14);
+                if (r - l > insetX * 3 && b - t > insetY * 3) {
+                    l += insetX;
+                    t += insetY;
+                    r -= insetX;
+                    b -= insetY;
+                }
+                Bitmap cropped = Bitmap.createBitmap(screenBmp, l, t, r - l, b - t);
+                try {
+                    FlowPickerVisualMatcher.ImageSignature sig = bitmapToSignature(cropped, false);
+                    if (sig != null) {
+                        candidates.add(new FlowPickerVisualMatcher.CandidateThumbnail(tile, sig));
+                    }
+                } finally {
+                    cropped.recycle();
+                }
+            }
+
+            FlowPickerVisualMatcher.MatchResult match = FlowPickerVisualMatcher.findUniqueThumbnailMatch(
+                candidates,
+                sourceFull,
+                sourceSquare,
+                FlowPickerVisualMatcher.DEFAULT_MIN_CONFIDENCE,
+                FlowPickerVisualMatcher.DEFAULT_MIN_MARGIN
+            );
+            if (!match.matched || match.bestElement == null) {
+                return ActionResult.error(
+                    ResultCode.ELEMENT_NOT_FOUND,
+                    match.reason + " (candidates=" + match.candidateCount + ")",
+                    pkg
+                );
+            }
+            try {
+                AutomationDriver.UiElementInfo el = match.bestElement;
+                JSONArray out = new JSONArray();
+                JSONObject item = new JSONObject();
+                item.put("viewId", el.viewId);
+                item.put("className", el.className);
+                item.put("contentDesc", el.contentDesc);
+                item.put("text", el.text);
+                item.put("enabled", true);
+                item.put("clickable", true);
+                item.put("left", el.left);
+                item.put("top", el.top);
+                item.put("right", el.right);
+                item.put("bottom", el.bottom);
+                out.put(item);
+                return ActionResult.successWithElements(
+                    "VISUAL_MATCH " + match.reason, pkg, out
+                );
+            } catch (JSONException e) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Unable to serialize visual match.", pkg);
+            }
+        } catch (RuntimeException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Visual match failed: " + e.getMessage(), pkg);
+        } finally {
+            if (screenBmp != null) screenBmp.recycle();
+            sourceBmp.recycle();
+        }
+    }
+
+    private ActionResult performVerifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256
+    ) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
+                "Visual attachment verification requires API 30+.", PKG_GOOGLE_FLOW);
+        }
+        WindowValidation window = validateActiveTargetWindow("google_flow");
+        if (!window.ok) {
+            safeRecycle(window.root);
+            return window.errorResult;
+        }
+        if (isBlank(expectedImagePath)) {
+            safeRecycle(window.root);
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT, "Source image path missing.", PKG_GOOGLE_FLOW);
+        }
+        File sourceFile = new File(expectedImagePath);
+        if (!sourceFile.isFile() || !sourceFile.canRead()) {
+            safeRecycle(window.root);
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Source image unreadable.", PKG_GOOGLE_FLOW);
+        }
+        if (!isBlank(expectedImageSha256)) {
+            try {
+                String actualSha = ProjectRepository.computeSha256Hex(sourceFile);
+                if (!expectedImageSha256.equalsIgnoreCase(actualSha)) {
+                    safeRecycle(window.root);
+                    return ActionResult.error(ResultCode.SECURITY_REJECTED, "Source SHA-256 mismatch.", PKG_GOOGLE_FLOW);
+                }
+            } catch (java.io.IOException e) {
+                safeRecycle(window.root);
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Unable to hash source image.", PKG_GOOGLE_FLOW);
+            }
+        }
+
+        List<AutomationDriver.UiElementInfo> nodes;
+        try {
+            if (window.root == null) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Flow root unavailable.", PKG_GOOGLE_FLOW);
+            }
+            nodes = collectUiElementsSnapshot(window.root);
+        } finally {
+            safeRecycle(window.root);
+        }
+        // Find candidate preview ImageView(s) near the composer
+        List<AutomationDriver.UiElementInfo> previews = new ArrayList<>();
+        for (AutomationDriver.UiElementInfo el : nodes) {
+            if (el == null || !el.enabled || el.editable || el.right <= el.left || el.bottom <= el.top) continue;
+            int w = el.right - el.left;
+            int h = el.bottom - el.top;
+            if (w < 48 || h < 48 || w > 900 || h > 900) continue;
+            String vid = el.viewId.toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc.toLowerCase(Locale.ROOT);
+            String cls = el.className.toLowerCase(Locale.ROOT);
+            boolean likelyPreview = vid.contains("preview") || vid.contains("attached") || vid.contains("media")
+                || vid.contains("thumbnail") || vid.contains("frame") || vid.contains("selected_image")
+                || desc.contains("attached") || desc.contains("selected") || desc.contains("preview")
+                || desc.contains("frame") || cls.contains("imageview");
+            if (likelyPreview && !desc.contains("remove") && !desc.contains("close")
+                && !desc.contains("more options") && !desc.contains("back")) {
+                previews.add(el);
+            }
+        }
+        previews = UiCheckHelper.deduplicateThumbnailNodes(previews);
+        if (previews.isEmpty()) {
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "UNVERIFIED: No attachment preview bounds found.", PKG_GOOGLE_FLOW);
+        }
+
+        Bitmap sourceBmp = decodeDownsampledBitmap(sourceFile, 256);
+        if (sourceBmp == null) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Cannot decode source image.", PKG_GOOGLE_FLOW);
+        }
+        Bitmap screenBmp = null;
+        try {
+            FlowPickerVisualMatcher.ImageSignature srcFull = bitmapToSignature(sourceBmp, false);
+            FlowPickerVisualMatcher.ImageSignature srcSq = bitmapToSignature(sourceBmp, true);
+            screenBmp = captureEphemeralScreen();
+            if (screenBmp == null) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "UNVERIFIED: Ephemeral screenshot unavailable.", PKG_GOOGLE_FLOW);
+            }
+            int sw = screenBmp.getWidth();
+            int sh = screenBmp.getHeight();
+            double bestScore = 0.0;
+            for (AutomationDriver.UiElementInfo p : previews) {
+                int l = Math.max(0, Math.min(p.left, sw - 1));
+                int t = Math.max(0, Math.min(p.top, sh - 1));
+                int r = Math.max(l + 1, Math.min(p.right, sw));
+                int b = Math.max(t + 1, Math.min(p.bottom, sh));
+                Bitmap crop = Bitmap.createBitmap(screenBmp, l, t, r - l, b - t);
+                try {
+                    FlowPickerVisualMatcher.ImageSignature sig = bitmapToSignature(crop, false);
+                    double sim = FlowPickerVisualMatcher.bestSimilarity(srcFull, srcSq, sig);
+                    if (sim > bestScore) {
+                        bestScore = sim;
+                    }
+                } finally {
+                    crop.recycle();
+                }
+            }
+            if (bestScore >= FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE) {
+                return ActionResult.success(
+                    String.format(Locale.US, "MATCH (score=%.3f)", bestScore),
+                    PKG_GOOGLE_FLOW,
+                    "visual_attachment_verify"
+                );
+            }
+            return ActionResult.error(
+                ResultCode.ELEMENT_NOT_FOUND,
+                String.format(Locale.US, "WRONG_IMAGE_MISMATCH (best=%.3f < %.3f)",
+                    bestScore, FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE),
+                PKG_GOOGLE_FLOW
+            );
+        } catch (RuntimeException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "UNVERIFIED: " + e.getMessage(), PKG_GOOGLE_FLOW);
+        } finally {
+            if (screenBmp != null) screenBmp.recycle();
+            sourceBmp.recycle();
+        }
+    }
+
+    private List<AutomationDriver.UiElementInfo> collectUiElementsSnapshot(AccessibilityNodeInfo root) {
+        List<AutomationDriver.UiElementInfo> out = new ArrayList<>();
+        if (root == null) return out;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int count = 0;
+        while (!queue.isEmpty() && count < MAX_INSPECTED_NODES) {
+            AccessibilityNodeInfo node = queue.poll();
+            if (node == null) continue;
+            count++;
+            try {
+                if (node.isVisibleToUser() && !node.isPassword()) {
+                    Rect r = new Rect();
+                    node.getBoundsInScreen(r);
+                    String vid = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+                    String cls = node.getClassName() != null ? node.getClassName().toString() : "";
+                    String desc = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+                    String txt = node.getText() != null ? node.getText().toString() : "";
+                    String hint = (Build.VERSION.SDK_INT >= 26 && node.getHintText() != null)
+                        ? node.getHintText().toString() : "";
+                    out.add(new AutomationDriver.UiElementInfo(
+                        vid, cls, desc, txt, hint,
+                        node.isClickable(), node.isEditable(), node.isScrollable(),
+                        node.isEnabled(), r.left, r.top, r.right, r.bottom,
+                        hasAccessibilityAction(node, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    ));
+                }
+                int childCount = node.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = node.getChild(i);
+                    if (child != null) queue.add(child);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return out;
+    }
+
+    private static Bitmap decodeDownsampledBitmap(File file, int maxDim) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            int sample = 1;
+            int maxSrc = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxSrc / (sample * 2) >= maxDim) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static FlowPickerVisualMatcher.ImageSignature bitmapToSignature(Bitmap bmp, boolean centerSquare) {
+        if (bmp == null || bmp.isRecycled()) return null;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        int[] pixels = new int[w * h];
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+        return centerSquare
+            ? FlowPickerVisualMatcher.computeCenterSquareSignature(pixels, w, h)
+            : FlowPickerVisualMatcher.computeSignature(pixels, w, h);
     }
 
     public static void goBack(

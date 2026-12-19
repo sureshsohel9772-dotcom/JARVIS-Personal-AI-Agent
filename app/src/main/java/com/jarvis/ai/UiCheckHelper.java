@@ -395,61 +395,136 @@ public final class UiCheckHelper {
             || hintAndDesc.contains("यूआरएल");
     }
 
-    /** Finds the exact JARVIS scene image in Android's picker.
-     *
-     * Photo-picker trees often put the filename on a non-clickable ImageView or
-     * text child while the clickable target is its parent. The accessibility
-     * service safely walks from the matched node to its clickable parent, so
-     * requiring the filename node itself to be clickable rejects valid entries.
-     */
-    public static UiElementInfo findExactSceneImage(
+    /** Structured result of matching a scene image filename in the Photo Picker or DocumentsUI. */
+    public static final class SceneImageMatchResult {
+        public final UiElementInfo uniqueMatch;
+        public final int rawMatchCount;
+        public final int deduplicatedCount;
+        public final boolean hasDistinctDuplicates;
+        public final List<UiElementInfo> candidates;
+
+        public SceneImageMatchResult(
+            UiElementInfo uniqueMatch,
+            int rawMatchCount,
+            int deduplicatedCount,
+            boolean hasDistinctDuplicates,
+            List<UiElementInfo> candidates
+        ) {
+            this.uniqueMatch = uniqueMatch;
+            this.rawMatchCount = rawMatchCount;
+            this.deduplicatedCount = deduplicatedCount;
+            this.hasDistinctDuplicates = hasDistinctDuplicates;
+            this.candidates = candidates != null ? candidates : new ArrayList<>();
+        }
+    }
+
+    /** Deduplicates parent/child/sibling accessibility nodes representing the same visual card/tile. */
+    public static List<UiElementInfo> deduplicateThumbnailNodes(List<UiElementInfo> rawNodes) {
+        List<UiElementInfo> out = new ArrayList<>();
+        if (rawNodes == null || rawNodes.isEmpty()) return out;
+        for (UiElementInfo el : rawNodes) {
+            if (el == null) continue;
+            int mergedIndex = -1;
+            for (int i = 0; i < out.size(); i++) {
+                if (representsSameCard(out.get(i), el)) {
+                    mergedIndex = i;
+                    break;
+                }
+            }
+            if (mergedIndex < 0) {
+                out.add(el);
+            } else {
+                UiElementInfo existing = out.get(mergedIndex);
+                if (nodePreferenceScore(el) > nodePreferenceScore(existing)) {
+                    out.set(mergedIndex, el);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static int nodePreferenceScore(UiElementInfo el) {
+        int s = 0;
+        if (el.clickable) s += 8;
+        if (!el.text.isEmpty()) s += 4;
+        if (!el.contentDesc.isEmpty()) s += 4;
+        if (!el.viewId.isEmpty()) s += 2;
+        if (el.className != null && el.className.toLowerCase(Locale.ROOT).contains("imageview")) s += 1;
+        return s;
+    }
+
+    private static boolean representsSameCard(UiElementInfo a, UiElementInfo b) {
+        boolean aBounded = a.right > a.left && a.bottom > a.top;
+        boolean bBounded = b.right > b.left && b.bottom > b.top;
+        if (!aBounded || !bBounded) {
+            // When bounds are absent on both, identical selector text/contentDesc/viewId means duplicate node of same entry.
+            if (!aBounded && !bBounded) {
+                String aKey = (!a.text.isEmpty() ? a.text : a.contentDesc).trim().toLowerCase(Locale.ROOT);
+                String bKey = (!b.text.isEmpty() ? b.text : b.contentDesc).trim().toLowerCase(Locale.ROOT);
+                return !aKey.isEmpty() && aKey.equals(bKey);
+            }
+            return false;
+        }
+        int interLeft = Math.max(a.left, b.left);
+        int interTop = Math.max(a.top, b.top);
+        int interRight = Math.min(a.right, b.right);
+        int interBottom = Math.min(a.bottom, b.bottom);
+        if (interRight <= interLeft || interBottom <= interTop) {
+            return false;
+        }
+        long interArea = (long) (interRight - interLeft) * (interBottom - interTop);
+        long areaA = (long) (a.right - a.left) * (a.bottom - a.top);
+        long areaB = (long) (b.right - b.left) * (b.bottom - b.top);
+        long minArea = Math.min(areaA, areaB);
+        long maxArea = Math.max(areaA, areaB);
+        double containment = minArea > 0 ? (interArea / (double) minArea) : 0.0;
+        double iou = (areaA + areaB - interArea) > 0 ? (interArea / (double) (areaA + areaB - interArea)) : 0.0;
+        return iou >= 0.45 || (containment >= 0.72 && maxArea <= minArea * 4.0);
+    }
+
+    /** Finds and deduplicates all exact scene-image matches in the Photo Picker or DocumentsUI. */
+    public static SceneImageMatchResult findExactSceneImageCandidates(
         List<UiElementInfo> elements,
         String sceneImageName
     ) {
         if (elements == null || elements.isEmpty() || sceneImageName == null
-            || sceneImageName.trim().isEmpty()) return null;
+            || sceneImageName.trim().isEmpty()) {
+            return new SceneImageMatchResult(null, 0, 0, false, new ArrayList<>());
+        }
         String expected = stripKnownImageExtension(sceneImageName.trim().toLowerCase(Locale.ROOT));
-        if (expected.isEmpty()) return null;
-        UiElementInfo best = null;
-        int bestScore = Integer.MIN_VALUE;
-        boolean duplicatedDistinctCard = false;
+        if (expected.isEmpty()) {
+            return new SceneImageMatchResult(null, 0, 0, false, new ArrayList<>());
+        }
+        List<UiElementInfo> rawMatches = new ArrayList<>();
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
             String viewId = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
             String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
             String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
             String hint = el.hintText == null ? "" : el.hintText.toLowerCase(Locale.ROOT);
-
-            boolean matchText = matchesSceneStem(text, expected);
-            boolean matchDesc = matchesSceneStem(desc, expected);
-            boolean matchHint = matchesSceneStem(hint, expected);
-            boolean matchViewId = viewId.contains(expected);
-            if (!(matchText || matchDesc || matchHint || matchViewId)) continue;
-
-            int score = 0;
-            if (matchText) score += 8;
-            if (matchDesc) score += 8;
-            if (matchHint) score += 6;
-            if (matchViewId) score += 4;
-            if (el.clickable) score += 2;
-            if (el.className != null
-                && el.className.toLowerCase(Locale.ROOT).contains("imageview")) score += 1;
-
-            if (best == null) {
-                best = el;
-                bestScore = score;
-            } else if (!boundsOverlapOrUnbounded(best, el)) {
-                // Two physically distinct picker cards match this scene filename (e.g. duplicate files).
-                // Never guess between duplicate candidates.
-                duplicatedDistinctCard = true;
-            } else if (score > bestScore) {
-                best = el;
-                bestScore = score;
-            } else if (score == bestScore) {
-                duplicatedDistinctCard = true;
+            if (matchesSceneStem(text, expected)
+                || matchesSceneStem(desc, expected)
+                || matchesSceneStem(hint, expected)
+                || viewId.contains(expected)) {
+                rawMatches.add(el);
             }
         }
-        return duplicatedDistinctCard ? null : best;
+        if (rawMatches.isEmpty()) {
+            return new SceneImageMatchResult(null, 0, 0, false, new ArrayList<>());
+        }
+        List<UiElementInfo> deduped = deduplicateThumbnailNodes(rawMatches);
+        if (deduped.size() == 1) {
+            return new SceneImageMatchResult(deduped.get(0), rawMatches.size(), 1, false, deduped);
+        }
+        return new SceneImageMatchResult(null, rawMatches.size(), deduped.size(), deduped.size() > 1, deduped);
+    }
+
+    /** Finds the exact JARVIS scene image in Android's picker (deduplicating parent/child nodes). */
+    public static UiElementInfo findExactSceneImage(
+        List<UiElementInfo> elements,
+        String sceneImageName
+    ) {
+        return findExactSceneImageCandidates(elements, sceneImageName).uniqueMatch;
     }
 
     private static boolean matchesSceneStem(String rawValue, String expectedStem) {
@@ -1268,33 +1343,281 @@ public final class UiCheckHelper {
         return null;
     }
 
-    /** Checks whether at least two distinct picker cards match sceneImageName (duplicate fail-closed check). */
+    /** Checks whether at least two distinct deduplicated picker cards match sceneImageName. */
     public static boolean hasDuplicateSceneImageMatch(
         List<UiElementInfo> elements,
         String sceneImageName
     ) {
-        if (elements == null || elements.isEmpty() || sceneImageName == null
-            || sceneImageName.trim().isEmpty()) return false;
-        String expected = stripKnownImageExtension(sceneImageName.trim().toLowerCase(Locale.ROOT));
-        if (expected.isEmpty()) return false;
-        UiElementInfo first = null;
+        return findExactSceneImageCandidates(elements, sceneImageName).hasDistinctDuplicates;
+    }
+
+    /** Active tab/screen mode inside Android 16 Photo Picker / DocumentsUI. */
+    public enum PickerTab {
+        PHOTOS,
+        COLLECTIONS,
+        SEARCH,
+        DOCUMENTS_UI,
+        UNKNOWN
+    }
+
+    /** Identifies whether the picker is currently on Photos, Collections, Search, or DocumentsUI. */
+    public static PickerTab detectPickerCurrentTab(List<UiElementInfo> elements, String targetPackage) {
+        if (JarvisAccessibilityService.PKG_DOCUMENTS_UI_GOOGLE.equalsIgnoreCase(targetPackage)) {
+            return PickerTab.DOCUMENTS_UI;
+        }
+        if (elements == null || elements.isEmpty()) {
+            return PickerTab.UNKNOWN;
+        }
+        boolean hasSearchResults = false;
+        boolean hasCollectionsHeader = false;
+        boolean hasPhotosTab = false;
+        boolean hasCollectionsTab = false;
+        boolean hasAlbumCard = false;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            if ("photos".equals(txt) || "photos".equals(desc)) hasPhotosTab = true;
+            if ("collections".equals(txt) || "collections".equals(desc)
+                || "albums".equals(txt) || "albums".equals(desc)) hasCollectionsTab = true;
+            if (txt.contains("jarvis_flow") || desc.contains("jarvis_flow")
+                || "camera".equals(txt) || "screenshots".equals(txt) || "downloads".equals(txt)
+                || "favorites".equals(txt) || "videos".equals(txt)) {
+                hasAlbumCard = true;
+            }
+            if (vid.contains("album") || vid.contains("collection")) hasCollectionsHeader = true;
+            if (el.editable && (desc.contains("search") || txt.contains("search")
+                || el.hintText.toLowerCase(Locale.ROOT).contains("search"))) {
+                if (!el.text.trim().isEmpty()
+                    && !el.text.trim().equalsIgnoreCase(el.hintText.trim())
+                    && !el.text.toLowerCase(Locale.ROOT).contains("search google photos")
+                    && !el.text.toLowerCase(Locale.ROOT).equals("search")) {
+                    hasSearchResults = true;
+                }
+            }
+        }
+        if (hasSearchResults) return PickerTab.SEARCH;
+        if (hasCollectionsHeader || (hasAlbumCard && !hasPhotosTab) || (hasAlbumCard && hasCollectionsTab)) {
+            return PickerTab.COLLECTIONS;
+        }
+        if (hasPhotosTab) return PickerTab.PHOTOS;
+        return PickerTab.UNKNOWN;
+    }
+
+    public static UiElementInfo findPickerCollectionsTab(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        String[] labels = {"Collections", "Albums", "Folders"};
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label, "collections_tab", "tab_collections", "albums_tab");
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    public static UiElementInfo findPickerPhotosTab(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        return findActionWithPriority(elements, "Photos", "photos_tab", "tab_photos");
+    }
+
+    /** Finds a JARVIS_Flow or project-specific album/folder card inside Collections or DocumentsUI. */
+    public static UiElementInfo findPickerAlbumFolder(List<UiElementInfo> elements, String projectFolderName) {
+        if (elements == null || elements.isEmpty()) return null;
+        List<String> targets = new ArrayList<>();
+        if (projectFolderName != null && !projectFolderName.trim().isEmpty()) {
+            targets.add(projectFolderName.trim().toLowerCase(Locale.ROOT));
+        }
+        targets.add("jarvis_flow");
+        targets.add("jarvis flow");
+        targets.add("jarvis");
+        for (String target : targets) {
+            List<UiElementInfo> matches = new ArrayList<>();
+            for (UiElementInfo el : elements) {
+                if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+                String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+                String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+                if (txt.equals(target) || desc.equals(target)
+                    || txt.startsWith(target + " ") || desc.startsWith(target + " ")
+                    || txt.contains(target) || desc.contains(target)) {
+                    matches.add(el);
+                }
+            }
+            List<UiElementInfo> deduped = deduplicateThumbnailNodes(matches);
+            if (!deduped.isEmpty()) {
+                return deduped.get(0);
+            }
+        }
+        return null;
+    }
+
+    /** Finds the top-right overflow / three-dot menu in Google Photo Picker. */
+    public static UiElementInfo findPickerMoreMenu(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        return findMoreOptionsAction(elements);
+    }
+
+    /** Finds "Browse", "Files", or "Open from..." inside the Photo Picker overflow menu. */
+    public static UiElementInfo findPickerBrowseOrFilesOption(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        String[] labels = {
+            "Browse", "Browse files", "Files", "Files app", "My Files",
+            "Open from files", "Select from files", "Cloud media"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label, "browse", "open_files", "action_browse");
+            if (found != null) return found;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (txt.startsWith("browse") || desc.startsWith("browse")) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    /** Finds the "Search Google Photos" / "Search" input or trigger in the Photo Picker. */
+    public static UiElementInfo findPickerSearchBar(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || isDurationSelectorElement(el)) continue;
-            String viewId = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
-            String text = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
-            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
-            String hint = el.hintText == null ? "" : el.hintText.toLowerCase(Locale.ROOT);
-            if (!(matchesSceneStem(text, expected) || matchesSceneStem(desc, expected)
-                || matchesSceneStem(hint, expected) || viewId.contains(expected))) {
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            String hint = (el.hintText == null ? "" : el.hintText).trim().toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
+            if (vid.contains("search_bar") || vid.contains("search_box") || vid.contains("search_input")
+                || txt.contains("search google photos") || desc.contains("search google photos")
+                || hint.contains("search google photos")
+                || txt.contains("search photos") || hint.contains("search photos")
+                || (el.editable && (vid.contains("search") || hint.contains("search") || desc.contains("search")))) {
+                return el;
+            }
+        }
+        return findActionWithPriority(elements, "Search", "search_button", "action_search");
+    }
+
+    /** Finds a folder or exact filename entry inside DocumentsUI (deduplicated). */
+    public static UiElementInfo findDocumentsUiEntry(List<UiElementInfo> elements, String exactLabel) {
+        if (elements == null || elements.isEmpty() || exactLabel == null || exactLabel.trim().isEmpty()) {
+            return null;
+        }
+        String target = exactLabel.trim().toLowerCase(Locale.ROOT);
+        String stem = stripKnownImageExtension(target);
+        List<UiElementInfo> matches = new ArrayList<>();
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if (txt.equals(target) || desc.equals(target)
+                || matchesSceneStem(txt, stem) || matchesSceneStem(desc, stem)) {
+                matches.add(el);
+            }
+        }
+        List<UiElementInfo> deduped = deduplicateThumbnailNodes(matches);
+        return deduped.size() == 1 ? deduped.get(0) : null;
+    }
+
+    /** Finds navigation drawer button or storage root in DocumentsUI. */
+    public static UiElementInfo findDocumentsUiRootAction(List<UiElementInfo> elements, String... preferredLabels) {
+        if (elements == null || elements.isEmpty()) return null;
+        if (preferredLabels != null) {
+            for (String label : preferredLabels) {
+                UiElementInfo found = findActionWithPriority(elements, label);
+                if (found != null) return found;
+            }
+        }
+        return findActionWithPriority(elements, "Show roots", "roots_drawer");
+    }
+
+    /**
+     * Extracts deduplicated visual thumbnail candidates from a Google Photo Picker 3-column grid,
+     * excluding header chrome, search bar, tab bar, and bottom confirmation bar.
+     */
+    public static List<UiElementInfo> extractPickerThumbnailCandidates(List<UiElementInfo> elements) {
+        List<UiElementInfo> raw = new ArrayList<>();
+        if (elements == null || elements.isEmpty()) return raw;
+        int maxBottom = 0;
+        int maxRight = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (el.bottom > maxBottom) maxBottom = el.bottom;
+            if (el.right > maxRight) maxRight = el.right;
+        }
+        if (maxRight <= 0 || maxBottom <= 0) {
+            return raw;
+        }
+        int minTopChrome = (int) (maxBottom * 0.14);
+        int maxBottomChrome = (int) (maxBottom * 0.94);
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || el.scrollable) continue;
+            if (el.right <= el.left || el.bottom <= el.top) continue;
+            int w = el.right - el.left;
+            int h = el.top < el.bottom ? (el.bottom - el.top) : 0;
+            // Grid thumbnails are roughly square and roughly 1/4 to 1/2 screen width (3-column or 2-column grid).
+            if (w < maxRight * 0.18 || w > maxRight * 0.56) continue;
+            if (h < maxRight * 0.16 || h > maxRight * 0.72) continue;
+            if (el.top < minTopChrome || el.bottom > maxBottomChrome) continue;
+            double ratio = w / (double) h;
+            if (ratio < 0.55 || ratio > 1.85) continue;
+            String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
+            String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
+            if ("photos".equals(txt) || "collections".equals(txt) || "albums".equals(txt)
+                || "add".equals(txt) || "done".equals(txt) || "cancel".equals(txt)
+                || "search".equals(txt) || desc.contains("more options") || desc.contains("close")
+                || desc.contains("navigate up") || desc.contains("search")) {
                 continue;
             }
-            if (first == null) {
-                first = el;
-            } else if (!boundsOverlapOrUnbounded(first, el)) {
+            String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
+            boolean tileLike = el.clickable || cls.contains("imageview")
+                || el.viewId.toLowerCase(Locale.ROOT).contains("icon_thumbnail")
+                || el.viewId.toLowerCase(Locale.ROOT).contains("media_grid")
+                || desc.contains("photo") || desc.contains("image") || desc.contains("taken on");
+            if (tileLike) {
+                raw.add(el);
+            }
+        }
+        return deduplicateThumbnailNodes(raw);
+    }
+
+    /** True while Google Flow indicates an attached image is actively uploading or processing. */
+    public static boolean isFlowImageUploadInProgress(List<UiElementInfo> elements) {
+        if (isImageUploadingScreen(elements)) {
+            return true;
+        }
+        if (elements == null || elements.isEmpty()) return false;
+        boolean hasPrompt = findPromptInputField(elements) != null;
+        if (!hasPrompt) return false;
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled) continue;
+            String cls = (el.className == null ? "" : el.className).toLowerCase(Locale.ROOT);
+            String vid = (el.viewId == null ? "" : el.viewId).toLowerCase(Locale.ROOT);
+            if (cls.contains("progressbar")
+                && (vid.contains("upload") || vid.contains("media") || vid.contains("attach") || vid.contains("image"))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Finds a control to remove/clear an attached media image inside Flow composer (for wrong-attachment recovery). */
+    public static UiElementInfo findFlowRemoveAttachedImageAction(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return null;
+        UiElementInfo byId = findActionWithPriority(
+            elements, "", "remove_media", "remove_image", "clear_media", "clear_image",
+            "delete_media", "btn_remove_media", "attachment_close"
+        );
+        if (byId != null) return byId;
+        String[] labels = {
+            "Remove image", "Remove media", "Remove photo", "Clear image",
+            "Remove attachment", "Delete image", "Discard image"
+        };
+        for (String label : labels) {
+            UiElementInfo found = findActionWithPriority(elements, label);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /** Finds Download / Save / Export action on Google Flow video screens. */

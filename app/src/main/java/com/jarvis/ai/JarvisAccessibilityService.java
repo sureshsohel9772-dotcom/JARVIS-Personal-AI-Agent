@@ -1816,6 +1816,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             int composerModels = 0;
             Rect landscapeRatio = null, portraitRatio = null;
             int landscapeLabels = 0, portraitLabels = 0;
+            boolean failedGeneration = false;
+            Rect highDemandMessage = null;
             boolean menuOrDialog = false;
             FlowDownloadVisualControls.Pixels pixels = shot::getPixel;
             for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
@@ -1825,6 +1827,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     if (b == null || b.width() <= 0 || b.height() <= 0
                         || b.top < shot.getHeight() * .035 || b.bottom > shot.getHeight() * .97) continue;
                     String raw = line.getText().trim();
+                    if (FlowGenerationFailure.FAILED.equals(label)) failedGeneration = true;
+                    if (FlowGenerationFailure.BUSY.equals(label)) highDemandMessage = b;
                     // The native composer has a compact Veo chip at its lower right.
                     // The caller still requires a live composer prompt anchor before clicking.
                     if ("FLOW_VIDEO_MODEL".equals(label) && b.top > shot.getHeight() * .30
@@ -1875,6 +1879,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
             int w = shot.getWidth(), h = shot.getHeight();
+            if (failedGeneration && highDemandMessage != null) {
+                int[] retry = FlowGenerationFailure.retryGlyph(pixels,w,h,highDemandMessage.bottom);
+                if (retry != null) appendFlowVisualLabel(labels,FlowGenerationFailure.RETRY_ICON,
+                    new Rect(retry[0],retry[1],retry[2],retry[3]),sx,sy,false);
+            }
             if (landscapeLabels == 1 && portraitLabels == 1 && landscapeRatio != null && portraitRatio != null) {
                 int[] lr = {landscapeRatio.left,landscapeRatio.top,landscapeRatio.right,landscapeRatio.bottom};
                 int[] pr = {portraitRatio.left,portraitRatio.top,portraitRatio.right,portraitRatio.bottom};

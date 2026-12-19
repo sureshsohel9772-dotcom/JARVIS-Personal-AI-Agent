@@ -648,6 +648,7 @@ public class GoogleFlowStepAutomation {
 
         // 5. Determine whether this scene is resuming an active post-Generate stage OR starting fresh
         boolean hasActiveStageForScene = stagedScene == sceneNumber && isKnownPostGenerateStage(flowStage);
+        final boolean retryComposer = stagedScene == sceneNumber && FlowGenerationFailure.COMPOSER_READY.equals(flowStage);
         // Single-click protection: if Generate was already clicked for this scene without clearing,
         // promote into GENERATION_STARTED rather than re-submitting Generate.
         long clickedAtMs = getSceneGenerationClickedAt(artifacts, sceneNumber);
@@ -695,7 +696,12 @@ public class GoogleFlowStepAutomation {
             hasActiveStageForScene ? SceneState.WAITING_FOR_COMPLETION : SceneState.PREPARING_FLOW,
             null, null, null, null
         );
-        boolean launched = driver.launchApp("google_flow");
+        // Preserve the exact failed detail / reused composer when retrying.
+        boolean retryContext = retryComposer || FlowGenerationFailure.isRetryStage(flowStage)
+            || (hasActiveStageForScene && artifacts.optInt("googleFlowHighDemandRetryScene",0)==sceneNumber);
+        ActionOutcome currentRetryScreen = (retryContext || hasActiveStageForScene) ? driver.inspectScreen("google_flow") : null;
+        boolean keepLive = isLiveFlow(currentRetryScreen) && (retryContext || FlowGenerationFailure.isFailed(currentRetryScreen.elements));
+        boolean launched = keepLive || driver.launchApp("google_flow");
         if (!launched) {
             String verifiedPkg = driver.getVerifiedPackage("google_flow");
             String code = (verifiedPkg == null || verifiedPkg.trim().isEmpty())
@@ -745,6 +751,17 @@ public class GoogleFlowStepAutomation {
                 "Google Flow app में Login/CAPTCHA पूरा करें, फिर Resume दबाएँ।",
                 telemetry, diagnosticsListener
             );
+        }
+
+        if (retryComposer && UiCheckHelper.findPromptInputField(fg.elements) == null
+            && UiCheckHelper.findFlowPromptTapTarget(fg.elements) == null) {
+            return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                "FLOW_RETRY_COMPOSER_NOT_OPEN", "Previously reused scene composer is not open; no new project was created.",
+                "सही Scene का Flow composer खोलकर Resume करें।", telemetry, diagnosticsListener);
+        }
+        if (hasActiveStageForScene && (FlowGenerationFailure.isRetryStage(flowStage)
+            || FlowGenerationFailure.isFailed(fg.elements))) {
+            return runStagePipeline(projectId, artifacts, sceneNumber, animationPrompts.size(), fg, telemetry, diagnosticsListener);
         }
 
         String transientNetErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
@@ -3652,6 +3669,178 @@ public class GoogleFlowStepAutomation {
         return settled;
     }
 
+    // Package-private clock policy makes cooldown behavior testable without sleeping minutes.
+    long highDemandDelayMillis(int retriesAlreadyUsed) {
+        return retriesAlreadyUsed == 0 ? 180000L : 300000L;
+    }
+
+    private ActionOutcome inspectFailureWithVisual(ActionOutcome fg) {
+        if (isLiveFlow(fg) && driver.supportsFlowVisualDownloadNavigation()
+            && (!FlowGenerationFailure.isHighDemand(fg.elements) || FlowGenerationFailure.findRetryControl(fg.elements)==null)) {
+            return inspectFlowNavigationWithVisual(fg);
+        }
+        return fg;
+    }
+
+    private StepOutcome recoverHighDemandGeneration(String projectId, int sceneNumber, ActionOutcome current,
+        FlowTelemetry telemetry, DiagnosticsListener listener) {
+        JSONObject saved = projectRepository.loadWorkflowArtifacts(projectId);
+        if (saved == null || saved.optInt("googleFlowStageScene",0)!=sceneNumber) {
+            return flowWait("FLOW_RETRY_STATE_MISSING", "No active generation state to retry.", "सही Scene खोलकर Resume करें।");
+        }
+        String stage=saved.optString("googleFlowStage","");
+        int retries=saved.optInt("googleFlowHighDemandRetryScene",0)==sceneNumber
+            ? saved.optInt("googleFlowHighDemandRetryCount",0) : 0;
+        if (FlowGenerationFailure.ACTION_PENDING.equals(stage)) {
+            // A prior action may already have submitted a paid retry. Never tap twice.
+            return finishHighDemandRetry(projectId,sceneNumber,current,telemetry,listener);
+        }
+        ActionOutcome fg=inspectFailureWithVisual(current);
+        if (!isLiveFlow(fg) || !FlowGenerationFailure.isHighDemand(fg.elements)) {
+            return failOrWaitScene(projectId,sceneNumber,SceneState.WAITING_USER,fg.targetPackage,
+                FlowGenerationFailure.isFailed(fg.elements) ? "FLOW_GENERATION_FAILED" : "FLOW_RETRY_SCREEN_NOT_CONFIRMED",
+                "High-demand failure detail could not be verified for the active Scene.",
+                "Flow में उसी failed generation की detail खोलकर Resume करें। कोई duplicate Generate नहीं होगा।",telemetry,listener);
+        }
+        if (retries>=FlowGenerationFailure.MAX_RETRIES) {
+            telemetry.videoGenerationStatus="HIGH_DEMAND_RETRY_LIMIT";
+            return failOrWaitScene(projectId,sceneNumber,SceneState.FAILED,fg.targetPackage,
+                "FLOW_HIGH_DEMAND_RETRY_LIMIT","Google Flow still reports high demand after two automatic retries.",
+                "कुछ देर बाद Flow की सही Scene detail खोलें। स्वतः और credits खर्च नहीं होंगे।",telemetry,listener);
+        }
+        long due=FlowGenerationFailure.COOLDOWN.equals(stage) ? saved.optLong("googleFlowHighDemandRetryDueAtMs",0L) : 0L;
+        if (due<=0L) {
+            final long deadline=System.currentTimeMillis()+highDemandDelayMillis(retries);
+            final int attempts=retries;
+            if (!projectRepository.updateWorkflowArtifacts(projectId,data -> {
+                data.put("googleFlowStage",FlowGenerationFailure.COOLDOWN);
+                data.put("googleFlowStageScene",sceneNumber);
+                data.put("googleFlowCheckpoint",FlowGenerationFailure.COOLDOWN);
+                data.put("googleFlowHighDemandRetryScene",sceneNumber);
+                data.put("googleFlowHighDemandRetryCount",attempts);
+                data.put("googleFlowHighDemandRetryDueAtMs",deadline);
+                data.put("googleFlowStageUpdatedAtMs",System.currentTimeMillis());
+            })) return flowWait("FLOW_RETRY_STATE_SAVE_FAILED","Retry cooldown could not be saved.","Resume करें।");
+            due=deadline;
+            logDiag(projectId,sceneNumber,fg.targetPackage,SceneState.WAITING_FOR_COMPLETION,fg.elements,
+                "high_demand_cooldown","waiting","retry="+(retries+1));
+        }
+        telemetry.sceneCheckpoint=FlowGenerationFailure.COOLDOWN;
+        telemetry.videoGenerationStatus="HIGH_DEMAND_COOLDOWN";
+        telemetry.currentAction="WAITING_FLOW_HIGH_DEMAND";
+        telemetry.generationConfirmationStatus="CONFIRMED_FAILED_HIGH_DEMAND";
+        telemetry.lastError="FLOW_HIGH_DEMAND: Flow requests retry in a few minutes.";
+        GoogleFlowSceneModels.updateSceneState(projectRepository,projectId,sceneNumber,
+            SceneState.WAITING_FOR_COMPLETION,"FLOW_HIGH_DEMAND","Temporary server busy; cooldown persisted.",null,null);
+        while (!Thread.currentThread().isInterrupted() && System.currentTimeMillis()<due) {
+            long remaining=due-System.currentTimeMillis();
+            telemetry.nextAction="Scene "+sceneNumber+" retry "+(retries+1)+"/"+FlowGenerationFailure.MAX_RETRIES
+                +" in "+Math.max(0L,(remaining+999L)/1000L)+"s";
+            telemetry.nextAutomaticAction=telemetry.nextAction;
+            emitLiveDiag(listener,telemetry);
+            String observed=driver.getObservedForegroundPackage();
+            if (observed!=null && !observed.isEmpty() && !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(observed)) {
+                return flowWait("FLOW_RETRY_COOLDOWN_PAUSED","Flow left foreground; cooldown preserved.","Flow खोलकर Resume करें।");
+            }
+            sleepQuietly(Math.min(1000L,Math.max(1L,remaining)));
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            return flowWait("TASK_INTERRUPTED","High-demand retry cooldown saved.","Resume पर बचा cooldown जारी होगा।");
+        }
+        fg=inspectFailureWithVisual(driver.inspectScreen("google_flow"));
+        if (!isLiveFlow(fg) || !FlowGenerationFailure.isHighDemand(fg.elements)) {
+            return failOrWaitScene(projectId,sceneNumber,SceneState.WAITING_USER,fg.targetPackage,
+                "FLOW_RETRY_SCREEN_NOT_CONFIRMED","The same failed detail is not visible after cooldown.",
+                "उसी Scene की failed generation detail खोलकर Resume करें।",telemetry,listener);
+        }
+        UiElementInfo retry=FlowGenerationFailure.findRetryControl(fg.elements);
+        if (retry==null) {
+            return failOrWaitScene(projectId,sceneNumber,SceneState.WAITING_USER,fg.targetPackage,
+                "FLOW_RETRY_CONTROL_NOT_FOUND","Could not uniquely identify the failed generation retry/reuse button.",
+                "Failed video की retry/reuse prompt button दिखाकर Resume करें।",telemetry,listener);
+        }
+        final int nextAttempt=retries+1;
+        final long actionAt=System.currentTimeMillis();
+        if (Thread.currentThread().isInterrupted() || !projectRepository.updateWorkflowArtifacts(projectId,data -> {
+            data.put("googleFlowStage",FlowGenerationFailure.ACTION_PENDING);
+            data.put("googleFlowCheckpoint",FlowGenerationFailure.ACTION_PENDING);
+            data.put("googleFlowHighDemandRetryCount",nextAttempt);
+            data.put("googleFlowHighDemandRetryActionAtMs",actionAt);
+            data.put("googleFlowStageUpdatedAtMs",actionAt);
+        })) return flowWait("FLOW_RETRY_STATE_SAVE_FAILED","Retry action marker was not saved; no tap.","Resume करें।");
+        telemetry.currentAction="RETRYING_FAILED_FLOW_GENERATION";
+        telemetry.videoGenerationStatus="HIGH_DEMAND_RETRY_"+nextAttempt;
+        telemetry.sceneCheckpoint=FlowGenerationFailure.ACTION_PENDING;
+        telemetry.lastError="";
+        recordClickedControl(telemetry,retry);
+        emitLiveDiag(listener,telemetry);
+        // One and only one action, even if Accessibility returns an uncertain result.
+        // Prefer current live bounds for the native icon / unlabeled Compose button.
+        ActionOutcome action = retry.right>retry.left && retry.bottom>retry.top
+            ? driver.tapAt((retry.left+retry.right)/2f,(retry.top+retry.bottom)/2f,"google_flow")
+            : clickFlowElement(retry,"google_flow");
+        logDiag(projectId,sceneNumber,fg.targetPackage,SceneState.WAITING_FOR_COMPLETION,fg.elements,
+            "high_demand_retry_action",action.ok?"clicked":"unconfirmed","attempt="+nextAttempt);
+        ActionOutcome after=waitForScreenMatching("google_flow",els ->
+            retryComposerVisible(els) || retryGenerationStarted(els),Math.min(foregroundTimeoutMs,8000L));
+        return finishHighDemandRetry(projectId,sceneNumber,after,telemetry,listener);
+    }
+
+    private static boolean retryComposerVisible(List<UiElementInfo> elements) {
+        return UiCheckHelper.findPromptInputField(elements)!=null
+            && UiCheckHelper.isFlowVideoModeSelected(elements);
+    }
+
+    private static boolean retryGenerationStarted(List<UiElementInfo> elements) {
+        return !FlowGenerationFailure.isFailed(elements) && (UiCheckHelper.isGenerationStillInProgress(elements)
+            || (!FlowDownloadRecovery.isHome(elements) && !FlowDownloadRecovery.isProjectLibrary(elements)
+                && UiCheckHelper.findFlowDownloadAction(elements)!=null));
+    }
+
+    private StepOutcome finishHighDemandRetry(String projectId,int sceneNumber,ActionOutcome fg,
+        FlowTelemetry telemetry,DiagnosticsListener listener) {
+        if (!isLiveFlow(fg) || Thread.currentThread().isInterrupted()) {
+            return flowWait("FLOW_RETRY_RESULT_UNCONFIRMED","Retry action is saved; live outcome not verified.",
+                "Flow खोलकर Resume करें। Retry button स्वतः फिर नहीं दबेगा।");
+        }
+        final boolean composer=retryComposerVisible(fg.elements);
+        final boolean started=retryGenerationStarted(fg.elements);
+        if (!composer && !started) {
+            return failOrWaitScene(projectId,sceneNumber,SceneState.WAITING_USER,fg.targetPackage,
+                "FLOW_RETRY_RESULT_UNCONFIRMED","Retry action was already attempted; no new generation or reused composer confirmed.",
+                "Flow में उसी Scene का composer या generation खोलकर Resume करें।",telemetry,listener);
+        }
+        JSONObject prior=projectRepository.loadWorkflowArtifacts(projectId);
+        final long timestamp=prior!=null?prior.optLong("googleFlowHighDemandRetryActionAtMs",System.currentTimeMillis()):System.currentTimeMillis();
+        if (!projectRepository.updateWorkflowArtifacts(projectId,data -> {
+            data.put("googleFlowStage",composer?FlowGenerationFailure.COMPOSER_READY:"GENERATION_STARTED");
+            data.put("googleFlowStageScene",sceneNumber);
+            data.put("googleFlowCheckpoint",composer?CHECKPOINT_COMPOSER_READY:CHECKPOINT_GENERATION_SUBMITTED);
+            data.put("googleFlowCurrentScene",sceneNumber);
+            data.put("googleFlowStageUpdatedAtMs",System.currentTimeMillis());
+            data.remove("googleFlowHighDemandRetryDueAtMs");
+            data.remove("googleFlowDownloadBaseline");
+            if (composer) data.remove("googleFlowGenerationRequestedAtMs");
+            else data.put("googleFlowGenerationRequestedAtMs",timestamp);
+            JSONArray rows=data.optJSONArray("googleFlowScenes");
+            if (rows!=null) for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row!=null && row.optInt("sceneNumber",0)==sceneNumber) {
+                    row.put("generationClickedAtMs",composer?0L:timestamp);
+                    row.put("state",composer?SceneState.PREPARING_FLOW.name():SceneState.WAITING_FOR_COMPLETION.name());
+                    row.put("lastErrorCode","");
+                    row.put("lastErrorDetail","");
+                }
+            }
+        })) return flowWait("FLOW_RETRY_STATE_SAVE_FAILED","Could not save retry result; no second action.","Resume करें।");
+        telemetry.videoGenerationStatus=composer?"RETRY_COMPOSER_READY":"RETRY_GENERATION_STARTED";
+        telemetry.currentAction=composer?"VERIFYING_REUSED_SCENE_COMPOSER":"WAITING_RETRIED_GENERATION";
+        telemetry.lastError="";
+        telemetry.nextAction=composer?"Verify exact image, prompt and 16:9 before Generate":"Wait for retried generation";
+        emitLiveDiag(listener,telemetry);
+        return null; // Outer loop resumes the SAME unfinished scene with saved state.
+    }
+
     private StepOutcome runStagePipeline(
         String projectId,
         JSONObject initialArtifacts,
@@ -3682,6 +3871,13 @@ public class GoogleFlowStepAutomation {
                 return null;
             }
 
+            if (FlowGenerationFailure.isRetryStage(flowStage)) {
+                return recoverHighDemandGeneration(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
+            }
+            if (isLiveFlow(fg) && FlowGenerationFailure.isFailed(fg.elements)) {
+                return recoverHighDemandGeneration(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
+            }
+
             final boolean preDownload = "GENERATION_STARTED".equals(flowStage)
                 || "VIDEO_LIBRARY_OPEN".equals(flowStage) || "VIDEO_DETAIL_OPEN".equals(flowStage)
                 || "VIDEO_MENU_OPEN".equals(flowStage) || "DOWNLOAD_DIALOG_OPEN".equals(flowStage);
@@ -3694,6 +3890,13 @@ public class GoogleFlowStepAutomation {
                     return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "GOOGLE_FLOW_NATIVE_APP_REQUIRED", "Flow foreground verify नहीं हुआ।",
                         "Google Flow खोलकर Resume करें।", telemetry, diagnosticsListener);
+                }
+                if (driver.supportsFlowVisualDownloadNavigation()
+                    && !FlowGenerationFailure.isHighDemand(fg.elements) && FlowDownloadRecovery.isVideoDetail(fg.elements)
+                    && UiCheckHelper.findMoreOptionsAction(fg.elements)==null
+                    && UiCheckHelper.findFlowDownloadAction(fg.elements)==null) fg=inspectFlowNavigationWithVisual(fg);
+                if (isLiveFlow(fg) && FlowGenerationFailure.isFailed(fg.elements)) {
+                    return recoverHighDemandGeneration(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
                 }
                 if (!FlowDownloadRecovery.isNavigable(fg.elements)) {
                     return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -3814,6 +4017,17 @@ public class GoogleFlowStepAutomation {
                     telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
                     emitLiveDiag(diagnosticsListener, telemetry);
 
+                    if (FlowGenerationFailure.isFailed(fg.elements)) {
+                        return recoverHighDemandGeneration(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
+                    }
+                    if (driver.supportsFlowVisualDownloadNavigation() && !UiCheckHelper.isGenerationStillInProgress(fg.elements)
+                        && FlowDownloadRecovery.isVideoDetail(fg.elements) && UiCheckHelper.findMoreOptionsAction(fg.elements)==null
+                        && UiCheckHelper.findFlowDownloadAction(fg.elements)==null) {
+                        fg = inspectFlowNavigationWithVisual(fg);
+                        if (isLiveFlow(fg) && FlowGenerationFailure.isFailed(fg.elements)) {
+                            return recoverHighDemandGeneration(projectId, sceneNumber, fg, telemetry, diagnosticsListener);
+                        }
+                    }
                     String netErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
                     if (!netErr.isEmpty()) {
                         return failOrWaitScene(
@@ -4725,7 +4939,7 @@ public class GoogleFlowStepAutomation {
     }
 
     private static boolean hasPostGenerationNavigationControls(List<UiElementInfo> elements) {
-        if (FlowDownloadRecovery.isHome(elements)) return false;
+        if (FlowGenerationFailure.isFailed(elements) || FlowDownloadRecovery.isHome(elements)) return false;
         return UiCheckHelper.findActionWithPriority(elements, "Videos", "videos_tab", "tab_videos") != null
             || UiCheckHelper.findUniqueVideoTile(elements) != null
             || UiCheckHelper.findMoreOptionsAction(elements) != null
@@ -4865,7 +5079,7 @@ public class GoogleFlowStepAutomation {
     }
 
     private static boolean isKnownPostGenerateStage(String stage) {
-        return "GENERATION_STARTED".equals(stage)
+        return FlowGenerationFailure.isRetryStage(stage) || "GENERATION_STARTED".equals(stage)
             || "VIDEO_LIBRARY_OPEN".equals(stage)
             || "VIDEO_DETAIL_OPEN".equals(stage)
             || "VIDEO_MENU_OPEN".equals(stage)

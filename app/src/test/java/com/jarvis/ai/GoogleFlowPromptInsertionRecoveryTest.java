@@ -514,6 +514,92 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     }
 
     @Test
+    public void highDemandReusePrompt_retriesSameSceneThenDownloads() throws Exception {
+        runHighDemandRecovery(PromptScenarioDriver.Mode.HIGH_DEMAND_REUSE_ONCE,2,1,"");
+    }
+
+    @Test
+    public void highDemandDirectRetry_neverClicksGenerateTwice() throws Exception {
+        runHighDemandRecovery(PromptScenarioDriver.Mode.HIGH_DEMAND_DIRECT_ONCE,1,1,"");
+    }
+
+    @Test
+    public void highDemandPersistentFailure_stopsAtTwoRetries() throws Exception {
+        runHighDemandRecovery(PromptScenarioDriver.Mode.HIGH_DEMAND_ALWAYS,3,2,"FLOW_HIGH_DEMAND_RETRY_LIMIT");
+    }
+
+    @Test
+    public void highDemandAmbiguousRetry_neverClicksTwiceEvenOnResume() throws Exception {
+        runHighDemandRecovery(PromptScenarioDriver.Mode.HIGH_DEMAND_RETRY_NO_EFFECT,1,1,"FLOW_RETRY_RESULT_UNCONFIRMED");
+    }
+
+    @Test
+    public void otherGenerationFailure_isNotAutomaticallyRetried() throws Exception {
+        runHighDemandRecovery(PromptScenarioDriver.Mode.HIGH_DEMAND_OTHER_FAILURE,1,0,"FLOW_GENERATION_FAILED");
+    }
+
+    private void runHighDemandRecovery(PromptScenarioDriver.Mode mode,int generateClicks,int retryClicks,String error) throws Exception {
+        String id="proj-busy-"+mode.name();
+        ProjectRepository repo=createProject(id,1,true);
+        PromptScenarioDriver driver=new PromptScenarioDriver(mode,id);
+        driver.hasAttached=true;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe(true)),grantedController(),new FakeRichHandoff(repo),
+            new FakeClipImporter(repo),120L,600L,600L,10L,true) {
+            @Override long highDemandDelayMillis(int retry){return 0L;}
+        };
+        StepOutcome outcome=automation.execute(id,0,d->{});
+        if(error.isEmpty()) assertEquals(outcome.waitingReason+" / "+outcome.detail,StepOutcome.Type.COMPLETED,outcome.type);
+        else assertEquals(error,outcome.waitingReason);
+        assertEquals(generateClicks,driver.generateClicks);
+        assertEquals(retryClicks,driver.highDemandRetries);
+        if("FLOW_RETRY_RESULT_UNCONFIRMED".equals(error)) {
+            StepOutcome resumed=automation.execute(id,1,d->{});
+            assertEquals(error,resumed.waitingReason);
+            assertEquals(retryClicks,driver.highDemandRetries);
+            assertEquals(generateClicks,driver.generateClicks);
+        }
+        assertEquals(0,driver.pickerOpenCount);
+        assertFalse(driver.clickedIds.contains("new_project_btn"));
+        assertNoProtectedSettingTouched(driver);
+    }
+
+    @Test
+    public void highDemandCooldown_survivesInterruptAndResumeWithoutDuplicateGeneration() throws Exception {
+        String id="proj-busy-resume";
+        ProjectRepository repo=createProject(id,1,true);
+        PromptScenarioDriver driver=new PromptScenarioDriver(PromptScenarioDriver.Mode.HIGH_DEMAND_REUSE_ONCE,id);
+        driver.hasAttached=true;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe(true)),grantedController(),new FakeRichHandoff(repo),
+            new FakeClipImporter(repo),120L,600L,600L,10L,true);
+        StepOutcome first;
+        try {
+            first=automation.execute(id,0,d->{
+                if("WAITING_FLOW_HIGH_DEMAND".equals(d.currentAction)) Thread.currentThread().interrupt();
+            });
+        } finally {Thread.interrupted();}
+        assertEquals("TASK_INTERRUPTED",first.waitingReason);
+        assertEquals(FlowGenerationFailure.COOLDOWN,repo.loadWorkflowArtifacts(id).optString("googleFlowStage"));
+        assertEquals(1,driver.generateClicks);
+        assertEquals(0,driver.highDemandRetries);
+        repo.updateWorkflowArtifacts(id,data->data.put("googleFlowHighDemandRetryDueAtMs",System.currentTimeMillis()-1));
+        StepOutcome resumed=automation.execute(id,1,d->{});
+        assertEquals(resumed.waitingReason+" / "+resumed.detail,StepOutcome.Type.COMPLETED,resumed.type);
+        assertEquals(2,driver.generateClicks);
+        assertEquals(1,driver.highDemandRetries);
+    }
+
+    @Test
+    public void highDemandPolicy_requiresFailureAndExactBusyMessage() {
+        List<UiElementInfo> onlyBusy=Arrays.asList(el("busy","TextView","",
+            "Flow is experiencing high demand. Please try again in a few minutes.","",false,false,false,true,125,1340,955,1410));
+        assertFalse(FlowGenerationFailure.isHighDemand(onlyBusy));
+        assertEquals(FlowGenerationFailure.BUSY,FlowGenerationFailure.visualLabel("Flow is experiencing high demand. Please try again in a few"));
+        assertEquals(FlowGenerationFailure.FAILED,FlowGenerationFailure.visualLabel("Generation failed. You will be refunded for this generation."));
+    }
+
+    @Test
     public void flowOutputPolicy_rejectsPortraitAndPreservesOriginalPrompt() throws Exception {
         assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1280, 720));
         assertTrue(FlowOutputQualityPolicy.isLandscape16By9(1920, 1080));
@@ -684,6 +770,11 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             QUALITY_NATIVE_TOUCH,
             QUALITY_NATIVE_TOUCH_NO_EFFECT,
             QUALITY_NATIVE_SEMANTIC_NO_EFFECT,
+            HIGH_DEMAND_REUSE_ONCE,
+            HIGH_DEMAND_DIRECT_ONCE,
+            HIGH_DEMAND_ALWAYS,
+            HIGH_DEMAND_RETRY_NO_EFFECT,
+            HIGH_DEMAND_OTHER_FAILURE,
             REDACTED_READBACK,
             NORMAL_SET_TEXT,
             SET_TEXT_FAILS_PASTE_SUCCEEDS,
@@ -696,6 +787,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             FLOW_COMPOSER,
             PICKER_PROJECT_FOLDER,
             FLOW_GENERATING,
+            FLOW_FAILED,
             FLOW_VIDEO_READY
         }
 
@@ -711,6 +803,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         int generateClicks = 0;
         int settingsTouches = 0;
         int landscapeTouches = 0;
+        int highDemandRetries = 0;
 
         Screen screen = Screen.FLOW_COMPOSER;
         int activeScene = 1;
@@ -731,7 +824,10 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         @Override public boolean isAccessibilityConnected() { return true; }
         @Override public boolean supportsAdaptiveUiActions() { return true; }
         @Override public boolean supportsFlowOutputQualityPolicy() {
-            return mode == Mode.QUALITY_POLICY || mode == Mode.QUALITY_UNCONFIRMED || nativeTouchMode();
+            return mode == Mode.QUALITY_POLICY || mode == Mode.QUALITY_UNCONFIRMED || nativeTouchMode() || highDemandMode();
+        }
+        private boolean highDemandMode() {
+            return mode.name().startsWith("HIGH_DEMAND_");
         }
         private boolean nativeTouchMode() {
             return mode == Mode.QUALITY_NATIVE_TOUCH || mode == Mode.QUALITY_NATIVE_TOUCH_NO_EFFECT
@@ -758,6 +854,8 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         public ActionOutcome inspectScreen(String targetAlias) {
             if (screen == Screen.FLOW_GENERATING) {
                 if (genTicks > 0) genTicks--;
+                else if (highDemandMode() && (mode == Mode.HIGH_DEMAND_ALWAYS || mode == Mode.HIGH_DEMAND_RETRY_NO_EFFECT
+                    || mode == Mode.HIGH_DEMAND_OTHER_FAILURE || highDemandRetries==0)) screen=Screen.FLOW_FAILED;
                 else screen = Screen.FLOW_VIDEO_READY;
             }
             String pkg = screen == Screen.PICKER_PROJECT_FOLDER
@@ -841,6 +939,16 @@ public class GoogleFlowPromptInsertionRecoveryTest {
                         els.add(el("flow_status", "TextView", "Processing", "Processing", "", false, false, false, true, 100, 800, 900, 950));
                     }
                     break;
+                case FLOW_FAILED:
+                    els.add(el("failure_title","TextView","","Generation failed","",false,false,false,true,180,125,610,220));
+                    els.add(el("failure_refund","TextView","","Generation failed. You will be refunded for this generation.","",
+                        false,false,false,true,120,1220,960,1300));
+                    els.add(el("failure_busy","TextView","",mode==Mode.HIGH_DEMAND_OTHER_FAILURE?"Your request was rejected.":
+                        "Flow is experiencing high demand. Please try again in a few minutes.","",
+                        false,false,false,true,125,1340,955,1410));
+                    // Actual failed detail icon is an unlabeled clickable square with a curved arrow.
+                    els.add(el("","ImageButton","","","",true,false,false,true,940,1430,1060,1550));
+                    break;
                 case FLOW_VIDEO_READY:
                     els.add(el("download_btn", "Button", "Download", "Download", "", true, false, false, true, 400, 1500, 700, 1620));
                     break;
@@ -904,7 +1012,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             }
             if ("orientation_landscape".equals(viewId)) {
                 if (nativeTouchMode()) return ActionOutcome.error("ACTION_FAILED", "native radio action rejected", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
-                if (mode == Mode.QUALITY_POLICY) landscape = true;
+                if (mode == Mode.QUALITY_POLICY || highDemandMode()) landscape = true;
                 return ActionOutcome.success("landscape tap", JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
             if ("add_media_btn".equals(viewId)) {
@@ -954,6 +1062,13 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             return ActionOutcome.success("back", getVerifiedPackage(t));
         }
         @Override public ActionOutcome tapAt(float x, float y, String t) {
+            if (highDemandMode() && screen==Screen.FLOW_FAILED && x>=940 && x<=1060 && y>=1430 && y<=1550) {
+                highDemandRetries++;
+                if (mode==Mode.HIGH_DEMAND_RETRY_NO_EFFECT) return ActionOutcome.success("no transition",getVerifiedPackage(t));
+                if (mode==Mode.HIGH_DEMAND_DIRECT_ONCE) {genTicks=3;screen=Screen.FLOW_GENERATING;}
+                else screen=Screen.FLOW_COMPOSER;
+                return ActionOutcome.success("retry",getVerifiedPackage(t));
+            }
             if (nativeTouchMode() && screen == Screen.FLOW_COMPOSER) {
                 if (!settingsOpen && x >= 539 && x <= 887 && y >= 1297 && y <= 1416) {
                     settingsTouches++;

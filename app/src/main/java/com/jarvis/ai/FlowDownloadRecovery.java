@@ -54,6 +54,8 @@ final class FlowDownloadRecovery {
 
     /** OCR output is limited to project timestamps and exact navigation labels; never persist arbitrary screen text. */
     static String navigationLabel(String raw) {
+        String failed = FlowGenerationFailure.visualLabel(raw);
+        if (!failed.isEmpty()) return failed;
         String date = extractDateTitle(raw);
         if (!date.isEmpty()) return date;
         String n = normalize(raw);
@@ -110,7 +112,7 @@ final class FlowDownloadRecovery {
     }
 
     static boolean isNavigable(List<UiElementInfo> elements) {
-        return isHome(elements) || isProjectLibrary(elements) || isVideoDetail(elements) || isVideoMenu(elements) || isDownloadDialog(elements)
+        return FlowGenerationFailure.isFailed(elements) || isHome(elements) || isProjectLibrary(elements) || isVideoDetail(elements) || isVideoMenu(elements) || isDownloadDialog(elements)
             || UiCheckHelper.findUniqueVideoTile(elements) != null
             || UiCheckHelper.findFlowDownloadAction(elements) != null
             || UiCheckHelper.findMoreOptionsAction(elements) != null

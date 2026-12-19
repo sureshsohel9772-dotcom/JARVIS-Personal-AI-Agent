@@ -388,6 +388,11 @@ public interface AutomationDriver {
      * ephemeral in-memory screenshot + card/label-strip contrast heuristics to return ranked candidate
      * bounds for "From this device". Callers MUST verify the resulting screen after every tap.
      */
+    /** Optional, on-device OCR of approved Flow navigation labels only. */
+    default ActionOutcome inspectFlowNavigationVisual() {
+        return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Flow visual navigation unavailable.", "google_flow");
+    }
+
     default ActionOutcome findFlowPickerFromThisDeviceVisual() {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual Collections card detection unavailable.", "file_picker");
     }

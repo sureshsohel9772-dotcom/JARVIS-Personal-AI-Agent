@@ -3473,6 +3473,43 @@ public class GoogleFlowStepAutomation {
      * Drives active post-Generate stages cleanly from current stage through verified clip import.
      * Returns null once the clip is saved, read-back verified, and persisted to workflow_artifacts.
      */
+    /** Bounded local OCR fallback when Compose omits navigation text. */
+    private ActionOutcome inspectFlowNavigationWithVisual(ActionOutcome current) {
+        if (Thread.currentThread().isInterrupted()) return current;
+        ActionOutcome visual = driver.inspectFlowNavigationVisual();
+        if (!visual.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(visual.targetPackage)) return current;
+        ActionOutcome fresh = driver.inspectScreen("google_flow");
+        if (!fresh.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fresh.targetPackage)) return fresh;
+        // Do not carry stale visual Home labels onto a different semantic screen.
+        if (FlowDownloadRecovery.isHome(visual.elements) && FlowDownloadRecovery.isProjectLibrary(fresh.elements)) return fresh;
+        if (FlowDownloadRecovery.isProjectLibrary(visual.elements) && FlowDownloadRecovery.isHome(fresh.elements)) return fresh;
+        return ActionOutcome.inspection("Flow semantic and local visual navigation", fresh.targetPackage,
+            FlowDownloadRecovery.mergeVisual(fresh.elements, visual.elements));
+    }
+
+    private ActionOutcome awaitPostGenerationNavigation(ActionOutcome current) {
+        if (current.ok && FlowDownloadRecovery.isNavigable(current.elements)) return current;
+        ActionOutcome settled = waitForScreenMatching("google_flow", FlowDownloadRecovery::isNavigable,
+            driver.supportsAdaptiveUiActions() ? Math.max(7000L, Math.min(foregroundTimeoutMs, 10000L)) : foregroundTimeoutMs);
+        if (settled.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)
+            && !FlowDownloadRecovery.isNavigable(settled.elements)) settled = inspectFlowNavigationWithVisual(settled);
+        return settled;
+    }
+
+    private static long getGenerationRecoveryTimestamp(JSONObject artifacts, int sceneNumber) {
+        long saved = getSceneGenerationClickedAt(artifacts, sceneNumber);
+        // Migration only for an already-persisted post-Generate stage, never for a new/retried scene.
+        if (saved > 0L || artifacts.optInt("googleFlowStageScene", 0) != sceneNumber) return saved;
+        JSONArray logs = artifacts.optJSONArray("googleFlowDiagnostics");
+        if (logs != null) for (int i = logs.length() - 1; i >= 0; i--) {
+            JSONObject entry = logs.optJSONObject(i);
+            if (entry != null && entry.optInt("sceneNumber", 0) == sceneNumber
+                && "click_generate".equals(entry.optString("action"))
+                && "ok".equals(entry.optString("result"))) return entry.optLong("timestampMs", 0L);
+        }
+        return saved;
+    }
+
     /** Reopen the generation's project on Resume, never the latest unrelated project. */
     private ActionOutcome reopenGeneratedProject(
         String projectId, JSONObject artifacts, int sceneNumber, ActionOutcome fg,
@@ -3481,7 +3518,7 @@ public class GoogleFlowStepAutomation {
         final String bound = artifacts.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber
             ? artifacts.optString("googleFlowGenerationProjectTitle", "") : "";
         final String legacy = artifacts.optString("googleFlowActiveProjectTitle", "");
-        final long clickedAt = getSceneGenerationClickedAt(artifacts, sceneNumber);
+        final long clickedAt = getGenerationRecoveryTimestamp(artifacts, sceneNumber);
         telemetry.currentAction = "RECOVERING_GENERATED_PROJECT";
         telemetry.nextAutomaticAction = "Locate the original generation project; never create a new project";
         emitLiveDiag(listener, telemetry);
@@ -3492,18 +3529,49 @@ public class GoogleFlowStepAutomation {
                 Math.min(foregroundTimeoutMs, 6000L));
             choice = FlowDownloadRecovery.findProject(fg.elements, bound, legacy, clickedAt);
         }
+        if (choice == null && fg.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
+            telemetry.currentAction = "READING_VISIBLE_FLOW_PROJECT_TITLES";
+            emitLiveDiag(listener, telemetry);
+            // The title can be missing/merged in Compose accessibility. Read the actual rendered row instead.
+            for (int attempt = 0; attempt < 2 && choice == null && !Thread.currentThread().isInterrupted(); attempt++) {
+                ActionOutcome visual = driver.inspectFlowNavigationVisual();
+                if (visual.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(visual.targetPackage)) {
+                    choice = FlowDownloadRecovery.findProject(visual.elements, bound, legacy, clickedAt);
+                    if (choice != null) fg = visual;
+                    else fg = inspectFlowNavigationWithVisual(fg);
+                }
+                if (choice == null && attempt == 0) sleepQuietly(Math.max(400L, pollIntervalMs));
+            }
+        }
         if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage) || choice == null) {
-            return ActionOutcome.error("FLOW_GENERATED_PROJECT_NOT_FOUND",
-                "पहले बनी Scene " + sceneNumber + " का सही Flow project uniquely नहीं मिला; नया project नहीं बनाया।",
-                fg.targetPackage);
+            String detail = "पहले बनी Scene " + sceneNumber + " का सही Flow project uniquely नहीं मिला; नया project नहीं बनाया। "
+                + "Expected title=" + (bound.isEmpty() ? "(legacy)" : bound)
+                + ", generation=" + (clickedAt > 0 ? new java.text.SimpleDateFormat("MMM d, hh:mm a", Locale.US).format(new java.util.Date(clickedAt)) : "missing")
+                + ", visible=" + FlowDownloadRecovery.visibleProjectDates(fg.elements);
+            return ActionOutcome.error("FLOW_GENERATED_PROJECT_NOT_FOUND", detail, fg.targetPackage);
         }
         final String title = choice.title;
         recordClickedControl(telemetry, choice.node);
         telemetry.currentAction = "REOPENING_GENERATED_PROJECT";
         emitLiveDiag(listener, telemetry);
         // Project row IDs may be shared by every row. Use the exact visible title.
-        ActionOutcome opened = driver.click("", choice.node.text.isEmpty() ? title : "",
-            choice.node.text.isEmpty() ? "" : title, "google_flow");
+        ActionOutcome opened;
+        if (FlowDownloadRecovery.isVisual(choice.node)) {
+            opened = clickFlowElement(choice.node, "google_flow");
+        } else {
+            // Exact raw text/description for merged Compose labels; never use a shared row ID.
+            String rawText = choice.node.text;
+            String rawDesc = choice.node.contentDesc;
+            boolean textHasTitle = title.equalsIgnoreCase(FlowDownloadRecovery.extractDateTitle(rawText))
+                || title.equalsIgnoreCase(rawText);
+            opened = driver.click("", textHasTitle ? "" : rawDesc,
+                textHasTitle ? rawText : "", "google_flow");
+            if (!opened.ok && choice.node.right > choice.node.left && choice.node.bottom > choice.node.top
+                && choice.node.bottom - choice.node.top <= 350) {
+                opened = driver.tapAt((choice.node.left + choice.node.right) / 2f,
+                    (choice.node.top + choice.node.bottom) / 2f, "google_flow");
+            }
+        }
         if (!opened.ok) {
             return ActionOutcome.error("FLOW_GENERATED_PROJECT_OPEN_FAILED",
                 "सही project (" + title + ") नहीं खुला।", fg.targetPackage);
@@ -3512,6 +3580,11 @@ public class GoogleFlowStepAutomation {
             els -> FlowDownloadRecovery.matchesProjectHeader(els, title)
                 && FlowDownloadRecovery.isProjectLibrary(els),
             Math.min(foregroundTimeoutMs, 8000L));
+        if (settled.ok && JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)
+            && (!FlowDownloadRecovery.matchesProjectHeader(settled.elements, title)
+                || !FlowDownloadRecovery.isProjectLibrary(settled.elements))) {
+            settled = inspectFlowNavigationWithVisual(settled);
+        }
         if (!settled.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(settled.targetPackage)
             || !FlowDownloadRecovery.matchesProjectHeader(settled.elements, title)
             || !FlowDownloadRecovery.isProjectLibrary(settled.elements)) {
@@ -3544,6 +3617,7 @@ public class GoogleFlowStepAutomation {
         ActionOutcome fg = initialFg;
         int navigationRecoveries = 0;
         boolean videosTabTapped = false;
+        boolean initialNavigationSettled = false;
 
         while (true) {
             if (Thread.currentThread().isInterrupted()) {
@@ -3564,13 +3638,23 @@ public class GoogleFlowStepAutomation {
                 || "VIDEO_LIBRARY_OPEN".equals(flowStage) || "VIDEO_DETAIL_OPEN".equals(flowStage)
                 || "VIDEO_MENU_OPEN".equals(flowStage);
             if (preDownload) {
+                if (!initialNavigationSettled || !FlowDownloadRecovery.isNavigable(fg.elements)) {
+                    initialNavigationSettled = true;
+                    fg = awaitPostGenerationNavigation(fg);
+                }
                 if (!fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)) {
                     return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "GOOGLE_FLOW_NATIVE_APP_REQUIRED", "Flow foreground verify नहीं हुआ।",
                         "Google Flow खोलकर Resume करें।", telemetry, diagnosticsListener);
                 }
+                if (!FlowDownloadRecovery.isNavigable(fg.elements)) {
+                    return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
+                        "FLOW_POST_GENERATION_SCREEN_UNRECOGNIZED", "Flow की ready screen अभी verify नहीं हुई; splash पर Download नहीं खोजा।",
+                        "Flow के project या video screen खुलने पर Resume करें।", telemetry, diagnosticsListener);
+                }
                 telemetry.actualForegroundApp = fg.targetPackage;
-                telemetry.currentUiScreen = classifyFlowUiScreen(fg.elements, fg.targetPackage);
+                telemetry.currentUiScreen = FlowDownloadRecovery.isHome(fg.elements) ? "HOME_SCREEN"
+                    : FlowDownloadRecovery.isProjectLibrary(fg.elements) ? "VIDEO_LIBRARY" : classifyFlowUiScreen(fg.elements, fg.targetPackage);
                 telemetry.videoGenerationStatus = "GENERATION_STARTED".equals(flowStage) ? "GENERATING" : "VIDEO_READY";
                 telemetry.currentAction = "RECOVERING_VIDEO_DOWNLOAD_STAGE";
                 emitLiveDiag(diagnosticsListener, telemetry);
@@ -3595,6 +3679,9 @@ public class GoogleFlowStepAutomation {
                 if (FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
                     String knownTitle = artifacts.optInt("googleFlowGenerationProjectTitleScene", 0) == sceneNumber
                         ? artifacts.optString("googleFlowGenerationProjectTitle", "") : "";
+                    if (!knownTitle.isEmpty() && !FlowDownloadRecovery.matchesProjectHeader(fg.elements, knownTitle)) {
+                        fg = inspectFlowNavigationWithVisual(fg);
+                    }
                     if (!knownTitle.isEmpty() && !FlowDownloadRecovery.matchesProjectHeader(fg.elements, knownTitle)) {
                         return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                             "FLOW_GENERATED_PROJECT_MISMATCH", "यह generation वाला project नहीं है।",
@@ -3794,6 +3881,8 @@ public class GoogleFlowStepAutomation {
                         els -> !FlowDownloadRecovery.isHome(els)
                             && (FlowDownloadRecovery.videosTabSelected(els) || UiCheckHelper.findUniqueVideoTile(els) != null),
                         Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS));
+                    if (fg.ok && !FlowDownloadRecovery.videosTabSelected(fg.elements)
+                        && UiCheckHelper.findUniqueVideoTile(fg.elements) == null) fg = inspectFlowNavigationWithVisual(fg);
                     continue;
                 }
                 UiElementInfo detailDownload = UiCheckHelper.findFlowDownloadAction(fg.elements);
@@ -3872,9 +3961,7 @@ public class GoogleFlowStepAutomation {
                     );
                 }
                 recordClickedControl(telemetry, more);
-                ActionOutcome opened = driver.click(
-                    more.viewId, more.contentDesc, more.text, "google_flow"
-                );
+                ActionOutcome opened = clickFlowElement(more, "google_flow");
                 if (!opened.ok) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -3908,6 +3995,20 @@ public class GoogleFlowStepAutomation {
                 emitLiveDiag(diagnosticsListener, telemetry);
                 UiElementInfo download = UiCheckHelper.findFlowDownloadAction(fg.elements);
                 if (download == null) {
+                    fg = inspectFlowNavigationWithVisual(fg);
+                    if (FlowDownloadRecovery.isHome(fg.elements) || FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
+                        if (++navigationRecoveries <= 3) continue;
+                    }
+                    download = UiCheckHelper.findFlowDownloadAction(fg.elements);
+                    if (download == null && UiCheckHelper.findMoreOptionsAction(fg.elements) != null
+                        && navigationRecoveries++ < 3 && !FlowDownloadRecovery.isHome(fg.elements)
+                        && !FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
+                        persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
+                        continue;
+                    }
+                }
+                if (download == null || !fg.ok || !JarvisAccessibilityService.PKG_GOOGLE_FLOW.equals(fg.targetPackage)
+                    || FlowDownloadRecovery.isHome(fg.elements) || FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_DOWNLOAD_MENU_ITEM_NOT_FOUND",
@@ -3940,9 +4041,8 @@ public class GoogleFlowStepAutomation {
                 telemetry.downloadDetectionStatus = "DOWNLOAD_CLICKED";
                 emitLiveDiag(diagnosticsListener, telemetry);
 
-                ActionOutcome clicked = driver.click(
-                    download.viewId, download.contentDesc, download.text, "google_flow"
-                );
+                final UiElementInfo selectedDownload = download;
+                ActionOutcome clicked = clickFlowElement(selectedDownload, "google_flow");
                 if (!clicked.ok) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -3958,10 +4058,10 @@ public class GoogleFlowStepAutomation {
                 // Check whether a Download confirmation dialog appears OR download started directly
                 ActionOutcome dialogScreen = waitForScreenMatching(
                     "google_flow",
-                    els -> FlowDownloadRecovery.newDownloadConfirmation(els, download) != null,
+                    els -> FlowDownloadRecovery.newDownloadConfirmation(els, selectedDownload) != null,
                     Math.min(foregroundTimeoutMs, 2500L)
                 );
-                if (dialogScreen.ok && FlowDownloadRecovery.newDownloadConfirmation(dialogScreen.elements, download) != null) {
+                if (dialogScreen.ok && FlowDownloadRecovery.newDownloadConfirmation(dialogScreen.elements, selectedDownload) != null) {
                     fg = dialogScreen;
                     persistFlowStage(projectId, "DOWNLOAD_DIALOG_OPEN", CHECKPOINT_DOWNLOAD_IN_PROGRESS, sceneNumber);
                     if (!autoProgressAfterGenerate) {
@@ -3998,9 +4098,7 @@ public class GoogleFlowStepAutomation {
                     );
                 }
                 recordClickedControl(telemetry, confirmDownload);
-                ActionOutcome clicked = driver.click(
-                    confirmDownload.viewId, confirmDownload.contentDesc, confirmDownload.text, "google_flow"
-                );
+                ActionOutcome clicked = clickFlowElement(confirmDownload, "google_flow");
                 if (!clicked.ok) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -4379,7 +4477,7 @@ public class GoogleFlowStepAutomation {
             return ActionOutcome.error("ELEMENT_NOT_FOUND", "Null element.", targetAlias);
         }
         boolean hasSelector = !el.viewId.isEmpty() || !el.contentDesc.isEmpty() || !el.text.isEmpty();
-        if (hasSelector) {
+        if (hasSelector && !FlowDownloadRecovery.isVisual(el)) {
             return driver.click(el.viewId, el.contentDesc, el.text, targetAlias);
         }
         if (el.right > el.left && el.bottom > el.top) {

@@ -8,12 +8,88 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Read-only UI identification for recovering an already-submitted Flow generation. */
 final class FlowDownloadRecovery {
     private FlowDownloadRecovery() {}
     private static final long LEGACY_PROJECT_WINDOW_MS = 180_000L;
     private static final long CLOCK_MARGIN_MS = 60_000L;
+    static final String VISUAL_NODE = "FlowVisualNavigation";
+    private static final Pattern DATE_TITLE = Pattern.compile(
+        "(?i)(?<![a-z0-9])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\s+(\\d{1,2})\\s*,\\s*(\\d{1,2}):([0-5]\\d)\\s*([ap])\\s*\\.?\\s*m\\.?(?![a-z])"
+    );
+
+    /** Handles Compose's merged accessibility descriptions, Unicode spaces, and OCR text lines. */
+    static String extractDateTitle(String raw) {
+        Matcher m = DATE_TITLE.matcher(normalize(raw));
+        if (!m.find()) return "";
+        String month = m.group(1).substring(0, 1).toUpperCase(Locale.US) + m.group(1).substring(1).toLowerCase(Locale.US);
+        String canonical = String.format(Locale.US, "%s %d, %02d:%s %sm", month,
+            Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)), m.group(4), m.group(5).toLowerCase(Locale.US));
+        return m.find() ? "" : canonical; // a merged container listing multiple projects is not a row
+    }
+
+    static String visibleProjectDates(List<UiElementInfo> elements) {
+        List<String> dates = new ArrayList<>();
+        if (elements != null) for (UiElementInfo e : elements) {
+            if (e == null || e.editable) continue;
+            String d = dateLabel(e);
+            if (!d.isEmpty() && !dates.contains(d)) dates.add(d);
+            if (dates.size() >= 8) break;
+        }
+        return dates.toString();
+    }
+
+    private static String dateLabel(UiElementInfo e) {
+        String a = extractDateTitle(e.text), b = extractDateTitle(e.contentDesc);
+        if (!a.isEmpty() && !b.isEmpty() && !sameTitle(a, b)) return "";
+        return !a.isEmpty() ? a : b;
+    }
+
+    static boolean isVisual(UiElementInfo n) {
+        return n != null && VISUAL_NODE.equals(n.className);
+    }
+
+    /** OCR output is limited to project timestamps and exact navigation labels; never persist arbitrary screen text. */
+    static String navigationLabel(String raw) {
+        String date = extractDateTitle(raw);
+        if (!date.isEmpty()) return date;
+        String n = normalize(raw);
+        if (n.matches("(?i)^Projects\\s*(?:\\+\\s*New)?$")) return "Projects";
+        if (n.matches("(?i)^Google Flow\\s*[^a-z0-9]*$")) return "Google Flow";
+        String[] labels = {"Google Flow", "Projects", "+ New", "New", "Animate photo", "Edit video", "Edit photo",
+            "All", "Images", "Videos", "Download", "Download video", "Save video", "More options", "Play video",
+            "Generating", "Generating video...", "Cancel"};
+        for (String label : labels) if (n.equalsIgnoreCase(label)) return label;
+        return "";
+    }
+
+    static boolean isNavigable(List<UiElementInfo> elements) {
+        return isHome(elements) || isProjectLibrary(elements)
+            || UiCheckHelper.findUniqueVideoTile(elements) != null
+            || UiCheckHelper.findFlowDownloadAction(elements) != null
+            || UiCheckHelper.findMoreOptionsAction(elements) != null
+            || UiCheckHelper.isGenerationStillInProgress(elements);
+    }
+
+    /** Retain native nodes and add only OCR labels not already represented at the same position. */
+    static List<UiElementInfo> mergeVisual(List<UiElementInfo> original, List<UiElementInfo> visual) {
+        List<UiElementInfo> out = new ArrayList<>();
+        if (original != null) out.addAll(original);
+        if (visual == null) return out;
+        for (UiElementInfo v : visual) {
+            boolean found = false;
+            for (UiElementInfo e : out) {
+                if (e == null || e.editable || !overlap(e, v)) continue;
+                if (sameTitle(e.text, v.text) || sameTitle(e.contentDesc, v.text)
+                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), v.text))) { found = true; break; }
+            }
+            if (!found) out.add(v);
+        }
+        return out;
+    }
 
     static final class ProjectChoice {
         final String title;
@@ -27,14 +103,17 @@ final class FlowDownloadRecovery {
     static boolean isHome(List<UiElementInfo> elements) {
         if (elements == null || UiCheckHelper.findPromptInputField(elements) != null) return false;
         boolean brand = false, projects = false, templates = false;
+        List<String> dates = new ArrayList<>();
         for (UiElementInfo e : elements) {
             if (e == null || e.editable) continue;
             brand |= exact(e, "Google Flow");
             projects |= exact(e, "Projects") || lower(e.viewId).contains("projects_list");
             templates |= exact(e, "+ New") || exact(e, "Animate photo")
                 || exact(e, "Edit video") || exact(e, "Edit photo");
+            String date = dateLabel(e);
+            if (!date.isEmpty() && !dates.contains(date)) dates.add(date);
         }
-        return (brand && (projects || templates)) || (projects && templates);
+        return (brand && (projects || templates)) || (projects && (templates || dates.size() >= 2));
     }
 
     static String visibleProjectTitle(List<UiElementInfo> elements) {
@@ -42,8 +121,8 @@ final class FlowDownloadRecovery {
         String best = "";
         for (UiElementInfo e : elements) {
             if (e == null || e.editable || e.top > 420 || e.bottom - e.top > 250) continue;
-            String t = titleLabel(e);
-            if (!isDateTitle(t)) continue;
+            String t = dateLabel(e);
+            if (t.isEmpty()) continue;
             if (!best.isEmpty() && !sameTitle(best, t)) return "";
             best = t;
         }
@@ -60,7 +139,8 @@ final class FlowDownloadRecovery {
         for (UiElementInfo e : elements) {
             if (e != null && !e.editable && e.top <= 420
                 && (e.bottom <= e.top || e.bottom - e.top < 250)
-                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title))) return true;
+                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title)
+                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), title)))) return true;
         }
         return false;
     }
@@ -80,8 +160,8 @@ final class FlowDownloadRecovery {
         List<ProjectChoice> candidates = new ArrayList<>();
         for (UiElementInfo e : elements) {
             if (e == null || e.editable || !e.enabled) continue;
-            String t = titleLabel(e);
-            if (!isDateTitle(t)) continue;
+            String t = dateLabel(e);
+            if (t.isEmpty()) continue;
             long created = dateTitleMillis(t, clickedAtMs);
             if (created <= 0 || created > clickedAtMs + CLOCK_MARGIN_MS
                 || clickedAtMs - created > LEGACY_PROJECT_WINDOW_MS) continue;
@@ -106,7 +186,8 @@ final class FlowDownloadRecovery {
         List<ProjectChoice> candidates = new ArrayList<>();
         for (UiElementInfo e : elements) {
             if (e != null && !e.editable && e.enabled
-                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title))) {
+                && (sameTitle(e.text, title) || sameTitle(e.contentDesc, title)
+                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), title)))) {
                 addUnique(candidates, new ProjectChoice(title, e));
             }
         }
@@ -215,7 +296,12 @@ final class FlowDownloadRecovery {
     }
 
     private static boolean sameTitle(String a, String b) {
-        return lower(a).replaceAll("\\s+", " ").equals(lower(b).replaceAll("\\s+", " "));
+        return normalize(a).equalsIgnoreCase(normalize(b));
+    }
+
+    private static String normalize(String s) {
+        return s == null ? "" : s.replace('\u00a0', ' ').replace('\u202f', ' ')
+            .replace('\u2007', ' ').replaceAll("\\s+", " ").trim();
     }
 
     private static String lower(String s) {
@@ -223,7 +309,7 @@ final class FlowDownloadRecovery {
     }
 
     private static boolean isDateTitle(String s) {
-        return lower(s).matches("(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\s+\\d{1,2},\\s*\\d{1,2}:\\d{2}\\s*[ap]m");
+        return !extractDateTitle(s).isEmpty();
     }
 
     static long dateTitleMillis(String title, long reference) {
@@ -235,7 +321,7 @@ final class FlowDownloadRecovery {
         for (int candidateYear = year - 1; candidateYear <= year + 1; candidateYear++) {
             SimpleDateFormat format = new SimpleDateFormat("MMM d, h:mm a yyyy", Locale.US);
             format.setLenient(false);
-            String input = title.trim().replaceAll("\\s+", " ") + " " + candidateYear;
+            String input = extractDateTitle(title) + " " + candidateYear;
             ParsePosition position = new ParsePosition(0);
             Date parsed = format.parse(input, position);
             if (parsed == null || position.getIndex() != input.length()) continue;

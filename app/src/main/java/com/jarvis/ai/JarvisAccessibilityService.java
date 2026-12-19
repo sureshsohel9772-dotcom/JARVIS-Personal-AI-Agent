@@ -1772,6 +1772,83 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    /** Screen-local Latin OCR for Flow recovery. The screenshot never leaves this process. */
+    static void inspectFlowNavigationVisual(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, JarvisAccessibilityService::performInspectFlowNavigationVisual);
+    }
+
+    private ActionResult performInspectFlowNavigationVisual() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL, "Visual Flow navigation requires Android 11+.", "");
+        }
+        WindowValidation window = validateActiveTargetWindow("google_flow");
+        safeRecycle(window.root);
+        if (!window.ok) return window.errorResult;
+        if (!PKG_GOOGLE_FLOW.equals(window.packageName) || isAutomationOperationCancelled()) {
+            return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Native Flow not verified.", window.packageName);
+        }
+        Bitmap shot = captureEphemeralScreen();
+        if (shot == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Flow screenshot unavailable.", PKG_GOOGLE_FLOW);
+        com.google.mlkit.vision.text.TextRecognizer recognizer = null;
+        com.google.android.gms.tasks.Task<com.google.mlkit.vision.text.Text> task = null;
+        try {
+            recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+            task = recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(shot, 0));
+            com.google.mlkit.vision.text.Text result = com.google.android.gms.tasks.Tasks.await(task, 5500L, TimeUnit.MILLISECONDS);
+            WindowValidation current = validateActiveTargetWindow("google_flow");
+            safeRecycle(current.root);
+            if (!current.ok || !PKG_GOOGLE_FLOW.equals(current.packageName) || isAutomationOperationCancelled()) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Flow changed during OCR.", PKG_GOOGLE_FLOW);
+            }
+            android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+            WindowManager manager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            if (manager == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Display bounds unavailable.", PKG_GOOGLE_FLOW);
+            manager.getDefaultDisplay().getRealMetrics(metrics);
+            if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0
+                || Math.abs((double) metrics.widthPixels / metrics.heightPixels - (double) shot.getWidth() / shot.getHeight()) > 0.03) {
+                return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot/display geometry differs.", PKG_GOOGLE_FLOW);
+            }
+            float sx = (float) metrics.widthPixels / shot.getWidth(), sy = (float) metrics.heightPixels / shot.getHeight();
+            JSONArray labels = new JSONArray();
+            for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
+                for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
+                    String label = FlowDownloadRecovery.navigationLabel(line.getText());
+                    Rect b = line.getBoundingBox();
+                    if (label.isEmpty() || b == null || b.width() <= 0 || b.height() <= 0) continue;
+                    if (b.top < shot.getHeight() * .035 || b.bottom > shot.getHeight() * .97) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("className", FlowDownloadRecovery.VISUAL_NODE);
+                    item.put("text", label);
+                    item.put("enabled", true);
+                    item.put("clickable", true);
+                    item.put("left", Math.round(b.left * sx));
+                    item.put("top", Math.round(b.top * sy));
+                    item.put("right", Math.round(b.right * sx));
+                    item.put("bottom", Math.round(b.bottom * sy));
+                    labels.put(item);
+                }
+            }
+            return ActionResult.successWithElements("Local Flow navigation OCR, labels=" + labels.length(), PKG_GOOGLE_FLOW, labels);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Flow OCR interrupted.", PKG_GOOGLE_FLOW);
+        } catch (Exception e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Flow OCR unavailable: " + e.getClass().getSimpleName(), PKG_GOOGLE_FLOW);
+        } finally {
+            final com.google.mlkit.vision.text.TextRecognizer client = recognizer;
+            if (task != null && !task.isComplete()) {
+                task.addOnCompleteListener(Runnable::run, done -> {
+                    if (client != null) client.close();
+                    shot.recycle();
+                });
+            } else {
+                if (client != null) client.close();
+                shot.recycle();
+            }
+        }
+    }
+
     /** Compares visible Photo Picker thumbnails against the verified source image using ephemeral screen capture. */
     public static void findFlowPickerVisualThumbnail(
         Context context,

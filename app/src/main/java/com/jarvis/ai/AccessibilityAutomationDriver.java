@@ -185,6 +185,24 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome inspectFlowNavigationVisual() {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("google_flow");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.inspectFlowNavigationVisual(appContext, result -> {
+            ref.set(result);
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(10L, TimeUnit.SECONDS)) return awaitFailure();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return awaitFailure();
+        }
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome findFlowPickerFromThisDeviceVisual() {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("file_picker");
         CountDownLatch latch = new CountDownLatch(1);

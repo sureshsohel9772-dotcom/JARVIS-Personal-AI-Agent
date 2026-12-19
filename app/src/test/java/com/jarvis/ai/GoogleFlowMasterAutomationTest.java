@@ -282,6 +282,51 @@ public class GoogleFlowMasterAutomationTest {
     }
 
     @Test
+    public void resumeFromSplashUsesVisibleProjectDateWhenAccessibilityOmitsRows() throws Exception {
+        String projectId = "flow-download-loading-ocr";
+        ProjectRepository repo = createProject(projectId, 1);
+        java.util.Calendar created = java.util.Calendar.getInstance();
+        created.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
+        final long generation = created.getTimeInMillis();
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("googleFlowStage", "VIDEO_MENU_OPEN");
+            art.put("googleFlowStageScene", 1);
+            art.put("googleFlowCheckpoint", "VIDEO_READY");
+            art.put("googleFlowGenerationRequestedAtMs", generation);
+        });
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.state = FakeScriptedDriver.ScreenState.HOME;
+        driver.hiddenHomeRows = true;
+        driver.loadingHomePolls = 2;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 5000L), 100L, 400L, 400L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.visualProjectTaps);
+        assertEquals(0, driver.countClicksMatching("Generate"));
+        assertEquals(0, driver.countClicksMatching("+ New"));
+        assertEquals(1, java.util.Collections.frequency(driver.clickedViewIds, "menu_download"));
+    }
+
+    @Test
+    public void mergedDateLabelsUseBothFieldsAndUnicodeSpaces() {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
+        List<UiElementInfo> home = Arrays.asList(
+            el("brand", "TextView", "", "Google Flow", false, false, false, true, 0, 0, 700, 100),
+            el("projects", "TextView", "", "Projects", false, false, false, true, 20, 300, 500, 400),
+            el("row", "View", "Dec 19, 07:25\u202fpm, 1 video, 1 image", "Project", true, false, false, true, 20, 500, 500, 650),
+            el("row", "View", "Dec 19, 08:43 pm", "Project", true, false, false, true, 20, 800, 500, 950)
+        );
+        FlowDownloadRecovery.ProjectChoice match = FlowDownloadRecovery.findProject(home, "", "", cal.getTimeInMillis());
+        assertNotNull(match);
+        assertEquals("Dec 19, 07:25 pm", match.title);
+        assertEquals("", FlowDownloadRecovery.extractDateTitle("Dec 19, 07:25 pm Dec 19, 08:43 pm"));
+    }
+
+    @Test
     public void ambiguousLegacyProjectNeverClicksUnrelatedProject() {
         java.util.Calendar cal = java.util.Calendar.getInstance();
         cal.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
@@ -600,6 +645,9 @@ public class GoogleFlowMasterAutomationTest {
 
         ScreenState state = ScreenState.COMPOSER_EMPTY;
         boolean startInVideoLibraryReadyMode = false;
+        boolean hiddenHomeRows = false;
+        int loadingHomePolls = 0;
+        int visualProjectTaps = 0;
         boolean includeDurationControls = false;
         boolean launchResult = true;
         String verifiedPackage = JarvisAccessibilityService.PKG_GOOGLE_FLOW;
@@ -667,9 +715,11 @@ public class GoogleFlowMasterAutomationTest {
             }
             switch (state) {
                 case HOME:
+                    if (loadingHomePolls > 0) { loadingHomePolls--; break; }
                     list.add(el("brand", "TextView", "", "Google Flow", false, false, false, true, 20, 40, 900, 110));
                     list.add(el("projects", "TextView", "", "Projects", false, false, false, true, 20, 400, 500, 480));
                     list.add(el("new", "Button", "", "+ New", true, false, false, true, 700, 400, 1000, 480));
+                    if (hiddenHomeRows) break;
                     list.add(el("project_title", "TextView", "", "Dec 19, 08:43 pm", true, false, false, true, 20, 600, 800, 690));
                     list.add(el("project_title", "TextView", "", "Dec 19, 07:25 pm", true, false, false, true, 20, 900, 800, 990));
                     list.add(el("project_title", "TextView", "", "Dec 19, 07:22 pm", true, false, false, true, 20, 1200, 800, 1290));
@@ -757,7 +807,22 @@ public class GoogleFlowMasterAutomationTest {
         }
 
         @Override
+        public ActionOutcome inspectFlowNavigationVisual() {
+            if (state != ScreenState.HOME || !hiddenHomeRows) return AutomationDriver.super.inspectFlowNavigationVisual();
+            return ActionOutcome.inspection("visual", JarvisAccessibilityService.PKG_GOOGLE_FLOW, Arrays.asList(
+                el("", FlowDownloadRecovery.VISUAL_NODE, "", "Google Flow", true, false, false, true, 20, 60, 300, 100),
+                el("", FlowDownloadRecovery.VISUAL_NODE, "", "Projects", true, false, false, true, 20, 400, 200, 450),
+                el("", FlowDownloadRecovery.VISUAL_NODE, "", "Dec 19, 08:43 pm", true, false, false, true, 400, 600, 800, 690),
+                el("", FlowDownloadRecovery.VISUAL_NODE, "", "Dec 19, 07:25 pm", true, false, false, true, 400, 900, 800, 990),
+                el("", FlowDownloadRecovery.VISUAL_NODE, "", "Dec 19, 07:22 pm", true, false, false, true, 400, 1200, 800, 1290)));
+        }
+
+        @Override
         public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            if (state == ScreenState.HOME && hiddenHomeRows && x >= 400 && x <= 800 && y >= 900 && y <= 990) {
+                visualProjectTaps++;
+                state = ScreenState.PROJECT_LIBRARY;
+            }
             return ActionOutcome.success("ok", targetAlias);
         }
 

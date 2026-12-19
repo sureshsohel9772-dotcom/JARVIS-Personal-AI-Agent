@@ -1789,8 +1789,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String expectedImageSha256,
         ActionCallback callback
     ) {
+        verifyFlowAttachmentVisualMatch(context, expectedImagePath, expectedImageSha256, "", callback);
+    }
+
+    /** Visually verifies the composer thumbnail against both verified source and optional published JPEG fallback. */
+    public static void verifyFlowAttachmentVisualMatch(
+        Context context,
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegPath,
+        ActionCallback callback
+    ) {
         runWorkerTask(context, callback, service ->
-            service.performVerifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256)
+            service.performVerifyFlowAttachmentVisualMatch(
+                expectedImagePath, expectedImageSha256, fallbackJpegPath
+            )
         );
     }
 
@@ -2174,11 +2187,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private ActionResult performVerifyFlowAttachmentVisualMatch(
         String expectedImagePath,
-        String expectedImageSha256
+        String expectedImageSha256,
+        String fallbackJpegPath
     ) {
         if (Build.VERSION.SDK_INT < 30) {
             return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
-                "Visual attachment verification requires API 30+.", PKG_GOOGLE_FLOW);
+                "UNVERIFIED: UNSUPPORTED_ON_API_LEVEL (candidates=0, reason=API_BELOW_30)", PKG_GOOGLE_FLOW);
         }
         WindowValidation window = validateActiveTargetWindow("google_flow");
         if (!window.ok) {
@@ -2187,109 +2201,219 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
         if (isBlank(expectedImagePath)) {
             safeRecycle(window.root);
-            return ActionResult.error(ResultCode.INVALID_ARGUMENT, "Source image path missing.", PKG_GOOGLE_FLOW);
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT,
+                "UNVERIFIED: SOURCE_PATH_MISSING (candidates=0, reason=SOURCE_PATH_MISSING)", PKG_GOOGLE_FLOW);
         }
         File sourceFile = new File(expectedImagePath);
         if (!sourceFile.isFile() || !sourceFile.canRead()) {
             safeRecycle(window.root);
-            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Source image unreadable.", PKG_GOOGLE_FLOW);
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                "UNVERIFIED: SOURCE_UNREADABLE (candidates=0, reason=SOURCE_UNREADABLE)", PKG_GOOGLE_FLOW);
         }
         if (!isBlank(expectedImageSha256)) {
             try {
                 String actualSha = ProjectRepository.computeSha256Hex(sourceFile);
                 if (!expectedImageSha256.equalsIgnoreCase(actualSha)) {
                     safeRecycle(window.root);
-                    return ActionResult.error(ResultCode.SECURITY_REJECTED, "Source SHA-256 mismatch.", PKG_GOOGLE_FLOW);
+                    return ActionResult.error(ResultCode.SECURITY_REJECTED,
+                        "UNVERIFIED: SOURCE_SHA_MISMATCH (candidates=0, reason=SOURCE_SHA_MISMATCH)", PKG_GOOGLE_FLOW);
                 }
             } catch (java.io.IOException e) {
                 safeRecycle(window.root);
-                return ActionResult.error(ResultCode.ACTION_FAILED, "Unable to hash source image.", PKG_GOOGLE_FLOW);
+                return ActionResult.error(ResultCode.ACTION_FAILED,
+                    "UNVERIFIED: SOURCE_HASH_ERROR (candidates=0, reason=SOURCE_HASH_ERROR)", PKG_GOOGLE_FLOW);
             }
         }
 
         List<AutomationDriver.UiElementInfo> nodes;
         try {
             if (window.root == null) {
-                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Flow root unavailable.", PKG_GOOGLE_FLOW);
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE,
+                    "UNVERIFIED: FLOW_ROOT_UNAVAILABLE (candidates=0, reason=FLOW_ROOT_UNAVAILABLE)", PKG_GOOGLE_FLOW);
             }
             nodes = collectUiElementsSnapshot(window.root);
         } finally {
             safeRecycle(window.root);
         }
-        // Find candidate preview ImageView(s) near the composer
-        List<AutomationDriver.UiElementInfo> previews = new ArrayList<>();
-        for (AutomationDriver.UiElementInfo el : nodes) {
-            if (el == null || !el.enabled || el.editable || el.right <= el.left || el.bottom <= el.top) continue;
-            int w = el.right - el.left;
-            int h = el.bottom - el.top;
-            if (w < 48 || h < 48 || w > 900 || h > 900) continue;
-            String vid = el.viewId.toLowerCase(Locale.ROOT);
-            String desc = el.contentDesc.toLowerCase(Locale.ROOT);
-            String cls = el.className.toLowerCase(Locale.ROOT);
-            boolean likelyPreview = vid.contains("preview") || vid.contains("attached") || vid.contains("media")
-                || vid.contains("thumbnail") || vid.contains("frame") || vid.contains("selected_image")
-                || desc.contains("attached") || desc.contains("selected") || desc.contains("preview")
-                || desc.contains("frame") || cls.contains("imageview");
-            if (likelyPreview && !desc.contains("remove") && !desc.contains("close")
-                && !desc.contains("more options") && !desc.contains("back")) {
-                previews.add(el);
-            }
+
+        // Anchor strictly to the Google Flow composer (excludes toolbar icons, top bars, and unrelated gallery previews).
+        AutomationDriver.UiElementInfo promptField = UiCheckHelper.findPromptInputField(nodes);
+        if (promptField == null) {
+            promptField = UiCheckHelper.findFlowPromptTapTarget(nodes);
         }
-        previews = UiCheckHelper.deduplicateThumbnailNodes(previews);
-        if (previews.isEmpty()) {
-            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "UNVERIFIED: No attachment preview bounds found.", PKG_GOOGLE_FLOW);
-        }
+        List<AutomationDriver.UiElementInfo> previews =
+            UiCheckHelper.findFlowComposerAttachmentCandidates(nodes, promptField);
 
         Bitmap sourceBmp = decodeDownsampledBitmap(sourceFile, 256);
-        if (sourceBmp == null) {
-            return ActionResult.error(ResultCode.ACTION_FAILED, "Cannot decode source image.", PKG_GOOGLE_FLOW);
+        Bitmap fallbackBmp = null;
+        if (!isBlank(fallbackJpegPath)) {
+            File fbFile = new File(fallbackJpegPath);
+            if (fbFile.isFile() && fbFile.canRead()
+                && !fbFile.getAbsolutePath().equals(sourceFile.getAbsolutePath())) {
+                fallbackBmp = decodeDownsampledBitmap(fbFile, 256);
+            }
         }
+        if (sourceBmp == null && fallbackBmp == null) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,
+                String.format(Locale.US, "UNVERIFIED: SOURCE_DECODE_FAILED (candidates=%d, reason=SOURCE_DECODE_FAILED)",
+                    previews.size()),
+                PKG_GOOGLE_FLOW);
+        }
+
         Bitmap screenBmp = null;
         try {
-            FlowPickerVisualMatcher.ImageSignature srcFull = bitmapToSignature(sourceBmp, false);
-            FlowPickerVisualMatcher.ImageSignature srcSq = bitmapToSignature(sourceBmp, true);
+            List<FlowPickerVisualMatcher.ImageSignature> refs = new ArrayList<>();
+            if (sourceBmp != null) {
+                addComposerRefsFromBitmap(refs, sourceBmp);
+            }
+            if (fallbackBmp != null) {
+                addComposerRefsFromBitmap(refs, fallbackBmp);
+            }
+
             screenBmp = captureEphemeralScreen();
             if (screenBmp == null) {
-                return ActionResult.error(ResultCode.ACTION_FAILED, "UNVERIFIED: Ephemeral screenshot unavailable.", PKG_GOOGLE_FLOW);
+                return ActionResult.error(ResultCode.ACTION_FAILED,
+                    String.format(Locale.US,
+                        "UNVERIFIED: SCREENSHOT_UNAVAILABLE (candidates=%d, bounds=%s, reason=SCREENSHOT_UNAVAILABLE)",
+                        previews.size(),
+                        previews.isEmpty() ? "" : UiCheckHelper.formatElementBounds(previews.get(0))),
+                    PKG_GOOGLE_FLOW);
             }
+
             int sw = screenBmp.getWidth();
             int sh = screenBmp.getHeight();
             double bestScore = 0.0;
+            String bestBounds = "";
+            String bestMethod = "COMPOSER_NODE_VISUAL";
+            int evaluatedCount = 0;
+            StringBuilder variantBuf = new StringBuilder();
+
+            // Phase 1: evaluate composer-scoped accessibility node bounds (including unlabeled Compose previews).
             for (AutomationDriver.UiElementInfo p : previews) {
                 int l = Math.max(0, Math.min(p.left, sw - 1));
                 int t = Math.max(0, Math.min(p.top, sh - 1));
                 int r = Math.max(l + 1, Math.min(p.right, sw));
                 int b = Math.max(t + 1, Math.min(p.bottom, sh));
-                Bitmap crop = Bitmap.createBitmap(screenBmp, l, t, r - l, b - t);
+                int cw = r - l;
+                int ch = b - t;
+                if (cw < 32 || ch < 32) continue;
+                evaluatedCount++;
+                Bitmap crop = Bitmap.createBitmap(screenBmp, l, t, cw, ch);
                 try {
-                    FlowPickerVisualMatcher.ImageSignature sig = bitmapToSignature(crop, false);
-                    double sim = FlowPickerVisualMatcher.bestSimilarity(srcFull, srcSq, sig);
+                    int[] px = new int[cw * ch];
+                    crop.getPixels(px, 0, cw, 0, 0, cw, ch);
+                    double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
+                        refs, px, cw, ch, variantBuf
+                    );
                     if (sim > bestScore) {
                         bestScore = sim;
+                        bestBounds = l + "," + t + "," + r + "," + b;
+                        bestMethod = "COMPOSER_NODE_" + variantBuf;
                     }
                 } finally {
                     crop.recycle();
                 }
             }
-            if (bestScore >= FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE) {
+
+            // Phase 2: Compose-canvas fallback ONLY inside the tight composer preview strip immediately
+            // above/beside the prompt field when accessibility omits thumbnail node bounds entirely.
+            if (bestScore < FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE
+                && promptField != null && promptField.bottom > promptField.top && promptField.right > promptField.left) {
+                int stripTop = Math.max((int) (sh * 0.16), promptField.top - Math.min(460, Math.max(220, sh / 5)));
+                int stripBottom = Math.min(sh - 1, Math.max(promptField.top + 12, stripTop + 80));
+                int stripLeft = Math.max(0, promptField.left - 32);
+                int stripRight = Math.min(sw, Math.max(promptField.right, stripLeft + 260));
+                int stripW = stripRight - stripLeft;
+                int stripH = stripBottom - stripTop;
+                if (stripW >= 96 && stripH >= 72) {
+                    int[] boxSizes = {
+                        Math.max(84, Math.min(stripH, Math.round(sh * 0.085f))),
+                        Math.max(108, Math.min(stripH, Math.round(sh * 0.12f))),
+                        Math.max(140, Math.min(stripH, Math.round(sh * 0.16f)))
+                    };
+                    for (int box : boxSizes) {
+                        if (box > stripW || box > stripH) continue;
+                        int stepX = Math.max(28, box / 3);
+                        int stepY = Math.max(28, box / 3);
+                        for (int y = stripTop; y + box <= stripBottom; y += stepY) {
+                            for (int x = stripLeft; x + box <= stripRight; x += stepX) {
+                                evaluatedCount++;
+                                Bitmap crop = Bitmap.createBitmap(screenBmp, x, y, box, box);
+                                try {
+                                    int[] px = new int[box * box];
+                                    crop.getPixels(px, 0, box, 0, 0, box, box);
+                                    double sim = FlowPickerVisualMatcher.bestComposerAttachmentSimilarity(
+                                        refs, px, box, box, variantBuf
+                                    );
+                                    if (sim > bestScore) {
+                                        bestScore = sim;
+                                        bestBounds = x + "," + y + "," + (x + box) + "," + (y + box);
+                                        bestMethod = "COMPOSER_STRIP_" + variantBuf;
+                                    }
+                                } finally {
+                                    crop.recycle();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            double threshold = bestMethod.contains("DIMMED_NORM")
+                ? FlowPickerVisualMatcher.ATTACHMENT_DIMMED_MIN_CONFIDENCE
+                : FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE;
+
+            if (evaluatedCount == 0) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                    "UNVERIFIED: MISSING_ATTACHMENT (candidates=0, reason=MISSING_ATTACHMENT)",
+                    PKG_GOOGLE_FLOW);
+            }
+            if (bestScore >= threshold) {
                 return ActionResult.success(
-                    String.format(Locale.US, "MATCH (score=%.3f)", bestScore),
+                    String.format(Locale.US,
+                        "MATCH (score=%.3f, candidates=%d, bounds=%s, method=%s)",
+                        bestScore, evaluatedCount, bestBounds, bestMethod),
                     PKG_GOOGLE_FLOW,
                     "visual_attachment_verify"
                 );
             }
+            if (previews.isEmpty()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                    String.format(Locale.US,
+                        "UNVERIFIED: VISUAL_MATCH_FAILED (best=%.3f < %.3f, candidates=%d, bounds=%s, method=%s, reason=VISUAL_MATCH_FAILED)",
+                        bestScore, threshold, evaluatedCount, bestBounds, bestMethod),
+                    PKG_GOOGLE_FLOW);
+            }
             return ActionResult.error(
                 ResultCode.ELEMENT_NOT_FOUND,
-                String.format(Locale.US, "WRONG_IMAGE_MISMATCH (best=%.3f < %.3f)",
-                    bestScore, FlowPickerVisualMatcher.ATTACHMENT_MIN_CONFIDENCE),
+                String.format(Locale.US,
+                    "WRONG_IMAGE_MISMATCH (best=%.3f < %.3f, candidates=%d, bounds=%s, method=%s, reason=WRONG_ATTACHMENT)",
+                    bestScore, threshold, evaluatedCount, bestBounds, bestMethod),
                 PKG_GOOGLE_FLOW
             );
         } catch (RuntimeException e) {
-            return ActionResult.error(ResultCode.ACTION_FAILED, "UNVERIFIED: " + e.getMessage(), PKG_GOOGLE_FLOW);
+            return ActionResult.error(ResultCode.ACTION_FAILED,
+                String.format(Locale.US, "UNVERIFIED: SCREENSHOT_ERROR (candidates=%d, reason=%s)",
+                    previews.size(), e.getMessage()),
+                PKG_GOOGLE_FLOW);
         } finally {
             if (screenBmp != null) screenBmp.recycle();
-            sourceBmp.recycle();
+            if (fallbackBmp != null) fallbackBmp.recycle();
+            if (sourceBmp != null) sourceBmp.recycle();
         }
+    }
+
+    private static void addComposerRefsFromBitmap(
+        List<FlowPickerVisualMatcher.ImageSignature> out,
+        Bitmap bmp
+    ) {
+        if (bmp == null || bmp.isRecycled()) return;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int[] pixels = new int[w * h];
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+        out.addAll(FlowPickerVisualMatcher.buildComposerReferenceSignatures(pixels, w, h));
     }
 
     private List<AutomationDriver.UiElementInfo> collectUiElementsSnapshot(AccessibilityNodeInfo root) {

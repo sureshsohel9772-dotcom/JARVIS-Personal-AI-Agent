@@ -2877,6 +2877,145 @@ public final class UiCheckHelper {
         return false;
     }
 
+    /**
+     * Locates candidate attached-image thumbnail nodes strictly inside Google Flow's video composer
+     * region (supporting unlabeled Android 16 Jetpack Compose previews while excluding toolbar icons,
+     * top app bars, unrelated project gallery assets, protected controls, buttons, and EditText).
+     */
+    public static List<UiElementInfo> findFlowComposerAttachmentCandidates(
+        List<UiElementInfo> elements,
+        UiElementInfo promptField
+    ) {
+        List<UiElementInfo> out = new ArrayList<>();
+        if (elements == null || elements.isEmpty()) {
+            return out;
+        }
+        UiElementInfo anchor = promptField != null ? promptField : findPromptInputField(elements);
+        if (anchor == null) {
+            anchor = findFlowPromptTapTarget(elements);
+        }
+        int screenMaxY = 0;
+        int screenMaxX = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            if (el.bottom > screenMaxY) screenMaxY = el.bottom;
+            if (el.right > screenMaxX) screenMaxX = el.right;
+        }
+        // Compute tight vertical composer zone anchored around the prompt field when bounds exist.
+        boolean hasAnchorBounds = anchor != null && anchor.bottom > anchor.top && anchor.right > anchor.left;
+        int composerMinY = hasAnchorBounds ? Math.max(0, anchor.top - 440) : Math.max(0, (int) (screenMaxY * 0.25));
+        int composerMaxY = hasAnchorBounds ? anchor.bottom + 260 : screenMaxY;
+        int topBarCutoff = screenMaxY > 400 ? Math.max(180, (int) (screenMaxY * 0.14)) : 140;
+
+        for (UiElementInfo el : elements) {
+            if (el == null || !el.enabled || el.editable || el.scrollable) continue;
+            if (isDurationSelectorElement(el) || isFlowProtectedSettingElement(el)) continue;
+            if (el.right <= el.left || el.bottom <= el.top) continue;
+            int w = el.right - el.left;
+            int h = el.bottom - el.top;
+            // Exclude tiny toolbar/action icons and huge full-screen / background gallery canvases.
+            if (w < 64 || h < 64 || w > 620 || h > 620) continue;
+            // Exclude top bar / navigation chrome and anything far outside the composer band.
+            if (el.bottom <= topBarCutoff) continue;
+            if (hasAnchorBounds && (el.bottom < composerMinY || el.top > composerMaxY)) continue;
+            // Exclude absurdly narrow/wide strips (dividers, full-width prompt bars, chip rows).
+            double aspect = w / (double) Math.max(1, h);
+            if (aspect < 0.42 || aspect > 2.35) continue;
+            // Skip elements overlapping the prompt field itself (unless a nested thumbnail inside composer container).
+            if (hasAnchorBounds && el.left <= anchor.left && el.right >= anchor.right
+                && el.top <= anchor.top && el.bottom >= anchor.bottom) {
+                continue;
+            }
+            if (hasAnchorBounds && el.top >= anchor.top && el.bottom <= anchor.bottom
+                && el.right - el.left > (anchor.right - anchor.left) * 0.65) {
+                continue;
+            }
+            String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
+            String txt = el.text == null ? "" : el.text.toLowerCase(Locale.ROOT);
+            String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
+            String combined = (vid + " " + desc + " " + txt).trim();
+
+            // Skip known non-attachment controls (buttons, labels, modes, toolbar icons, remove X).
+            if (!txt.isEmpty() && !combined.contains("jarvis_flow_scene")
+                && !txt.contains("1 image") && !txt.contains("1 photo")) {
+                continue;
+            }
+            if (combined.contains("remove") || combined.contains("close") || combined.contains("delete")
+                || combined.contains("clear") || combined.contains("back") || combined.contains("more")
+                || combined.contains("setting") || combined.contains("generate") || combined.contains("send")
+                || combined.contains("submit") || combined.contains("add media") || combined.contains("upload")
+                || combined.contains("attach file") || combined.contains("mic") || combined.contains("voice")
+                || combined.contains("record") || combined.contains("camera") || combined.contains("download")
+                || combined.contains("share") || combined.contains("video") || combined.contains("image mode")
+                || combined.contains("photo") && !combined.contains("selected photo") && !combined.contains("1 photo")
+                || combined.contains("home") || combined.contains("project") || combined.contains("new")
+                || combined.contains("avatar") || combined.contains("profile") || combined.contains("account")
+                || combined.contains("logo") || combined.contains("banner") || combined.contains("nano banana")
+                || combined.contains("animate photo") || combined.contains("edit video")
+                || combined.contains("edit photo") || combined.contains("duration") || combined.contains("aspect")
+                || combined.contains("ratio") || combined.contains("output") || combined.contains("veo")
+                || combined.contains("picker") || combined.contains("collection")) {
+                continue;
+            }
+            // Reject small toolbar/remove-X icon size (<= 110px wide when clickable ImageButton/Button without preview id).
+            boolean explicitPreview = vid.contains("preview") || vid.contains("attached")
+                || vid.contains("media") || vid.contains("thumbnail") || vid.contains("frame")
+                || vid.contains("selected_image") || vid.contains("reference")
+                || desc.contains("attached") || desc.contains("selected") || desc.contains("preview")
+                || desc.contains("frame") || desc.contains("jarvis_flow_scene");
+            if (!explicitPreview && cls.contains("button") && w <= 130 && h <= 130) {
+                continue;
+            }
+            // Accept ImageView OR unlabeled Jetpack Compose View/ViewGroup/FrameLayout/CardView inside composer!
+            boolean imageOrComposePreview = cls.contains("imageview")
+                || cls.endsWith(".view") || cls.equals("view")
+                || cls.contains("viewgroup") || cls.contains("framelayout")
+                || cls.contains("cardview") || cls.contains("surface")
+                || cls.contains("composeview") || explicitPreview;
+            if (!imageOrComposePreview) {
+                continue;
+            }
+            // Avoid matching empty full-width composer container rows.
+            if (screenMaxX > 0 && w >= (int) (screenMaxX * 0.58) && !explicitPreview) {
+                continue;
+            }
+            out.add(el);
+        }
+        List<UiElementInfo> deduped = deduplicateThumbnailNodes(out);
+        // Prefer explicit preview nodes and nodes positioned immediately above/left of prompt field.
+        if (hasAnchorBounds && deduped.size() > 1) {
+            final int anchorTop = anchor.top;
+            final int anchorLeft = anchor.left;
+            deduped.sort((a, b) -> {
+                boolean aExp = isExplicitPreviewNode(a);
+                boolean bExp = isExplicitPreviewNode(b);
+                if (aExp != bExp) return aExp ? -1 : 1;
+                int aDist = Math.abs(anchorTop - a.bottom) + Math.abs(a.left - anchorLeft) / 2;
+                int bDist = Math.abs(anchorTop - b.bottom) + Math.abs(b.left - anchorLeft) / 2;
+                return Integer.compare(aDist, bDist);
+            });
+        }
+        return deduped;
+    }
+
+    private static boolean isExplicitPreviewNode(UiElementInfo el) {
+        if (el == null) return false;
+        String vid = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+        String desc = el.contentDesc == null ? "" : el.contentDesc.toLowerCase(Locale.ROOT);
+        return vid.contains("preview") || vid.contains("attached") || vid.contains("thumbnail")
+            || vid.contains("selected_image") || desc.contains("attached") || desc.contains("selected")
+            || desc.contains("preview") || desc.contains("jarvis_flow_scene");
+    }
+
+    /** Formats screen bounds as "left,top,right,bottom" for diagnostics. */
+    public static String formatElementBounds(UiElementInfo el) {
+        if (el == null || el.right <= el.left || el.bottom <= el.top) {
+            return "";
+        }
+        return el.left + "," + el.top + "," + el.right + "," + el.bottom;
+    }
+
     private static String combinedLower(UiElementInfo el) {
         return (el.text + " " + el.hintText + " " + el.contentDesc + " " + el.viewId)
             .toLowerCase(Locale.ROOT);

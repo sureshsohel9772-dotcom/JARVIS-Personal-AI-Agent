@@ -327,6 +327,18 @@ public interface AutomationDriver {
     }
 
     /**
+     * Verifies the attached composer thumbnail visually using both the verified source image and
+     * an optional published JPEG fallback reference (handles WebP->JPEG handoff & Compose crops).
+     */
+    default ActionOutcome verifyFlowAttachmentVisualMatch(
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegPath
+    ) {
+        return verifyFlowAttachmentVisualMatch(expectedImagePath, expectedImageSha256);
+    }
+
+    /**
      * When Collections root exposes unlabeled category cards (missing accessibility text), uses an
      * ephemeral in-memory screenshot + card/label-strip contrast heuristics to return ranked candidate
      * bounds for "From this device". Callers MUST verify the resulting screen after every tap.

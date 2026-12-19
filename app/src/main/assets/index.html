@@ -1435,7 +1435,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1557,6 +1557,30 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.attachmentVerificationStatus) {
         diagLines.push("<strong>Attachment Verification Status:</strong> " + escapeHtmlSafe(d.attachmentVerificationStatus));
+      }
+      if (typeof d.attachmentCandidateCount === "number" && (d.attachmentCandidateCount > 0 || d.attachmentVerificationStatus)) {
+        diagLines.push("<strong>Attachment Candidate Count:</strong> " + escapeHtmlSafe(String(d.attachmentCandidateCount)));
+      }
+      if (d.composerThumbnailBounds) {
+        diagLines.push("<strong>Composer Thumbnail Bounds:</strong> " + escapeHtmlSafe(d.composerThumbnailBounds));
+      }
+      if (d.attachmentVisualMatchScore) {
+        diagLines.push("<strong>Attachment Visual Match Score:</strong> " + escapeHtmlSafe(d.attachmentVisualMatchScore));
+      }
+      if (d.attachmentIdentityEvidence) {
+        diagLines.push("<strong>Attachment Identity Evidence:</strong> " + escapeHtmlSafe(d.attachmentIdentityEvidence));
+      }
+      if (d.uploadStabilizationStatus) {
+        diagLines.push("<strong>Upload Stabilization Status:</strong> " + escapeHtmlSafe(d.uploadStabilizationStatus));
+      }
+      if (d.attachmentVerificationMethod) {
+        diagLines.push("<strong>Attachment Verification Method:</strong> " + escapeHtmlSafe(d.attachmentVerificationMethod));
+      }
+      if (d.attachmentVerificationFailureReason) {
+        diagLines.push("<strong>Attachment Verification Failure Reason:</strong> " + escapeHtmlSafe(d.attachmentVerificationFailureReason));
+      }
+      if (d.resumeRecoveryDecision) {
+        diagLines.push("<strong>Resume Recovery Decision:</strong> " + escapeHtmlSafe(d.resumeRecoveryDecision));
       }
       if (typeof d.recoveryAttempt === "number" && d.recoveryAttempt > 0) {
         diagLines.push("<strong>Recovery Attempt:</strong> " + escapeHtmlSafe(String(d.recoveryAttempt)));

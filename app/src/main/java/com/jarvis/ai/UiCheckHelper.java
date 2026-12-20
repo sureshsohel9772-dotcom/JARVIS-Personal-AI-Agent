@@ -1695,7 +1695,49 @@ public final class UiCheckHelper {
                 }
             }
         }
-        return hasHeaderTitle && hasBackNav && !hasOtherDeviceFolders;
+        return (hasHeaderTitle && hasBackNav && !hasOtherDeviceFolders)
+            || isExactProjectPhotoGrid(elements, projectFolderName);
+    }
+
+    /** Android 16 album pages may expose no Back node, only an exact title and media tile. */
+    public static boolean isExactProjectPhotoGrid(List<UiElementInfo> elements, String projectFolderName) {
+        if (elements == null || projectFolderName == null || projectFolderName.trim().isEmpty()) return false;
+        int headerBottom = -1;
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String txt = el.text.trim();
+            String desc = el.contentDesc.trim();
+            // An album card, generic JARVIS_Flow root, or Photos/Collections tab is not a project title.
+            if ("photos".equalsIgnoreCase(txt) || "collections".equalsIgnoreCase(txt)
+                || "albums".equalsIgnoreCase(txt) || "photos".equalsIgnoreCase(desc)
+                || "collections".equalsIgnoreCase(desc) || "albums".equalsIgnoreCase(desc)) return false;
+            if (!el.clickable && !el.editable && !el.scrollable && el.bottom > el.top
+                && (projectFolderName.equalsIgnoreCase(txt) || projectFolderName.equalsIgnoreCase(desc))) {
+                headerBottom = Math.max(headerBottom, el.bottom);
+            }
+        }
+        if (headerBottom < 0) return false;
+        for (UiElementInfo tile : extractPickerThumbnailCandidates(elements)) {
+            if (tile.top >= headerBottom && isPickerPhotoDateLabel(tile)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPickerPhotoDateLabel(UiElementInfo el) {
+        String label = (el.text + " " + el.contentDesc).toLowerCase(Locale.ROOT).trim();
+        return label.startsWith("photo taken on ") || label.contains(" photo taken on ")
+            || label.startsWith("image taken on ") || label.contains(" image taken on ");
+    }
+
+    /** Only for a separately verified singleton MediaStore inventory, never the general gallery. */
+    static UiElementInfo findSingletonProjectPhoto(List<UiElementInfo> elements, String folderName) {
+        if (!isExactProjectPhotoGrid(elements, folderName)) return null;
+        List<UiElementInfo> tiles = extractPickerThumbnailCandidates(elements);
+        if (tiles.size() != 1 || !isPickerPhotoDateLabel(tiles.get(0))) return null;
+        UiElementInfo tile = tiles.get(0);
+        // Tap the precise verified bounds rather than using a potentially repeated generic grid ID.
+        return new UiElementInfo("", tile.className, "", "", "", true, false, false, true,
+            tile.left, tile.top, tile.right, tile.bottom);
     }
 
     /** Identifies whether the picker is currently on Photos, Collections root, From this device, Device folders, Project folder, Search, Overflow Menu, Loading, or DocumentsUI. */
@@ -2143,7 +2185,9 @@ public final class UiCheckHelper {
             // Grid thumbnails are roughly square and roughly 1/4 to 1/2 screen width (3-column or 2-column grid).
             if (w < maxRight * 0.18 || w > maxRight * 0.56) continue;
             if (h < maxRight * 0.16 || h > maxRight * 0.72) continue;
-            if (el.top < minTopChrome) continue;
+            // Date-labelled Android 16 tiles can start immediately below a compact album header.
+            // Retain the chrome guard for unlabeled/generic nodes, not an explicit bounded photo.
+            if (el.top < minTopChrome && !isPickerPhotoDateLabel(el)) continue;
             if (bottomChromeTop != Integer.MAX_VALUE && el.bottom > bottomChromeTop + 4) continue;
             double ratio = w / (double) h;
             if (ratio < 0.55 || ratio > 1.85) continue;
@@ -3120,3 +3164,4 @@ public final class UiCheckHelper {
             .toLowerCase(Locale.ROOT);
     }
 }
+

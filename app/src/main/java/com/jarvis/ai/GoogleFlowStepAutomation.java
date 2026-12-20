@@ -92,6 +92,11 @@ public class GoogleFlowStepAutomation {
             return priorPersisted;
         }
 
+        default boolean verifySingletonProjectInventory(GoogleFlowImageHandoff.PublishResult record,
+            String expectedSourceSha256, String expectedName, String projectFolder) {
+            return false;
+        }
+
         /** Exports and verifies a high-quality JPEG compatibility copy (preserving original SHA-256 separately). */
         default GoogleFlowImageHandoff.PublishResult publishJpegFallback(
             File source,
@@ -305,6 +310,12 @@ public class GoogleFlowStepAutomation {
                 String expectedSourceSha256
             ) {
                 return realHandoff.verifyPublishedRecord(priorPersisted, expectedSourceSha256);
+            }
+
+            @Override
+            public boolean verifySingletonProjectInventory(GoogleFlowImageHandoff.PublishResult record,
+                String expectedSourceSha256, String expectedName, String projectFolder) {
+                return realHandoff.hasVerifiedSingletonProjectImage(record, expectedSourceSha256, expectedName, projectFolder);
             }
 
             @Override
@@ -2710,6 +2721,10 @@ public class GoogleFlowStepAutomation {
 
         telemetry.actualForegroundApp = picker.targetPackage;
         telemetry.currentUiScreen = "FILE_PICKER";
+        // Picker tiles are not composer attachment evidence; do not display the stale candidate as present.
+        telemetry.actualAttachmentPresence = "UNKNOWN_WHILE_PICKER_OPEN";
+        telemetry.attachmentCandidateCount = 0;
+        telemetry.composerThumbnailBounds = "";
         telemetry.sceneCheckpoint = CHECKPOINT_PICKER_OPENED;
         telemetry.currentAction = "FINDING_SCENE_IMAGE_IN_PICKER";
         telemetry.imageUploadStatus = "PICKING_SCENE_" + sceneNumber;
@@ -2733,7 +2748,14 @@ public class GoogleFlowStepAutomation {
 
         String sourceAbsPath = verifiedImageFile != null ? verifiedImageFile.getAbsolutePath() : "";
         FlowPhotoPickerNavigator navigator = new FlowPhotoPickerNavigator(
-            driver, pollIntervalMs, Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
+            driver, pollIntervalMs, Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS),
+            (name, folder) -> {
+                if (!(imageHandoff instanceof RichImageHandoffBridge)) return false;
+                JSONObject latest = projectRepository.loadWorkflowArtifacts(projectId);
+                GoogleFlowImageHandoff.PublishResult record = loadPersistedPublishResult(latest, sceneNumber);
+                return ((RichImageHandoffBridge) imageHandoff).verifySingletonProjectInventory(
+                    record, sourceImageSha256, name, folder);
+            }
         );
         FlowPhotoPickerNavigator.PickAttemptResult located = navigator.locateExactSceneImage(
             picker,
@@ -3311,6 +3333,9 @@ public class GoogleFlowStepAutomation {
                 lastReason = "MISSING_ATTACHMENT";
                 lastDetail = visDetail;
                 telemetry.attachmentVerificationStatus = "MISSING_ATTACHMENT";
+                telemetry.actualAttachmentPresence = "ABSENT_VERIFIED_EMPTY_COMPOSER";
+                telemetry.attachmentCandidateCount = 0;
+                telemetry.composerThumbnailBounds = "";
                 telemetry.verificationConfidence = "LIVE_EMPTY_COMPOSER";
                 if (!triedKeyboardDismiss && driver.isKeyboardVisible() && round < maxRounds - 1) {
                     triedKeyboardDismiss = true;
@@ -5829,6 +5854,9 @@ public class GoogleFlowStepAutomation {
         if (saved) {
             telemetry.sceneCheckpoint = CHECKPOINT_COMPOSER_READY;
             telemetry.resumeRecoveryDecision = "STALE_ATTACHMENT_CLEARED_OPEN_PICKER";
+            telemetry.actualAttachmentPresence = "ABSENT_VERIFIED_EMPTY_COMPOSER";
+            telemetry.attachmentCandidateCount = 0;
+            telemetry.composerThumbnailBounds = "";
             telemetry.attachmentVerificationStatus = "MISSING_ATTACHMENT";
             telemetry.imageSelectionStatus = "PENDING";
             telemetry.imageUploadStatus = "OPENING_PICKER";
@@ -5930,3 +5958,4 @@ public class GoogleFlowStepAutomation {
         }
     }
 }
+

@@ -909,6 +909,56 @@ public final class GoogleFlowImageHandoff {
             System.currentTimeMillis());
     }
 
+    /**
+     * Independent live MediaStore proof for a filename-less singleton album. Fail closed on partial
+     * gallery grants, unqueryable volumes, stale records, duplicates or a same-name foreign bucket.
+     */
+    public boolean hasVerifiedSingletonProjectImage(PublishResult record, String expectedSourceSha256,
+        String expectedName, String projectFolder) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || record == null || !record.isUsable()
+            || expectedSourceSha256 == null || expectedSourceSha256.isEmpty()
+            || !expectedSourceSha256.equalsIgnoreCase(record.originalSourceSha256)
+            || !expectedName.equals(record.displayName) || !projectFolder.equals(record.folderName)) return false;
+        String permission = Build.VERSION.SDK_INT >= 33
+            ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE";
+        if (context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+        String expectedPath = Environment.DIRECTORY_PICTURES + "/" + ROOT_FOLDER_NAME + "/" + projectFolder;
+        ContentResolver resolver = context.getContentResolver();
+        int count = 0;
+        try {
+            java.util.Set<String> volumes = MediaStore.getExternalVolumeNames(context);
+            if (volumes == null || volumes.isEmpty()) return false;
+            for (String volume : volumes) {
+                Uri collection = MediaStore.Images.Media.getContentUri(volume);
+                String[] projection = {MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.IS_PENDING,
+                    MediaStore.Images.Media.IS_TRASHED};
+                String where = MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                    + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                    + MediaStore.Images.Media.BUCKET_DISPLAY_NAME + " = ?";
+                try (Cursor cursor = resolver.query(collection, projection, where,
+                    new String[]{expectedPath, expectedPath + "/", projectFolder}, null)) {
+                    if (cursor == null) return false;
+                    while (cursor.moveToNext()) {
+                        if (++count != 1) return false;
+                        String path = cursor.getString(2);
+                        if (cursor.getLong(0) != record.mediaStoreId || !expectedName.equals(cursor.getString(1))
+                            || !(expectedPath.equals(path) || (expectedPath + "/").equals(path))
+                            || cursor.getInt(3) != 0 || cursor.getInt(4) != 0) return false;
+                        // Hash the specific volume URI, not just an aggregated external ID.
+                        Uri exactUri = ContentUris.withAppendedId(collection, cursor.getLong(0));
+                        VerifiedStreamInfo info = verifyMediaStoreStream(resolver, exactUri,
+                            record.publishedSha256, record.sizeBytes, true);
+                        if (!info.valid || info.width != record.width || info.height != record.height) return false;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return count == 1;
+    }
+
     private boolean waitForMediaScan(String dataPath, String mimeType) {
         if (dataPath == null || dataPath.trim().isEmpty()) {
             return false;
@@ -1411,3 +1461,4 @@ public final class GoogleFlowImageHandoff {
         }
     }
 }
+

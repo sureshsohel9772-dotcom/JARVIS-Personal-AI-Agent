@@ -148,7 +148,12 @@ final class FlowPhotoPickerNavigator {
     private static final int MAX_DEVICE_FOLDER_SCROLLS = 4;
     private static final int MAX_VISUAL_CARD_PROBES = 3;
 
+    interface FolderInventoryVerifier {
+        boolean isVerifiedSingleton(String expectedDisplayName, String projectFolder);
+    }
+
     private final AutomationDriver driver;
+    private final FolderInventoryVerifier inventoryVerifier;
     private final long pollIntervalMs;
     private final long transitionTimeoutMs;
 
@@ -174,7 +179,13 @@ final class FlowPhotoPickerNavigator {
         long pollIntervalMs,
         long transitionTimeoutMs
     ) {
+        this(driver, pollIntervalMs, transitionTimeoutMs, (name, folder) -> false);
+    }
+
+    FlowPhotoPickerNavigator(AutomationDriver driver, long pollIntervalMs, long transitionTimeoutMs,
+        FolderInventoryVerifier inventoryVerifier) {
         this.driver = driver;
+        this.inventoryVerifier = inventoryVerifier;
         this.pollIntervalMs = Math.max(10L, pollIntervalMs);
         this.transitionTimeoutMs = Math.max(200L, transitionTimeoutMs);
     }
@@ -889,6 +900,33 @@ final class FlowPhotoPickerNavigator {
                     }
                 }
             }
+            // Some Android 16 album tiles have only a date description. A unique live MediaStore
+            // inventory + exact project header + singleton real photo is independent identity proof.
+            // Never use this on Photos, Search, generic JARVIS_Flow or an ambiguous grid.
+            if (!sawDup && tab == PickerTab.PROJECT_FOLDER && inventoryVerifier != null
+                && !driver.isKeyboardVisible()
+                && UiCheckHelper.findSingletonProjectPhoto(picker.elements, activeProjectFolderName) != null) {
+                boolean inventoryOk = inventoryVerifier.isVerifiedSingleton(expectedDisplayName, activeProjectFolderName);
+                if (inventoryOk) {
+                    ActionOutcome fresh = inspectPicker();
+                    UiElementInfo onlyPhoto = fresh.ok && picker.targetPackage.equals(fresh.targetPackage)
+                        && fingerprint(picker).equals(fingerprint(fresh)) && !driver.isKeyboardVisible()
+                        ? UiCheckHelper.findSingletonProjectPhoto(fresh.elements, activeProjectFolderName) : null;
+                    if (onlyPhoto != null) {
+                        lastFolderNavigationStatus = "VERIFIED_SINGLETON_PROJECT_INVENTORY";
+                        lastActualPickerScreen = PickerTab.PROJECT_FOLDER.name();
+                        recordTransition(fresh, "VERIFIED_SINGLETON_PROJECT_PHOTO", callback);
+                        emit(callback, tab.name(), strategyLabel, 1, 1, "VERIFIED_SINGLETON_PROJECT_FOLDER",
+                            "IMAGE_IDENTIFIED", "Exact album + live MediaStore SHA-256 + single photo; tap verified bounds "
+                                + UiCheckHelper.formatElementBounds(onlyPhoto), fresh.targetPackage);
+                        return buildSuccess(onlyPhoto, "VERIFIED_SINGLETON_PROJECT_FOLDER",
+                            strategyLabel, tab.name(), 1, 1, fresh,
+                            "Exact album title and independently verified singleton MediaStore image.");
+                    }
+                }
+                lastFolderNavigationStatus = inventoryOk ? "SINGLETON_UI_CHANGED" : "SINGLETON_INVENTORY_UNPROVEN";
+                emitCollectionsDiag(callback);
+            }
             if (attempt < maxScrolls && UiCheckHelper.hasAnyScrollableContainer(picker.elements)) {
                 emit(callback, tab.name(), strategyLabel, matchedCount, dedupedCount, "",
                     "SCROLLING_PICKER_GRID_" + (attempt + 1), "Scan next thumbnails", picker.targetPackage);
@@ -1518,3 +1556,4 @@ final class FlowPhotoPickerNavigator {
         }
     }
 }
+

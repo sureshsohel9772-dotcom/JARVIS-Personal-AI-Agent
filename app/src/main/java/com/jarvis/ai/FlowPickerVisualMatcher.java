@@ -101,10 +101,16 @@ public final class FlowPickerVisualMatcher {
     public static final class CandidateThumbnail {
         public final UiElementInfo element;
         public final ImageSignature signature;
+        public final List<ImageSignature> variants;
 
         public CandidateThumbnail(UiElementInfo element, ImageSignature signature) {
+            this(element, signature, java.util.Collections.emptyList());
+        }
+
+        public CandidateThumbnail(UiElementInfo element, ImageSignature signature, List<ImageSignature> variants) {
             this.element = element;
             this.signature = signature;
+            this.variants = variants != null ? new ArrayList<>(variants) : java.util.Collections.emptyList();
         }
     }
 
@@ -694,7 +700,18 @@ public final class FlowPickerVisualMatcher {
         double minConfidence,
         double minMargin
     ) {
-        if (candidates == null || candidates.isEmpty() || (sourceFull == null && sourceSquare == null)) {
+        return findUniqueThumbnailMatch(candidates, java.util.Arrays.asList(sourceFull, sourceSquare),
+            minConfidence, minMargin);
+    }
+
+    /** Rank each distinct tile only once over its crop variants; preserve the same confidence/margin gates. */
+    public static MatchResult findUniqueThumbnailMatch(
+        List<CandidateThumbnail> candidates, List<ImageSignature> references,
+        double minConfidence, double minMargin
+    ) {
+        boolean hasReference = false;
+        if (references != null) for (ImageSignature ref : references) if (ref != null) hasReference = true;
+        if (candidates == null || candidates.isEmpty() || !hasReference) {
             return new MatchResult(false, null, 0.0, 0.0, 0, false, "NO_CANDIDATES");
         }
         List<CandidateThumbnail> valid = new ArrayList<>();
@@ -712,7 +729,13 @@ public final class FlowPickerVisualMatcher {
         double secondBest = -1.0;
 
         for (CandidateThumbnail c : valid) {
-            double score = bestSimilarity(sourceFull, sourceSquare, c.signature);
+            double score = 0.0;
+            for (ImageSignature reference : references) {
+                score = Math.max(score, compare(reference, c.signature));
+                for (ImageSignature variant : c.variants) {
+                    score = Math.max(score, compare(reference, variant));
+                }
+            }
             if (score > bestScore) {
                 secondBest = bestScore;
                 bestScore = score;
@@ -757,3 +780,4 @@ public final class FlowPickerVisualMatcher {
         return avgDiff < 0.025;
     }
 }
+

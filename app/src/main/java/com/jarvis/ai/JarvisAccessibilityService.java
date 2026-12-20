@@ -2333,8 +2333,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
         Bitmap screenBmp = null;
         try {
-            FlowPickerVisualMatcher.ImageSignature sourceFull = bitmapToSignature(sourceBmp, false);
-            FlowPickerVisualMatcher.ImageSignature sourceSquare = bitmapToSignature(sourceBmp, true);
+            List<FlowPickerVisualMatcher.ImageSignature> references = new ArrayList<>();
+            addComposerRefsFromBitmap(references, sourceBmp);
 
             screenBmp = captureEphemeralScreen();
             if (screenBmp == null || isAutomationOperationCancelled()) {
@@ -2343,36 +2343,39 @@ public class JarvisAccessibilityService extends AccessibilityService {
             int sw = screenBmp.getWidth();
             int sh = screenBmp.getHeight();
 
+            int displayW = sw, displayH = sh;
+            try {
+                android.view.WindowManager wm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm != null) {
+                    Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        displayW = bounds.width();
+                        displayH = bounds.height();
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+            FlowPickerVisualMatcher.CoordTransform transform =
+                new FlowPickerVisualMatcher.CoordTransform(displayW, displayH, sw, sh, 0, 0);
             List<FlowPickerVisualMatcher.CandidateThumbnail> candidates = new ArrayList<>();
             for (AutomationDriver.UiElementInfo tile : tiles) {
-                int l = Math.max(0, Math.min(tile.left, sw - 1));
-                int t = Math.max(0, Math.min(tile.top, sh - 1));
-                int r = Math.max(l + 1, Math.min(tile.right, sw));
-                int b = Math.max(t + 1, Math.min(tile.bottom, sh));
-                // Trim slight outer padding/selection border so rounded corners or badges don't distort color match.
-                int insetX = Math.max(2, (r - l) / 14);
-                int insetY = Math.max(2, (b - t) / 14);
-                if (r - l > insetX * 3 && b - t > insetY * 3) {
-                    l += insetX;
-                    t += insetY;
-                    r -= insetX;
-                    b -= insetY;
-                }
-                Bitmap cropped = Bitmap.createBitmap(screenBmp, l, t, r - l, b - t);
-                try {
-                    FlowPickerVisualMatcher.ImageSignature sig = bitmapToSignature(cropped, false);
-                    if (sig != null) {
-                        candidates.add(new FlowPickerVisualMatcher.CandidateThumbnail(tile, sig));
-                    }
-                } finally {
-                    cropped.recycle();
-                }
+                int[] coords = transform.mapBounds(tile.left, tile.top, tile.right, tile.bottom);
+                int l = coords[0], t = coords[1], w = coords[2] - l, h = coords[3] - t;
+                if (w < 16 || h < 16) continue;
+                int[] pixels = new int[w * h];
+                screenBmp.getPixels(pixels, 0, w, l, t, w, h);
+                FlowPickerVisualMatcher.ImageSignature sig = FlowPickerVisualMatcher.computeSignature(pixels, w, h);
+                if (sig == null) continue;
+                List<FlowPickerVisualMatcher.ImageSignature> variants = new ArrayList<>();
+                variants.add(FlowPickerVisualMatcher.computeInsetSignature(pixels, w, h, 0.07));
+                // Letterboxed previews may show the full 16:9 source inside a square cell.
+                int[] trim = FlowPickerVisualMatcher.detectTrimmedContentRect(pixels, w, h);
+                if (trim != null) variants.add(FlowPickerVisualMatcher.computeRegionSignature(
+                    pixels, w, h, trim[0], trim[1], trim[2], trim[3]));
+                candidates.add(new FlowPickerVisualMatcher.CandidateThumbnail(tile, sig, variants));
             }
 
             FlowPickerVisualMatcher.MatchResult match = FlowPickerVisualMatcher.findUniqueThumbnailMatch(
-                candidates,
-                sourceFull,
-                sourceSquare,
+                candidates, references,
                 FlowPickerVisualMatcher.DEFAULT_MIN_CONFIDENCE,
                 FlowPickerVisualMatcher.DEFAULT_MIN_MARGIN
             );
@@ -5493,4 +5496,5 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 }
+
 

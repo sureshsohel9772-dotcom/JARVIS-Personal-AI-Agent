@@ -216,6 +216,7 @@ public class GoogleFlowStepAutomation {
     private final long downloadWaitMs;
     private final long pollIntervalMs;
     private final boolean autoProgressAfterGenerate;
+    private LocalImageClipService localImageClipService;
 
     public GoogleFlowStepAutomation(
         ProjectRepository projectRepository,
@@ -266,6 +267,8 @@ public class GoogleFlowStepAutomation {
     ) {
         if (context == null) throw new IllegalArgumentException("Context is required.");
         final Context appCtx = context.getApplicationContext();
+        this.localImageClipService = new LocalImageClipService(projectRepository, artifactVerifier,
+            appCtx.getCacheDir(), LocalImageAnimationRenderer::render);
         final GoogleFlowImageHandoff realHandoff = new GoogleFlowImageHandoff(appCtx);
         final GoogleFlowClipImportService realClipImport =
             new GoogleFlowClipImportService(appCtx, projectRepository, artifactVerifier);
@@ -608,6 +611,12 @@ public class GoogleFlowStepAutomation {
             telemetry.sceneCheckpoint = existingCheckpoint;
         }
         emitLiveDiag(diagnosticsListener, telemetry);
+
+        // Optional source-locked local mode. No Flow launch or external media actions.
+        if (LocalImageAnimationPlan.MODE.equals(artifacts.optString("googleFlowVideoMode", ""))) {
+            return renderLocalScene(projectId, artifacts, sceneNumber, verifiedImageFile,
+                sourceImageSha256, telemetry, diagnosticsListener);
+        }
 
         // 2. If DOWNLOAD_STARTED is already active for this scene, try MediaStore video import
         // BEFORE requiring Flow foreground so an in-progress system download succeeds even if another window opened.
@@ -4957,6 +4966,47 @@ public class GoogleFlowStepAutomation {
     }
 
     /** Open only the composer settings chip; choose a uniquely identified Landscape option and read back its state. */
+    private StepOutcome renderLocalScene(String projectId, JSONObject artifacts, int sceneNumber,
+            File source, String sha, FlowTelemetry telemetry, DiagnosticsListener listener) {
+        if (localImageClipService == null) return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER,
+            "", "LOCAL_ENCODER_UNAVAILABLE", "Local image encoder is not available in this build.",
+            "Select Google Flow mode or update JARVIS.", telemetry, listener);
+        JSONArray rows=artifacts.optJSONArray("scenes");
+        JSONObject script=rows!=null?rows.optJSONObject(sceneNumber-1):null;
+        int seconds=LocalImageAnimationPlan.durationSeconds(script!=null?script.optString("text",""):"",
+            script!=null?script.optInt("durationSeconds",0):0);
+        telemetry.currentAction="RENDERING_LOCAL_ORIGINAL_IMAGE";
+        telemetry.currentUiScreen="LOCAL_RENDERER";
+        telemetry.imageUploadStatus="SOURCE_VERIFIED";
+        telemetry.videoGenerationStatus="LOCAL_ENCODING_"+seconds+"S";
+        telemetry.flowAspectRatioStatus="LANDSCAPE_16_9";
+        telemetry.flowOutputQualityStatus="ORIGINAL_IMAGE_MASKS_ONLY_NO_GENERATED_TEXT_OR_AUDIO";
+        telemetry.promptSubmissionStatus="NOT_REQUIRED_LOCAL";
+        telemetry.nextAutomaticAction="Render the original image and verify the saved MP4";
+        emitLiveDiag(listener,telemetry);
+        GoogleFlowSceneModels.updateSceneState(projectRepository,projectId,sceneNumber,SceneState.GENERATING,null,null,null,null);
+        try {
+            ArtifactCheckResult clip=localImageClipService.renderAndSave(projectId,sceneNumber,source,sha,seconds);
+            GoogleFlowSceneModels.updateSceneState(projectRepository,projectId,sceneNumber,SceneState.COMPLETED,"","",0L,null);
+            telemetry.videoGenerationStatus="VERIFIED_LOCAL";
+            telemetry.downloadDetectionStatus="SAVED_LOCALLY";
+            telemetry.sceneCheckpoint=CHECKPOINT_VIDEO_VERIFIED;
+            telemetry.currentAction="LOCAL_CLIP_VERIFIED";
+            telemetry.verifiedClipCount++;
+            emitLiveDiag(listener,telemetry);
+            logDiag(projectId,sceneNumber,"",SceneState.COMPLETED,null,"local_clip_verify_and_save","ok","sha256="+clip.sha256);
+            return null;
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return StepOutcome.waitingUser("Local animation interrupted; original source retained.",
+                "LOCAL_RENDER_INTERRUPTED","Resume to continue pending scenes.");
+        } catch(Exception e) {
+            return failOrWaitScene(projectId,sceneNumber,SceneState.WAITING_USER,"","LOCAL_RENDER_FAILED",
+                "Scene "+sceneNumber+" local rendering failed: "+e.getMessage(),
+                "Resume to retry, or select Google Flow mode. Original images are safe.",telemetry,listener);
+        }
+    }
+
     private ActionOutcome ensureFlowLandscape(ActionOutcome initial, FlowTelemetry telemetry, DiagnosticsListener listener) {
         ActionOutcome fg = initial;
         telemetry.currentAction = "VERIFYING_FLOW_LANDSCAPE_16_9";

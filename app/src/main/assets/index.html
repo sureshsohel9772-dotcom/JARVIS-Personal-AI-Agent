@@ -584,6 +584,9 @@ function openJarvisTarget(target, query, fallbackUrl) {
   requestMediaPermission: function() {
    return callBridge("requestMediaPermission", {});
   },
+  switchVideoMode: function(projectId, local, redoAll) {
+   return callBridge("switchVideoMode", {projectId: projectId || getActiveProjectId(), local: local, redoAll: redoAll, confirmed: true}, 20000);
+  },
   retryFlowScene: function(projectId, sceneNumber) {
    return callBridge("retryFlowScene", {
     projectId: projectId || getActiveProjectId(),
@@ -1292,6 +1295,12 @@ function getYoutubeMemory() {
       </div>
       <div id="flowReportSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">Google Flow scene report यहाँ दिखेगा।</div>
       <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;width:100%;">
+          <button type="button" onclick="switchVideoModeFromDashboard(true,false)" style="font-size:12px;background:#16a34a;color:#052e16">Original Image Animation · बाकी Scenes</button>
+          <button type="button" onclick="switchVideoModeFromDashboard(true,true)" style="font-size:12px;background:#15803d;color:white">Original Image Animation · सभी Scenes दोबारा</button>
+          <button type="button" onclick="switchVideoModeFromDashboard(false,false)" style="font-size:12px;background:#334155;color:#f1f5f9">Google Flow mode</button>
+          <small style="display:block;width:100%;color:#94a3b8">Step 7 WAITING_USER में विकल्प बदलें। Local: 16:9, मूल image pixels, बिना आवाज़; पुरानी clips की files सुरक्षित।</small>
+        </div>
         <button id="retryFlowSceneBtn" type="button" onclick="retryFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#0ea5e9;color:#082f49;">🔁 Retry Failed Scene</button>
         <button id="skipFlowSceneBtn" type="button" onclick="skipFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#f59e0b;color:#422006;">⏭ Skip Failed Scene</button>
       </div>
@@ -1938,6 +1947,7 @@ function renderGoogleFlowReport(flowReport, artifacts) {
     ? ("<br><span style='color:#fca5a5;'>Last Error: " + escapeHtmlSafe(rep.lastError) + "</span>")
     : "";
   summaryEl.innerHTML =
+    "• Video mode: " + (artifacts && artifacts.googleFlowVideoMode === "ORIGINAL_IMAGE_LOCAL" ? "Original Image Animation (local)" : "Google Flow") + "<br>" +
     "• Scenes: " + (rep.completedScenes || 0) + "/" + (rep.totalScenes || 0) + " completed" +
     " | Pending: " + (rep.pendingScenes || 0) +
     " | Failed: " + (rep.failedScenes || 0) +
@@ -1976,6 +1986,21 @@ async function refreshFlowReportFromDashboard() {
   if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getFlowReport !== "function") return;
   const res = await window.jarvisTaskEngine.getFlowReport(getActiveProjectId());
   if (res && res.ok) {
+    renderGoogleFlowReport(res.flowReport || null, res.workflowArtifacts || null);
+  }
+}
+
+async function switchVideoModeFromDashboard(local, redoAll) {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.switchVideoMode !== "function") return;
+  const message = local
+    ? (redoAll ? "सभी scenes मूल images से दोबारा locally बनेंगे। पुरानी clip files सुरक्षित रहेंगी। जारी रखें?"
+      : "बाकी scenes मूल images से locally बनेंगे। पहले से verified clips सुरक्षित रहेंगे। जारी रखें?")
+    : "बाकी scenes Google Flow से बनेंगे। जारी रखें?";
+  if (!window.confirm(message)) return;
+  const res = await runTaskControlFromDashboard("Video animation mode", function() {
+    return window.jarvisTaskEngine.switchVideoMode(getActiveProjectId(), local, redoAll);
+  });
+  if (res && (res.flowReport || res.workflowArtifacts)) {
     renderGoogleFlowReport(res.flowReport || null, res.workflowArtifacts || null);
   }
 }

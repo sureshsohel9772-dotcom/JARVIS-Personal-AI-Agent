@@ -582,6 +582,19 @@ public class TaskEngine {
      * Retries or wakes the workflow for the given project when it is WAITING_USER, PAUSED,
      * or archived as FAILED in recentHistory. Preserves completed steps and scene artifacts.
      */
+    /** Switch the video route only while Step 7 is genuinely waiting (no active encoder or UI action). */
+    public boolean switchVideoModeAtWaitingStep(ProjectRepository repo, String projectId,
+            boolean local, boolean redoAll) {
+        synchronized (stateLock) {
+            if (shutdownRequested || activeTask == null || activeTask.state != TaskState.WAITING_USER
+                || !activeTask.projectId.equals(projectId) || activeTask.getCurrentStep() == null
+                || !"GOOGLE_FLOW_VIDEO_GENERATION".equals(activeTask.getCurrentStep().stepKey)
+                || (!local && redoAll)) return false;
+            return repo.updateWorkflowArtifacts(projectId,data ->
+                LocalImageAnimationMode.prepare(data,local,redoAll));
+        }
+    }
+
     public boolean recheckOrRetryProjectStep(String rawProjectId, String userNote) {
         String projectId = ProjectRepository.normalizeProjectId(rawProjectId);
         if (projectId == null) {

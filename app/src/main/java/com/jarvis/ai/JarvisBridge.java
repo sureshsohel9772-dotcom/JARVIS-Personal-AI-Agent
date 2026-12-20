@@ -97,6 +97,7 @@ public class JarvisBridge {
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
+    public static final String ACTION_SWITCH_VIDEO_MODE = "switchVideoMode";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -159,6 +160,7 @@ public class JarvisBridge {
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         actions.add(ACTION_RETRY_FLOW_SCENE);
+        actions.add(ACTION_SWITCH_VIDEO_MODE);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -799,6 +801,10 @@ public class JarvisBridge {
                 }
                 case ACTION_REQUEST_MEDIA_PERMISSION: {
                     handleRequestMediaPermission(requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_SWITCH_VIDEO_MODE: {
+                    handleSwitchVideoMode(json, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_RETRY_FLOW_SCENE: {
@@ -2063,6 +2069,37 @@ public class JarvisBridge {
             engine.getSnapshot()
         );
         deliverResponse(replyProxy, payload);
+    }
+
+    private void handleSwitchVideoMode(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final boolean local=json.optBoolean("local",true);
+        final boolean redoAll=json.optBoolean("redoAll",false);
+        if(!json.optBoolean("confirmed",false)) {
+            deliverResponse(replyProxy,buildErrorPayload(requestId,action,"MODE_CONFIRMATION_REQUIRED","Confirm the video mode first."));
+            return;
+        }
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo=runtime.getProjectRepository();
+            TaskEngine engine=runtime.getTaskEngine();
+            String projectId=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+            boolean switched=engine.switchVideoModeAtWaitingStep(repo,projectId,local,redoAll);
+            if(!switched) {
+                deliverResponse(replyProxy,buildTaskControlPayload(requestId,action,false,"VIDEO_MODE_SWITCH_NOT_READY",
+                    "Video mode can be changed only while the active project is WAITING_USER at Step 7.",engine.getSnapshot()));
+                return;
+            }
+            String message=local?"Original Image Animation selected; rendering remaining verified source images locally."
+                :"Google Flow mode selected; resuming pending scenes.";
+            engine.recheckOrRetryProjectStep(projectId,message);
+            JSONObject artifacts=repo.loadWorkflowArtifacts(projectId);
+            JSONObject response=buildTaskControlPayload(requestId,action,true,"VIDEO_MODE_SWITCHED",message,engine.getSnapshot());
+            try {response.put("workflowArtifacts",artifacts);response.put("flowReport",GoogleFlowSceneModels.buildFlowReport(artifacts));}
+            catch(JSONException ignored){}
+            deliverResponse(replyProxy,response);
+            emitWorkflowArtifactsEvent(projectId,artifacts,message,true);
+        });
     }
 
     private void handleRetryFlowScene(

@@ -1,0 +1,40 @@
+package com.jarvis.ai;
+
+import java.util.*;
+
+/** Local recovery never uses OCR-rejected artwork, and never generates letters or numbers. */
+final class Sample4RecoveryPlan {
+    enum Icon { ROADMAP, INVESTMENT, EARNINGS, WARNING, CALENDAR, WATER, PURIFIER,
+        CAMERA, TOOLS, CUSTOMER, STORE, DECORATION }
+    private Sample4RecoveryPlan(){}
+    static boolean rejectsArtwork(String hindi,String latin,boolean allGroupsHaveInk){
+        return !allGroupsHaveInk||hasText(hindi)||hasText(latin);
+    }
+    private static boolean hasText(String s){return s!=null&&s.codePoints().anyMatch(Character::isLetterOrDigit);}
+    static List<Icon> icons(String exactLabel) {
+        String s=exactLabel.toLowerCase(Locale.ROOT);
+        Map<Icon,Integer> hits=new EnumMap<>(Icon.class);
+        hit(hits,s,Icon.ROADMAP,"रास्ता","रोडमैप","roadmap");
+        hit(hits,s,Icon.INVESTMENT,"निवेश","लगता","लगाकर","पूंजी","पूँजी","खर्च","investment");
+        hit(hits,s,Icon.EARNINGS,"कमाई","कमाता","कमाने","मुनाफ","लाभ","income","profit","revenue");
+        hit(hits,s,Icon.WARNING,"गलती","जोखिम","warning","risk");
+        hit(hits,s,Icon.CALENDAR,"ब्रेक-ईवन","ब्रेक ईवन","महीने","महीना","साल","वार्षिक","break-even","month","year");
+        hit(hits,s,Icon.WATER,"पानी","वॉटर","water");
+        hit(hits,s,Icon.PURIFIER,"प्यूरीफायर","प्यूरिफायर","purifier","ro ");
+        hit(hits,s,Icon.CAMERA,"कैमरा","कैमर","cctv","dvr","nvr");
+        hit(hits,s,Icon.TOOLS,"मेंटेनेंस","सफाई","वायरिंग","maintenance","मरम्मत","सर्विस");
+        hit(hits,s,Icon.CUSTOMER,"ग्राहक","customer","client");
+        hit(hits,s,Icon.STORE,"दुकान","स्टोर","store");
+        hit(hits,s,Icon.DECORATION,"बैलून","बलून","गुब्बार","decoration","सजावट");
+        if(!hits.containsKey(Icon.INVESTMENT)&&!hits.containsKey(Icon.EARNINGS))
+            hit(hits,s,Icon.INVESTMENT,"रुपये","रुपए","लाख","हजार","₹","पैसे");
+        List<Icon> result=new ArrayList<>(hits.keySet());
+        result.sort(Comparator.comparingInt(hits::get));
+        return result;
+    }
+    private static void hit(Map<Icon,Integer> hits,String s,Icon icon,String... words){
+        int best=Integer.MAX_VALUE;
+        for(String word:words){int pos=s.indexOf(word);if(pos>=0)best=Math.min(best,pos);}
+        if(best!=Integer.MAX_VALUE)hits.put(icon,best);
+    }
+}

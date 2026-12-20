@@ -17,6 +17,7 @@ final class LocalFinalVideoService {
     interface Exporter {
         AudioInfo inspect(File audio)throws IOException;
         default boolean usesSample4Pages(){return false;}
+        default List<Integer> artworkFallbackScenes(){return Collections.emptyList();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -35,8 +36,11 @@ final class LocalFinalVideoService {
         return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
     }
     static String artworkSignature(ProjectRepository.YouTubeProject p,JSONArray clips,JSONArray images){
+        return artworkSignature(p,clips,images,Sample4PagePlan.MODE);
+    }
+    private static String artworkSignature(ProjectRepository.YouTubeProject p,JSONArray clips,JSONArray images,String mode){
         if(images==null||clips==null||images.length()!=clips.length())return "";
-        StringBuilder b=new StringBuilder(Sample4PagePlan.MODE).append('|').append(signature(p,clips));
+        StringBuilder b=new StringBuilder(mode).append('|').append(signature(p,clips));
         for(int i=0;i<images.length();i++){
             JSONObject image=images.optJSONObject(i);
             if(image==null||image.optInt("sceneNumber")!=i+1||image.optString("sha256").length()!=64)return "";
@@ -45,8 +49,8 @@ final class LocalFinalVideoService {
         return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
     }
     static String outputSignature(ProjectRepository.YouTubeProject p,JSONObject art,JSONObject meta){
-        return Sample4PagePlan.MODE.equals(meta.optString("renderMode"))?
-            artworkSignature(p,art.optJSONArray("generatedClips"),art.optJSONArray("generatedImages")):
+        return Sample4PagePlan.isNativeMode(meta.optString("renderMode"))?
+            artworkSignature(p,art.optJSONArray("generatedClips"),art.optJSONArray("generatedImages"),meta.optString("renderMode")):
             signature(p,art.optJSONArray("generatedClips"));
     }
     static ArtifactVerifier.ArtifactCheckResult verify(ArtifactVerifier v,File f,String sha,long duration)throws IOException{
@@ -189,6 +193,9 @@ final class LocalFinalVideoService {
             List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts):buildSample4SfxCues(plan);
             JSONArray sfxJson=new JSONArray();
             for(SoundEffectSynthesizer.SfxCue cue:sfxCues)sfxJson.put(cue.toJson());
+            List<Integer> recovery=pages?exporter.artworkFallbackScenes():Collections.emptyList();
+            JSONArray recoveryJson=new JSONArray();
+            for(Integer number:recovery)recoveryJson.put(number);
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
                 .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
                 .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
@@ -205,7 +212,8 @@ final class LocalFinalVideoService {
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("encodedVisualCheck",pages?"BLANK_START_END_AND_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_EXACT_SCRIPT":"AI_CLIP_WITH_SUBTITLES")
-                .put("artworkTextCheck",pages?"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED":"NOT_RUN")
+                .put("nativeRecoveryScenes",recoveryJson)
+                .put("artworkTextCheck",pages?(recovery.isEmpty()?"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED":"OCR_REJECTED_ARTWORK_REPLACED_WITH_NATIVE_SKETCH"):"NOT_RUN")
                 .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText","EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
@@ -222,4 +230,5 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+
 

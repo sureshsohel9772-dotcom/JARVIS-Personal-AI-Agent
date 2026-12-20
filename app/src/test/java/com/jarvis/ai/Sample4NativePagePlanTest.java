@@ -32,4 +32,14 @@ public class Sample4NativePagePlanTest {
         assertEquals(Collections.singletonList("भाई सुनो…"),Sample4PagePlan.groups("भाई सुनो…"));
         assertFalse(Sample4PagePlan.textOnly("हाँ! RO और वॉटर प्यूरीफायर बिजनेस।"));
     }
+    @Test public void rejectedArtUsesOnlyScriptRelevantSketches(){
+        assertEquals(Arrays.asList(Sample4RecoveryPlan.Icon.ROADMAP,Sample4RecoveryPlan.Icon.INVESTMENT,
+            Sample4RecoveryPlan.Icon.EARNINGS,Sample4RecoveryPlan.Icon.WARNING,Sample4RecoveryPlan.Icon.CALENDAR),
+            Sample4RecoveryPlan.icons("पूरा रास्ता, कितना लगता है, कितना कमाता है, कहाँ गलती होती है, 6-8 महीने में ब्रेक-ईवन"));
+        assertTrue(Sample4RecoveryPlan.icons("आज सुनिए।").isEmpty());
+        assertTrue(Sample4RecoveryPlan.rejectsArtwork("गलत हिंदी","",true));
+        assertTrue(Sample4RecoveryPlan.rejectsArtwork("","123",true));
+        assertTrue(Sample4RecoveryPlan.rejectsArtwork("","",false));
+        assertFalse(Sample4RecoveryPlan.rejectsArtwork("","",true));
+    }
 }

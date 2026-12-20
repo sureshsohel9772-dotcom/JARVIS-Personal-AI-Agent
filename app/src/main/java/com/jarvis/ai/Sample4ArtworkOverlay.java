@@ -23,6 +23,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final LocalFinalEditPlan plan;
     private final List<File> sources;
     private final List<String> scripts;
+    private final Set<Integer> fallbackScenes;
+    private List<List<Sample4NativeSketch>> nativeIcons;
     private final List<List<String>> groups=new ArrayList<>();
     private final List<List<Long>> revealTimes=new ArrayList<>();
     private final Bitmap frame=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
@@ -33,8 +35,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private List<Rect> crops;
     private List<RectF> destinations;
 
-    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> text) {
-        plan=p;sources=images;scripts=text;
+    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> text,List<Integer> recovery) {
+        plan=p;sources=images;scripts=text;fallbackScenes=new HashSet<>(recovery);
         for(int i=0;i<text.size();i++){
             List<String> g=Sample4PagePlan.groups(text.get(i));groups.add(g);
             revealTimes.add(Sample4PagePlan.revealTimes(p.scenes.get(i),g));
@@ -42,8 +44,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     }
 
     /** OCR gates both Hindi and Latin/numeric text in the actual artwork area, never claims OCR is perfect. */
-    static void validateArtwork(List<File> files,List<String> scripts,LocalFinalVideoService.Cancellation cancel)
+    static List<Integer> validateArtwork(List<File> files,List<String> scripts,LocalFinalVideoService.Cancellation cancel)
         throws Exception {
+        List<Integer> rejected=new ArrayList<>();
         TextRecognizer hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
         TextRecognizer latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         try{
@@ -53,6 +56,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 Bitmap image=decode(files.get(i));
                 try{
                     int count=Sample4PagePlan.groups(scripts.get(i)).size();
+                    boolean allGroupsHaveInk=true;
                     for(int j=0;j<count;j++){
                         int pixels=0,ink=0;
                         for(int y=image.getHeight()/10;y<image.getHeight()*.81;y+=6)
@@ -61,18 +65,18 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                                 if(Math.min(Color.red(c),Math.min(Color.green(c),Color.blue(c)))<190)ink++;
                                 pixels++;
                             }
-                        if(ink<Math.max(2,pixels/500))throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+", group "+(j+1));
+                        if(ink<Math.max(2,pixels/500))allGroupsHaveInk=false;
                     }
+                    if(!allGroupsHaveInk){rejected.add(i+1);continue;}
                     InputImage input=InputImage.fromBitmap(image,0);
                     String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
                     String b=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
-                    if(hasText(a)||hasText(b))throw new IOException("SAMPLE4_ARTWORK_TEXT_DETECTED: Scene "+(i+1)+
-                        " contains AI text. Regenerate as text-free artwork; original script and files are preserved.");
+                    if(Sample4RecoveryPlan.rejectsArtwork(a,b,true))rejected.add(i+1);
                 }finally{image.recycle();}
             }
         }finally{hindi.close();latin.close();}
+        return rejected;
     }
-    private static boolean hasText(String value){return value!=null&&value.codePoints().anyMatch(Character::isLetterOrDigit);}
     private static Bitmap decode(File file)throws IOException{
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
         BitmapFactory.decodeFile(file.getAbsolutePath(),opt);opt.inSampleSize=1;
@@ -88,9 +92,10 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private void load(int index)throws IOException{
         if(art!=null){art.recycle();art=null;}loaded=index;
         List<String> g=groups.get(index);int count=g.size();
-        labels=new ArrayList<>();crops=new ArrayList<>();destinations=new ArrayList<>();
+        nativeIcons=new ArrayList<>();labels=new ArrayList<>();crops=new ArrayList<>();destinations=new ArrayList<>();
         boolean textOnly=Sample4PagePlan.textOnly(scripts.get(index));
-        if(!textOnly){
+        boolean recovered=fallbackScenes.contains(index+1);
+        if(!textOnly&&!recovered){
             Bitmap original=decode(sources.get(index));
             // Preserve coloured/dark artwork pixels; blend its near-white background into the fixed canvas.
             art=original.copy(Bitmap.Config.ARGB_8888,true);original.recycle();
@@ -118,6 +123,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             }
             if(label==null||label.getHeight()>(textOnly?340:290))throw new IOException("Scene label too long; split the script into shorter scenes");
             labels.add(label);
+            List<Sample4NativeSketch> sketches=new ArrayList<>();
+            if(recovered)for(Sample4RecoveryPlan.Icon icon:Sample4RecoveryPlan.icons(g.get(i)))sketches.add(Sample4NativeSketch.create(icon));
+            nativeIcons.add(sketches);
             if(art!=null){
                 int aw=art.getWidth(),ah=art.getHeight();
                 Rect crop=new Rect(i*aw/count,(int)(ah*.10f),(i+1)*aw/count,(int)(ah*.81f));
@@ -149,7 +157,21 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             int layer=c.saveLayerAlpha(0,0,W,H,Math.round(alpha*255));
             if(art!=null)c.drawBitmap(art,crops.get(i),destinations.get(i),paint);
             StaticLayout label=labels.get(i);
-            float cx=80+cell*(i+.5f),top=art==null?(H-label.getHeight())/2f:665;
+            float cx=80+cell*(i+.5f);
+            List<Sample4NativeSketch> sketches=nativeIcons.get(i);
+            int n=sketches.size();
+            if(n>0){
+                float sz=Math.min(310f,(cell-50f)/n-12f);
+                long reveal=revealTimes.get(index).get(i);
+                long available=Math.max(1,Sample4PagePlan.scrollStart(scene)-reveal-120);
+                float per=Math.max(1,Math.min(500f,available/(float)n));
+                for(int j=0;j<n;j++){
+                    float left=cx-(n*(sz+12)-12)/2f+j*(sz+12);
+                    float q=Math.max(0,Math.min(1,(ms-reveal-j*per)/per));
+                    sketches.get(j).draw(c,new RectF(left,390-sz/2,left+sz,390+sz/2),q);
+                }
+            }
+            float top=art==null&&n==0?(H-label.getHeight())/2f:665;
             c.save();c.translate(cx-label.getWidth()/2f,top);label.draw(c);c.restore();
             paint.setColor(CYAN);float line=Math.min(cell*.55f,label.getWidth()*.7f);
             float yy=top+label.getHeight()+25;
@@ -167,3 +189,4 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         try{super.release();}finally{if(art!=null){art.recycle();art=null;}if(!frame.isRecycled())frame.recycle();}
     }
 }
+

@@ -350,9 +350,24 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){
             if(e.getMessage()!=null&&(e.getMessage().contains("SAMPLE4_ARTWORK_TEXT_DETECTED")||e.getMessage().contains("SAMPLE4_ARTWORK_EMPTY_GROUP")))
-                return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","नए text-free image prompts से नया project चलाएँ; पुरानी files सुरक्षित हैं।");
+                return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","Resume दबाएँ; पुरानी files सुरक्षित हैं।");
             return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");
         }
+    }
+
+    private static boolean validArtworkRecovery(JSONObject meta,JSONArray images){
+        String check=meta.optString("artworkTextCheck");
+        JSONArray scenes=meta.optJSONArray("nativeRecoveryScenes");
+        if("OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED".equals(check))
+            return scenes==null||scenes.length()==0;
+        if(!Sample4PagePlan.MODE.equals(meta.optString("renderMode"))||
+            !"OCR_REJECTED_ARTWORK_REPLACED_WITH_NATIVE_SKETCH".equals(check)||images==null||scenes==null||scenes.length()==0)return false;
+        java.util.HashSet<Integer> seen=new java.util.HashSet<>();
+        for(int i=0;i<scenes.length();i++){
+            int number=scenes.optInt(i,0);
+            if(number<1||number>images.length()||!seen.add(number))return false;
+        }
+        return true;
     }
 
     private StepOutcome executeLocalFinalVerification(String id,long epoch,DiagnosticsSink sink){
@@ -427,9 +442,9 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     ||!audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256")))
                     throw new java.io.IOException("Local output inputs changed");
                 LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
-                if(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))){
+                if(Sample4PagePlan.isNativeMode(finalVid.optString("renderMode"))){
                     if(!"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))||
-                        !"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED".equals(finalVid.optString("artworkTextCheck"))||
+                        !validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"))||
                         !"BLANK_START_END_AND_VISIBLE_SCENES".equals(finalVid.optString("encodedVisualCheck")))
                         throw new java.io.IOException("Sample 4 visual verification missing");
                     JSONArray images=artifacts.optJSONArray("generatedImages");
@@ -540,4 +555,5 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         return hex.substring(0, 12) + "…";
     }
 }
+
 

@@ -269,6 +269,10 @@ public final class TaskModels {
         public String pickerIdentityEvidence = "";
         public String verificationConfidence = "";
         public String promptInsertionResult = "";
+        public String persistedCheckpoint = "";
+        public String actualAttachmentPresence = "";
+        public String checkpointReconciliation = "";
+        public String lastSuccessfulAction = "";
         public String lastError = "";
         public String nextAction = "";
         public long updatedAtMs;
@@ -359,6 +363,10 @@ public final class TaskModels {
             d.pickerIdentityEvidence = pickerIdentityEvidence != null ? pickerIdentityEvidence : "";
             d.verificationConfidence = verificationConfidence != null ? verificationConfidence : "";
             d.promptInsertionResult = promptInsertionResult != null ? promptInsertionResult : "";
+            d.persistedCheckpoint = persistedCheckpoint != null ? persistedCheckpoint : "";
+            d.actualAttachmentPresence = actualAttachmentPresence != null ? actualAttachmentPresence : "";
+            d.checkpointReconciliation = checkpointReconciliation != null ? checkpointReconciliation : "";
+            d.lastSuccessfulAction = lastSuccessfulAction != null ? lastSuccessfulAction : "";
             d.lastError = lastError != null ? lastError : "";
             d.nextAction = nextAction != null ? nextAction : "";
             d.updatedAtMs = updatedAtMs;
@@ -449,6 +457,10 @@ public final class TaskModels {
                 json.put("pickerIdentityEvidence", pickerIdentityEvidence != null ? pickerIdentityEvidence : "");
                 json.put("verificationConfidence", verificationConfidence != null ? verificationConfidence : "");
                 json.put("promptInsertionResult", promptInsertionResult != null ? promptInsertionResult : "");
+                json.put("persistedCheckpoint", persistedCheckpoint != null ? persistedCheckpoint : "");
+                json.put("actualAttachmentPresence", actualAttachmentPresence != null ? actualAttachmentPresence : "");
+                json.put("checkpointReconciliation", checkpointReconciliation != null ? checkpointReconciliation : "");
+                json.put("lastSuccessfulAction", lastSuccessfulAction != null ? lastSuccessfulAction : "");
                 json.put("lastError", lastError != null ? lastError : "");
                 json.put("nextAction", nextAction != null ? nextAction : "");
                 json.put("updatedAtMs", updatedAtMs);
@@ -543,6 +555,10 @@ public final class TaskModels {
             d.pickerIdentityEvidence = json.optString("pickerIdentityEvidence", "");
             d.verificationConfidence = json.optString("verificationConfidence", "");
             d.promptInsertionResult = json.optString("promptInsertionResult", "");
+            d.persistedCheckpoint = json.optString("persistedCheckpoint", "");
+            d.actualAttachmentPresence = json.optString("actualAttachmentPresence", "");
+            d.checkpointReconciliation = json.optString("checkpointReconciliation", "");
+            d.lastSuccessfulAction = json.optString("lastSuccessfulAction", "");
             d.lastError = json.optString("lastError", "");
             d.nextAction = json.optString("nextAction", "");
             d.updatedAtMs = json.optLong("updatedAtMs", 0L);

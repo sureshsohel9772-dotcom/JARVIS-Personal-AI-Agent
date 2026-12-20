@@ -254,6 +254,50 @@ public class ArtifactVerifier {
         return verifyVideoInternal(file, expectedSha256, true);
     }
 
+    /**
+     * Verifies a final exported YouTube MP4 against the approved Sample 4 production rules:
+     * readable non-empty file, matching SHA-256, valid video+audio tracks, 16:9 aspect ratio,
+     * minimum 720p quality, and tight A/V sync drift against the untouched Hindi voice-over.
+     */
+    public ArtifactCheckResult verifyFinalSample4Mp4Output(
+        File file,
+        String expectedSha256,
+        long expectedVoiceOverDurationMs
+    ) {
+        ArtifactCheckResult base = verifyVideoInternal(file, expectedSha256, true);
+        if (!base.verified) {
+            return base;
+        }
+        if (!Sample4StyleProfile.isAspectRatio16By9(base.width, base.height)) {
+            return ArtifactCheckResult.fail(
+                "INVALID_ASPECT_RATIO",
+                "Final MP4 must be 16:9 (got " + base.width + "x" + base.height + ").",
+                file
+            );
+        }
+        if (base.height < Sample4StyleProfile.MIN_EXPORT_HEIGHT) {
+            return ArtifactCheckResult.fail(
+                "LOW_RESOLUTION_VIDEO",
+                "Final MP4 height " + base.height + "p is below minimum "
+                    + Sample4StyleProfile.MIN_EXPORT_HEIGHT + "p.",
+                file
+            );
+        }
+        if (expectedVoiceOverDurationMs > 0L) {
+            long driftMs = Math.abs(base.durationMs - expectedVoiceOverDurationMs);
+            if (driftMs > Sample4StyleProfile.MAX_AV_SYNC_DRIFT_MS) {
+                return ArtifactCheckResult.fail(
+                    "AV_SYNC_DRIFT_EXCEEDED",
+                    "Final MP4 duration (" + base.durationMs + "ms) drifts from original voice-over ("
+                        + expectedVoiceOverDurationMs + "ms) by " + driftMs + "ms (max "
+                        + Sample4StyleProfile.MAX_AV_SYNC_DRIFT_MS + "ms).",
+                    file
+                );
+            }
+        }
+        return base;
+    }
+
     private ArtifactCheckResult verifyVideoInternal(
         File file,
         String expectedSha256,

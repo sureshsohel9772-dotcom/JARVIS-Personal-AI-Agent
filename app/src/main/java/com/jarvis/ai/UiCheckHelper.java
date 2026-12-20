@@ -821,6 +821,30 @@ public final class UiCheckHelper {
             || (hasBackArrow && hasCreateOrUploadHint);
     }
 
+    /**
+     * Supporting signal ONLY (never sufficient proof on its own): returns true when the current
+     * screen—including an open VIDEO_COMPOSER—displays empty-asset placeholder copy such as
+     * "No assets yet", "Nothing here yet", or "Create one or upload".
+     */
+    public static boolean hasFlowEmptyComposerSignal(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        for (UiElementInfo el : elements) {
+            if (el == null) continue;
+            String combined = combinedLower(el);
+            if (combined.contains("no assets yet")
+                || combined.contains("no assets")
+                || combined.contains("nothing here yet")
+                || combined.contains("your project is empty")
+                || combined.contains("create one or upload")
+                || combined.contains("upload from your gallery")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** True when inside a Google Flow project that already contains assets (not home, not composer). */
     public static boolean isProjectWithAssetsScreen(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()
@@ -3028,7 +3052,9 @@ public final class UiCheckHelper {
                 || combined.contains("animate photo") || combined.contains("edit video")
                 || combined.contains("edit photo") || combined.contains("duration") || combined.contains("aspect")
                 || combined.contains("ratio") || combined.contains("output") || combined.contains("veo")
-                || combined.contains("picker") || combined.contains("collection")) {
+                || combined.contains("picker") || combined.contains("collection")
+                || combined.contains("no assets") || combined.contains("nothing here yet")
+                || combined.contains("create one")) {
                 continue;
             }
             // Reject small toolbar/remove-X icon size (<= 110px wide when clickable ImageButton/Button without preview id).

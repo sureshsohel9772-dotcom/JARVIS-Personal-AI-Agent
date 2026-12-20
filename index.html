@@ -1444,7 +1444,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.persistedCheckpoint || d.actualAttachmentPresence || d.checkpointReconciliation || d.lastSuccessfulAction || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1590,6 +1590,18 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.resumeRecoveryDecision) {
         diagLines.push("<strong>Resume Recovery Decision:</strong> " + escapeHtmlSafe(d.resumeRecoveryDecision));
+      }
+      if (d.persistedCheckpoint) {
+        diagLines.push("<strong>Persisted Checkpoint:</strong> " + escapeHtmlSafe(d.persistedCheckpoint));
+      }
+      if (d.actualAttachmentPresence) {
+        diagLines.push("<strong>Actual Attachment Presence:</strong> " + escapeHtmlSafe(d.actualAttachmentPresence));
+      }
+      if (d.checkpointReconciliation) {
+        diagLines.push("<strong>Checkpoint Reconciliation:</strong> " + escapeHtmlSafe(d.checkpointReconciliation));
+      }
+      if (d.lastSuccessfulAction) {
+        diagLines.push("<strong>Last Successful Action:</strong> " + escapeHtmlSafe(d.lastSuccessfulAction));
       }
       if (d.screenshotDimensions) {
         diagLines.push("<strong>Screenshot Dimensions:</strong> " + escapeHtmlSafe(d.screenshotDimensions));
@@ -2075,7 +2087,10 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
         const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
         const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
         const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
-        finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + ")";
+        const s4Badge = finalVid.sample4Profile
+          ? (" | Sample 4, " + escapeHtmlSafe(finalVid.aspectRatio || "16:9") + ", SFX " + escapeHtmlSafe(String(finalVid.sfxVolumePercent != null ? finalVid.sfxVolumePercent : 15)) + "%, No BGM")
+          : "";
+        finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + s4Badge + ")";
       }
       const lines = [
         "• Scenes: " + (artifacts.sceneCount || 0) +

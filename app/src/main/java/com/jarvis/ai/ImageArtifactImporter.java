@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 import com.jarvis.ai.ArtifactVerifier.ArtifactCheckResult;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -109,6 +110,50 @@ public class ImageArtifactImporter {
             this.newlyImportedEntries = newlyImportedEntries != null
                 ? newlyImportedEntries
                 : new ArrayList<>();
+        }
+    }
+
+    /** Result of pre-import SHA-256 + decode verification probe for a single MediaStore candidate. */
+    public static final class CandidateProbe {
+        public final boolean verified;
+        public final String sha256;
+        public final long sizeBytes;
+        public final int width;
+        public final int height;
+        public final String mimeType;
+        public final String detail;
+        public final File cachedTempFile;
+
+        CandidateProbe(
+            boolean verified,
+            String sha256,
+            long sizeBytes,
+            int width,
+            int height,
+            String mimeType,
+            String detail,
+            File cachedTempFile
+        ) {
+            this.verified = verified;
+            this.sha256 = sha256 != null ? sha256.toLowerCase(Locale.ROOT) : "";
+            this.sizeBytes = sizeBytes;
+            this.width = width;
+            this.height = height;
+            this.mimeType = mimeType != null ? mimeType : "";
+            this.detail = detail != null ? detail : "";
+            this.cachedTempFile = cachedTempFile;
+        }
+
+        public StreamSupplier openCachedStreamSupplier() {
+            final File file = cachedTempFile;
+            if (file == null) {
+                return null;
+            }
+            return () -> new FileInputStream(file);
+        }
+
+        public void cleanup() {
+            deleteQuietly(cachedTempFile);
         }
     }
 
@@ -306,6 +351,68 @@ public class ImageArtifactImporter {
             failures.toString(),
             newlyVerified
         );
+    }
+
+    /**
+     * Stages a candidate into a temporary project image file, verifies readability/decode/dimensions,
+     * and computes its SHA-256 hash so callers can collapse identical copies and reject prior-scene
+     * duplicates before committing an import or declaring ambiguity.
+     * Caller MUST call {@link CandidateProbe#cleanup()} once done.
+     */
+    public CandidateProbe probeCandidate(
+        String rawProjectId,
+        ImageImportCandidate cand,
+        int index
+    ) {
+        if (cand == null) {
+            return new CandidateProbe(false, "", 0L, 0, 0, "", "Null candidate.", null);
+        }
+        String projectId = (rawProjectId == null || rawProjectId.trim().isEmpty())
+            ? ProjectRepository.DEFAULT_PROJECT_ID
+            : rawProjectId.trim();
+        String displayName = cand.displayName != null ? cand.displayName.trim() : "";
+        if (displayName.isEmpty()) {
+            displayName = "candidate_" + (index + 1) + ".png";
+        }
+        String probeName = "probe_" + System.currentTimeMillis() + "_" + (index + 1) + "_" + displayName;
+        File tempFile = null;
+        try {
+            if (cand.streamSupplier != null) {
+                try (InputStream stream = cand.streamSupplier.openStream()) {
+                    tempFile = projectRepository.saveArtifactFromStream(projectId, "images", probeName, stream);
+                }
+            } else if (cand.uri != null && appContext != null) {
+                tempFile = projectRepository.saveArtifactFromUri(appContext, projectId, "images", probeName, cand.uri);
+            } else {
+                return new CandidateProbe(false, "", 0L, 0, 0, "", "No readable stream or URI provided.", null);
+            }
+            ArtifactCheckResult check = artifactVerifier.verifyImageFile(tempFile, "");
+            if (!check.verified) {
+                deleteQuietly(tempFile);
+                return new CandidateProbe(false, "", check.sizeBytes, 0, 0, check.mimeType, check.detail, null);
+            }
+            if (check.sha256 == null || check.sha256.trim().isEmpty()) {
+                deleteQuietly(tempFile);
+                return new CandidateProbe(false, "", check.sizeBytes, check.width, check.height, check.mimeType,
+                    "Empty SHA-256 hash.", null);
+            }
+            return new CandidateProbe(
+                true, check.sha256, check.sizeBytes, check.width, check.height, check.mimeType, check.detail, tempFile
+            );
+        } catch (IOException | SecurityException | IllegalArgumentException e) {
+            deleteQuietly(tempFile);
+            return new CandidateProbe(false, "", 0L, 0, 0, "", e.getMessage(), null);
+        }
+    }
+
+    public Set<String> collectValidExistingSha256s(String rawProjectId, JSONObject artifacts) {
+        String projectId = (rawProjectId == null || rawProjectId.trim().isEmpty())
+            ? ProjectRepository.DEFAULT_PROJECT_ID
+            : rawProjectId.trim();
+        Set<String> shas = new HashSet<>();
+        Set<Long> ignoredIds = new HashSet<>();
+        collectValidExistingKeys(projectId, artifacts, shas, ignoredIds);
+        return shas;
     }
 
     private void collectValidExistingKeys(

@@ -3,6 +3,7 @@ package com.jarvis.ai;
 import com.jarvis.ai.ArtifactVerifier.ArtifactCheckResult;
 import com.jarvis.ai.AutomationDriver.ActionOutcome;
 import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.ImageArtifactImporter.CandidateProbe;
 import com.jarvis.ai.ImageArtifactImporter.ImageImportCandidate;
 import com.jarvis.ai.ImageArtifactImporter.ImportBatchResult;
 import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
@@ -15,8 +16,11 @@ import com.jarvis.ai.TaskModels.StepOutcome;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -50,6 +54,8 @@ public class MetaAiStepAutomation {
     private static final long GENERATION_WAIT_MS = 90000L;
     private static final long MEDIASTORE_WAIT_MS = 45000L;
     private static final long POLL_INTERVAL_MS = 800L;
+    static final long STALE_DOWNLOAD_CHECKPOINT_MS = 120_000L;
+    static final int MAX_AMBIGUITY_RECOVERY_ATTEMPTS = 2;
 
     private final ProjectRepository projectRepository;
     private final AutomationDriver driver;
@@ -237,13 +243,24 @@ public class MetaAiStepAutomation {
         }
 
         // Resume an acknowledged download before opening Meta AI or sending anything.
-        // Reuse the original pre-click snapshot, not a new baseline that hides the file.
+        // Reuse the original pre-click snapshot first (with SHA-256 dedupe + provenance checks);
+        // if stale/missing/ambiguous, fall through to bounded fresh-baseline recovery automatically.
+        int persistedRecoveryCount = readSceneIntMetric(
+            artifacts, "metaAiAmbiguityRecoveryScene", "metaAiAmbiguityRecoveryCount", currentSceneNumber);
+        int persistedDownloadRetryCount = readSceneIntMetric(
+            artifacts, "metaAiAmbiguityRecoveryScene", "metaAiDownloadRetryCount", currentSceneNumber);
+        diag.downloadRetryCount = persistedDownloadRetryCount;
+        boolean recoveryTriggered = false;
         PendingDownloadCheckpoint savedDownload = readPendingDownloadCheckpoint(artifacts, nextPromptIndex);
         if (savedDownload != null) {
             diag.checkpointAgeMs = savedDownload.ageMs;
+            boolean checkpointStale = savedDownload.ageMs >= STALE_DOWNLOAD_CHECKPOINT_MS;
+            if (checkpointStale) {
+                diag.ambiguityRecoveryStatus = "STALE_CHECKPOINT_DETECTED(" + (savedDownload.ageMs / 1000L) + "s)";
+            }
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
                 "RECOVERING_DOWNLOADED_IMAGE", "IMAGE_READY", "MEDIASTORE_POLLING", existingSummary.verifiedCount,
-                "", "Rescan MediaStore for downloaded image");
+                "", "Reconcile MediaStore candidates with SHA-256");
             long rescanWaitMs = (pollIntervalMs > 0L && (savedDownload.ageMs >= 10_000L || retryCount > 0))
                 ? Math.min(mediaStoreWaitMs, 4_000L)
                 : mediaStoreWaitMs;
@@ -251,19 +268,53 @@ public class MetaAiStepAutomation {
                 projectId, prompts, nextPromptIndex, savedDownload.baseline,
                 diagnosticsListener, diag, existingSummary.verifiedCount, rescanWaitMs);
             if (recovered.type != StepOutcome.Type.WAITING_USER
-                || !"MEDIASTORE_NEW_IMAGE_NOT_FOUND".equals(recovered.waitingReason)) {
+                || (!"MEDIASTORE_NEW_IMAGE_NOT_FOUND".equals(recovered.waitingReason)
+                    && !"META_AI_AMBIGUOUS_DOWNLOAD".equals(recovered.waitingReason))) {
                 return recovered;
             }
-            boolean eligibleForUiRecovery = pollIntervalMs > 0L
-                || retryCount > 0
-                || savedDownload.ageMs >= 10_000L;
-            if (!eligibleForUiRecovery) {
-                return recovered;
+            if ("META_AI_AMBIGUOUS_DOWNLOAD".equals(recovered.waitingReason)) {
+                boolean canRecoverAmbiguity = persistedRecoveryCount < MAX_AMBIGUITY_RECOVERY_ATTEMPTS
+                    && driver.isAccessibilityRegistered()
+                    && driver.isAccessibilityConnected();
+                if (!canRecoverAmbiguity) {
+                    diag.ambiguityRecoveryStatus = persistedRecoveryCount >= MAX_AMBIGUITY_RECOVERY_ATTEMPTS
+                        ? ("EXHAUSTED_MANUAL_IMPORT_REQUIRED(" + persistedRecoveryCount + "/" + MAX_AMBIGUITY_RECOVERY_ATTEMPTS + ")")
+                        : "ACCESSIBILITY_UNAVAILABLE_FOR_AUTO_RECOVERY";
+                    emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                        "AMBIGUOUS_DOWNLOAD_EXHAUSTED", "READY", "AMBIGUOUS_DOWNLOAD",
+                        existingSummary.verifiedCount, "META_AI_AMBIGUOUS_DOWNLOAD",
+                        "Import Images से इसी Scene की सही image चुनें।");
+                    return recovered;
+                }
+                persistedRecoveryCount++;
+                persistedDownloadRetryCount++;
+                recoveryTriggered = true;
+                persistAmbiguityRecoveryCounters(
+                    projectId, currentSceneNumber, persistedRecoveryCount, persistedDownloadRetryCount, true);
+                diag.downloadRetryCount = persistedDownloadRetryCount;
+                diag.ambiguityRecoveryStatus = "AUTO_RECOVERY_STARTED(attempt="
+                    + persistedRecoveryCount + "/" + MAX_AMBIGUITY_RECOVERY_ATTEMPTS
+                    + (checkpointStale ? ",reason=STALE_CHECKPOINT_" + (savedDownload.ageMs / 1000L) + "s" : ",reason=AMBIGUOUS_CANDIDATES")
+                    + ")";
+                diag.freshBaselineStatus = "PENDING_FRESH_BASELINE";
+                savedDownload = null;
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_IMAGE_READY,
+                    "RECOVERING_AMBIGUOUS_DOWNLOAD", "IMAGE_READY", "FRESH_RECOVERY_STARTING",
+                    existingSummary.verifiedCount, "META_AI_AMBIGUOUS_DOWNLOAD",
+                    "Reopen Meta AI, verify preview, capture fresh baseline, click Download once");
+            } else {
+                boolean eligibleForUiRecovery = pollIntervalMs > 0L
+                    || retryCount > 0
+                    || savedDownload.ageMs >= 10_000L;
+                if (!eligibleForUiRecovery) {
+                    return recovered;
+                }
+                diag.freshBaselineStatus = "PENDING_FRESH_BASELINE";
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                    "RECOVERING_STALE_DOWNLOAD_UI", "IMAGE_READY", "MEDIASTORE_MISS_CHECKING_UI",
+                    existingSummary.verifiedCount, "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
+                    "Verify Meta AI foreground screen");
             }
-            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
-                "RECOVERING_STALE_DOWNLOAD_UI", "IMAGE_READY", "MEDIASTORE_MISS_CHECKING_UI",
-                existingSummary.verifiedCount, "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
-                "Verify Meta AI foreground screen");
         }
 
         if (!driver.isAccessibilityRegistered()) {
@@ -414,7 +465,8 @@ public class MetaAiStepAutomation {
         // After a verified download, Meta AI commonly remains in its image viewer.
         // First look for an explicit recovery action ("New chat", "New thread", "Ask Meta AI", "Close"),
         // and only fall back to Accessibility global Back if no safe UI button recovered the composer.
-        if (!pending && (nextPromptIndex > 0 || viewer) && inputField == null) {
+        if (!pending && !(recoveryTriggered && immediateDownloadBtn != null)
+            && (nextPromptIndex > 0 || viewer) && inputField == null) {
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
                 "RECOVERING_COMPOSER", "IDLE", "IDLE", existingSummary.verifiedCount,
                 "", "Return to Meta AI prompt composer");
@@ -749,7 +801,7 @@ public class MetaAiStepAutomation {
             // Record clicked control identity and coordinates BEFORE dispatching click.
             populateClickedButtonDiagnostics(diag, dlDiscovery);
 
-            // Capture timestamp & existing MediaStore IDs strictly BEFORE clicking Download.
+            // Capture timestamp, generation & existing MediaStore IDs strictly BEFORE clicking Download.
             MediaBaseline baseline = mediaScanner.captureBaseline();
             if (Thread.currentThread().isInterrupted()) {
                 return StepOutcome.waitingUser(
@@ -758,6 +810,9 @@ public class MetaAiStepAutomation {
                     "Task status जाँचें; कोई अगला download action नहीं भेजा गया।"
                 );
             }
+            diag.freshBaselineStatus = (recoveryTriggered || dlAttempt > 0 ? "FRESH_BASELINE_CAPTURED" : "BASELINE_CAPTURED")
+                + "(ts=" + baseline.timestampSeconds + "s,gen=" + baseline.generation
+                + ",ids=" + baseline.existingMediaIds.size() + ")";
             diag.downloadConfirmation = "DISPATCHING_CLICK";
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_PENDING,
                 "CLICKING_DOWNLOAD", "IMAGE_READY", "DOWNLOAD_CLICKED", existingSummary.verifiedCount,
@@ -832,6 +887,8 @@ public class MetaAiStepAutomation {
             }
 
             final int downloadIndex = nextPromptIndex;
+            final int currentDownloadRetrySnapshot = persistedDownloadRetryCount;
+            final int currentRecoverySnapshot = persistedRecoveryCount;
             final long createdNowMs = System.currentTimeMillis();
             if (!projectRepository.updateWorkflowArtifacts(projectId, current -> {
                 JSONObject checkpoint = new JSONObject();
@@ -846,6 +903,8 @@ public class MetaAiStepAutomation {
                 checkpoint.put("createdAtMs", createdNowMs);
                 checkpoint.put("clickedLabel", diag.clickedButtonLabel);
                 checkpoint.put("clickedResourceId", diag.clickedResourceId);
+                checkpoint.put("downloadRetryCount", currentDownloadRetrySnapshot);
+                checkpoint.put("ambiguityRecoveryCount", currentRecoverySnapshot);
                 current.put("metaAiPendingDownload", checkpoint);
                 upsertSceneCheckpointLocked(current, downloadIndex + 1, CHECKPOINT_DOWNLOAD_IN_PROGRESS);
             })) {
@@ -872,14 +931,46 @@ public class MetaAiStepAutomation {
                     projectId, prompts, nextPromptIndex, baseline,
                     diagnosticsListener, diag, existingSummary.verifiedCount, reconcileWaitMs);
             }
+            if (outcome.type == StepOutcome.Type.WAITING_USER
+                && "META_AI_AMBIGUOUS_DOWNLOAD".equals(outcome.waitingReason)) {
+                if (persistedRecoveryCount < MAX_AMBIGUITY_RECOVERY_ATTEMPTS && dlAttempt + 1 < maxDownloadAttempts) {
+                    persistedRecoveryCount++;
+                    persistedDownloadRetryCount++;
+                    recoveryTriggered = true;
+                    persistAmbiguityRecoveryCounters(
+                        projectId, currentSceneNumber, persistedRecoveryCount, persistedDownloadRetryCount, true);
+                    diag.downloadRetryCount = persistedDownloadRetryCount;
+                    diag.ambiguityRecoveryStatus = "AUTO_RETRYING_FRESH_BASELINE(attempt="
+                        + persistedRecoveryCount + "/" + MAX_AMBIGUITY_RECOVERY_ATTEMPTS + ")";
+                    diag.freshBaselineStatus = "PENDING_FRESH_BASELINE";
+                    emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_IMAGE_READY,
+                        "RETRYING_AFTER_AMBIGUITY", "IMAGE_READY", "AMBIGUOUS_RETRYING_FRESH",
+                        existingSummary.verifiedCount, "META_AI_AMBIGUOUS_DOWNLOAD",
+                        "Verify preview, capture fresh baseline, click Download once");
+                    continue;
+                }
+                diag.ambiguityRecoveryStatus = persistedRecoveryCount >= MAX_AMBIGUITY_RECOVERY_ATTEMPTS
+                    ? ("EXHAUSTED_MANUAL_IMPORT_REQUIRED(" + persistedRecoveryCount + "/" + MAX_AMBIGUITY_RECOVERY_ATTEMPTS + ")")
+                    : "EXHAUSTED_IN_RUN_MANUAL_IMPORT_REQUIRED";
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                    "AMBIGUOUS_DOWNLOAD_EXHAUSTED", "READY", "AMBIGUOUS_DOWNLOAD",
+                    existingSummary.verifiedCount, "META_AI_AMBIGUOUS_DOWNLOAD",
+                    "Import Images से इसी Scene की सही image चुनें।");
+                return outcome;
+            }
             if (outcome.type != StepOutcome.Type.WAITING_USER
                 || !"MEDIASTORE_NEW_IMAGE_NOT_FOUND".equals(outcome.waitingReason)
                 || dlAttempt + 1 >= maxDownloadAttempts) {
                 return outcome;
             }
+            persistedDownloadRetryCount++;
+            persistAmbiguityRecoveryCounters(
+                projectId, currentSceneNumber, persistedRecoveryCount, persistedDownloadRetryCount, false);
+            diag.downloadRetryCount = persistedDownloadRetryCount;
             if ("SHARE_NEIGHBOR_FALLBACK".equals(dlDiscovery.strategy)) {
                 skipShareNeighbor = true;
             }
+            diag.freshBaselineStatus = "PENDING_FRESH_BASELINE";
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
                 "RETRYING_DOWNLOAD_DISCOVERY", "IMAGE_READY", "MEDIASTORE_MISS_RETRYING",
                 existingSummary.verifiedCount, "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
@@ -902,8 +993,52 @@ public class MetaAiStepAutomation {
             current.remove("metaAiPendingDownload");
             current.remove("metaAiPendingPromptIndex");
             current.remove("metaAiPendingPromptText");
+            clearAmbiguityRecoveryCountersLocked(current);
             upsertSceneCheckpointLocked(current, sceneNumber, CHECKPOINT_PROMPT_PENDING);
         });
+    }
+
+    private static int readSceneIntMetric(
+        JSONObject artifacts,
+        String sceneKey,
+        String metricKey,
+        int currentSceneNumber
+    ) {
+        if (artifacts == null || currentSceneNumber <= 0) {
+            return 0;
+        }
+        if (artifacts.optInt(sceneKey, -1) != currentSceneNumber) {
+            return 0;
+        }
+        return Math.max(0, artifacts.optInt(metricKey, 0));
+    }
+
+    private void persistAmbiguityRecoveryCounters(
+        String projectId,
+        int sceneNumber,
+        int recoveryCount,
+        int downloadRetryCount,
+        boolean clearPendingDownload
+    ) {
+        projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            current.put("metaAiAmbiguityRecoveryScene", sceneNumber);
+            current.put("metaAiAmbiguityRecoveryCount", Math.max(0, recoveryCount));
+            current.put("metaAiDownloadRetryCount", Math.max(0, downloadRetryCount));
+            current.put("metaAiLastRecoveryAtMs", System.currentTimeMillis());
+            if (clearPendingDownload) {
+                current.remove("metaAiPendingDownload");
+            }
+        });
+    }
+
+    private static void clearAmbiguityRecoveryCountersLocked(JSONObject current) {
+        if (current == null) {
+            return;
+        }
+        current.remove("metaAiAmbiguityRecoveryScene");
+        current.remove("metaAiAmbiguityRecoveryCount");
+        current.remove("metaAiDownloadRetryCount");
+        current.remove("metaAiLastRecoveryAtMs");
     }
 
     private static void populateClickedButtonDiagnostics(LiveDiagnostics diag, DownloadDiscoveryResult dlDiscovery) {
@@ -1003,167 +1138,458 @@ public class MetaAiStepAutomation {
         diag.mediaStoreQuerySummary = scannerSummary != null
             ? scannerSummary.toSummaryString()
             : filterOutcome.summary.toSummaryString();
+        diag.downloadCandidateCount = newImages.size();
+        diag.uniqueSha256Count = 0;
+        diag.duplicateCandidateCount = 0;
+        diag.candidateRejectionReasons = "";
+        diag.selectedCandidateEvidence = "";
         if (Thread.currentThread().isInterrupted()) {
             return StepOutcome.waitingUser("Image save की प्रतीक्षा रुकी। Download checkpoint सुरक्षित है।",
                 "TASK_INTERRUPTED", "Resume करने पर उसी डाउनलोड की फाइल दोबारा खोजी जाएगी।");
         }
-        if (newImages.size() > 1) {
-            // Exclude unchanged IDs that are already imported for an earlier verified scene
-            // so a re-surfaced prior scene row never causes false ambiguity.
-            JSONObject existingArt = projectRepository.loadWorkflowArtifacts(projectId);
-            java.util.Set<Long> importedIds = collectImportedMediaStoreIds(existingArt);
-            if (!importedIds.isEmpty()) {
-                List<DiscoveredImage> pruned = new ArrayList<>();
-                for (DiscoveredImage cand : newImages) {
-                    if (cand.updatedExistingRow || cand.mediaStoreId <= 0L || !importedIds.contains(cand.mediaStoreId)) {
-                        pruned.add(cand);
+
+        // Resolve candidates with SHA-256 deduplication, prior-scene/thumbnail/screenshot/incomplete/
+        // unrelated rejection, and strict provenance checks (never picking solely by newest timestamp).
+        CandidateResolution resolution = resolveUniqueDownloadCandidate(
+            projectId, nextPromptIndex, newImages, baseline, diag.resolvedTargetPackage, diag);
+        try {
+            if (resolution.ambiguous) {
+                final String rejSummary = diag.candidateRejectionReasons;
+                final String summarySnapshot = diag.mediaStoreQuerySummary;
+                projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                    JSONObject cp = current.optJSONObject("metaAiPendingDownload");
+                    if (cp != null && cp.optInt("sceneIndex", -1) == nextPromptIndex) {
+                        cp.put("lastScanSummary", summarySnapshot);
+                        cp.put("lastScanAtMs", System.currentTimeMillis());
+                        cp.put("candidateRejectionReasons", rejSummary);
                     }
-                }
-                if (!pruned.isEmpty()) {
-                    newImages = pruned;
-                }
-            }
-        }
-        if (newImages.size() > 1) {
-            return StepOutcome.waitingUser(
-                "एक Scene के डाउनलोड के बाद एक से अधिक नई images मिलीं। गलत Scene assignment से बचने के लिए import रोका गया।",
-                "META_AI_AMBIGUOUS_DOWNLOAD", "Import Images से इसी Scene की सही image चुनें।");
-        }
-        if (newImages.isEmpty()) {
-            final String summarySnapshot = diag.mediaStoreQuerySummary;
-            projectRepository.updateWorkflowArtifacts(projectId, current -> {
-                JSONObject cp = current.optJSONObject("metaAiPendingDownload");
-                if (cp != null && cp.optInt("sceneIndex", -1) == nextPromptIndex) {
-                    cp.put("lastScanSummary", summarySnapshot);
-                    cp.put("lastScanAtMs", System.currentTimeMillis());
-                }
-            });
-            PermissionStatus latestPerm = permissionController.checkStatus();
-            if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
+                });
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
-                    "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "PARTIAL_PERMISSION", previousVerifiedCount,
-                    "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND", "Grant full Photos permission");
+                    "AMBIGUOUS_CANDIDATES_FOUND", "READY", "AMBIGUOUS_DOWNLOAD", previousVerifiedCount,
+                    "META_AI_AMBIGUOUS_DOWNLOAD", "Auto-recover with fresh baseline or Import Images");
                 return StepOutcome.waitingUser(
-                    "Android 14+ में केवल सीमित 'Selected Photos' अनुमति होने से नई डाउनलोड image MediaStore में नहीं दिखी।",
-                    "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND",
-                    "App Settings में Photos अनुमति 'Allow all' करें या '🖼 Import Images' से डाउनलोड हुई image चुनें।"
+                    "एक Scene के डाउनलोड के बाद " + diag.uniqueSha256Count
+                        + " अलग-अलग images मिलीं (raw=" + diag.downloadCandidateCount
+                        + ", duplicateRemoved=" + diag.duplicateCandidateCount
+                        + (rejSummary.isEmpty() ? "" : ", rejected=[" + rejSummary + "]")
+                        + ")। गलत Scene assignment से बचने के लिए import रोका गया।",
+                    "META_AI_AMBIGUOUS_DOWNLOAD",
+                    "JARVIS fresh baseline के साथ सुरक्षित recovery करेगा; या Import Images से सही image चुनें।"
                 );
             }
-            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
-                "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "MEDIASTORE_NOT_FOUND", previousVerifiedCount,
-                "MEDIASTORE_NEW_IMAGE_NOT_FOUND", "Resume to rescan or Import Images");
-            return StepOutcome.waitingUser(
-                "Download क्लिक (" + baseline.toDiagnosticString() + ") के बाद MediaStore में कोई नई image नहीं मिली ("
-                    + summarySnapshot + ")। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
-                "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
-                "Resume उसी डाउनलोड की फाइल फिर खोजेगा; Gallery या Downloads में मौजूद सही image को '🖼 Import Images' से भी चुन सकते हैं।"
-            );
-        }
 
-        List<ImageImportCandidate> candidates = new ArrayList<>();
-        for (int i = 0; i < newImages.size(); i++) {
-            DiscoveredImage img = newImages.get(i);
+            if (resolution.selected == null) {
+                final String summarySnapshot = diag.mediaStoreQuerySummary;
+                final String rejSummary = diag.candidateRejectionReasons;
+                projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                    JSONObject cp = current.optJSONObject("metaAiPendingDownload");
+                    if (cp != null && cp.optInt("sceneIndex", -1) == nextPromptIndex) {
+                        cp.put("lastScanSummary", summarySnapshot);
+                        cp.put("lastScanAtMs", System.currentTimeMillis());
+                        if (!rejSummary.isEmpty()) {
+                            cp.put("candidateRejectionReasons", rejSummary);
+                        }
+                    }
+                });
+                PermissionStatus latestPerm = permissionController.checkStatus();
+                if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
+                    emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                        "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "PARTIAL_PERMISSION", previousVerifiedCount,
+                        "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND", "Grant full Photos permission");
+                    return StepOutcome.waitingUser(
+                        "Android 14+ में केवल सीमित 'Selected Photos' अनुमति होने से नई डाउनलोड image MediaStore में नहीं दिखी।",
+                        "MEDIA_PERMISSION_PARTIAL_OR_NOT_FOUND",
+                        "App Settings में Photos अनुमति 'Allow all' करें या '🖼 Import Images' से डाउनलोड हुई image चुनें।"
+                    );
+                }
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                    "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "MEDIASTORE_NOT_FOUND", previousVerifiedCount,
+                    "MEDIASTORE_NEW_IMAGE_NOT_FOUND", "Resume to rescan or Import Images");
+                return StepOutcome.waitingUser(
+                    "Download क्लिक (" + baseline.toDiagnosticString() + ") के बाद MediaStore में कोई नई image नहीं मिली ("
+                        + summarySnapshot
+                        + (rejSummary.isEmpty() ? "" : ", rejected=[" + rejSummary + "]")
+                        + ")। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
+                    "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
+                    "Resume उसी डाउनलोड की फाइल फिर खोजेगा; Gallery या Downloads में मौजूद सही image को '🖼 Import Images' से भी चुन सकते हैं।"
+                );
+            }
+
+            CandidateBundle winner = resolution.selected;
+            DiscoveredImage img = winner.row;
             String name = !img.displayName.trim().isEmpty()
                 ? img.displayName.trim()
-                : ("meta_ai_" + baseline.timestampSeconds + "_" + (i + 1) + ".png");
-            candidates.add(new ImageImportCandidate(
+                : ("meta_ai_" + baseline.timestampSeconds + "_1.png");
+            ImageArtifactImporter.StreamSupplier supplier = winner.probe != null
+                && winner.probe.cachedTempFile != null
+                ? winner.probe.openCachedStreamSupplier()
+                : img.streamSupplier;
+            List<ImageImportCandidate> candidates = Collections.singletonList(new ImageImportCandidate(
                 img.uri,
                 name,
                 ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
                 img.mediaStoreId,
                 img.dateAddedSec,
-                img.streamSupplier,
+                supplier,
                 img.updatedExistingRow,
                 img.volumeName
             ));
-        }
 
-        ImportBatchResult importResult = imageImporter.importAndVerifyImages(projectId, candidates);
-        JSONObject freshArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
-        ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectId, freshArtifacts);
+            ImportBatchResult importResult = imageImporter.importAndVerifyImages(projectId, candidates);
+            JSONObject freshArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+            ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectId, freshArtifacts);
 
-        if (importResult.updated && importResult.importedCount > 0
-            && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
-            final int verifiedPromptIndex = nextPromptIndex;
-            final int completedPromptCount = verifiedPromptIndex + 1;
-            boolean cursorSaved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
-                current.put("metaAiNextPromptIndex", completedPromptCount);
-                current.put("metaAiPromptCount", prompts.size());
-                current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
-                current.remove("metaAiPendingPromptIndex");
-                current.remove("metaAiPendingPromptText");
-                current.remove("metaAiPendingDownload");
-                upsertSceneCheckpointLocked(current, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED);
-            });
-            if (!cursorSaved) {
-                return StepOutcome.waitingUser(
-                    "Image verify हुई, लेकिन अगले prompt का progress सुरक्षित नहीं हो पाया।",
-                    "META_AI_PROGRESS_SAVE_FAILED",
-                    "JARVIS में workflow फिर से खोलकर Confirm Step दबाएँ; duplicate image import SHA-256 से रोकी जाएगी।"
-                );
-            }
-            if (completedPromptCount >= prompts.size()
-                && verifiedSummary.verifiedCount >= prompts.size()) {
-                emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
-                    "ALL_IMAGES_VERIFIED", "COMPLETED", "VERIFIED", verifiedSummary.verifiedCount,
-                    "", "Continue to Google Flow");
-                return StepOutcome.completed(
-                    "All " + prompts.size() + " Meta AI prompts completed; "
-                        + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
-                );
-            }
-            emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
-                "SCENE_" + completedPromptCount + "_VERIFIED", "VERIFIED", "VERIFIED",
-                verifiedSummary.verifiedCount, "", "Continue to Scene " + (completedPromptCount + 1));
-            return StepOutcome.continueStep(
-                "Image " + completedPromptCount + "/" + prompts.size()
-                    + " JARVIS में सेव और SHA-256 verified हुई। अगली image अपने-आप generate होगी।"
-            );
-        }
-
-        if (verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid
-            && importResult.skippedDuplicateCount > 0) {
-            // Recover safely if the image import succeeded but the app stopped
-            // before its prompt cursor was persisted.
-            final int recoveredPromptCount = Math.min(
-                prompts.size(),
-                Math.max(nextPromptIndex, verifiedSummary.verifiedCount)
-            );
-            boolean recovered = projectRepository.updateWorkflowArtifacts(projectId, current -> {
-                current.put("metaAiNextPromptIndex", recoveredPromptCount);
-                current.put("metaAiPromptCount", prompts.size());
-                if (recoveredPromptCount > current.optInt("metaAiPendingPromptIndex", -1)) {
+            if (importResult.updated && importResult.importedCount > 0
+                && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
+                final int verifiedPromptIndex = nextPromptIndex;
+                final int completedPromptCount = verifiedPromptIndex + 1;
+                boolean cursorSaved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                    current.put("metaAiNextPromptIndex", completedPromptCount);
+                    current.put("metaAiPromptCount", prompts.size());
+                    current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
                     current.remove("metaAiPendingPromptIndex");
                     current.remove("metaAiPendingPromptText");
                     current.remove("metaAiPendingDownload");
+                    clearAmbiguityRecoveryCountersLocked(current);
+                    upsertSceneCheckpointLocked(current, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED);
+                });
+                if (!cursorSaved) {
+                    return StepOutcome.waitingUser(
+                        "Image verify हुई, लेकिन अगले prompt का progress सुरक्षित नहीं हो पाया।",
+                        "META_AI_PROGRESS_SAVE_FAILED",
+                        "JARVIS में workflow फिर से खोलकर Confirm Step दबाएँ; duplicate image import SHA-256 से रोकी जाएगी।"
+                    );
                 }
-            });
-            if (recovered && recoveredPromptCount >= prompts.size()) {
-                return StepOutcome.completed(
-                    "All " + prompts.size() + " Meta AI prompts completed; "
-                        + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
+                if (diag.ambiguityRecoveryStatus != null && !diag.ambiguityRecoveryStatus.isEmpty()) {
+                    diag.ambiguityRecoveryStatus = "RESOLVED_VERIFIED(" + diag.ambiguityRecoveryStatus + ")";
+                }
+                if (completedPromptCount >= prompts.size()
+                    && verifiedSummary.verifiedCount >= prompts.size()) {
+                    emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
+                        "ALL_IMAGES_VERIFIED", "COMPLETED", "VERIFIED", verifiedSummary.verifiedCount,
+                        "", "Continue to Google Flow");
+                    return StepOutcome.completed(
+                        "All " + prompts.size() + " Meta AI prompts completed; "
+                            + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
+                    );
+                }
+                emitDiag(diagnosticsListener, diag, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED,
+                    "SCENE_" + completedPromptCount + "_VERIFIED", "VERIFIED", "VERIFIED",
+                    verifiedSummary.verifiedCount, "", "Continue to Scene " + (completedPromptCount + 1));
+                return StepOutcome.continueStep(
+                    "Image " + completedPromptCount + "/" + prompts.size()
+                        + " JARVIS में सेव और SHA-256 verified हुई। अगली image अपने-आप generate होगी।"
                 );
             }
-            if (recovered) {
-                return StepOutcome.waitingUser(
-                    "पहले से सेव image verify हुई। अगला prompt " + (recoveredPromptCount + 1)
-                        + "/" + prompts.size() + " बाकी है।",
-                    "META_AI_NEXT_PROMPT_READY",
-                    "Meta AI में prompt composer पर लौटें और JARVIS में Confirm Step दबाएँ।"
+
+            if (verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid
+                && importResult.skippedDuplicateCount > 0) {
+                final int recoveredPromptCount = Math.min(
+                    prompts.size(),
+                    Math.max(nextPromptIndex, verifiedSummary.verifiedCount)
                 );
+                boolean recovered = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                    current.put("metaAiNextPromptIndex", recoveredPromptCount);
+                    current.put("metaAiPromptCount", prompts.size());
+                    if (recoveredPromptCount > current.optInt("metaAiPendingPromptIndex", -1)) {
+                        current.remove("metaAiPendingPromptIndex");
+                        current.remove("metaAiPendingPromptText");
+                        current.remove("metaAiPendingDownload");
+                        clearAmbiguityRecoveryCountersLocked(current);
+                    }
+                });
+                if (recovered && recoveredPromptCount >= prompts.size()) {
+                    return StepOutcome.completed(
+                        "All " + prompts.size() + " Meta AI prompts completed; "
+                            + verifiedSummary.verifiedCount + " images saved and SHA-256 verified."
+                    );
+                }
+                if (recovered) {
+                    return StepOutcome.waitingUser(
+                        "पहले से सेव image verify हुई। अगला prompt " + (recoveredPromptCount + 1)
+                            + "/" + prompts.size() + " बाकी है।",
+                        "META_AI_NEXT_PROMPT_READY",
+                        "Meta AI में prompt composer पर लौटें और JARVIS में Confirm Step दबाएँ।"
+                    );
+                }
+            }
+
+            String failMsg = !importResult.failureNotes.isEmpty()
+                ? importResult.failureNotes
+                : (!verifiedSummary.failureDetail.isEmpty()
+                    ? verifiedSummary.failureDetail
+                    : "Copied image verification failed.");
+            return StepOutcome.waitingUser(
+                "नई Meta AI image का decode/size/SHA-256 सत्यापन विफल रहा: " + failMsg,
+                "IMAGE_ARTIFACT_VERIFICATION_FAILED",
+                "Meta AI में valid image दोबारा डाउनलोड करें या '🖼 Import Images' से चुनें।"
+            );
+        } finally {
+            resolution.cleanupAll();
+        }
+    }
+
+    private CandidateResolution resolveUniqueDownloadCandidate(
+        String projectId,
+        int sceneIndex,
+        List<DiscoveredImage> candidates,
+        MediaBaseline baseline,
+        String expectedMetaPackage,
+        LiveDiagnostics diag
+    ) {
+        List<CandidateProbe> allProbes = new ArrayList<>();
+        Map<String, Integer> rejections = new LinkedHashMap<>();
+        if (candidates == null || candidates.isEmpty()) {
+            return new CandidateResolution(null, false, allProbes);
+        }
+
+        JSONObject existingArt = projectRepository.loadWorkflowArtifacts(projectId);
+        Set<Long> importedIds = collectImportedMediaStoreIds(existingArt);
+        Set<String> importedShas = imageImporter.collectValidExistingSha256s(projectId, existingArt);
+        Map<String, CandidateBundle> bySha = new LinkedHashMap<>();
+        int duplicatesCollapsed = 0;
+
+        for (int i = 0; i < candidates.size(); i++) {
+            DiscoveredImage row = candidates.get(i);
+            if (row == null) {
+                incrementReason(rejections, "NULL_ROW");
+                continue;
+            }
+            if (!row.updatedExistingRow && row.mediaStoreId > 0L && importedIds.contains(row.mediaStoreId)) {
+                incrementReason(rejections, "PRIOR_SCENE_ID");
+                continue;
+            }
+            if (row.isPending) {
+                incrementReason(rejections, "IS_PENDING");
+                continue;
+            }
+            if (row.sizeBytes <= 0L) {
+                incrementReason(rejections, "EMPTY_SIZE");
+                continue;
+            }
+            String entryReject = MediaStoreImageScanner.rejectionReasonForEntry(row);
+            if (!entryReject.isEmpty()) {
+                incrementReason(rejections, entryReject);
+                continue;
+            }
+            if (MediaStoreImageScanner.isClearlyUnrelatedMedia(row, expectedMetaPackage)) {
+                incrementReason(rejections, "UNRELATED_MEDIA_SOURCE");
+                continue;
+            }
+            if (row.uri == null && row.streamSupplier == null) {
+                incrementReason(rejections, "UNREADABLE_URI");
+                continue;
+            }
+
+            String probeName = !row.displayName.trim().isEmpty()
+                ? row.displayName.trim()
+                : ("meta_ai_" + (sceneIndex + 1) + "_" + (i + 1) + ".png");
+            ImageImportCandidate probeCandidate = new ImageImportCandidate(
+                row.uri,
+                probeName,
+                ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
+                row.mediaStoreId,
+                row.dateAddedSec,
+                row.streamSupplier,
+                row.updatedExistingRow,
+                row.volumeName
+            );
+            CandidateProbe probe = imageImporter.probeCandidate(projectId, probeCandidate, i);
+            if (!probe.verified || probe.sha256.isEmpty()) {
+                probe.cleanup();
+                incrementReason(rejections, "INCOMPLETE_OR_CORRUPT");
+                continue;
+            }
+            if (probe.width > 0 && probe.height > 0 && Math.max(probe.width, probe.height) < 256) {
+                probe.cleanup();
+                incrementReason(rejections, "THUMBNAIL_DIM");
+                continue;
+            }
+            if (importedShas.contains(probe.sha256)) {
+                probe.cleanup();
+                incrementReason(rejections, "PRIOR_SCENE_SHA256");
+                continue;
+            }
+
+            allProbes.add(probe);
+            CandidateBundle existing = bySha.get(probe.sha256);
+            if (existing != null) {
+                duplicatesCollapsed++;
+                existing.copyCount++;
+                if (provenanceScore(row, baseline, expectedMetaPackage)
+                    > provenanceScore(existing.row, baseline, expectedMetaPackage)) {
+                    existing.row = row;
+                    existing.probe = probe;
+                }
+            } else {
+                bySha.put(probe.sha256, new CandidateBundle(row, probe, 1));
             }
         }
 
-        String failMsg = !importResult.failureNotes.isEmpty()
-            ? importResult.failureNotes
-            : (!verifiedSummary.failureDetail.isEmpty()
-                ? verifiedSummary.failureDetail
-                : "Copied image verification failed.");
-        return StepOutcome.waitingUser(
-            "नई Meta AI image का decode/size/SHA-256 सत्यापन विफल रहा: " + failMsg,
-            "IMAGE_ARTIFACT_VERIFICATION_FAILED",
-            "Meta AI में valid image दोबारा डाउनलोड करें या '🖼 Import Images' से चुनें।"
-        );
+        diag.downloadCandidateCount = candidates.size();
+        diag.uniqueSha256Count = bySha.size();
+        diag.duplicateCandidateCount = duplicatesCollapsed;
+        diag.candidateRejectionReasons = formatRejectionMap(rejections);
+
+        if (bySha.isEmpty()) {
+            return new CandidateResolution(null, false, allProbes);
+        }
+
+        if (bySha.size() == 1) {
+            CandidateBundle only = bySha.values().iterator().next();
+            String matchReason = only.copyCount > 1 ? "IDENTICAL_SHA256_COLLAPSED" : "UNIQUE_VERIFIED_CANDIDATE";
+            diag.selectedCandidateEvidence = formatSelectedEvidence(only, matchReason, baseline);
+            return new CandidateResolution(only, false, allProbes);
+        }
+
+        // Multiple distinct SHA-256 images remain: apply strict positive provenance ONLY.
+        // Never pick solely by newest timestamp.
+        List<CandidateBundle> allUnique = new ArrayList<>(bySha.values());
+
+        List<CandidateBundle> ownerMatches = new ArrayList<>();
+        List<CandidateBundle> folderMatches = new ArrayList<>();
+        List<CandidateBundle> genProofMatches = new ArrayList<>();
+        for (CandidateBundle bundle : allUnique) {
+            if (MediaStoreImageScanner.isMetaAiOwnerPackageMatch(bundle.row, expectedMetaPackage)) {
+                ownerMatches.add(bundle);
+            }
+            if (MediaStoreImageScanner.isMetaAiFolderOrNameMatch(bundle.row)) {
+                folderMatches.add(bundle);
+            }
+            long bGen = baseline.generationForVolume(bundle.row.volumeName);
+            if (bGen > 0L && (bundle.row.generationAdded > bGen || bundle.row.generationModified > bGen)) {
+                genProofMatches.add(bundle);
+            }
+        }
+
+        if (ownerMatches.size() == 1) {
+            CandidateBundle winner = ownerMatches.get(0);
+            incrementReasonCount(rejections, "PROVENANCE_NON_META_OWNER", allUnique.size() - 1);
+            diag.candidateRejectionReasons = formatRejectionMap(rejections);
+            diag.selectedCandidateEvidence = formatSelectedEvidence(winner, "UNIQUE_OWNER_PACKAGE", baseline);
+            return new CandidateResolution(winner, false, allProbes);
+        }
+        if (ownerMatches.isEmpty() && folderMatches.size() == 1) {
+            CandidateBundle winner = folderMatches.get(0);
+            incrementReasonCount(rejections, "PROVENANCE_OTHER_FOLDER", allUnique.size() - 1);
+            diag.candidateRejectionReasons = formatRejectionMap(rejections);
+            diag.selectedCandidateEvidence = formatSelectedEvidence(winner, "UNIQUE_META_AI_FOLDER_OR_NAME", baseline);
+            return new CandidateResolution(winner, false, allProbes);
+        }
+        if (ownerMatches.isEmpty() && folderMatches.isEmpty() && genProofMatches.size() == 1) {
+            CandidateBundle winner = genProofMatches.get(0);
+            incrementReasonCount(rejections, "NO_GENERATION_PROOF", allUnique.size() - 1);
+            diag.candidateRejectionReasons = formatRejectionMap(rejections);
+            diag.selectedCandidateEvidence = formatSelectedEvidence(winner, "UNIQUE_GENERATION_PROOF", baseline);
+            return new CandidateResolution(winner, false, allProbes);
+        }
+
+        incrementReasonCount(rejections, "AMBIGUOUS_UNIQUE_SHA_TIE", allUnique.size());
+        diag.candidateRejectionReasons = formatRejectionMap(rejections);
+        return new CandidateResolution(null, true, allProbes);
+    }
+
+    private static int provenanceScore(DiscoveredImage row, MediaBaseline baseline, String expectedMetaPkg) {
+        int score = 0;
+        if (MediaStoreImageScanner.isMetaAiOwnerPackageMatch(row, expectedMetaPkg)) score += 100;
+        if (MediaStoreImageScanner.isMetaAiFolderOrNameMatch(row)) score += 40;
+        long bGen = baseline != null ? baseline.generationForVolume(row.volumeName) : 0L;
+        if (bGen > 0L && row.generationAdded > bGen) score += 20;
+        if (bGen > 0L && row.generationModified > bGen) score += 10;
+        if (row.updatedExistingRow) score += 5;
+        if (!row.ownerPackage.isEmpty()) score += 2;
+        if (row.uri != null) score += 1;
+        return score;
+    }
+
+    private static void incrementReason(Map<String, Integer> map, String reason) {
+        incrementReasonCount(map, reason, 1);
+    }
+
+    private static void incrementReasonCount(Map<String, Integer> map, String reason, int delta) {
+        if (reason == null || reason.isEmpty() || delta <= 0) {
+            return;
+        }
+        Integer prev = map.get(reason);
+        map.put(reason, (prev != null ? prev : 0) + delta);
+    }
+
+    private static String formatRejectionMap(Map<String, Integer> map) {
+        if (map == null || map.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Integer> e : map.entrySet()) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(e.getKey()).append("=").append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private static String formatSelectedEvidence(CandidateBundle bundle, String matchReason, MediaBaseline baseline) {
+        DiscoveredImage r = bundle.row;
+        CandidateProbe p = bundle.probe;
+        String shaShort = p.sha256.length() > 12 ? p.sha256.substring(0, 12) : p.sha256;
+        StringBuilder sb = new StringBuilder();
+        sb.append(matchReason)
+            .append(" | id=").append(r.mediaStoreId)
+            .append(" vol=").append(r.volumeName)
+            .append(" copies=").append(bundle.copyCount)
+            .append(" sha=").append(shaShort)
+            .append(" dim=").append(p.width).append("x").append(p.height)
+            .append(" sz=").append(p.sizeBytes);
+        if (r.generationAdded > 0L || r.generationModified > 0L) {
+            sb.append(" gen=").append(r.generationAdded).append("/").append(r.generationModified)
+                .append("(base=").append(baseline != null ? baseline.generationForVolume(r.volumeName) : 0L).append(")");
+        }
+        if (!r.ownerPackage.isEmpty()) {
+            sb.append(" pkg=").append(r.ownerPackage);
+        }
+        if (!r.relativePath.isEmpty()) {
+            sb.append(" rel=").append(r.relativePath);
+        }
+        if (r.uri != null) {
+            sb.append(" uri=").append(r.uri);
+        }
+        if (!r.displayName.isEmpty()) {
+            sb.append(" name=").append(r.displayName);
+        }
+        return sb.toString();
+    }
+
+    private static final class CandidateBundle {
+        DiscoveredImage row;
+        CandidateProbe probe;
+        int copyCount;
+
+        CandidateBundle(DiscoveredImage row, CandidateProbe probe, int copyCount) {
+            this.row = row;
+            this.probe = probe;
+            this.copyCount = copyCount;
+        }
+    }
+
+    private static final class CandidateResolution {
+        final CandidateBundle selected;
+        final boolean ambiguous;
+        private final List<CandidateProbe> allProbes;
+
+        CandidateResolution(CandidateBundle selected, boolean ambiguous, List<CandidateProbe> allProbes) {
+            this.selected = selected;
+            this.ambiguous = ambiguous;
+            this.allProbes = allProbes;
+        }
+
+        void cleanupAll() {
+            if (allProbes == null) {
+                return;
+            }
+            for (CandidateProbe probe : allProbes) {
+                if (probe != null) {
+                    probe.cleanup();
+                }
+            }
+        }
     }
 
     private static java.util.Set<Long> collectImportedMediaStoreIds(JSONObject artifacts) {

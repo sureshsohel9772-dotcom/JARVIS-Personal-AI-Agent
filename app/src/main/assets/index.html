@@ -1444,7 +1444,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.persistedCheckpoint || d.actualAttachmentPresence || d.checkpointReconciliation || d.lastSuccessfulAction || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.persistedCheckpoint || d.actualAttachmentPresence || d.checkpointReconciliation || d.lastSuccessfulAction || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || (d.downloadCandidateCount && d.downloadCandidateCount > 0) || (d.uniqueSha256Count && d.uniqueSha256Count > 0) || d.candidateRejectionReasons || d.ambiguityRecoveryStatus || d.freshBaselineStatus || (d.downloadRetryCount && d.downloadRetryCount > 0) || d.selectedCandidateEvidence || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1684,6 +1684,33 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.mediaStoreQuerySummary) {
         diagLines.push("<strong>MediaStore Scan:</strong> " + escapeHtmlSafe(d.mediaStoreQuerySummary));
+      }
+      if (typeof d.checkpointAgeMs === "number" && d.checkpointAgeMs > 0) {
+        diagLines.push("<strong>Checkpoint Age:</strong> " + escapeHtmlSafe(Math.round(d.checkpointAgeMs / 1000) + "s"));
+      }
+      if (typeof d.downloadCandidateCount === "number" && d.downloadCandidateCount > 0) {
+        diagLines.push("<strong>Candidate Count:</strong> " + escapeHtmlSafe(String(d.downloadCandidateCount)));
+      }
+      if (typeof d.uniqueSha256Count === "number" && d.uniqueSha256Count > 0) {
+        diagLines.push("<strong>Unique SHA-256 Count:</strong> " + escapeHtmlSafe(String(d.uniqueSha256Count)));
+      }
+      if (typeof d.duplicateCandidateCount === "number" && d.duplicateCandidateCount > 0) {
+        diagLines.push("<strong>Duplicate Candidates Removed:</strong> " + escapeHtmlSafe(String(d.duplicateCandidateCount)));
+      }
+      if (d.candidateRejectionReasons) {
+        diagLines.push("<strong>Candidate Rejection Reasons:</strong> " + escapeHtmlSafe(d.candidateRejectionReasons));
+      }
+      if (d.ambiguityRecoveryStatus) {
+        diagLines.push("<strong>Automatic Ambiguity Recovery:</strong> " + escapeHtmlSafe(d.ambiguityRecoveryStatus));
+      }
+      if (d.freshBaselineStatus) {
+        diagLines.push("<strong>Fresh Baseline Status:</strong> " + escapeHtmlSafe(d.freshBaselineStatus));
+      }
+      if (typeof d.downloadRetryCount === "number" && d.downloadRetryCount > 0) {
+        diagLines.push("<strong>Download Retry Count:</strong> " + escapeHtmlSafe(String(d.downloadRetryCount)));
+      }
+      if (d.selectedCandidateEvidence) {
+        diagLines.push("<strong>Selected Candidate Evidence:</strong> " + escapeHtmlSafe(d.selectedCandidateEvidence));
       }
       if (typeof d.retryCount === "number" && d.retryCount > 0) {
         diagLines.push("<strong>Retry Count:</strong> " + escapeHtmlSafe(String(d.retryCount)));

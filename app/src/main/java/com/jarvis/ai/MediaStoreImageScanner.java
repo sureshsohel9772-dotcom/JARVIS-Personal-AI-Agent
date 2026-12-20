@@ -276,6 +276,8 @@ public final class MediaStoreImageScanner {
         public final int height;
         public final String relativePath;
         public final boolean updatedExistingRow;
+        public final String ownerPackage;
+        public final String bucketDisplayName;
 
         public DiscoveredImage(
             long mediaStoreId,
@@ -333,6 +335,35 @@ public final class MediaStoreImageScanner {
             String relativePath,
             boolean updatedExistingRow
         ) {
+            this(
+                mediaStoreId, uri, displayName, mimeType, sizeBytes,
+                dateAddedSec, dateModifiedSec, dateTakenMs, isPending,
+                streamSupplier, volumeName, generationAdded, generationModified,
+                width, height, relativePath, updatedExistingRow, "", ""
+            );
+        }
+
+        public DiscoveredImage(
+            long mediaStoreId,
+            Uri uri,
+            String displayName,
+            String mimeType,
+            long sizeBytes,
+            long dateAddedSec,
+            long dateModifiedSec,
+            long dateTakenMs,
+            boolean isPending,
+            ImageArtifactImporter.StreamSupplier streamSupplier,
+            String volumeName,
+            long generationAdded,
+            long generationModified,
+            int width,
+            int height,
+            String relativePath,
+            boolean updatedExistingRow,
+            String ownerPackage,
+            String bucketDisplayName
+        ) {
             this.mediaStoreId = mediaStoreId;
             this.uri = uri;
             this.displayName = displayName != null ? displayName : "";
@@ -351,6 +382,8 @@ public final class MediaStoreImageScanner {
             this.height = Math.max(0, height);
             this.relativePath = relativePath != null ? relativePath : "";
             this.updatedExistingRow = updatedExistingRow;
+            this.ownerPackage = ownerPackage != null ? ownerPackage.trim() : "";
+            this.bucketDisplayName = bucketDisplayName != null ? bucketDisplayName.trim() : "";
         }
 
         DiscoveredImage withUpdatedExistingRow(boolean updated) {
@@ -361,7 +394,7 @@ public final class MediaStoreImageScanner {
                 mediaStoreId, uri, displayName, mimeType, sizeBytes,
                 dateAddedSec, dateModifiedSec, dateTakenMs, isPending,
                 streamSupplier, volumeName, generationAdded, generationModified,
-                width, height, relativePath, updated
+                width, height, relativePath, updated, ownerPackage, bucketDisplayName
             );
         }
 
@@ -582,9 +615,10 @@ public final class MediaStoreImageScanner {
                 appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "EMPTY_SIZE");
                 continue;
             }
-            if (!isAcceptableImageEntry(row)) {
+            String entryRejectReason = rejectionReasonForEntry(row);
+            if (!entryRejectReason.isEmpty()) {
                 rejectedOther++;
-                appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "SCREENSHOT_OR_NON_IMAGE");
+                appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", entryRejectReason);
                 continue;
             }
 
@@ -706,9 +740,11 @@ public final class MediaStoreImageScanner {
         int h = Math.max(a.height, b.height);
         String rel = !a.relativePath.isEmpty() ? a.relativePath : b.relativePath;
         boolean updated = a.updatedExistingRow || b.updatedExistingRow;
+        String owner = !a.ownerPackage.isEmpty() ? a.ownerPackage : b.ownerPackage;
+        String bucket = !a.bucketDisplayName.isEmpty() ? a.bucketDisplayName : b.bucketDisplayName;
         return new DiscoveredImage(
             a.mediaStoreId, uri, name, mime, size, added, mod, taken, pending,
-            sup, vol, genAdd, genMod, w, h, rel, updated
+            sup, vol, genAdd, genMod, w, h, rel, updated, owner, bucket
         );
     }
 
@@ -724,40 +760,142 @@ public final class MediaStoreImageScanner {
             return;
         }
         String dims = (row.width > 0 && row.height > 0) ? (row.width + "x" + row.height) : "?";
-        out.add(
-            "id=" + row.mediaStoreId
-                + "(" + row.volumeName + ")"
-                + " " + decision + ":" + reason
-                + " sz=" + row.sizeBytes
-                + " dim=" + dims
-                + " add=" + addedSec
-                + " mod=" + modifiedSec
-                + " gA=" + row.generationAdded
-                + " gM=" + row.generationModified
-                + " name=" + row.displayName
-        );
+        StringBuilder sb = new StringBuilder();
+        sb.append("id=").append(row.mediaStoreId)
+            .append("(").append(row.volumeName).append(")")
+            .append(" ").append(decision).append(":").append(reason)
+            .append(" sz=").append(row.sizeBytes)
+            .append(" dim=").append(dims)
+            .append(" add=").append(addedSec)
+            .append(" mod=").append(modifiedSec)
+            .append(" gA=").append(row.generationAdded)
+            .append(" gM=").append(row.generationModified);
+        if (!row.ownerPackage.isEmpty()) {
+            sb.append(" pkg=").append(row.ownerPackage);
+        }
+        if (!row.relativePath.isEmpty()) {
+            sb.append(" rel=").append(row.relativePath);
+        }
+        sb.append(" name=").append(row.displayName);
+        out.add(sb.toString());
     }
 
-    private static boolean isAcceptableImageEntry(DiscoveredImage row) {
-        String rel = row.relativePath.toLowerCase(Locale.ROOT).trim();
-        if (rel.contains("screenshots") || rel.contains("screen_record") || rel.contains("screenrecord")) {
-            return false;
+    /**
+     * Returns an empty string if the entry is acceptable for download consideration, or a concise
+     * rejection reason token for screenshots, thumbnails, incomplete/temp files, or non-images.
+     */
+    public static String rejectionReasonForEntry(DiscoveredImage row) {
+        if (row == null) {
+            return "NULL_ROW";
         }
+        String rel = row.relativePath.toLowerCase(Locale.ROOT).trim();
+        String bucket = row.bucketDisplayName.toLowerCase(Locale.ROOT).trim();
         String name = row.displayName.toLowerCase(Locale.ROOT).trim();
-        if (name.startsWith("screenshot") || name.startsWith("screen_record") || name.startsWith("screenrecord")) {
-            return false;
+        if (rel.contains("screenshots") || rel.contains("screen_record") || rel.contains("screenrecord")
+            || bucket.equals("screenshots") || bucket.contains("screen record")
+            || name.startsWith("screenshot") || name.startsWith("screen_record") || name.startsWith("screenrecord")) {
+            return "SCREENSHOT";
+        }
+        if (rel.contains(".thumbnails") || rel.contains("/thumbnails") || rel.contains("thumb_cache")
+            || bucket.equals("thumbnails")
+            || name.startsWith(".thumb") || name.startsWith("thumb_") || name.startsWith("thumbnail_")
+            || name.contains("_thumb.") || name.contains("-thumb.")
+            || (row.width > 0 && row.height > 0 && Math.max(row.width, row.height) < 256)) {
+            return "THUMBNAIL";
+        }
+        if (name.startsWith(".pending-") || name.startsWith(".trashed-")
+            || name.endsWith(".tmp") || name.endsWith(".part") || name.endsWith(".crdownload")
+            || name.endsWith(".download") || name.endsWith(".partial") || name.endsWith(".pending")) {
+            return "INCOMPLETE_FILE";
         }
         String mime = row.mimeType.toLowerCase(Locale.ROOT).trim();
         if (!mime.isEmpty()) {
-            return mime.startsWith("image/");
+            return mime.startsWith("image/") ? "" : "NON_IMAGE_MIME";
         }
         if (name.isEmpty()) {
-            return true;
+            return "";
         }
-        return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
+        boolean imageExt = name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
             || name.endsWith(".webp") || name.endsWith(".bmp") || name.endsWith(".heic")
             || name.endsWith(".heif") || name.endsWith(".avif")
             || !name.contains(".");
+        return imageExt ? "" : "NON_IMAGE_EXT";
+    }
+
+    /**
+     * Checks whether the row's MediaStore owner package matches the expected Meta AI app
+     * (or known Meta AI package identifiers).
+     */
+    public static boolean isMetaAiOwnerPackageMatch(DiscoveredImage row, String expectedOwnerPackage) {
+        if (row == null || row.ownerPackage.isEmpty()) {
+            return false;
+        }
+        String owner = row.ownerPackage.toLowerCase(Locale.ROOT).trim();
+        if (expectedOwnerPackage != null && !expectedOwnerPackage.trim().isEmpty()) {
+            String expected = expectedOwnerPackage.toLowerCase(Locale.ROOT).trim();
+            if (owner.equals(expected)) {
+                return true;
+            }
+        }
+        return owner.equals("com.facebook.stella")
+            || owner.equals("com.facebook.aura")
+            || owner.equals("com.meta.ai");
+    }
+
+    /**
+     * Checks whether the row's folder path, bucket name, or filename carries explicit Meta AI / Stella provenance.
+     */
+    public static boolean isMetaAiFolderOrNameMatch(DiscoveredImage row) {
+        if (row == null) {
+            return false;
+        }
+        String combined = (row.relativePath + " " + row.bucketDisplayName + " " + row.displayName)
+            .toLowerCase(Locale.ROOT);
+        return combined.contains("meta ai")
+            || combined.contains("meta_ai")
+            || combined.contains("metaai")
+            || combined.contains("stella");
+    }
+
+    /**
+     * Identifies clearly unrelated media sources (e.g., WhatsApp, Telegram, Instagram, Camera photos)
+     * so competing unrelated images never cause false ambiguity or wrong scene assignment.
+     * Never rejects a row whose owner package matches the expected Meta AI package.
+     */
+    public static boolean isClearlyUnrelatedMedia(DiscoveredImage row, String expectedOwnerPackage) {
+        if (row == null || isMetaAiOwnerPackageMatch(row, expectedOwnerPackage)) {
+            return false;
+        }
+        String owner = row.ownerPackage.toLowerCase(Locale.ROOT).trim();
+        if (!owner.isEmpty()) {
+            if (owner.startsWith("com.whatsapp")
+                || owner.startsWith("org.telegram")
+                || owner.equals("com.instagram.android")
+                || owner.equals("com.snapchat.android")
+                || owner.equals("com.facebook.orca")
+                || owner.equals("com.pinterest")
+                || owner.equals("com.twitter.android")
+                || owner.equals("com.reddit.frontpage")
+                || owner.contains("camera")
+                || owner.equals("com.google.android.youtube")
+                || owner.equals("com.google.android.apps.photos")
+                || owner.equals("org.thoughtcrime.securesms")) {
+                return true;
+            }
+        }
+        String rel = row.relativePath.toLowerCase(Locale.ROOT).trim();
+        String bucket = row.bucketDisplayName.toLowerCase(Locale.ROOT).trim();
+        String name = row.displayName.toLowerCase(Locale.ROOT).trim();
+        return rel.contains("whatsapp") || bucket.contains("whatsapp")
+            || rel.contains("telegram") || bucket.contains("telegram")
+            || rel.contains("instagram") || bucket.contains("instagram")
+            || rel.contains("snapchat") || bucket.contains("snapchat")
+            || rel.contains("dcim/camera") || bucket.equals("camera")
+            || rel.contains("bluetooth") || bucket.equals("bluetooth")
+            || rel.contains("pinterest") || bucket.equals("pinterest")
+            || rel.contains("messenger") || bucket.equals("messenger")
+            || rel.contains("signal") || bucket.equals("signal")
+            || (name.startsWith("img-20") && name.contains("-wa"));
     }
 
     public static MediaScanner createAndroidScanner(Context context, long pollIntervalMs) {
@@ -1062,6 +1200,8 @@ public final class MediaStoreImageScanner {
             if (!target.filterImageMime) cols.add(MediaStore.Images.Media.DATE_TAKEN);
             if (hasQ) {
                 cols.add(MediaStore.MediaColumns.RELATIVE_PATH);
+                cols.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+                cols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
                 cols.add(MediaStore.MediaColumns.IS_PENDING);
             }
             if (hasR) {
@@ -1116,6 +1256,8 @@ public final class MediaStoreImageScanner {
                 int takenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN);
                 int pendingCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING) : -1;
                 int pathCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+                int bucketCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME) : -1;
+                int ownerCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) : -1;
                 int genAddCol = hasR ? cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED) : -1;
                 int genModCol = hasR ? cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED) : -1;
 
@@ -1125,6 +1267,8 @@ public final class MediaStoreImageScanner {
                         continue;
                     }
                     String path = pathCol >= 0 ? cursor.getString(pathCol) : "";
+                    String bucket = bucketCol >= 0 ? cursor.getString(bucketCol) : "";
+                    String owner = ownerCol >= 0 ? cursor.getString(ownerCol) : "";
                     Uri itemUri = ContentUris.withAppendedId(target.uri, id);
                     String name = nameCol >= 0 ? cursor.getString(nameCol) : "";
                     String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : "";
@@ -1139,7 +1283,8 @@ public final class MediaStoreImageScanner {
                     long genMod = genModCol >= 0 ? cursor.getLong(genModCol) : 0L;
                     rows.add(new DiscoveredImage(
                         id, itemUri, name, mime, size, added, modified, taken, pending,
-                        null, target.volumeName, genAdd, genMod, width, height, path, false
+                        null, target.volumeName, genAdd, genMod, width, height, path, false,
+                        owner, bucket
                     ));
                 }
             } catch (RuntimeException ignored) {

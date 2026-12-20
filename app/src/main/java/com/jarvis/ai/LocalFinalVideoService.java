@@ -44,6 +44,7 @@ final class LocalFinalVideoService {
         JSONArray clips=art.optJSONArray("generatedClips"),rows=art.optJSONArray("scenes");
         int n=art.optInt("sceneCount");if(n<1||clips==null||rows==null||clips.length()!=n||rows.length()!=n)throw new IOException("All ordered scenes and clips required");
         List<File> files=new ArrayList<>();List<Long> durations=new ArrayList<>();List<String> scripts=new ArrayList<>();
+        boolean infographic=true;
         for(int i=0;i<n;i++){
             check(cancel);JSONObject clip=clips.optJSONObject(i),row=rows.optJSONObject(i);
             if(clip==null||row==null||clip.optInt("sceneNumber")!=i+1||row.optInt("sceneNumber")!=i+1)throw new IOException("Scene order mismatch");
@@ -52,12 +53,14 @@ final class LocalFinalVideoService {
             ArtifactVerifier.ArtifactCheckResult a=verifier.verifyFlowLandscapeClipFile(f,sha);
             if(!a.verified)throw new IOException("Scene "+(i+1)+": "+a.detail);
             files.add(f);durations.add(a.durationMs);scripts.add(row.optString("scriptExcerpt"));
+            infographic &= InfographicLayerPlan.isInfographic(clip.optString("animationStyle"));
         }
         StringBuilder all=new StringBuilder();for(String s:scripts){if(all.length()>0)all.append(' ');all.append(s);}
         if(!LocalFinalEditPlan.normalize(all.toString()).equals(LocalFinalEditPlan.normalize(p.project.originalScript)))throw new IOException("Scene script differs from original");
         File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
         if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
         AudioInfo info=exporter.inspect(voice);LocalFinalEditPlan plan=LocalFinalEditPlan.create(scripts,durations,info.duration);
+        plan.showCaptions=!infographic;
         String sig=signature(p.project,clips);
         JSONObject old=art.optJSONObject("finalExportedVideo");
         if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
@@ -77,7 +80,8 @@ final class LocalFinalVideoService {
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
                 .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
                 .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
-                .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText","EXACT_SCRIPT")
+                .put("subtitleTiming",plan.showCaptions?"ESTIMATED_FROM_ORIGINAL_SCRIPT":"DISABLED_FOR_INFOGRAPHIC")
+                .put("subtitleText",plan.showCaptions?"EXACT_SCRIPT":"NO_EXTRA_OVERLAY")
                 .put("soundEffects","QUIET_TRANSITIONS").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));
@@ -91,3 +95,4 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+

@@ -1296,10 +1296,10 @@ function getYoutubeMemory() {
       <div id="flowReportSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">Google Flow scene report यहाँ दिखेगा।</div>
       <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;width:100%;">
-          <button type="button" onclick="switchVideoModeFromDashboard(true,false)" style="font-size:12px;background:#16a34a;color:#052e16">Original Image Animation · बाकी Scenes</button>
-          <button type="button" onclick="switchVideoModeFromDashboard(true,true)" style="font-size:12px;background:#15803d;color:white">Original Image Animation · सभी Scenes दोबारा</button>
+          <button type="button" onclick="switchVideoModeFromDashboard(true,false)" style="font-size:12px;background:#16a34a;color:#052e16">Motion Infographic · बाकी Scenes</button>
+          <button type="button" onclick="switchVideoModeFromDashboard(true,true)" style="font-size:12px;background:#15803d;color:white">Motion Infographic · सभी Scenes दोबारा</button>
           <button type="button" onclick="switchVideoModeFromDashboard(false,false)" style="font-size:12px;background:#334155;color:#f1f5f9">Google Flow mode</button>
-          <small style="display:block;width:100%;color:#94a3b8">Step 7 WAITING_USER में विकल्प बदलें। Local: 16:9, मूल image pixels, बिना आवाज़; पुरानी clips की files सुरक्षित।</small>
+          <small style="display:block;width:100%;color:#94a3b8">Step 7 WAITING_USER में mode बदलें। Completed project पर सभी Scenes दोबारा भी चुन सकते हैं। Local: 16:9, मूल artwork से reveal; सभी local clips पर अतिरिक्त subtitles नहीं लगेंगे। पुरानी files सुरक्षित।</small>
         </div>
         <button id="retryFlowSceneBtn" type="button" onclick="retryFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#0ea5e9;color:#082f49;">🔁 Retry Failed Scene</button>
         <button id="skipFlowSceneBtn" type="button" onclick="skipFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#f59e0b;color:#422006;">⏭ Skip Failed Scene</button>
@@ -1993,7 +1993,7 @@ async function refreshFlowReportFromDashboard() {
 async function switchVideoModeFromDashboard(local, redoAll) {
   if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.switchVideoMode !== "function") return;
   const message = local
-    ? (redoAll ? "सभी scenes मूल images से दोबारा locally बनेंगे। पुरानी clip files सुरक्षित रहेंगी। जारी रखें?"
+    ? (redoAll ? "सभी scenes मूल images से Motion Infographic style में दोबारा बनेंगे (अतिरिक्त subtitle strip नहीं)। पुरानी clip और final files सुरक्षित रहेंगी। जारी रखें?"
       : "बाकी scenes मूल images से locally बनेंगे। पहले से verified clips सुरक्षित रहेंगे। जारी रखें?")
     : "बाकी scenes Google Flow से बनेंगे। जारी रखें?";
   if (!window.confirm(message)) return;
@@ -2086,7 +2086,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
         "• Final MP4: " + finalLine
       ];
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
-      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push("• JARVIS edit: original narration · Hindi subtitles (estimated timing) · transition SFX");
+      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push("• JARVIS edit: original narration · " + (finalVid.subtitleText === "NO_EXTRA_OVERLAY" ? "original infographic (no extra subtitles)" : "Hindi subtitles (estimated timing)") + " · transition SFX");
       if (statusNote) {
         lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
       }

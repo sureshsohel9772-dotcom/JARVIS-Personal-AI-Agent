@@ -345,7 +345,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     sink.onDiagnosticsUpdated(id,d);
                 }
             });
-            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, narration + Hindi subtitles + transition SFX.");
+            JSONObject art=projectRepository.loadWorkflowArtifacts(id);
+            JSONObject finalMeta=art==null?null:art.optJSONObject("finalExportedVideo");
+            boolean captions=finalMeta==null||!"NO_EXTRA_OVERLAY".equals(finalMeta.optString("subtitleText"));
+            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, narration"+(captions?" + Hindi subtitles":" + original infographic (no extra subtitles)")+" + transition SFX.");
         }catch(InterruptedException e){
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){

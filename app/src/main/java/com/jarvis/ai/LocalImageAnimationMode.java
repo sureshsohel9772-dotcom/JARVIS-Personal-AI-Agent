@@ -20,6 +20,14 @@ final class LocalImageAnimationMode {
             }
             data.put("googleFlowArchivedClips",archive);
             data.put("generatedClips",new JSONArray());
+            JSONObject oldFinal=data.optJSONObject("finalExportedVideo");
+            if(oldFinal!=null){
+                JSONArray finals=data.optJSONArray("archivedFinalExports");
+                if(finals==null)finals=new JSONArray();
+                finals.put(new JSONObject(oldFinal.toString()).put("archivedAtMs",System.currentTimeMillis()));
+                data.put("archivedFinalExports",finals);
+                data.remove("finalExportedVideo");
+            }
             data.remove("googleFlowScenes");
             data.remove("googleFlowLastImportedScene");
             data.remove("googleFlowLastImportedAtMs");

@@ -66,8 +66,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(items).build(),
                 new EditedMediaItemSequence.Builder(narration).build(),
                 new EditedMediaItemSequence.Builder(effectsTrack).build())
-                .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
-                    Collections.<TextureOverlay>singletonList(new Captions(plan)))))).build();
+                .setEffects(new Effects(Collections.emptyList(),plan.showCaptions
+                    ?Collections.singletonList(new OverlayEffect(Collections.<TextureOverlay>singletonList(new Captions(plan))))
+                    :Collections.emptyList())).build();
             if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
             run(composition,output,plan.duration,cancel,progress);
             checkTracks(output,plan.duration);

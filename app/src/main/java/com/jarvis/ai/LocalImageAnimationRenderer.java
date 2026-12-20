@@ -31,8 +31,12 @@ final class LocalImageAnimationRenderer {
     static final int WIDTH=1280, HEIGHT=720, FPS=30;
     private static final int EGL_RECORDABLE_ANDROID=0x3142;
     private LocalImageAnimationRenderer() {}
+    static final class RenderInfo {
+        final int layers,scriptMatches,ocrLines;
+        RenderInfo(int layers,int matches,int lines){this.layers=layers;scriptMatches=matches;ocrLines=lines;}
+    }
 
-    static void render(File source, File dest, int seconds) throws IOException, InterruptedException {
+    static RenderInfo render(File source, File dest, int seconds, String script) throws IOException, InterruptedException {
         if (seconds!=4 && seconds!=6 && seconds!=8) throw new IOException("Invalid animation duration");
         BitmapFactory.Options bounds=new BitmapFactory.Options();
         bounds.inJustDecodeBounds=true;
@@ -56,7 +60,9 @@ final class LocalImageAnimationRenderer {
             int[] pixels=new int[sampleW*sampleH];
             sample.getPixels(pixels,0,sampleW,0,0,sampleW,sampleH);
             if(sample!=image) sample.recycle();
-            InfographicLayerPlan plan=InfographicLayerPlan.analyze(pixels,sampleW,sampleH);
+            java.util.List<InfographicLayerPlan.Label> labels=InfographicOcr.read(image,sampleW,sampleH);
+            checkInterrupted();
+            InfographicLayerPlan plan=InfographicLayerPlan.analyze(pixels,sampleW,sampleH,script,labels);
             int color=sampleBackdrop(pixels,sampleW,sampleH);
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",WIDTH,HEIGHT);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -85,6 +91,7 @@ final class LocalImageAnimationRenderer {
             if(!drain.started || drain.samples<=0) throw new IOException("Encoder produced no video samples");
             muxer.stop(); drain.started=false;
             success=true;
+            return new RenderInfo(plan.layers.size(),plan.scriptMatchedLayers,labels.size());
         } catch (RuntimeException e) {
             throw new IOException("Android video encoder: "+e.getMessage(),e);
         } finally {
@@ -292,3 +299,4 @@ final class LocalImageAnimationRenderer {
         }
     }
 }
+

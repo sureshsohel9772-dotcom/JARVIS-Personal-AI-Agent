@@ -14,10 +14,14 @@ final class LocalImageClipService {
     private final ArtifactVerifier verifier;
     private final File scratch;
     interface Encoder { void encode(File source, File output, int seconds) throws IOException, InterruptedException; }
-    private final Encoder encoder;
+    interface ScriptEncoder { LocalImageAnimationRenderer.RenderInfo encode(File source,File output,int seconds,String script) throws IOException,InterruptedException; }
+    private final ScriptEncoder encoder;
 
     LocalImageClipService(ProjectRepository repo, ArtifactVerifier verifier, File scratch, Encoder encoder) {
-        this.repo=repo; this.verifier=verifier; this.scratch=scratch; this.encoder=encoder;
+        this(repo,verifier,scratch,(source,output,seconds,script)->{encoder.encode(source,output,seconds);return null;});
+    }
+    LocalImageClipService(ProjectRepository repo,ArtifactVerifier verifier,File scratch,ScriptEncoder encoder){
+        this.repo=repo;this.verifier=verifier;this.scratch=scratch;this.encoder=encoder;
     }
 
     ArtifactVerifier.ArtifactCheckResult renderAndSave(String projectId, int scene, File source, String sha, int seconds)
@@ -28,7 +32,11 @@ final class LocalImageClipService {
         File saved=null;
         boolean committed=false;
         try {
-            encoder.encode(source,temp,seconds);
+            JSONObject artifacts=repo.loadWorkflowArtifacts(projectId);
+            JSONArray rows=artifacts==null?null:artifacts.optJSONArray("scenes");
+            JSONObject row=rows==null?null:rows.optJSONObject(scene-1);
+            String script=row==null?"":row.optString("scriptExcerpt",row.optString("text",""));
+            LocalImageAnimationRenderer.RenderInfo info=encoder.encode(source,temp,seconds,script);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Local animation interrupted");
             String outputSha=ProjectRepository.computeSha256Hex(temp);
             checkMedia(temp,outputSha,seconds);
@@ -44,6 +52,12 @@ final class LocalImageClipService {
                 entry.put("fileName",name); entry.put("mimeType","video/mp4");
                 entry.put("source","local_original_image"); entry.put("sourceImageSha256",sha);
                 entry.put("animationStyle",InfographicLayerPlan.STYLE);
+                if(info!=null){
+                    entry.put("revealLayerCount",info.layers);
+                    entry.put("ocrLineCount",info.ocrLines);
+                    entry.put("scriptMatchedLayerCount",info.scriptMatches);
+                    entry.put("revealTiming",info.scriptMatches>0?"SCRIPT_LABEL_ESTIMATED":"SPATIAL_FALLBACK");
+                }
                 entry.put("verifiedAtMs",System.currentTimeMillis());
             } catch(JSONException e){throw new IOException("Local metadata failed",e);}
             boolean ok=repo.updateWorkflowArtifacts(projectId,data -> {
@@ -81,3 +95,4 @@ final class LocalImageClipService {
         return r;
     }
 }
+

@@ -87,6 +87,9 @@ dependencies {
     implementation 'androidx.media3:media3-effect:1.5.1'
     // Bundled offline Latin OCR for timestamp/menu recovery, no cloud API or separate model download.
     implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // Bundled Hindi OCR for script-aligned original-image icon reveals.
+    implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }
+

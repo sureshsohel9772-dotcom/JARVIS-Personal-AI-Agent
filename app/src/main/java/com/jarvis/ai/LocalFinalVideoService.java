@@ -53,7 +53,7 @@ final class LocalFinalVideoService {
             ArtifactVerifier.ArtifactCheckResult a=verifier.verifyFlowLandscapeClipFile(f,sha);
             if(!a.verified)throw new IOException("Scene "+(i+1)+": "+a.detail);
             files.add(f);durations.add(a.durationMs);scripts.add(row.optString("scriptExcerpt"));
-            infographic &= InfographicLayerPlan.STYLE.equals(clip.optString("animationStyle"));
+            infographic &= InfographicLayerPlan.isInfographic(clip.optString("animationStyle"));
         }
         StringBuilder all=new StringBuilder();for(String s:scripts){if(all.length()>0)all.append(' ');all.append(s);}
         if(!LocalFinalEditPlan.normalize(all.toString()).equals(LocalFinalEditPlan.normalize(p.project.originalScript)))throw new IOException("Scene script differs from original");
@@ -95,3 +95,4 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+

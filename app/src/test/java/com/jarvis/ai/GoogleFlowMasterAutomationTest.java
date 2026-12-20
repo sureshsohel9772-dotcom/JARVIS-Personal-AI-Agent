@@ -185,6 +185,79 @@ public class GoogleFlowMasterAutomationTest {
         assertTrue(report.getJSONArray("diagnostics").length() >= 3);
     }
 
+    @Test
+    public void afterVerifiedDownloadAutomaticallyLeavesOldDetailAndStartsAllRemainingScenes() throws Exception {
+        String projectId = "flow-next-scene-after-download";
+        ProjectRepository repo = createProject(projectId, 4);
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.stayOnDetailAfterDownload = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 3000L), 100L, 500L, 500L, 10L, true);
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(outcome.waitingReason + ": " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(4, driver.countClicksMatching("Generate"));
+        assertEquals(3, driver.countClicksMatching("+ New"));
+        assertEquals(6, driver.handoffBackCount);
+        assertEquals("Animate scene 2 river boat", driver.enteredPrompts.get(1));
+        assertEquals("Animate scene 3 sunset mountain", driver.enteredPrompts.get(2));
+        JSONObject report = GoogleFlowSceneModels.buildFlowReport(repo.loadWorkflowArtifacts(projectId));
+        assertEquals(4, report.getInt("verifiedVideos"));
+        assertEquals(4, report.getInt("completedScenes"));
+    }
+
+    @Test
+    public void resumeSceneTwoFromOldVideoDetailPreservesVerifiedSceneOne() throws Exception {
+        String projectId = "flow-resume-next-scene-after-download";
+        ProjectRepository repo = createProject(projectId, 2);
+        addVerifiedClip(repo, projectId, 1);
+        File first = repo.resolveArtifactFile(projectId, "artifacts/clips/scene_0001.mp4");
+        String originalHash = ProjectRepository.computeSha256Hex(first);
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("googleFlowLastImportedScene", 1);
+            art.put("googleFlowCurrentScene", 2);
+            art.put("googleFlowCheckpoint", "IMAGE_PUBLISHED");
+            art.put("googleFlowActiveProjectTitleScene", 1);
+            art.put("googleFlowActiveProjectTitle", "Dec 19, 07:25 pm");
+        });
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.state = FakeScriptedDriver.ScreenState.VIDEO_DETAIL;
+        driver.activeSceneCounter = 1;
+        driver.stayOnDetailAfterDownload = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 3000L), 100L, 500L, 500L, 10L, true);
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(outcome.waitingReason + ": " + outcome.detail, StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(1, driver.countClicksMatching("Generate"));
+        assertEquals(1, driver.countClicksMatching("+ New"));
+        assertEquals(2, driver.handoffBackCount);
+        assertEquals(Collections.singletonList("Animate scene 2 river boat"), driver.enteredPrompts);
+        assertEquals(originalHash, ProjectRepository.computeSha256Hex(first));
+        assertEquals(2, GoogleFlowSceneModels.buildFlowReport(repo.loadWorkflowArtifacts(projectId)).getInt("verifiedVideos"));
+    }
+
+    @Test
+    public void blockedBackFromOldDetailDoesNotGenerateOrOverwriteCompletedClip() throws Exception {
+        String projectId = "flow-next-scene-blocked-back";
+        ProjectRepository repo = createProject(projectId, 2);
+        addVerifiedClip(repo, projectId, 1);
+        repo.updateWorkflowArtifacts(projectId, art -> art.put("googleFlowLastImportedScene", 1));
+        FakeScriptedDriver driver = new FakeScriptedDriver();
+        driver.state = FakeScriptedDriver.ScreenState.VIDEO_DETAIL;
+        driver.stayOnDetailAfterDownload = true;
+        driver.blockHandoffBack = true;
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()), grantedController(true),
+            (src, sn) -> null, new FakeClipImporter(repo, 3000L), 50L, 300L, 300L, 10L, true);
+        StepOutcome outcome = automation.execute(projectId);
+        assertEquals(StepOutcome.Type.WAITING_USER, outcome.type);
+        assertEquals("FLOW_NEXT_SCENE_HANDOFF_FAILED", outcome.waitingReason);
+        assertEquals(0, driver.countClicksMatching("Generate"));
+        assertEquals(1, driver.handoffBackCount);
+        assertEquals(1, GoogleFlowSceneModels.buildFlowReport(repo.loadWorkflowArtifacts(projectId)).getInt("verifiedVideos"));
+    }
+
     // 8 & 9. Download validation + SHA-256 read-back verification fails closed if corrupted
     @Test
     public void scenario08_09_readBackVerificationRejectsCorruptClipFile() throws Exception {
@@ -724,6 +797,9 @@ public class GoogleFlowMasterAutomationTest {
         boolean hiddenHomeRows = false;
         boolean nativeRecordingUi = false;
         boolean hiddenDetailModel = false;
+        boolean stayOnDetailAfterDownload = false;
+        boolean blockHandoffBack = false;
+        int handoffBackCount = 0;
         final List<String> visualDownloadTaps = new ArrayList<>();
 
         @Override public boolean supportsAdaptiveUiActions() { return nativeRecordingUi; }
@@ -866,7 +942,9 @@ public class GoogleFlowMasterAutomationTest {
             clickedLabels.add(label);
             clickedViewIds.add(viewId != null ? viewId : "");
 
-            if (state == ScreenState.HOME && "Dec 19, 07:25 pm".equals(label)) {
+            if (state == ScreenState.HOME && "+ New".equals(label)) {
+                state = ScreenState.COMPOSER_EMPTY;
+            } else if (state == ScreenState.HOME && "Dec 19, 07:25 pm".equals(label)) {
                 state = ScreenState.PROJECT_LIBRARY;
             } else if ("add_media_btn".equals(viewId) || "Add media".equalsIgnoreCase(label)) {
                 activeSceneCounter++;
@@ -886,7 +964,7 @@ public class GoogleFlowMasterAutomationTest {
             } else if ("menu_download".equals(viewId)) {
                 state = ScreenState.DOWNLOAD_DIALOG;
             } else if ("dialog_download_btn".equals(viewId) || "Download".equalsIgnoreCase(label)) {
-                state = ScreenState.COMPOSER_EMPTY;
+                state = stayOnDetailAfterDownload ? ScreenState.VIDEO_DETAIL : ScreenState.COMPOSER_EMPTY;
             }
             return ActionOutcome.success("ok", targetAlias);
         }
@@ -953,6 +1031,10 @@ public class GoogleFlowMasterAutomationTest {
 
         @Override
         public ActionOutcome goBack(String targetAlias) {
+            if (stayOnDetailAfterDownload && (state == ScreenState.VIDEO_DETAIL || state == ScreenState.PROJECT_LIBRARY)) {
+                handoffBackCount++;
+                if (!blockHandoffBack) state = state == ScreenState.VIDEO_DETAIL ? ScreenState.PROJECT_LIBRARY : ScreenState.HOME;
+            }
             return ActionOutcome.success("ok", targetAlias);
         }
 

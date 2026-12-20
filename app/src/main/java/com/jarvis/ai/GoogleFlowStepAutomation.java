@@ -841,7 +841,9 @@ public class GoogleFlowStepAutomation {
                 projectId, sceneNumber, SceneState.WAITING_USER, composerOutcome.targetPackage,
                 composerOutcome.code,
                 composerOutcome.detail,
-                "Flow में नया Project खोलकर 'Create' या 'Upload' स्क्रीन पर Resume दबाएँ।",
+                "FLOW_NEXT_SCENE_HANDOFF_FAILED".equals(composerOutcome.code)
+                    ? "पिछली Scene सुरक्षित है। Flow की Home स्क्रीन पर लौटकर Resume दबाएँ।"
+                    : "Flow में नया Project खोलकर 'Create' या 'Upload' स्क्रीन पर Resume दबाएँ।",
                 telemetry, diagnosticsListener
             );
         }
@@ -1910,6 +1912,15 @@ public class GoogleFlowStepAutomation {
         int dismissedBanners = 0;
         int uploadAttempts = 0;
         int loadingWaits = 0;
+        int handoffBacks = 0;
+        // Only the next ungenerated scene after a successfully verified clip may leave the
+        // previous result/project automatically. Post-Generate stages are handled separately.
+        final boolean previousClipHandoff = artifacts != null && sceneNumber > 1
+            && artifacts.optInt("googleFlowLastImportedScene", 0) == sceneNumber - 1
+            && telemetry.verifiedClipCount > 0;
+        final String currentSceneProject = artifacts != null
+            && artifacts.optInt("googleFlowActiveProjectTitleScene", 0) == sceneNumber
+            ? artifacts.optString("googleFlowActiveProjectTitle", "") : "";
         String activeCheckpoint = artifacts != null ? artifacts.optString("googleFlowCheckpoint", "") : "";
         String canonicalImageName = String.format(Locale.US, "JARVIS_Flow_Scene_%04d", sceneNumber);
 
@@ -1960,6 +1971,50 @@ public class GoogleFlowStepAutomation {
             String netErr = UiCheckHelper.detectTransientNetworkError(fg.elements);
             if (!netErr.isEmpty()) {
                 return ActionOutcome.error("FLOW_NETWORK_ERROR", "Network error: " + netErr, fg.targetPackage);
+            }
+
+            // Download confirmation leaves Flow on the old video detail, not on a fresh
+            // composer. Exit that result and its library BEFORE persisting a project title
+            // for the next scene. Never scroll the old result or reuse its video tile.
+            if (previousClipHandoff && !clickedNew && !clickedHomeAnimate) {
+                if (screenState == UiCheckHelper.FlowScreenState.UNKNOWN
+                    && driver.supportsFlowVisualDownloadNavigation()) {
+                    fg = inspectFlowNavigationWithVisual(fg);
+                    if (!isLiveFlow(fg)) {
+                        return ActionOutcome.error("FLOW_NAVIGATION_INTERRUPTED",
+                            "Flow foreground changed during next-scene handoff.", fg.targetPackage);
+                    }
+                    screenState = UiCheckHelper.classifyGoogleFlowScreenState(fg.elements, fg.targetPackage);
+                }
+                String previousSurface = completedSceneSurface(fg.elements);
+                boolean currentLibrary = "LIBRARY".equals(previousSurface)
+                    && handoffBacks == 0 && !currentSceneProject.isEmpty()
+                    && FlowDownloadRecovery.matchesProjectHeader(fg.elements, currentSceneProject);
+                if (!previousSurface.isEmpty() && !currentLibrary) {
+                    if (++handoffBacks > 4) {
+                        return ActionOutcome.error("FLOW_NEXT_SCENE_HANDOFF_FAILED",
+                            "Could not leave the previous verified scene safely.", fg.targetPackage);
+                    }
+                    telemetry.currentAction = "LEAVING_COMPLETED_SCENE_" + (sceneNumber - 1);
+                    telemetry.nextAutomaticAction = "Return to Flow Home and open a fresh project for Scene " + sceneNumber;
+                    emitLiveDiag(diagnosticsListener, telemetry);
+                    final String before = buildScreenFingerprint(fg.elements, fg.targetPackage);
+                    ActionOutcome back = driver.goBack("google_flow");
+                    ActionOutcome next = awaitCompletedSceneExit(before, previousSurface);
+                    if (!isLiveFlow(next) || before.equals(buildScreenFingerprint(next.elements, next.targetPackage))
+                        || previousSurface.equals(completedSceneSurface(next.elements))
+                        || !isRecognizedNextSceneSurface(next.elements)) {
+                        return ActionOutcome.error("FLOW_NEXT_SCENE_HANDOFF_FAILED",
+                            "Previous scene is verified and saved, but Flow Back transition was not confirmed.",
+                            next.targetPackage);
+                    }
+                    logDiag(projectId, sceneNumber, next.targetPackage, SceneState.PREPARING_FLOW,
+                        next.elements, "leave_completed_scene", "ok",
+                        previousSurface + " -> " + classifyFlowUiScreen(next.elements, next.targetPackage)
+                            + (back.ok ? "" : " (transition verified despite Back result)"));
+                    fg = next;
+                    continue;
+                }
             }
 
             // Persist open project title whenever inside a Flow project so Resume reuses it cleanly.
@@ -2363,6 +2418,53 @@ public class GoogleFlowStepAutomation {
                 + classifyFlowUiScreen(fg.elements, fg.targetPackage) + ")।",
             fg.targetPackage
         );
+    }
+
+    /** A result surface can never be the composer of a fresh scene. Library is checked
+     * first because the generic VIDEO_READY classifier also recognizes its video cards. */
+    private String completedSceneSurface(List<UiElementInfo> elements) {
+        if (FlowDownloadRecovery.isHome(elements)
+            || UiCheckHelper.findPromptInputField(elements) != null
+            || UiCheckHelper.isCreateMenuScreen(elements)
+            || UiCheckHelper.isEmptyProjectScreen(elements)) return "";
+        if (FlowDownloadRecovery.isDownloadDialog(elements)) return "DOWNLOAD_DIALOG";
+        if (FlowDownloadRecovery.isVideoMenu(elements)) return "VIDEO_MENU";
+        if (FlowDownloadRecovery.isProjectLibrary(elements)
+            || UiCheckHelper.isProjectWithAssetsScreen(elements)) return "LIBRARY";
+        if (FlowDownloadRecovery.isVideoDetail(elements)
+            || UiCheckHelper.classifyGoogleFlowScreenState(elements, JarvisAccessibilityService.PKG_GOOGLE_FLOW)
+                == UiCheckHelper.FlowScreenState.VIDEO_READY) return "VIDEO_RESULT";
+        return "";
+    }
+
+    private boolean isRecognizedNextSceneSurface(List<UiElementInfo> elements) {
+        if (!completedSceneSurface(elements).isEmpty()) return true;
+        UiCheckHelper.FlowScreenState state = UiCheckHelper.classifyGoogleFlowScreenState(
+            elements, JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+        return FlowDownloadRecovery.isHome(elements)
+            || state == UiCheckHelper.FlowScreenState.HOME_SCREEN
+            || state == UiCheckHelper.FlowScreenState.EMPTY_PROJECT_SCREEN
+            || state == UiCheckHelper.FlowScreenState.CREATE_MENU
+            || state == UiCheckHelper.FlowScreenState.VIDEO_COMPOSER;
+    }
+
+    private ActionOutcome awaitCompletedSceneExit(String beforeFingerprint, String previousSurface) {
+        long deadline = System.currentTimeMillis() + Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS);
+        ActionOutcome next;
+        do {
+            next = driver.inspectScreen("google_flow");
+            if (!isLiveFlow(next)) return next;
+            if (!isRecognizedNextSceneSurface(next.elements) && driver.supportsFlowVisualDownloadNavigation()) {
+                next = inspectFlowNavigationWithVisual(next);
+                if (!isLiveFlow(next)) return next;
+            }
+            if (isRecognizedNextSceneSurface(next.elements)
+                && !previousSurface.equals(completedSceneSurface(next.elements))
+                && !beforeFingerprint.equals(buildScreenFingerprint(next.elements, next.targetPackage))) return next;
+            if (System.currentTimeMillis() >= deadline || Thread.currentThread().isInterrupted()) break;
+            sleepQuietly(Math.max(10L, pollIntervalMs));
+        } while (true);
+        return next;
     }
 
     private StepOutcome selectExactSceneImageInPicker(

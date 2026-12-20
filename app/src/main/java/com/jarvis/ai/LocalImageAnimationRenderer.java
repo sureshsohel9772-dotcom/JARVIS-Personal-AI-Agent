@@ -32,8 +32,9 @@ final class LocalImageAnimationRenderer {
     private static final int EGL_RECORDABLE_ANDROID=0x3142;
     private LocalImageAnimationRenderer() {}
     static final class RenderInfo {
-        final int layers,scriptMatches,ocrLines;
-        RenderInfo(int layers,int matches,int lines){this.layers=layers;scriptMatches=matches;ocrLines=lines;}
+        final int layers,scriptMatches,ocrLines,textLayers,iconLayers;
+        RenderInfo(int layers,int matches,int lines){this(layers,matches,lines,0,0);}
+        RenderInfo(int layers,int matches,int lines,int texts,int icons){this.layers=layers;scriptMatches=matches;ocrLines=lines;textLayers=texts;iconLayers=icons;}
     }
 
     static RenderInfo render(File source, File dest, int seconds, String script) throws IOException, InterruptedException {
@@ -62,7 +63,7 @@ final class LocalImageAnimationRenderer {
             if(sample!=image) sample.recycle();
             java.util.List<InfographicLayerPlan.Label> labels=InfographicOcr.read(image,sampleW,sampleH);
             checkInterrupted();
-            InfographicLayerPlan plan=InfographicLayerPlan.analyze(pixels,sampleW,sampleH,script,labels);
+            ArtworkRevealPlan plan=ArtworkRevealPlan.analyze(pixels,sampleW,sampleH,script,labels);
             int color=sampleBackdrop(pixels,sampleW,sampleH);
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",WIDTH,HEIGHT);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -76,7 +77,8 @@ final class LocalImageAnimationRenderer {
             muxer=new MediaMuxer(dest.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             drain=new Drain(codec,muxer);
             Bitmap backdrop=makeBackdrop(image,plan,color);
-            try {gl=new GlScene(surface,image,backdrop,color,plan);} finally {backdrop.recycle();}
+            Bitmap mask=null;
+            try {mask=makeMask(plan);gl=new GlScene(surface,image,backdrop,mask,color,plan);} finally {backdrop.recycle();if(mask!=null)mask.recycle();}
             long deadline=android.os.SystemClock.elapsedRealtime()+90_000L;
             int frames=seconds*FPS;
             for(int f=0;f<frames;f++) {
@@ -91,7 +93,7 @@ final class LocalImageAnimationRenderer {
             if(!drain.started || drain.samples<=0) throw new IOException("Encoder produced no video samples");
             muxer.stop(); drain.started=false;
             success=true;
-            return new RenderInfo(plan.layers.size(),plan.scriptMatchedLayers,labels.size());
+            return new RenderInfo(plan.layers.size(),plan.scriptMatchedLayers,labels.size(),plan.textLayers,plan.iconLayers);
         } catch (RuntimeException e) {
             throw new IOException("Android video encoder: "+e.getMessage(),e);
         } finally {
@@ -126,7 +128,7 @@ final class LocalImageAnimationRenderer {
     }
 
     /** Retain the actual background outside artwork groups and cover groups with a clean source patch. */
-    private static Bitmap makeBackdrop(Bitmap image,InfographicLayerPlan plan,int color) {
+    private static Bitmap makeBackdrop(Bitmap image,ArtworkRevealPlan plan,int color) {
         Bitmap out=image.copy(Bitmap.Config.ARGB_8888,true);
         if(out==null)throw new IllegalStateException("Backdrop allocation failed");
         Canvas canvas=new Canvas(out);Paint paint=new Paint();
@@ -137,13 +139,21 @@ final class LocalImageAnimationRenderer {
                 tile=Bitmap.createBitmap(image,rect.left,rect.top,rect.width(),rect.height());
                 paint.setShader(new BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));
             } else paint.setColor(color);
-            for(InfographicLayerPlan.Box b:plan.layers) canvas.drawRect(toPixels(b,plan,image),paint);
+            // A clean source patch fills the backdrop at its original scale.
+            // No faded silhouettes or panel outlines on the initially blank page.
+            canvas.drawRect(0,0,out.getWidth(),out.getHeight(),paint);
             return out;
         } catch(RuntimeException e){out.recycle();throw e;}
         finally {if(tile!=null&&tile!=image)tile.recycle();}
     }
 
-    private static Rect toPixels(InfographicLayerPlan.Box b,InfographicLayerPlan p,Bitmap image){
+    private static Bitmap makeMask(ArtworkRevealPlan plan){
+        int[] colors=new int[plan.owners.length];
+        for(int i=0;i<colors.length;i++)colors[i]=0xff000000|(plan.owners[i]<<16);
+        return Bitmap.createBitmap(colors,plan.width,plan.height,Bitmap.Config.ARGB_8888);
+    }
+
+    private static Rect toPixels(InfographicLayerPlan.Box b,ArtworkRevealPlan p,Bitmap image){
         return new Rect((int)Math.round(image.getWidth()*b.left/(double)p.width),
             (int)Math.round(image.getHeight()*b.top/(double)p.height),
             (int)Math.round(image.getWidth()*b.right/(double)p.width),
@@ -191,11 +201,11 @@ final class LocalImageAnimationRenderer {
         EGLDisplay display=EGL14.EGL_NO_DISPLAY;
         EGLContext context=EGL14.EGL_NO_CONTEXT;
         EGLSurface window=EGL14.EGL_NO_SURFACE;
-        int program,texture,backdropTexture,pos,uv,sampler,alpha;
+        int program,texture,backdropTexture,maskTexture,pos,uv,sampler,alpha,maskSampler,layerUniform;
         final float r,g,b,sx,sy;
-        final InfographicLayerPlan plan;
+        final ArtworkRevealPlan plan;
         final FloatBuffer vertices;
-        GlScene(Surface surface,Bitmap image,Bitmap backdrop,int bg,InfographicLayerPlan plan) throws IOException {
+        GlScene(Surface surface,Bitmap image,Bitmap backdrop,Bitmap mask,int bg,ArtworkRevealPlan plan) throws IOException {
             this.plan=plan;
             r=((bg>>16)&255)/255f;g=((bg>>8)&255)/255f;b=(bg&255)/255f;
             float imageRatio=image.getWidth()/(float)image.getHeight(), viewRatio=WIDTH/(float)HEIGHT;
@@ -213,7 +223,7 @@ final class LocalImageAnimationRenderer {
                 window=EGL14.eglCreateWindowSurface(display,configs[0],surface,new int[]{EGL14.EGL_NONE},0);
                 if(context==EGL14.EGL_NO_CONTEXT||window==EGL14.EGL_NO_SURFACE||!EGL14.eglMakeCurrent(display,window,window,context)) throw new IOException("Encoder surface binding failed");
                 int vs=shader(GLES20.GL_VERTEX_SHADER,"attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){gl_Position=vec4(aPos,0.0,1.0);vUv=aUv;}");
-                int fs=shader(GLES20.GL_FRAGMENT_SHADER,"precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){vec4 c=texture2D(uTex,vUv);gl_FragColor=vec4(c.rgb,c.a*uAlpha);}");
+                int fs=shader(GLES20.GL_FRAGMENT_SHADER,"precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; uniform sampler2D uMask; uniform float uLayer; void main(){if(uLayer>0.5 && abs(texture2D(uMask,vUv).r*255.0-uLayer)>0.5)discard;vec4 c=texture2D(uTex,vUv);gl_FragColor=vec4(c.rgb,c.a*uAlpha);}");
                 program=GLES20.glCreateProgram(); GLES20.glAttachShader(program,vs);GLES20.glAttachShader(program,fs);GLES20.glLinkProgram(program);
                 int[] ok=new int[1]; GLES20.glGetProgramiv(program,GLES20.GL_LINK_STATUS,ok,0);
                 GLES20.glDeleteShader(vs);GLES20.glDeleteShader(fs);
@@ -222,6 +232,11 @@ final class LocalImageAnimationRenderer {
                 alpha=GLES20.glGetUniformLocation(program,"uAlpha");sampler=GLES20.glGetUniformLocation(program,"uTex");
                 texture=upload(image);
                 backdropTexture=upload(backdrop);
+                maskSampler=GLES20.glGetUniformLocation(program,"uMask");
+                layerUniform=GLES20.glGetUniformLocation(program,"uLayer");
+                maskTexture=upload(mask);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_NEAREST);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_NEAREST);
             } catch(IOException|RuntimeException e){close();throw e;}
         }
         private int upload(Bitmap bitmap)throws IOException{
@@ -242,12 +257,17 @@ final class LocalImageAnimationRenderer {
             GLES20.glUseProgram(program);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glUniform1i(sampler,0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,maskTexture);
+            GLES20.glUniform1i(maskSampler,1);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glUniform1f(layerUniform,0);
             GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA,GLES20.GL_ONE_MINUS_SRC_ALPHA);
             quad(backdropTexture,0,0,1,1,1,0,0,1);
-            if(p>=.75f){
+            if(p>=.84f){
                 // Hold the complete original artwork, then move the entire page offscreen.
-                float scroll=InfographicLayerPlan.scroll(p);
+                float scroll=InfographicLayerPlan.ease((p-.88f)/.115f);
                 if(scroll<1)quad(texture,0,0,1,1,1,-2*scroll,0,1);
             } else {
                 for(int i=0;i<plan.layers.size();i++){
@@ -256,7 +276,12 @@ final class LocalImageAnimationRenderer {
                     InfographicLayerPlan.Box b=plan.layers.get(i);
                     float l=b.left/(float)plan.width,t=b.top/(float)plan.height,
                         right=b.right/(float)plan.width,bottom=b.bottom/(float)plan.height;
-                    quad(texture,l,t,l+(right-l)*m.reveal,bottom,m.scale,m.dx*2,-m.dy*2,m.alpha);
+                    GLES20.glUniform1f(layerUniform,i+1);
+                    quad(texture,l,t,right,bottom,m.scale,m.dx*2,-m.dy*2,m.alpha);
+                }
+                if(p>=.78f){
+                    GLES20.glUniform1f(layerUniform,0);
+                    quad(texture,0,0,1,1,1,0,0,InfographicLayerPlan.ease((p-.78f)/.06f));
                 }
             }
             GLES20.glDisableVertexAttribArray(pos);GLES20.glDisableVertexAttribArray(uv);
@@ -285,6 +310,7 @@ final class LocalImageAnimationRenderer {
                 if(program!=0) GLES20.glDeleteProgram(program);
                 if(texture!=0) GLES20.glDeleteTextures(1,new int[]{texture},0);
                 if(backdropTexture!=0) GLES20.glDeleteTextures(1,new int[]{backdropTexture},0);
+                if(maskTexture!=0) GLES20.glDeleteTextures(1,new int[]{maskTexture},0);
             }
             EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);
             if(window!=EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display,window);

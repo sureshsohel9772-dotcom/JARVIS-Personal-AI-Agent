@@ -10,7 +10,7 @@ import java.util.Collections;
 final class InfographicLayerPlan {
     static final String STYLE = "SCRIPT_PANEL_REVEAL_V3";
     static final String PREVIOUS_STYLE = "REGION_REVEAL_V2";
-    static boolean isInfographic(String style){return STYLE.equals(style)||PREVIOUS_STYLE.equals(style);}
+    static boolean isInfographic(String style){return STYLE.equals(style)||PREVIOUS_STYLE.equals(style)||ArtworkRevealPlan.STYLE.equals(style);}
     private static final int MAX_LAYERS = 14;
     static final class Box {
         final int left, top, right, bottom;

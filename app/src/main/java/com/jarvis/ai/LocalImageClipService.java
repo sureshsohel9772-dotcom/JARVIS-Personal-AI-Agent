@@ -51,12 +51,14 @@ final class LocalImageClipService {
                 entry.put("sceneNumber",scene);entry.put("relativePath","artifacts/clips/"+name);
                 entry.put("fileName",name); entry.put("mimeType","video/mp4");
                 entry.put("source","local_original_image"); entry.put("sourceImageSha256",sha);
-                entry.put("animationStyle",InfographicLayerPlan.STYLE);
+                entry.put("animationStyle",ArtworkRevealPlan.STYLE);
                 if(info!=null){
                     entry.put("revealLayerCount",info.layers);
                     entry.put("ocrLineCount",info.ocrLines);
+                    entry.put("textRevealLayerCount",info.textLayers);
+                    entry.put("iconRevealLayerCount",info.iconLayers);
                     entry.put("scriptMatchedLayerCount",info.scriptMatches);
-                    entry.put("revealTiming",info.scriptMatches>0?"SCRIPT_LABEL_ESTIMATED":"SPATIAL_FALLBACK");
+                    entry.put("revealTiming",info.scriptMatches>0?"SCRIPT_ORDER_ESTIMATED":"SPATIAL_FALLBACK");
                 }
                 entry.put("verifiedAtMs",System.currentTimeMillis());
             } catch(JSONException e){throw new IOException("Local metadata failed",e);}

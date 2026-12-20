@@ -701,7 +701,9 @@ public class GoogleFlowStepAutomation {
         boolean retryContext = retryComposer || retryRebuild || FlowGenerationFailure.isRetryStage(flowStage)
             || (hasActiveStageForScene && artifacts.optInt("googleFlowHighDemandRetryScene",0)==sceneNumber);
         ActionOutcome currentRetryScreen = (retryContext || hasActiveStageForScene) ? driver.inspectScreen("google_flow") : null;
-        boolean keepLive = isLiveFlow(currentRetryScreen) && (retryContext || hasActiveStageForScene);
+        boolean keepLive = isLiveFlow(currentRetryScreen) && (retryContext
+            || (hasActiveStageForScene && !FlowDownloadRecovery.isHome(currentRetryScreen.elements)
+                && FlowDownloadRecovery.isNavigable(currentRetryScreen.elements)));
         boolean launched = keepLive || driver.launchApp("google_flow");
         if (!launched) {
             String verifiedPkg = driver.getVerifiedPackage("google_flow");

@@ -8,9 +8,10 @@ import java.util.Collections;
  * Finds safely separable artwork groups on a pale infographic. OCR locates labels for script ordering; it never rewrites or regenerates source text.
  */
 final class InfographicLayerPlan {
-    static final String STYLE = "SCRIPT_PANEL_REVEAL_V3";
+    static final String STYLE = ArtworkRevealPlan.STYLE;
+    static final String LEGACY_SCRIPT_STYLE = "SCRIPT_PANEL_REVEAL_V3";
     static final String PREVIOUS_STYLE = "REGION_REVEAL_V2";
-    static boolean isInfographic(String style){return STYLE.equals(style)||PREVIOUS_STYLE.equals(style)||ArtworkRevealPlan.STYLE.equals(style);}
+    static boolean isInfographic(String style){return STYLE.equals(style)||PREVIOUS_STYLE.equals(style)||LEGACY_SCRIPT_STYLE.equals(style);}
     private static final int MAX_LAYERS = 14;
     static final class Box {
         final int left, top, right, bottom;

@@ -31,7 +31,9 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     private final ChatGptStepAutomation chatGptAutomation;
     private final MetaAiStepAutomation metaAiAutomation;
     private final GoogleFlowStepAutomation googleFlowAutomation;
-    private final VnEditorStepAutomation vnEditorAutomation;
+    private final LocalFinalVideoService finalEditor;
+    private final LocalFinalVideoPublisher finalPublisher;
+    private final java.util.concurrent.atomic.AtomicLong editorEpoch=new java.util.concurrent.atomic.AtomicLong();
 
     public AndroidYouTubeStepExecutor(Context context, ProjectRepository projectRepository) {
         this(
@@ -118,7 +120,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             artifactVerifier,
             resolvedPermController
         );
-        this.vnEditorAutomation = new VnEditorStepAutomation(projectRepository, automationDriver);
+        finalEditor=new LocalFinalVideoService(projectRepository,artifactVerifier,new AndroidLocalFinalExporter(appContext),appContext.getCacheDir());
+        finalPublisher=new LocalFinalVideoPublisher(appContext);
     }
 
     public interface DiagnosticsSink {
@@ -133,6 +136,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
 
     @Override
     public void cancelCurrentStep() {
+        editorEpoch.incrementAndGet();
         automationDriver.cancelPendingOperations();
     }
 
@@ -148,6 +152,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             return StepOutcome.fatalError("Unknown workflow step: " + step.stepKey);
         }
 
+        final long epoch=editorEpoch.get();
         if (stepType.targetApp != null && !stepType.targetApp.isEmpty()) {
             automationDriver.beginSession(stepType.targetApp);
         } else {
@@ -211,10 +216,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 );
                 break;
             case VN_EDITOR_HANDOFF:
-                outcome = vnEditorAutomation.execute(task.projectId);
+                outcome = executeLocalEditor(task.projectId,epoch,sink);
                 break;
             case FINAL_OUTPUT_VERIFICATION:
-                outcome = executeFinalOutputVerification(task.projectId);
+                outcome = executeLocalFinalVerification(task.projectId,epoch,sink);
                 break;
             default:
                 return StepOutcome.fatalError("Unhandled step: " + step.stepKey);
@@ -329,8 +334,52 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         );
     }
 
-    private StepOutcome executeFinalOutputVerification(String projectId) {
-        return verifyFinalOutput(projectRepository, artifactVerifier, projectId);
+    private StepOutcome executeLocalEditor(String id,long epoch,DiagnosticsSink sink){
+        try{
+            ArtifactCheckResult a=finalEditor.render(id,()->editorEpoch.get()!=epoch,action->{
+                if(sink!=null&&editorEpoch.get()==epoch){
+                    TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
+                    d.currentAction=action;d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                    d.actualForegroundApp=automationDriver.getObservedForegroundPackage();
+                    d.nextAction="Verify and publish 1080p MP4";d.updatedAtMs=System.currentTimeMillis();
+                    sink.onDiagnosticsUpdated(id,d);
+                }
+            });
+            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, narration + Hindi subtitles + transition SFX.");
+        }catch(InterruptedException e){
+            return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
+        }catch(Exception e){
+            return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");
+        }
+    }
+
+    private StepOutcome executeLocalFinalVerification(String id,long epoch,DiagnosticsSink sink){
+        JSONObject art=projectRepository.loadWorkflowArtifacts(id);
+        JSONObject meta=art==null?null:art.optJSONObject("finalExportedVideo");
+        // Upgrade an old Step 9 awaiting its manual export; regenerate invalid local outputs on Resume.
+        if(meta==null||LocalFinalVideoService.SOURCE.equals(meta.optString("source"))){
+            StepOutcome edit=executeLocalEditor(id,epoch,sink);
+            if(edit.type!=StepOutcome.Type.COMPLETED)return edit;
+        }
+        StepOutcome result=verifyFinalOutput(projectRepository,artifactVerifier,id);
+        if(result.type!=StepOutcome.Type.COMPLETED)return result;
+        art=projectRepository.loadWorkflowArtifacts(id);meta=art==null?null:art.optJSONObject("finalExportedVideo");
+        if(meta==null||!LocalFinalVideoService.SOURCE.equals(meta.optString("source")))return result;
+        String sha=meta.optString("sha256"),name=meta.optString("fileName");
+        File file=projectRepository.resolveArtifactFile(id,meta.optString("relativePath"));
+        try{
+            String uri=finalPublisher.publish(file,name,sha,()->editorEpoch.get()!=epoch);
+            boolean saved=projectRepository.updateWorkflowArtifacts(id,data->{
+                JSONObject cur=data.optJSONObject("finalExportedVideo");
+                if(cur==null||!sha.equals(cur.optString("sha256")))throw new org.json.JSONException("Final data changed");
+                cur.put("galleryUri",uri).put("galleryFolder",LocalFinalVideoPublisher.FOLDER).put("galleryVerified",true);
+                data.put("finalExportedVideo",cur);
+            });
+            if(!saved)throw new java.io.IOException("Could not save Gallery metadata");
+            return StepOutcome.completed(result.detail+" Gallery: "+LocalFinalVideoPublisher.FOLDER+name);
+        }catch(Exception e){
+            return StepOutcome.waitingUser("Final MP4 सुरक्षित है; Gallery export: "+e.getMessage(),"LOCAL_FINAL_PUBLISH_FAILED","Resume दबाएँ।");
+        }
     }
 
     static StepOutcome verifyFinalOutput(
@@ -353,7 +402,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             return StepOutcome.waitingUser(
                 "Final Output Verification: अभी कोई exported MP4 फ़ाइल सत्यापित नहीं है।",
                 "FINAL_MP4_MISSING",
-                "VN Editor से 1080p MP4 export करने के बाद JARVIS में '🎬 Import Final MP4' दबाकर फ़ाइल चुनें ताकि duration, resolution, audio track और SHA-256 जांचा जा सके।"
+                "Resume दबाएँ ताकि JARVIS final MP4 बनाए और verify करे।"
             );
         }
 
@@ -361,6 +410,18 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         String expectedSha = finalVid.optString("sha256", "");
         File resolved = projectRepository.resolveArtifactFile(projectId, path);
         ArtifactCheckResult videoCheck = artifactVerifier.verifyFinalMp4Output(resolved, expectedSha);
+        if(LocalFinalVideoService.SOURCE.equals(finalVid.optString("source"))){
+            try{
+                ProjectResult p=projectRepository.loadProject(projectId);
+                if(!p.ok||p.project==null||expectedSha.length()!=64
+                    ||!LocalFinalVideoService.signature(p.project,artifacts.optJSONArray("generatedClips")).equals(finalVid.optString("inputSignature"))
+                    ||!audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256")))
+                    throw new java.io.IOException("Local output inputs changed");
+                LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
+            }catch(java.io.IOException e){
+                return StepOutcome.waitingUser("Local Final verification: "+e.getMessage(),"LOCAL_FINAL_STALE_OR_INVALID","Resume दबाएँ।");
+            }
+        }
         if (!videoCheck.verified) {
             return StepOutcome.waitingUser(
                 "Final MP4 Verification विफल: " + videoCheck.detail,
@@ -369,7 +430,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             );
         }
 
-        projectRepository.updateWorkflowArtifacts(projectId, art -> {
+        boolean persisted=projectRepository.updateWorkflowArtifacts(projectId, art -> {
             JSONObject updatedMeta = art.optJSONObject("finalExportedVideo");
             if (updatedMeta == null) {
                 updatedMeta = new JSONObject();
@@ -388,6 +449,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             art.put("finalExportedVideo", updatedMeta);
         });
 
+        if(!persisted)return StepOutcome.retryableError("Final verification metadata not saved");
         return StepOutcome.completed(
             String.format(
                 Locale.US,

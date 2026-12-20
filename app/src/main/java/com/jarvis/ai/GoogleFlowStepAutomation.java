@@ -4973,7 +4973,7 @@ public class GoogleFlowStepAutomation {
             "Select Google Flow mode or update JARVIS.", telemetry, listener);
         JSONArray rows=artifacts.optJSONArray("scenes");
         JSONObject script=rows!=null?rows.optJSONObject(sceneNumber-1):null;
-        int seconds=LocalImageAnimationPlan.durationSeconds(script!=null?script.optString("text",""):"",
+        int seconds=LocalImageAnimationPlan.durationSeconds(script!=null?script.optString("scriptExcerpt",script.optString("text","")):"",
             script!=null?script.optInt("durationSeconds",0):0);
         telemetry.currentAction="RENDERING_LOCAL_ORIGINAL_IMAGE";
         telemetry.currentUiScreen="LOCAL_RENDERER";

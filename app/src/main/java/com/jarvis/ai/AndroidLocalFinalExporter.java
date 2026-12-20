@@ -1,0 +1,181 @@
+package com.jarvis.ai;
+
+import android.content.Context;
+import android.graphics.*;
+import android.media.*;
+import android.net.Uri;
+import android.os.*;
+import android.text.*;
+import androidx.media3.common.*;
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.effect.*;
+import androidx.media3.transformer.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+import com.jarvis.ai.LocalFinalVideoService.*;
+
+/** Native Media3 editor: clip timeline, original narration, captions and quiet transition SFX. */
+@UnstableApi
+final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter {
+    private final Context ctx;
+    AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();}
+    @Override public AudioInfo inspect(File audio)throws IOException{
+        MediaExtractor x=new MediaExtractor();
+        try{
+            x.setDataSource(audio.getAbsolutePath());
+            for(int i=0;i<x.getTrackCount();i++){
+                MediaFormat f=x.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);
+                if(mime==null||!mime.startsWith("audio/"))continue;
+                long us=f.containsKey(MediaFormat.KEY_DURATION)?f.getLong(MediaFormat.KEY_DURATION):0;
+                if(us<=0){
+                    MediaMetadataRetriever r=new MediaMetadataRetriever();
+                    try{r.setDataSource(audio.getAbsolutePath());us=1000L*Long.parseLong(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));}
+                    finally{try{r.release();}catch(Exception ignored){}}
+                }
+                int rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE),channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                if(us<=0||rate<8000||rate>192000||channels<1||channels>2)throw new IOException("Unsupported voice-over format");
+                if(us>30L*60*1000000)throw new IOException("Editor supports narration up to 30 minutes");
+                return new AudioInfo(Math.round(us/1000.0),rate,channels);
+            }
+            throw new IOException("No audio track found");
+        }catch(RuntimeException e){throw new IOException("Voice-over metadata could not be read",e);}
+        finally{x.release();}
+    }
+    @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
+        File sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
+        try{
+            sfx(sound,plan,info,cancel);
+            List<EditedMediaItem> items=new ArrayList<>();
+            for(int i=0;i<clips.size();i++){
+                LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+                List<Effect> effects=Arrays.asList(new SpeedChangeEffect(scene.speed()),
+                    FrameDropEffect.createDefaultFrameDropEffect(30f),
+                    Presentation.createForWidthAndHeight(1920,1080,Presentation.LAYOUT_SCALE_TO_FIT));
+                items.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(clips.get(i))))
+                    .setRemoveAudio(true).setDurationUs(scene.source*1000L)
+                    .setEffects(new Effects(Collections.emptyList(),effects)).build());
+            }
+            EditedMediaItem narration=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voice)))
+                .setRemoveVideo(true).setDurationUs(info.duration*1000L)
+                .setEffects(new Effects(Collections.singletonList(new ToInt16PcmAudioProcessor()),Collections.emptyList())).build();
+            EditedMediaItem effectsTrack=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(sound)))
+                .setRemoveVideo(true).setDurationUs(info.duration*1000L).build();
+            Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(items).build(),
+                new EditedMediaItemSequence.Builder(narration).build(),
+                new EditedMediaItemSequence.Builder(effectsTrack).build())
+                .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
+                    Collections.<TextureOverlay>singletonList(new Captions(plan)))))).build();
+            if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
+            run(composition,output,plan.duration,cancel,progress);
+            checkTracks(output,plan.duration);
+        }finally{sound.delete();}
+    }
+    private static void checkTracks(File f,long duration)throws IOException{
+        MediaExtractor x=new MediaExtractor(); boolean audio=false,video=false;
+        try{
+            x.setDataSource(f.getAbsolutePath());
+            for(int i=0;i<x.getTrackCount();i++){
+                MediaFormat m=x.getTrackFormat(i);String mime=m.getString(MediaFormat.KEY_MIME);
+                if(mime==null||(!mime.startsWith("audio/")&&!mime.startsWith("video/")))continue;
+                if(!m.containsKey(MediaFormat.KEY_DURATION)||Math.abs(m.getLong(MediaFormat.KEY_DURATION)/1000L-duration)>Math.max(650,Math.min(1200,duration/100)))
+                    throw new IOException("Exported "+mime+" track duration mismatch");
+                if(mime.startsWith("audio/"))audio=true;else video=true;
+            }
+            if(!audio||!video)throw new IOException("Missing final audio or video track");
+        }finally{x.release();}
+    }
+    private void run(Composition composition,File output,long duration,Cancellation cancel,Progress progress)throws Exception{
+        HandlerThread thread=new HandlerThread("jarvis-local-editor");thread.start();
+        Handler handler=new Handler(thread.getLooper());CountDownLatch done=new CountDownLatch(1);
+        AtomicReference<Transformer> active=new AtomicReference<>();AtomicReference<Throwable> err=new AtomicReference<>();
+        int bitrate=(int)Math.max(850000,Math.min(6000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));
+        Runnable stop=()->{try{Transformer t=active.getAndSet(null);if(t!=null)t.cancel();}
+            catch(RuntimeException e){err.compareAndSet(null,e);}finally{done.countDown();}};
+        handler.post(()->{
+            try{
+                if(cancel.cancelled()){done.countDown();return;}
+                DefaultEncoderFactory factory=new DefaultEncoderFactory.Builder(ctx)
+                    .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                    .setEnableFallback(true).build();
+                Transformer t=new Transformer.Builder(ctx).setLooper(thread.getLooper()).setEncoderFactory(factory)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC).setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .addListener(new Transformer.Listener(){
+                        @Override public void onCompleted(Composition c,ExportResult r){active.set(null);done.countDown();}
+                        @Override public void onError(Composition c,ExportResult r,ExportException e){err.set(e);active.set(null);done.countDown();}
+                    }).build();
+                active.set(t);t.start(composition,output.getAbsolutePath());
+                handler.post(new Runnable(){int last=-1;@Override public void run(){
+                    if(done.getCount()==0||active.get()!=t)return;
+                    try{ProgressHolder holder=new ProgressHolder();if(t.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE&&last!=holder.progress){
+                        last=holder.progress;progress.report("EDITING_1080P_"+last+"_PERCENT");}}catch(RuntimeException ignored){}
+                    handler.postDelayed(this,750);
+                }});
+            }catch(RuntimeException|LinkageError e){err.set(e);stop.run();}
+        });
+        try{
+            long deadline=SystemClock.elapsedRealtime()+Math.max(180000L,Math.min(1800000L,duration*8+120000));
+            while(!done.await(500,TimeUnit.MILLISECONDS)){
+                if(cancel.cancelled()){handler.post(stop);break;}
+                if(SystemClock.elapsedRealtime()>=deadline){err.compareAndSet(null,new IOException("Editor timed out"));handler.post(stop);break;}
+            }
+            if(done.getCount()!=0&&!done.await(20,TimeUnit.SECONDS))throw new IOException("Editor cancellation timed out");
+            LocalFinalVideoService.check(cancel);
+            if(err.get()!=null)throw new IOException("Local encoding: "+err.get().getMessage(),err.get());
+            if(!output.isFile()||output.length()==0)throw new IOException("No MP4 written");
+        }catch(InterruptedException e){
+            handler.post(stop);try{done.await(20,TimeUnit.SECONDS);}catch(InterruptedException ignored){}throw e;
+        }finally{handler.removeCallbacksAndMessages(null);thread.quitSafely();}
+    }
+    /** Android text shaping preserves Hindi Unicode, not generative text. */
+    private static final class Captions extends BitmapOverlay{
+        final LocalFinalEditPlan p;Bitmap b;LocalFinalEditPlan.Cue previous;
+        Captions(LocalFinalEditPlan p){this.p=p;}
+        @Override public Bitmap getBitmap(long timeUs){
+            LocalFinalEditPlan.Cue cue=p.cueAt(timeUs/1000L);
+            if(b!=null&&cue==previous)return b;
+            if(b==null)b=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
+            b.eraseColor(Color.TRANSPARENT);previous=cue;if(cue==null)return b;
+            Canvas canvas=new Canvas(b);TextPaint paint=new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));paint.setColor(Color.WHITE);
+            StaticLayout layout=null;
+            for(int size=54;size>=26;size-=4){
+                paint.setTextSize(size);layout=StaticLayout.Builder.obtain(cue.text,0,cue.text.length(),paint,1640)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(true).build();
+                if(layout.getLineCount()<=2)break;
+            }
+            float bottom=1028,top=bottom-layout.getHeight()-28;
+            Paint bg=new Paint(Paint.ANTI_ALIAS_FLAG);bg.setColor(0xd9172030);
+            canvas.drawRoundRect(108,top,1812,bottom,22,22,bg);
+            canvas.save();canvas.translate(140,top+14);layout.draw(canvas);canvas.restore();return b;
+        }
+        @Override public void release()throws VideoFrameProcessingException{
+            try{super.release();}finally{if(b!=null){b.recycle();b=null;}}
+        }
+    }
+    private static void sfx(File f,LocalFinalEditPlan p,AudioInfo a,Cancellation cancel)throws Exception{
+        long count=Math.round(a.duration*a.rate/1000.0),bytes=count*2*a.channels;
+        if(bytes>Integer.MAX_VALUE-44)throw new IOException("SFX timeline too long");
+        try(OutputStream o=new BufferedOutputStream(new FileOutputStream(f),65536)){
+            o.write(new byte[]{'R','I','F','F'});le32(o,(int)(36+bytes));o.write(new byte[]{'W','A','V','E','f','m','t',' '});
+            le32(o,16);le16(o,1);le16(o,a.channels);le32(o,a.rate);le32(o,a.rate*2*a.channels);le16(o,2*a.channels);le16(o,16);
+            o.write(new byte[]{'d','a','t','a'});le32(o,(int)bytes);
+            long pulse=Math.max(1,a.rate*95L/1000);int scene=1,at=0;byte[] block=new byte[16384];
+            for(long n=0;n<count;n++){
+                if((n&8191)==0)LocalFinalVideoService.check(cancel);
+                while(scene<p.scenes.size()&&n>=Math.round(p.scenes.get(scene).start*a.rate/1000.0)+pulse)scene++;
+                int v=0;
+                if(scene<p.scenes.size()){
+                    long off=n-Math.round(p.scenes.get(scene).start*a.rate/1000.0);
+                    if(off>=0&&off<pulse){double e=Math.sin(Math.PI*off/pulse),t=off/(double)a.rate;v=(int)(780*e*e*Math.sin(2*Math.PI*(600*t+1500*t*t)));}
+                }
+                for(int ch=0;ch<a.channels;ch++){block[at++]=(byte)v;block[at++]=(byte)(v>>8);if(at==block.length){o.write(block);at=0;}}
+            }
+            if(at>0)o.write(block,0,at);
+        }
+    }
+    private static void le16(OutputStream o,int x)throws IOException{o.write(x&255);o.write(x>>>8&255);}
+    private static void le32(OutputStream o,int x)throws IOException{le16(o,x);le16(o,x>>>16);}
+}

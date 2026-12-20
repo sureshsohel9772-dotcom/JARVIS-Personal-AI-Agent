@@ -1,0 +1,93 @@
+package com.jarvis.ai;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import org.json.*;
+
+/** Verified, resumable automatic final export. Never changes the input script, clips or voice file. */
+final class LocalFinalVideoService {
+    static final String SOURCE="jarvis_local_editor";
+    interface Cancellation {boolean cancelled();}
+    interface Progress {void report(String value);}
+    static final class AudioInfo {
+        final long duration;final int rate,channels;
+        AudioInfo(long d,int r,int c){duration=d;rate=r;channels=c;}
+    }
+    interface Exporter {
+        AudioInfo inspect(File audio)throws IOException;
+        void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
+    }
+    private final ProjectRepository repo; private final ArtifactVerifier verifier;private final Exporter exporter;private final File cache;
+    LocalFinalVideoService(ProjectRepository r,ArtifactVerifier v,Exporter e,File c){repo=r;verifier=v;exporter=e;cache=c;}
+    static void check(Cancellation c)throws InterruptedException{
+        if(c.cancelled()||Thread.currentThread().isInterrupted())throw new InterruptedException("Editing interrupted");
+    }
+    static String signature(ProjectRepository.YouTubeProject p,JSONArray clips){
+        if(clips==null)return "";
+        StringBuilder b=new StringBuilder("local-editor-v1|").append(p.scriptSha256).append('|').append(p.voiceOverSha256);
+        for(int i=0;i<clips.length();i++){JSONObject c=clips.optJSONObject(i);if(c==null)return "";b.append('|').append(c.optInt("sceneNumber")).append(':').append(c.optString("sha256"));}
+        return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    static ArtifactVerifier.ArtifactCheckResult verify(ArtifactVerifier v,File f,String sha,long duration)throws IOException{
+        ArtifactVerifier.ArtifactCheckResult a=v.verifyFinalMp4Output(f,sha);
+        if(!a.verified||a.width!=1920||a.height!=1080||!a.hasAudioTrack||!a.hasVideoTrack||duration<=0||
+            Math.abs(a.durationMs-duration)>Math.max(600,Math.min(1200,duration/100)))
+            throw new IOException("Final MP4 not verified: "+a.detail+"; expected 1920x1080, audio, "+duration+"ms");
+        return a;
+    }
+    ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
+        check(cancel);
+        ProjectRepository.ProjectResult p=repo.loadProject(id);
+        if(!p.ok||p.project==null||!repo.verifyProjectAudio(id).verified)throw new IOException("Original voice-over not verified");
+        JSONObject art=repo.loadWorkflowArtifacts(id);if(art==null)throw new IOException("Workflow data missing");
+        JSONArray clips=art.optJSONArray("generatedClips"),rows=art.optJSONArray("scenes");
+        int n=art.optInt("sceneCount");if(n<1||clips==null||rows==null||clips.length()!=n||rows.length()!=n)throw new IOException("All ordered scenes and clips required");
+        List<File> files=new ArrayList<>();List<Long> durations=new ArrayList<>();List<String> scripts=new ArrayList<>();
+        for(int i=0;i<n;i++){
+            check(cancel);JSONObject clip=clips.optJSONObject(i),row=rows.optJSONObject(i);
+            if(clip==null||row==null||clip.optInt("sceneNumber")!=i+1||row.optInt("sceneNumber")!=i+1)throw new IOException("Scene order mismatch");
+            String sha=clip.optString("sha256");if(sha.length()!=64)throw new IOException("Missing clip SHA-256");
+            File f=repo.resolveArtifactFile(id,clip.optString("relativePath"));
+            ArtifactVerifier.ArtifactCheckResult a=verifier.verifyFlowLandscapeClipFile(f,sha);
+            if(!a.verified)throw new IOException("Scene "+(i+1)+": "+a.detail);
+            files.add(f);durations.add(a.durationMs);scripts.add(row.optString("scriptExcerpt"));
+        }
+        StringBuilder all=new StringBuilder();for(String s:scripts){if(all.length()>0)all.append(' ');all.append(s);}
+        if(!LocalFinalEditPlan.normalize(all.toString()).equals(LocalFinalEditPlan.normalize(p.project.originalScript)))throw new IOException("Scene script differs from original");
+        File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
+        if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
+        AudioInfo info=exporter.inspect(voice);LocalFinalEditPlan plan=LocalFinalEditPlan.create(scripts,durations,info.duration);
+        String sig=signature(p.project,clips);
+        JSONObject old=art.optJSONObject("finalExportedVideo");
+        if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
+            try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
+        }
+        if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
+        File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
+        try{
+            progress.report("EDITING_1080P_0_PERCENT");
+            exporter.export(files,voice,info,plan,temp,cancel,progress);check(cancel);
+            String sha=ProjectRepository.computeSha256Hex(temp);verify(verifier,temp,sha,info.duration);
+            String name="JARVIS_Final_"+UUID.randomUUID()+".mp4";
+            try(FileInputStream in=new FileInputStream(temp)){saved=repo.saveArtifactFromStream(id,"final",name,in);}
+            ArtifactVerifier.ArtifactCheckResult result=verify(verifier,saved,sha,info.duration);check(cancel);
+            ProjectRepository.ProjectResult latest=repo.loadProject(id);
+            if(!latest.ok||latest.project==null||!repo.verifyProjectAudio(id).verified||!p.project.scriptSha256.equals(latest.project.scriptSha256)||!p.project.voiceOverSha256.equals(latest.project.voiceOverSha256))throw new IOException("Original project changed");
+            JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
+                .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
+                .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
+                .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText","EXACT_SCRIPT")
+                .put("soundEffects","QUIET_TRANSITIONS").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
+            JSONArray timeline=new JSONArray();
+            for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));
+            meta.put("sceneTimeline",timeline);
+            boolean ok=repo.updateWorkflowArtifacts(id,data->{
+                if(cancel.cancelled()||!sig.equals(signature(p.project,data.optJSONArray("generatedClips"))))throw new JSONException("Inputs changed");
+                data.put("finalExportedVideo",meta);
+            });
+            if(!ok)throw new IOException("Could not save final metadata");
+            committed=true;progress.report("FINAL_MP4_SAVED");return result;
+        }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
+    }
+}

@@ -1272,7 +1272,7 @@ function getYoutubeMemory() {
     <div style="margin-top:8px;">
       <button onclick="pickWorkflowArtifactsFromDashboard('images')">🖼 Import Images</button>
       <button onclick="pickWorkflowArtifactsFromDashboard('clips')">🎞 Import Video Clips</button>
-      <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4</button>
+      <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4 (optional)</button>
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
@@ -2069,7 +2069,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
       const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
       const finalVid = artifacts.finalExportedVideo || null;
-      let finalLine = "⏳ Not imported";
+      let finalLine = "⏳ Automatic export pending";
       if (finalVid && finalVid.verified) {
         const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
         const resText = (finalVid.width && finalVid.height) ? (finalVid.width + "x" + finalVid.height) : "?";
@@ -2082,9 +2082,11 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : ("⏳ " + imgPrompts + "/" + (artifacts.sceneCount || 0) + " saved")) +
           " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : ("⏳ " + animPrompts + "/" + (artifacts.sceneCount || 0) + " saved")),
         "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
-          " | Google Flow Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
+          " | Video Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
         "• Final MP4: " + finalLine
       ];
+      if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
+      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push("• JARVIS edit: original narration · Hindi subtitles (estimated timing) · transition SFX");
       if (statusNote) {
         lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
       }

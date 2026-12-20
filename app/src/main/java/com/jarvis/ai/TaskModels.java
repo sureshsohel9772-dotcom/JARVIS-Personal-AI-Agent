@@ -44,8 +44,8 @@ public final class TaskModels {
         CHATGPT_ANIMATION_PROMPT_GENERATION("ChatGPT Animation Prompt Generation", false, "chatgpt"),
         META_AI_IMAGE_GENERATION("Meta AI Image Generation", true, "meta_ai"),
         GOOGLE_FLOW_VIDEO_GENERATION("Google Flow Video Generation", true, "google_flow"),
-        VN_EDITOR_HANDOFF("VN Editor Handoff", true, "vn_editor"),
-        FINAL_OUTPUT_VERIFICATION("Final Output Verification", true, "file_picker");
+        VN_EDITOR_HANDOFF("JARVIS Automatic Video Editing", false, ""),
+        FINAL_OUTPUT_VERIFICATION("Final Output Verification", false, "");
 
         public final String displayName;
         public final boolean requiresUserConfirmation;
@@ -168,12 +168,15 @@ public final class TaskModels {
                 parsedStatus = StepStatus.valueOf(json.optString("status", StepStatus.PENDING.name()));
             } catch (IllegalArgumentException ignored) {
             }
+            String key=json.optString("stepKey", "");
+            boolean localEdit=ProductionStepType.VN_EDITOR_HANDOFF.name().equals(key);
+            boolean localFinal=ProductionStepType.FINAL_OUTPUT_VERIFICATION.name().equals(key);
             return new TaskStepRecord(
                 json.optInt("index", 0),
-                json.optString("stepKey", ""),
-                json.optString("label", ""),
-                json.optBoolean("requiresUserConfirmation", false),
-                json.optString("targetApp", ""),
+                key,
+                localEdit?ProductionStepType.VN_EDITOR_HANDOFF.displayName:json.optString("label", ""),
+                (localEdit||localFinal)?false:json.optBoolean("requiresUserConfirmation", false),
+                (localEdit||localFinal)?"":json.optString("targetApp", ""),
                 parsedStatus,
                 json.optString("detail", ""),
                 json.optInt("attempts", 0),

@@ -12,6 +12,7 @@ final class FlowGenerationFailure {
     static final String COOLDOWN = "GENERATION_RETRY_COOLDOWN";
     static final String ACTION_PENDING = "GENERATION_RETRY_ACTION_PENDING";
     static final String COMPOSER_READY = "GENERATION_RETRY_COMPOSER_READY";
+    static final String REBUILD_READY = "GENERATION_RETRY_REBUILD_READY";
     static final int MAX_RETRIES = 2;
 
     private FlowGenerationFailure() {}

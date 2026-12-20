@@ -591,6 +591,84 @@ public class GoogleFlowPromptInsertionRecoveryTest {
     }
 
     @Test
+    public void highDemandCooldown_homeOnlyOldProjects_rebuildsSameSceneAfterDeadline() throws Exception {
+        String id="proj-busy-home-rebuild";
+        ProjectRepository repo=createProject(id,1,true);
+        PromptScenarioDriver driver=new PromptScenarioDriver(PromptScenarioDriver.Mode.HIGH_DEMAND_HOME_REBUILD,id);
+        driver.hasAttached=true;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe(true)),grantedController(),new FakeRichHandoff(repo),
+            new FakeClipImporter(repo),120L,600L,600L,10L,true);
+        try {
+            StepOutcome first=automation.execute(id,0,d->{
+                if("WAITING_FLOW_HIGH_DEMAND".equals(d.currentAction)) Thread.currentThread().interrupt();
+            });
+            assertEquals("TASK_INTERRUPTED",first.waitingReason);
+        } finally {Thread.interrupted();}
+        driver.screen=PromptScenarioDriver.Screen.FLOW_HOME;
+        driver.hasAttached=false;
+        repo.updateWorkflowArtifacts(id,data->data.put("googleFlowHighDemandRetryDueAtMs",System.currentTimeMillis()-1));
+        StepOutcome resumed=automation.execute(id,1,d->{});
+        assertEquals(resumed.waitingReason+" / "+resumed.detail,StepOutcome.Type.COMPLETED,resumed.type);
+        assertEquals(2,driver.generateClicks);
+        assertEquals(0,driver.highDemandRetries);
+        assertEquals(1,java.util.Collections.frequency(driver.clickedIds,"new_project_btn"));
+        assertEquals(1,driver.pickerOpenCount);
+        assertEquals(driver.submittedPrompts.get(0),driver.submittedPrompts.get(1));
+        assertEquals(1,repo.loadWorkflowArtifacts(id).optInt("googleFlowHighDemandRetryCount"));
+    }
+
+    @Test
+    public void highDemandActionPending_homeNeverStartsUnknownPaidRetry() throws Exception {
+        String id="proj-busy-home-uncertain";
+        ProjectRepository repo=createProject(id,1,true);
+        PromptScenarioDriver driver=new PromptScenarioDriver(PromptScenarioDriver.Mode.HIGH_DEMAND_RETRY_NO_EFFECT,id);
+        driver.hasAttached=true;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe(true)),grantedController(),new FakeRichHandoff(repo),
+            new FakeClipImporter(repo),120L,600L,600L,10L,true) {
+            @Override long highDemandDelayMillis(int retry){return 0L;}
+        };
+        assertEquals("FLOW_RETRY_RESULT_UNCONFIRMED",automation.execute(id,0,d->{}).waitingReason);
+        driver.screen=PromptScenarioDriver.Screen.FLOW_HOME;
+        assertEquals("FLOW_RETRY_RESULT_UNCONFIRMED",automation.execute(id,1,d->{}).waitingReason);
+        assertEquals(1,driver.generateClicks);
+        assertEquals(1,driver.highDemandRetries);
+        assertFalse(driver.clickedIds.contains("new_project_btn"));
+    }
+
+    @Test
+    public void missingGeneratedProject_oldUnrelatedRows_waitThenExplicitSceneRetryWorks() throws Exception {
+        String id="proj-missing-home";
+        ProjectRepository repo=createProject(id,1,true);
+        PromptScenarioDriver driver=new PromptScenarioDriver(PromptScenarioDriver.Mode.QUALITY_POLICY,id);
+        driver.screen=PromptScenarioDriver.Screen.FLOW_HOME;
+        repo.updateWorkflowArtifacts(id,data->{
+            data.put("googleFlowStage","VIDEO_LIBRARY_OPEN");
+            data.put("googleFlowStageScene",1);
+            data.put("googleFlowGenerationRequestedAtMs",System.currentTimeMillis());
+            data.put("googleFlowGenerationProjectTitle","Dec 19, 11:20 pm");
+            data.put("googleFlowGenerationProjectTitleScene",1);
+            data.put("googleFlowHighDemandRetryScene",1);
+            data.put("googleFlowHighDemandRetryCount",2);
+        });
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe(true)),grantedController(),new FakeRichHandoff(repo),
+            new FakeClipImporter(repo),120L,600L,600L,10L,true);
+        StepOutcome waiting=automation.execute(id,0,d->{});
+        assertEquals("FLOW_GENERATED_PROJECT_NOT_FOUND",waiting.waitingReason);
+        assertEquals(0,driver.generateClicks);
+        assertFalse(driver.clickedIds.contains("new_project_btn"));
+        assertTrue(GoogleFlowSceneModels.prepareSceneRetry(repo,id,1));
+        assertFalse(repo.loadWorkflowArtifacts(id).has("googleFlowHighDemandRetryCount"));
+        StepOutcome retried=automation.execute(id,1,d->{});
+        assertEquals(retried.waitingReason+" / "+retried.detail,StepOutcome.Type.COMPLETED,retried.type);
+        assertEquals(1,driver.generateClicks);
+        assertEquals(1,java.util.Collections.frequency(driver.clickedIds,"new_project_btn"));
+        assertEquals(1,driver.pickerOpenCount);
+    }
+
+    @Test
     public void highDemandPolicy_requiresFailureAndExactBusyMessage() {
         List<UiElementInfo> onlyBusy=Arrays.asList(el("busy","TextView","",
             "Flow is experiencing high demand. Please try again in a few minutes.","",false,false,false,true,125,1340,955,1410));
@@ -771,6 +849,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             QUALITY_NATIVE_TOUCH_NO_EFFECT,
             QUALITY_NATIVE_SEMANTIC_NO_EFFECT,
             HIGH_DEMAND_REUSE_ONCE,
+            HIGH_DEMAND_HOME_REBUILD,
             HIGH_DEMAND_DIRECT_ONCE,
             HIGH_DEMAND_ALWAYS,
             HIGH_DEMAND_RETRY_NO_EFFECT,
@@ -785,6 +864,7 @@ public class GoogleFlowPromptInsertionRecoveryTest {
 
         private enum Screen {
             FLOW_COMPOSER,
+            FLOW_HOME,
             PICKER_PROJECT_FOLDER,
             FLOW_GENERATING,
             FLOW_FAILED,
@@ -855,7 +935,8 @@ public class GoogleFlowPromptInsertionRecoveryTest {
             if (screen == Screen.FLOW_GENERATING) {
                 if (genTicks > 0) genTicks--;
                 else if (highDemandMode() && (mode == Mode.HIGH_DEMAND_ALWAYS || mode == Mode.HIGH_DEMAND_RETRY_NO_EFFECT
-                    || mode == Mode.HIGH_DEMAND_OTHER_FAILURE || highDemandRetries==0)) screen=Screen.FLOW_FAILED;
+                    || mode == Mode.HIGH_DEMAND_OTHER_FAILURE || (highDemandRetries==0
+                    && (mode!=Mode.HIGH_DEMAND_HOME_REBUILD || generateClicks==1)))) screen=Screen.FLOW_FAILED;
                 else screen = Screen.FLOW_VIDEO_READY;
             }
             String pkg = screen == Screen.PICKER_PROJECT_FOLDER
@@ -867,6 +948,13 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         private List<UiElementInfo> buildElements() {
             List<UiElementInfo> els = new ArrayList<>();
             switch (screen) {
+                case FLOW_HOME:
+                    els.add(el("flow_brand","TextView","","Google Flow","",false,false,false,true,40,130,440,220));
+                    els.add(el("projects_heading","TextView","","Projects","",false,false,false,true,40,850,340,960));
+                    els.add(el("new_project_btn","Button","New","+ New","",true,false,false,true,803,844,1040,965));
+                    els.add(el("old_project_1","TextView","","Dec 07, 11:55 am","",true,false,false,true,360,1040,730,1180));
+                    els.add(el("old_project_2","TextView","","Dec 06, 10:59 am","",true,false,false,true,360,1300,730,1440));
+                    break;
                 case FLOW_COMPOSER:
                     els.add(el("new_project_btn", "Button", "New", "+ New", "", true, false, false, true, 780, 120, 1020, 210));
                     els.add(el("mode_video", "Button", "Video selected", "Video", "", true, false, false, true, 60, 960, 260, 1040));
@@ -1001,6 +1089,14 @@ public class GoogleFlowPromptInsertionRecoveryTest {
         public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
             clickedIds.add(viewId);
             seq.incrementAndGet();
+            if ("new_project_btn".equals(viewId) && screen==Screen.FLOW_HOME) {
+                screen=Screen.FLOW_COMPOSER;
+                composerText="What do you want to make?";
+                hasAttached=false;
+                landscape=false;
+                keyboardOpen=false;
+                return ActionOutcome.success("new project",getVerifiedPackage(targetAlias));
+            }
             if (nativeTouchMode() && "Veo 3.1 - Lite x1".equals(text)) {
                 return mode == Mode.QUALITY_NATIVE_SEMANTIC_NO_EFFECT
                     ? ActionOutcome.success("no transition", JarvisAccessibilityService.PKG_GOOGLE_FLOW)

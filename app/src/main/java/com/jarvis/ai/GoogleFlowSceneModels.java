@@ -355,6 +355,16 @@ public final class GoogleFlowSceneModels {
                 data.remove("googleFlowDownloadBaseline");
                 data.remove("googleFlowGenerationRequestedAtMs");
             }
+            if (data.optInt("googleFlowHighDemandRetryScene",0)==sceneNumber) {
+                data.remove("googleFlowHighDemandRetryScene");
+                data.remove("googleFlowHighDemandRetryCount");
+                data.remove("googleFlowHighDemandRetryDueAtMs");
+                data.remove("googleFlowHighDemandRetryActionAtMs");
+            }
+            if (resetGenerationAttempt && data.optInt("googleFlowActiveProjectTitleScene",0)==sceneNumber) {
+                data.remove("googleFlowActiveProjectTitle");
+                data.remove("googleFlowActiveProjectTitleScene");
+            }
             // Retry is a new generation attempt, not a continuation of a previous downloaded
             // result or its composer. Keep the published source and verified artifacts intact.
             JSONObject selection = data.optJSONObject("googleFlowSelectionEvidence");

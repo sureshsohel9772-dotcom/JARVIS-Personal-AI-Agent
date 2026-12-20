@@ -584,6 +584,9 @@ function openJarvisTarget(target, query, fallbackUrl) {
   requestMediaPermission: function() {
    return callBridge("requestMediaPermission", {});
   },
+  reeditFinalVideo: function(projectId) {
+   return callBridge("reeditFinalVideo", {projectId: projectId || getActiveProjectId(), confirmed: true}, 20000);
+  },
   switchVideoMode: function(projectId, local, redoAll) {
    return callBridge("switchVideoMode", {projectId: projectId || getActiveProjectId(), local: local, redoAll: redoAll, confirmed: true}, 20000);
   },
@@ -1273,6 +1276,7 @@ function getYoutubeMemory() {
       <button onclick="pickWorkflowArtifactsFromDashboard('images')">🖼 Import Images</button>
       <button onclick="pickWorkflowArtifactsFromDashboard('clips')">🎞 Import Video Clips</button>
       <button onclick="pickWorkflowArtifactsFromDashboard('final_mp4')">🎬 Import Final MP4 (optional)</button>
+      <button type="button" onclick="reeditFinalVideoFromDashboard()" style="background:#16a34a;color:white">✨ Sample 4 · सिर्फ Final Video दोबारा</button>
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
@@ -2029,6 +2033,14 @@ async function refreshFlowReportFromDashboard() {
   }
 }
 
+async function reeditFinalVideoFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.reeditFinalVideo !== "function") return;
+  if (!window.confirm("केवल Step 8 और 9 फिर चलेंगे। Script, voice-over, images, clips और पुरानी final video file सुरक्षित रहेंगी। जारी रखें?")) return;
+  await runTaskControlFromDashboard("Sample 4 final re-edit", function() {
+    return window.jarvisTaskEngine.reeditFinalVideo(getActiveProjectId());
+  });
+}
+
 async function switchVideoModeFromDashboard(local, redoAll) {
   if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.switchVideoMode !== "function") return;
   const message = local
@@ -2128,7 +2140,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
         "• Final MP4: " + finalLine
       ];
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
-      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push("• JARVIS edit: original narration · Hindi subtitles (estimated timing) · transition SFX");
+      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V4" ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · estimated narration timing" : "• JARVIS edit: original narration · Hindi text · transition SFX");
       if (statusNote) {
         lines.push("<span style='color:" + (okFlag === false ? "#fca5a5" : "#86efac") + ";'>" + escapeHtmlSafe(statusNote) + "</span>");
       }
@@ -2993,3 +3005,4 @@ document.addEventListener("visibilitychange", function() {
 
 </body>
 </html>
+

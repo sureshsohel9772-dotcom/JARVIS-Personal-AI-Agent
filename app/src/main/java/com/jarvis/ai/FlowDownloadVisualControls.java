@@ -106,6 +106,63 @@ final class FlowDownloadVisualControls {
         return matches;
     }
 
+    /**
+     * Strong screen-pixel fallback for the native 16:9 video detail (Android Compose).
+     * A visible ellipsis alone is never sufficient: require its dark toolbar button,
+     * aligned back glyph, black player margins, landscape media and the wide Edit bar.
+     * This is independent of OCR recognizing "Veo" or accessibility naming the button.
+     */
+    static int[] landscapeDetailOverflow(Pixels p, int w, int h) {
+        if (w<300 || h<w*1.7 || h>w*3.4) return null;
+        int[] hit=detailOverflow(p,w,h,(int)(h*.075),(int)(h*.11));
+        if (hit==null) return null;
+        int cx=hit[0],cy=hit[1],dx=(int)(w*.033),dy=(int)(w*.039);
+        if (cx<w*.80 || cx>w*.95 || cy<h*.05 || cy>h*.12
+            || cy-dy<0 || cy+dy>=h || cx-dx<0 || cx+dx>=w) return null;
+        for (int[] q:new int[][]{{cx-dx,cy},{cx+dx,cy},{cx,cy-dy},{cx,cy+dy}}) {
+            int g=gray(p,q[0],q[1]); if(g<9 || g>65) return null;
+        }
+        // Left navigation arrow must be a compact bright glyph aligned with the ellipsis.
+        int l=w,r=0,t=h,b=0,n=0;
+        for(int y=Math.max(0,cy-(int)(w*.035));y<Math.min(h,cy+(int)(w*.035));y++)
+            for(int x=(int)(w*.04);x<(int)(w*.15);x++) if(gray(p,x,y)>185) {
+                l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);n++;
+            }
+        if(n<w*w*.000045 || r-l<w*.02 || r-l>w*.065 || b-t<w*.02 || b-t>w*.065
+            || Math.abs((t+b)/2-cy)>w*.016) return null;
+        // A popup or library grid occupying the upper margin must not get an overflow tap.
+        int black=0,total=0;
+        for(int y=(int)(h*.15);y<(int)(h*.31);y+=Math.max(4,w/45))
+            for(int x=(int)(w*.48);x<(int)(w*.97);x+=Math.max(4,w/45)) {
+                if(gray(p,x,y)<9) black++;total++;
+            }
+        if(total==0 || black<total*.94) return null;
+        // The recording has a full-width landscape player centred above the edit bar.
+        int mid=(int)(h*.49),in=0,out=0;
+        for(double frac:new double[]{.08,.22,.38,.62,.78,.92}) {
+            int x=(int)(w*frac);
+            if(gray(p,x,mid)>40) in++;
+            if(gray(p,x,mid-(int)(w*.36))<12) out++;
+            if(gray(p,x,mid+(int)(w*.36))<12) out++;
+        }
+        if(in<4 || out<11) return null;
+        // The wide, rounded Edit action has a dark fill and a compact bright center label.
+        int step=Math.max(2,w/100),run=0,best=0,barY=0;
+        for(int y=(int)(h*.85);y<(int)(h*.95);y+=step) {
+            boolean row=gray(p,(int)(w*.012),y)<10 && gray(p,(int)(w*.988),y)<10;
+            for(double frac:new double[]{.14,.25,.75,.86}) {
+                int g=gray(p,(int)(w*frac),y);row &= g>=9 && g<=65;
+            }
+            run=row?run+step:0;
+            if(run>best){best=run;barY=y;}
+        }
+        if(best<w*.065) return null;
+        int bright=0;
+        for(int y=Math.max(0,barY-best);y<=barY;y+=2)
+            for(int x=(int)(w*.39);x<(int)(w*.61);x+=2) if(gray(p,x,y)>185) bright++;
+        return bright>=w*.025 ? hit : null;
+    }
+
     /** Three vertically aligned bright dots within the model-header toolbar, not the library. */
     static int[] detailOverflow(Pixels p, int w, int h, int modelTop, int modelBottom) {
         int spacing=Math.max(6,Math.round(w*.014f)), side=Math.max(4,Math.round(w*.009f));

@@ -1792,15 +1792,6 @@ public class JarvisAccessibilityService extends AccessibilityService {
         com.google.mlkit.vision.text.TextRecognizer recognizer = null;
         com.google.android.gms.tasks.Task<com.google.mlkit.vision.text.Text> task = null;
         try {
-            recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
-            task = recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(shot, 0));
-            com.google.mlkit.vision.text.Text result = com.google.android.gms.tasks.Tasks.await(task, 5500L, TimeUnit.MILLISECONDS);
-            WindowValidation current = validateActiveTargetWindow("google_flow");
-            safeRecycle(current.root);
-            if (!current.ok || !PKG_GOOGLE_FLOW.equals(current.packageName) || isAutomationOperationCancelled()) {
-                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Flow changed during OCR.", PKG_GOOGLE_FLOW);
-            }
             android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
             WindowManager manager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
             if (manager == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Display bounds unavailable.", PKG_GOOGLE_FLOW);
@@ -1810,6 +1801,30 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot/display geometry differs.", PKG_GOOGLE_FLOW);
             }
             float sx = (float) metrics.widthPixels / shot.getWidth(), sy = (float) metrics.heightPixels / shot.getHeight();
+            // Fast, OCR-independent path for the verified native landscape video detail.
+            // The exact toolbar, player margins, and edit bar are checked before exposing a target.
+            int[] visibleOverflow=FlowDownloadVisualControls.landscapeDetailOverflow(shot::getPixel,shot.getWidth(),shot.getHeight());
+            if (visibleOverflow!=null) {
+                WindowValidation live=validateActiveTargetWindow("google_flow");
+                safeRecycle(live.root);
+                if (!live.ok || !PKG_GOOGLE_FLOW.equals(live.packageName) || isAutomationOperationCancelled())
+                    return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE,"Flow changed during pixel inspection.",live.packageName);
+                JSONArray verified=new JSONArray();
+                Rect target=new Rect(visibleOverflow[0]-visibleOverflow[2],visibleOverflow[1]-visibleOverflow[2],
+                    visibleOverflow[0]+visibleOverflow[2],visibleOverflow[1]+visibleOverflow[2]);
+                appendFlowVisualLabel(verified,FlowDownloadRecovery.VERIFIED_DETAIL_TOOLBAR,target,sx,sy,false);
+                appendFlowVisualLabel(verified,"More options",target,sx,sy,false);
+                return ActionResult.successWithElements("Verified native landscape detail toolbar",PKG_GOOGLE_FLOW,verified);
+            }
+            recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+            task = recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(shot, 0));
+            com.google.mlkit.vision.text.Text result = com.google.android.gms.tasks.Tasks.await(task, 5500L, TimeUnit.MILLISECONDS);
+            WindowValidation current = validateActiveTargetWindow("google_flow");
+            safeRecycle(current.root);
+            if (!current.ok || !PKG_GOOGLE_FLOW.equals(current.packageName) || isAutomationOperationCancelled()) {
+                return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Flow changed during OCR.", PKG_GOOGLE_FLOW);
+            }
             JSONArray labels = new JSONArray();
             Rect model = null, videos = null, all = null, images = null;
             Rect composerModel = null;

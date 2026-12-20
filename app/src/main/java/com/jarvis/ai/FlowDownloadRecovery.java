@@ -17,6 +17,7 @@ final class FlowDownloadRecovery {
     private static final long LEGACY_PROJECT_WINDOW_MS = 180_000L;
     private static final long CLOCK_MARGIN_MS = 60_000L;
     static final String VISUAL_NODE = "FlowVisualNavigation";
+    static final String VERIFIED_DETAIL_TOOLBAR = "Verified Flow video detail toolbar";
     private static final Pattern DATE_TITLE = Pattern.compile(
         "(?i)(?<![a-z0-9])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\\s+(\\d{1,2})\\s*,\\s*(\\d{1,2}):([0-5]\\d)\\s*([ap])\\s*\\.?\\s*m\\.?(?![a-z])"
     );
@@ -101,10 +102,42 @@ final class FlowDownloadRecovery {
         if (elements == null || isHome(elements) || isProjectLibrary(elements) || UiCheckHelper.findPromptInputField(elements) != null) return false;
         for (UiElementInfo e : elements) {
             if (e != null && !e.editable && e.top <= 420
-                && (exact(e, "FLOW_VIDEO_MODEL") || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.text))
+                && (exact(e, VERIFIED_DETAIL_TOOLBAR) && isVisual(e) || exact(e, "FLOW_VIDEO_MODEL") || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.text))
                     || "FLOW_VIDEO_MODEL".equals(navigationLabel(e.contentDesc)))) return true;
         }
         return false;
+    }
+
+    /** Prefer the single visually confirmed detail-toolbar ellipsis over generic text matching. */
+    static UiElementInfo detailMoreAction(List<UiElementInfo> elements) {
+        if (!isVideoDetail(elements) || isVideoMenu(elements) || isDownloadDialog(elements)
+            || FlowGenerationFailure.isFailed(elements)) return null;
+        UiElementInfo verified=null;
+        for(UiElementInfo e:elements) if(e!=null && e.enabled && !e.editable && isVisual(e)
+            && exact(e,"More options") && e.right>e.left && e.bottom>e.top && e.top<420) {
+            if(verified!=null && !overlap(verified,e)) return null;
+            verified=e;
+        }
+        if(verified!=null) return verified;
+        int width=0,height=0;
+        for(UiElementInfo e:elements) if(e!=null){width=Math.max(width,e.right);height=Math.max(height,e.bottom);}
+        UiElementInfo choice=null;
+        for(UiElementInfo e:elements) {
+            if(e==null || !e.enabled || e.editable || !e.clickable || e.scrollable
+                || UiCheckHelper.isFlowProtectedSettingElement(e)) continue;
+            String id=lower(e.viewId),desc=lower(e.contentDesc),label=lower(e.text);
+            boolean named=desc.equals("more options") || desc.equals("more") || label.equals("more options")
+                || id.contains("more_options") || id.contains("overflow") || id.contains("menu_more");
+            int ew=e.right-e.left,eh=e.bottom-e.top;
+            boolean topToolbar=width>=200 && height>=400 && e.left>=width*.78
+                && e.top>=height*.025 && e.bottom<=height*.19 && ew>=width*.04 && ew<=width*.19
+                && eh>=width*.04 && eh<=width*.19 && Math.abs(ew-eh)<=width*.055;
+            boolean unlabeled=label.isEmpty() && desc.isEmpty() && topToolbar;
+            if(!unlabeled && !(named && (topToolbar || ew<=0 || eh<=0))) continue;
+            if(choice!=null && !overlap(choice,e)) return null;
+            choice=e;
+        }
+        return choice;
     }
 
     static UiElementInfo exactDownload(List<UiElementInfo> elements) {
@@ -130,7 +163,10 @@ final class FlowDownloadRecovery {
                 UiElementInfo e = out.get(index);
                 if (e == null || e.editable || !overlap(e, v)) continue;
                 if (sameTitle(e.text, v.text) || sameTitle(e.contentDesc, v.text)
-                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), v.text))) { if (v.flowSelected && !e.flowSelected) out.set(index, v); found = true; break; }
+                    || (!dateLabel(e).isEmpty() && sameTitle(dateLabel(e), v.text))) {
+                    if ((v.flowSelected && !e.flowSelected) || ("More options".equals(v.text) && isVisual(v))) out.set(index, v);
+                    found = true; break;
+                }
             }
             if (!found) out.add(v);
         }

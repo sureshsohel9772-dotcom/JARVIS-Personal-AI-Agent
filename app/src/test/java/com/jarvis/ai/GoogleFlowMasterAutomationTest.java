@@ -340,6 +340,53 @@ public class GoogleFlowMasterAutomationTest {
     }
 
     @Test
+    public void readyDetailWithoutOcrModel_downloadsExistingClipUsingVerifiedToolbar() throws Exception {
+        String projectId="flow-ready-detail-no-model";
+        ProjectRepository repo=createProject(projectId,1);
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("googleFlowStage","VIDEO_DETAIL_OPEN");
+            art.put("googleFlowStageScene",1);
+            art.put("googleFlowCheckpoint","VIDEO_READY");
+            art.put("googleFlowGenerationRequestedAtMs",System.currentTimeMillis()-1000);
+        });
+        FakeScriptedDriver driver=new FakeScriptedDriver();
+        driver.state=FakeScriptedDriver.ScreenState.VIDEO_DETAIL;
+        driver.nativeRecordingUi=true;
+        driver.hiddenDetailModel=true;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe()),grantedController(true),(src,sn)->null,
+            new FakeClipImporter(repo,5000L),100L,400L,400L,10L,true);
+        StepOutcome result=automation.execute(projectId);
+        assertEquals(result.waitingReason+" / "+result.detail,StepOutcome.Type.COMPLETED,result.type);
+        assertEquals(Arrays.asList("more","menu-download","dialog-download"),driver.visualDownloadTaps);
+        assertEquals(0,driver.countClicksMatching("Generate"));
+    }
+
+    @Test
+    public void landscapeDetailPixelToolbar_rejectsPopupAndUnrelatedEllipsis() {
+        final int w=1080,h=2400;
+        FlowDownloadVisualControls.Pixels scene=(x,y)->{
+            int g=0;
+            if((x>=40&&x<160||x>=900&&x<1020)&&y>=124&&y<244) g=16;
+            if(Math.abs(x-960)<=4 && (Math.abs(y-169)<=4 || Math.abs(y-184)<=4 || Math.abs(y-199)<=4)) g=233;
+            // Same measured toolbar geometry as the recording, synthetic glyphs only.
+            if(x>=81&&x<=119&&y>=165&&y<=202
+                && (Math.abs(y-184)<=2 || Math.abs(Math.abs(y-184)-(x-81))<=2)) g=233;
+            if(y>=873&&y<1481)g=245;
+            if(x>=40&&x<1040&&y>=2110&&y<2250)g=16;
+            if(x>=470&&x<590&&y>=2167&&y<2193&&(x%7<3))g=232;
+            return g*0x010101;
+        };
+        int[] hit=FlowDownloadVisualControls.landscapeDetailOverflow(scene,w,h);
+        assertNotNull(hit);
+        assertTrue(Math.abs(hit[0]-960)<=10 && Math.abs(hit[1]-184)<=10);
+        assertNull(FlowDownloadVisualControls.landscapeDetailOverflow((x,y)->
+            x>550&&y>340&&y<810?0x252525:scene.get(x,y),w,h));
+        assertNull(FlowDownloadVisualControls.landscapeDetailOverflow((x,y)->
+            y>=800&&y<1600?0:scene.get(x,y),w,h));
+    }
+
+    @Test
     public void mergedDateLabelsUseBothFieldsAndUnicodeSpaces() {
         java.util.Calendar cal = java.util.Calendar.getInstance();
         cal.set(2026, java.util.Calendar.DECEMBER, 19, 19, 26, 32);
@@ -676,6 +723,7 @@ public class GoogleFlowMasterAutomationTest {
         boolean startInVideoLibraryReadyMode = false;
         boolean hiddenHomeRows = false;
         boolean nativeRecordingUi = false;
+        boolean hiddenDetailModel = false;
         final List<String> visualDownloadTaps = new ArrayList<>();
 
         @Override public boolean supportsAdaptiveUiActions() { return nativeRecordingUi; }
@@ -853,7 +901,8 @@ public class GoogleFlowMasterAutomationTest {
                         result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Verified video play badge", true, false, false, true, 24, 448, 66, 490));
                         break;
                     case VIDEO_DETAIL:
-                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "FLOW_VIDEO_MODEL", true, false, false, true, 180, 205, 430, 235));
+                        result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", hiddenDetailModel
+                            ? FlowDownloadRecovery.VERIFIED_DETAIL_TOOLBAR : "FLOW_VIDEO_MODEL", true, false, false, true, 180, 205, 430, 235));
                         result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "More options", true, false, false, true, 930, 154, 990, 214));
                         break;
                     case VIDEO_MENU:

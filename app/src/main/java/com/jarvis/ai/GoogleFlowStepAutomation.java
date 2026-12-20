@@ -3549,6 +3549,10 @@ public class GoogleFlowStepAutomation {
         // Do not carry stale visual Home labels onto a different semantic screen.
         if (FlowDownloadRecovery.isHome(visual.elements) && FlowDownloadRecovery.isProjectLibrary(fresh.elements)) return fresh;
         if (FlowDownloadRecovery.isProjectLibrary(visual.elements) && FlowDownloadRecovery.isHome(fresh.elements)) return fresh;
+        if (FlowDownloadRecovery.isVideoDetail(visual.elements)
+            && (FlowDownloadRecovery.isHome(fresh.elements) || FlowDownloadRecovery.isProjectLibrary(fresh.elements)
+                || FlowDownloadRecovery.isVideoMenu(fresh.elements) || FlowDownloadRecovery.isDownloadDialog(fresh.elements)
+                || UiCheckHelper.findPromptInputField(fresh.elements)!=null)) return fresh;
         return ActionOutcome.inspection("Flow semantic and local visual navigation", fresh.targetPackage,
             FlowDownloadRecovery.mergeVisual(fresh.elements, visual.elements));
     }
@@ -3560,6 +3564,12 @@ public class GoogleFlowStepAutomation {
                 || FlowDownloadRecovery.isVideoMenu(current.elements) || FlowDownloadRecovery.isDownloadDialog(current.elements)
                 || UiCheckHelper.isGenerationStillInProgress(current.elements)) return current;
             return inspectFlowNavigationWithVisual(current);
+        }
+        // Compose can expose no semantic nodes on an already-ready video detail. Read the
+        // live toolbar immediately, rather than waiting an entire semantic timeout first.
+        if (isLiveFlow(current) && driver.supportsFlowVisualDownloadNavigation()) {
+            ActionOutcome visual=inspectFlowNavigationWithVisual(current);
+            if (isLiveFlow(visual) && FlowDownloadRecovery.isNavigable(visual.elements)) return visual;
         }
         ActionOutcome settled = waitForScreenMatching("google_flow", FlowDownloadRecovery::isNavigable,
             driver.supportsFlowVisualDownloadNavigation() ? Math.max(7000L, Math.min(foregroundTimeoutMs, 10000L)) : foregroundTimeoutMs);
@@ -4391,17 +4401,30 @@ public class GoogleFlowStepAutomation {
                 emitLiveDiag(diagnosticsListener, telemetry);
 
                 if (driver.supportsFlowVisualDownloadNavigation()
-                    && (!FlowDownloadRecovery.isVideoDetail(fg.elements) || UiCheckHelper.findMoreOptionsAction(fg.elements) == null)
-                    && !FlowDownloadRecovery.isVideoMenu(fg.elements)) fg = inspectFlowNavigationWithVisual(fg);
+                    && !FlowDownloadRecovery.isVideoMenu(fg.elements) && !FlowDownloadRecovery.isDownloadDialog(fg.elements)) {
+                    // Always prefer live pixel-confirmed icon bounds over a stale/generic menu selector.
+                    ActionOutcome inspected=inspectFlowNavigationWithVisual(fg);
+                    if (isLiveFlow(inspected)) fg=inspected;
+                }
                 if (isLiveFlow(fg) && FlowGenerationFailure.isFailed(fg.elements)) {
                     return recoverHighDemandGeneration(projectId,sceneNumber,fg,telemetry,diagnosticsListener);
                 }
                 UiElementInfo directDownload = driver.supportsFlowVisualDownloadNavigation()
                     ? (FlowDownloadRecovery.isVideoMenu(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                     : UiCheckHelper.findFlowDownloadAction(fg.elements);
-                UiElementInfo more = UiCheckHelper.findMoreOptionsAction(fg.elements);
-                if (driver.supportsFlowVisualDownloadNavigation() && !FlowDownloadRecovery.isVideoDetail(fg.elements)
-                    && !FlowDownloadRecovery.isVideoMenu(fg.elements)) more = null;
+                UiElementInfo more = driver.supportsFlowVisualDownloadNavigation()
+                    ? FlowDownloadRecovery.detailMoreAction(fg.elements) : UiCheckHelper.findMoreOptionsAction(fg.elements);
+                if (driver.supportsFlowVisualDownloadNavigation() && more==null
+                    && !FlowDownloadRecovery.isVideoMenu(fg.elements) && !FlowDownloadRecovery.isDownloadDialog(fg.elements)) {
+                    sleepQuietly(Math.max(350L,pollIntervalMs));
+                    ActionOutcome refreshed=driver.inspectScreen("google_flow");
+                    if (isLiveFlow(refreshed)) {
+                        fg=inspectFlowNavigationWithVisual(refreshed);
+                        more=FlowDownloadRecovery.detailMoreAction(fg.elements);
+                        if (FlowDownloadRecovery.isVideoMenu(fg.elements)) directDownload=FlowDownloadRecovery.exactDownload(fg.elements);
+                        if (FlowGenerationFailure.isFailed(fg.elements)) return recoverHighDemandGeneration(projectId,sceneNumber,fg,telemetry,diagnosticsListener);
+                    }
+                }
                 if (directDownload != null) {
                     persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
@@ -4417,6 +4440,22 @@ public class GoogleFlowStepAutomation {
                 }
                 recordClickedControl(telemetry, more);
                 ActionOutcome opened = clickFlowElement(more, "google_flow");
+                // A Compose semantic node may reject ACTION_CLICK; use only the fresh verified
+                // toolbar target, never a hardcoded position or an unrelated project overflow.
+                if (!opened.ok && driver.supportsFlowVisualDownloadNavigation() && !Thread.currentThread().isInterrupted()) {
+                    ActionOutcome live=inspectFlowNavigationWithVisual(driver.inspectScreen("google_flow"));
+                    if (isLiveFlow(live) && FlowDownloadRecovery.isVideoMenu(live.elements)) {
+                        fg=live;
+                        opened=ActionOutcome.success("menu already visible",live.targetPackage);
+                    } else if (isLiveFlow(live)) {
+                        UiElementInfo freshMore=FlowDownloadRecovery.detailMoreAction(live.elements);
+                        if (freshMore!=null && freshMore.right>freshMore.left && freshMore.bottom>freshMore.top) {
+                            fg=live;
+                            recordClickedControl(telemetry,freshMore);
+                            opened=driver.tapAt((freshMore.left+freshMore.right)/2f,(freshMore.top+freshMore.bottom)/2f,"google_flow");
+                        }
+                    }
+                }
                 if (!opened.ok) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
@@ -4429,7 +4468,9 @@ public class GoogleFlowStepAutomation {
                 persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                 fg = waitForScreenMatching(
                     "google_flow",
-                    els -> UiCheckHelper.findFlowDownloadAction(els) != null,
+                    els -> driver.supportsFlowVisualDownloadNavigation()
+                        ? FlowDownloadRecovery.isVideoMenu(els) || FlowDownloadRecovery.isDownloadDialog(els)
+                        : UiCheckHelper.findFlowDownloadAction(els) != null,
                     Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS)
                 );
                 if (!fg.ok) fg = driver.inspectScreen("google_flow");
@@ -4463,7 +4504,8 @@ public class GoogleFlowStepAutomation {
                     download = driver.supportsFlowVisualDownloadNavigation()
                         ? (FlowDownloadRecovery.isVideoMenu(fg.elements) ? FlowDownloadRecovery.exactDownload(fg.elements) : null)
                         : UiCheckHelper.findFlowDownloadAction(fg.elements);
-                    if (download == null && UiCheckHelper.findMoreOptionsAction(fg.elements) != null
+                    if (download == null && (driver.supportsFlowVisualDownloadNavigation()
+                            ? FlowDownloadRecovery.detailMoreAction(fg.elements)!=null : UiCheckHelper.findMoreOptionsAction(fg.elements)!=null)
                         && navigationRecoveries++ < 3 && !FlowDownloadRecovery.isHome(fg.elements)
                         && !FlowDownloadRecovery.isProjectLibrary(fg.elements)) {
                         persistFlowStage(projectId, "VIDEO_DETAIL_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);

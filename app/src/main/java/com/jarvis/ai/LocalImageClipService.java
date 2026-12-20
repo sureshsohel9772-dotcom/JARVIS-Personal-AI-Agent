@@ -43,6 +43,7 @@ final class LocalImageClipService {
                 entry.put("sceneNumber",scene);entry.put("relativePath","artifacts/clips/"+name);
                 entry.put("fileName",name); entry.put("mimeType","video/mp4");
                 entry.put("source","local_original_image"); entry.put("sourceImageSha256",sha);
+                entry.put("animationStyle",InfographicLayerPlan.STYLE);
                 entry.put("verifiedAtMs",System.currentTimeMillis());
             } catch(JSONException e){throw new IOException("Local metadata failed",e);}
             boolean ok=repo.updateWorkflowArtifacts(projectId,data -> {

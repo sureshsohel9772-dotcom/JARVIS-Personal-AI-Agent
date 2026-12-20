@@ -582,16 +582,50 @@ public class TaskEngine {
      * Retries or wakes the workflow for the given project when it is WAITING_USER, PAUSED,
      * or archived as FAILED in recentHistory. Preserves completed steps and scene artifacts.
      */
-    /** Switch the video route only while Step 7 is genuinely waiting (no active encoder or UI action). */
+    /** Switch at Step 7, or explicitly rebuild a completed project when the engine is idle. */
     public boolean switchVideoModeAtWaitingStep(ProjectRepository repo, String projectId,
             boolean local, boolean redoAll) {
         synchronized (stateLock) {
-            if (shutdownRequested || activeTask == null || activeTask.state != TaskState.WAITING_USER
-                || !activeTask.projectId.equals(projectId) || activeTask.getCurrentStep() == null
-                || !"GOOGLE_FLOW_VIDEO_GENERATION".equals(activeTask.getCurrentStep().stepKey)
-                || (!local && redoAll)) return false;
-            return repo.updateWorkflowArtifacts(projectId,data ->
-                LocalImageAnimationMode.prepare(data,local,redoAll));
+            if(shutdownRequested||(!local&&redoAll))return false;
+            if(activeTask!=null){
+                if(activeTask.state!=TaskState.WAITING_USER||!activeTask.projectId.equals(projectId)
+                    ||activeTask.getCurrentStep()==null
+                    ||!"GOOGLE_FLOW_VIDEO_GENERATION".equals(activeTask.getCurrentStep().stepKey))return false;
+                return repo.updateWorkflowArtifacts(projectId,data->LocalImageAnimationMode.prepare(data,local,redoAll));
+            }
+            // Explicit redo-all on a completed project restarts only Steps 7–9.
+            if(!local||!redoAll||!fifoQueue.isEmpty())return false;
+            for(int i=recentHistory.size()-1;i>=0;i--){
+                TaskRecord prior=recentHistory.get(i);
+                if(!projectId.equals(prior.projectId))continue;
+                if(prior.state!=TaskState.COMPLETED||!TASK_TYPE_YOUTUBE_PRODUCTION.equals(prior.taskType))return false;
+                int first=-1;
+                for(int j=0;j<prior.steps.size();j++){
+                    if("GOOGLE_FLOW_VIDEO_GENERATION".equals(prior.steps.get(j).stepKey)){first=j;break;}
+                    if(prior.steps.get(j).status!=StepStatus.COMPLETED)return false;
+                }
+                if(first<0)return false;
+                if(!repo.updateWorkflowArtifacts(projectId,data->{
+                    int n=data.optInt("sceneCount",0);
+                    org.json.JSONArray images=data.optJSONArray("generatedImages");
+                    if(n<1||images==null||images.length()!=n)throw new org.json.JSONException("Verified images required");
+                    LocalImageAnimationMode.prepare(data,true,true);
+                }))return false;
+                TaskRecord restored=copyTask(prior);
+                recentHistory.remove(i);
+                for(int j=first;j<restored.steps.size();j++){
+                    TaskStepRecord step=restored.steps.get(j);
+                    step.status=StepStatus.PENDING;step.detail="";step.attempts=0;step.startedAtMs=0;step.finishedAtMs=0;
+                    restored.stepDiagnosticsHistory.remove(step.stepKey);
+                }
+                restored.currentStepIndex=first;restored.progressPercent=computeProgressPercentLocked(restored);
+                restored.liveDiagnostics=new TaskModels.LiveDiagnostics();restored.state=TaskState.WAITING_USER;
+                restored.lastError="";restored.waitingReason="";restored.waitingActionHint="";restored.retryCount=0;
+                restored.updatedAtMs=System.currentTimeMillis();restored.statusMessage="Rebuilding motion infographic from saved source images";
+                restored.addHistory(formatTimestamp(restored.updatedAtMs)+" Re-edit requested; Steps 1–6 preserved.");
+                activeTask=restored;persistLocked();return true;
+            }
+            return false;
         }
     }
 

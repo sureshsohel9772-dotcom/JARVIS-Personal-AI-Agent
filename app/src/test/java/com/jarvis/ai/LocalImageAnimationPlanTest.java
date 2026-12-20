@@ -43,7 +43,10 @@ public class LocalImageAnimationPlanTest {
         assertEquals("COMPLETED",data.getJSONArray("googleFlowScenes").getJSONObject(0).getString("state"));
         assertEquals(0,data.getJSONArray("googleFlowScenes").getJSONObject(1).getLong("generationClickedAtMs"));
         assertFalse(data.has("googleFlowStage"));
+        data.put("finalExportedVideo",new JSONObject().put("relativePath","artifacts/final/old.mp4"));
         LocalImageAnimationMode.prepare(data,true,true);
+        assertFalse(data.has("finalExportedVideo"));
+        assertEquals("artifacts/final/old.mp4",data.getJSONArray("archivedFinalExports").getJSONObject(0).getString("relativePath"));
         assertEquals(0,data.getJSONArray("generatedClips").length());
         assertEquals("artifacts/clips/a.mp4",data.getJSONArray("googleFlowArchivedClips").getJSONObject(0).getString("relativePath"));
         assertEquals("source",data.getJSONArray("generatedImages").getJSONObject(0).getString("sha256"));
@@ -65,6 +68,7 @@ public class LocalImageAnimationPlanTest {
         assertTrue(result.verified);
         JSONObject entry=repo.loadWorkflowArtifacts(id).getJSONArray("generatedClips").getJSONObject(0);
         assertEquals("local_original_image",entry.getString("source"));
+        assertEquals(InfographicLayerPlan.STYLE,entry.getString("animationStyle"));
         assertEquals(sha,entry.getString("sourceImageSha256"));
         assertEquals(result.sha256,entry.getString("sha256"));
         assertTrue(repo.resolveArtifactFile(id,entry.getString("relativePath")).isFile());

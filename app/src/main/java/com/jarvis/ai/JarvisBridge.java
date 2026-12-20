@@ -2087,10 +2087,10 @@ public class JarvisBridge {
             boolean switched=engine.switchVideoModeAtWaitingStep(repo,projectId,local,redoAll);
             if(!switched) {
                 deliverResponse(replyProxy,buildTaskControlPayload(requestId,action,false,"VIDEO_MODE_SWITCH_NOT_READY",
-                    "Video mode can be changed only while the active project is WAITING_USER at Step 7.",engine.getSnapshot()));
+                    "Switch at Step 7 WAITING_USER, or choose redo-all for a completed project when the engine is idle.",engine.getSnapshot()));
                 return;
             }
-            String message=local?"Original Image Animation selected; rendering remaining verified source images locally."
+            String message=local?(redoAll?"Motion Infographic selected; rebuilding all scenes from verified images.":"Motion Infographic selected; rendering remaining verified images locally.")
                 :"Google Flow mode selected; resuming pending scenes.";
             engine.recheckOrRetryProjectStep(projectId,message);
             JSONObject artifacts=repo.loadWorkflowArtifacts(projectId);

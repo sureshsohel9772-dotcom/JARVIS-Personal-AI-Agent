@@ -13,6 +13,7 @@ final class LocalFinalEditPlan {
         Cue(long s,long e,String t){start=s;end=e;text=t;}
     }
     final long duration;
+    boolean showCaptions=true;
     final List<Scene> scenes=new ArrayList<>();
     final List<Cue> cues=new ArrayList<>();
     private LocalFinalEditPlan(long d){duration=d;}

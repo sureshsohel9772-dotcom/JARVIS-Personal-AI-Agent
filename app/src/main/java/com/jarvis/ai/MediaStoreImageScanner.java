@@ -3,59 +3,194 @@ package com.jarvis.ai;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.provider.MediaStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
- * Queries Android MediaStore.Images strictly for NEW images created AFTER a pre-download baseline
- * (timestamp + pre-existing MediaStore ID snapshot) so old/stale images are never imported.
+ * Queries accessible Android MediaStore volumes/collections (Images, Downloads, Files) for NEW
+ * or genuinely UPDATED images since a persisted pre-download baseline (normalized timestamps,
+ * per-volume generation numbers, pre-existing ID snapshot, and row signatures) with
+ * ContentObserver-driven wakeups for delayed Android 16 MediaStore indexing.
  */
 public final class MediaStoreImageScanner {
+
+    private static final int MAX_CANDIDATE_DIAGNOSTICS = 12;
+    private static final long SECOND_TO_MS_THRESHOLD = 1_000_000_000_000L;
+    private static final long MS_TO_US_THRESHOLD = 1_000_000_000_000_000L;
+    private static final long US_TO_NS_THRESHOLD = 1_000_000_000_000_000_000L;
+
+    /** Snapshot of an existing MediaStore row used to detect in-place overwrites after baseline. */
+    public static final class RowSignature {
+        public final long dateModifiedSec;
+        public final long sizeBytes;
+        public final long generationModified;
+
+        public RowSignature(long dateModifiedSec, long sizeBytes, long generationModified) {
+            this.dateModifiedSec = normalizeEpochSeconds(dateModifiedSec);
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.generationModified = Math.max(0L, generationModified);
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("dateModifiedSec", dateModifiedSec);
+                obj.put("sizeBytes", sizeBytes);
+                obj.put("generationModified", generationModified);
+            } catch (JSONException ignored) {
+            }
+            return obj;
+        }
+
+        public static RowSignature fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            return new RowSignature(
+                obj.optLong("dateModifiedSec", 0L),
+                obj.optLong("sizeBytes", 0L),
+                obj.optLong("generationModified", 0L)
+            );
+        }
+    }
 
     public static final class MediaBaseline {
         public final long timestampMs;
         public final long timestampSeconds;
         public final Set<Long> existingMediaIds;
         public final boolean snapshotComplete;
+        public final long generation;
+        public final Set<String> volumeNames;
+        public final Map<String, Long> volumeGenerations;
+        public final Map<Long, RowSignature> existingRowSignatures;
 
         public MediaBaseline(long timestampMs, Set<Long> existingMediaIds) {
-            this(timestampMs, existingMediaIds, true);
+            this(timestampMs, existingMediaIds, true, 0L, null, null, null);
         }
 
         public MediaBaseline(long timestampMs, Set<Long> existingMediaIds, boolean snapshotComplete) {
+            this(timestampMs, existingMediaIds, snapshotComplete, 0L, null, null, null);
+        }
+
+        public MediaBaseline(
+            long timestampMs,
+            Set<Long> existingMediaIds,
+            boolean snapshotComplete,
+            long generation,
+            Set<String> volumeNames,
+            Map<String, Long> volumeGenerations,
+            Map<Long, RowSignature> existingRowSignatures
+        ) {
             this.snapshotComplete = snapshotComplete;
             this.timestampMs = Math.max(0L, timestampMs);
             this.timestampSeconds = this.timestampMs / 1000L;
             this.existingMediaIds = existingMediaIds != null
                 ? Collections.unmodifiableSet(new HashSet<>(existingMediaIds))
                 : Collections.emptySet();
+            this.generation = Math.max(0L, generation);
+            if (volumeNames != null && !volumeNames.isEmpty()) {
+                this.volumeNames = Collections.unmodifiableSet(new LinkedHashSet<>(volumeNames));
+            } else {
+                this.volumeNames = Collections.singleton("external");
+            }
+            Map<String, Long> vGen = new HashMap<>();
+            if (volumeGenerations != null) {
+                for (Map.Entry<String, Long> e : volumeGenerations.entrySet()) {
+                    if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && e.getValue() > 0L) {
+                        vGen.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            this.volumeGenerations = Collections.unmodifiableMap(vGen);
+            Map<Long, RowSignature> sigs = new HashMap<>();
+            if (existingRowSignatures != null) {
+                for (Map.Entry<Long, RowSignature> e : existingRowSignatures.entrySet()) {
+                    if (e.getKey() != null && e.getKey() > 0L && e.getValue() != null) {
+                        sigs.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            this.existingRowSignatures = Collections.unmodifiableMap(sigs);
         }
 
-        public org.json.JSONObject toJson() {
-            org.json.JSONObject json = new org.json.JSONObject();
+        public long generationForVolume(String volumeName) {
+            if (volumeName != null && !volumeName.isEmpty()) {
+                Long perVol = volumeGenerations.get(volumeName);
+                if (perVol != null && perVol > 0L) {
+                    return perVol;
+                }
+            }
+            return generation;
+        }
+
+        public String toDiagnosticString() {
+            return "ts=" + timestampMs + "ms(" + timestampSeconds + "s)"
+                + ", gen=" + generation
+                + ", vols=" + volumeNames
+                + ", complete=" + snapshotComplete
+                + ", existingIds=" + existingMediaIds.size()
+                + ", rowSigs=" + existingRowSignatures.size();
+        }
+
+        public JSONObject toJson() {
+            JSONObject json = new JSONObject();
             try {
                 json.put("timestampMs", timestampMs);
                 json.put("timestampSeconds", timestampSeconds);
-                org.json.JSONArray ids = new org.json.JSONArray();
+                json.put("snapshotComplete", snapshotComplete);
+                json.put("generation", generation);
+                JSONArray ids = new JSONArray();
                 for (Long id : existingMediaIds) {
                     if (id != null && id > 0L) {
                         ids.put(id.longValue());
                     }
                 }
                 json.put("existingMediaIds", ids);
-            } catch (org.json.JSONException ignored) {
+                JSONArray vols = new JSONArray();
+                for (String v : volumeNames) {
+                    if (v != null && !v.isEmpty()) {
+                        vols.put(v);
+                    }
+                }
+                json.put("volumeNames", vols);
+                JSONObject vGenObj = new JSONObject();
+                for (Map.Entry<String, Long> e : volumeGenerations.entrySet()) {
+                    vGenObj.put(e.getKey(), e.getValue().longValue());
+                }
+                json.put("volumeGenerations", vGenObj);
+                // Cap serialized row signatures so checkpoint JSON stays compact on huge galleries.
+                JSONObject sigObj = new JSONObject();
+                int count = 0;
+                for (Map.Entry<Long, RowSignature> e : existingRowSignatures.entrySet()) {
+                    if (count >= 2500) break;
+                    sigObj.put(String.valueOf(e.getKey()), e.getValue().toJson());
+                    count++;
+                }
+                json.put("existingRowSignatures", sigObj);
+            } catch (JSONException ignored) {
             }
             return json;
         }
 
-        public static MediaBaseline fromJson(org.json.JSONObject json) {
+        public static MediaBaseline fromJson(JSONObject json) {
             if (json == null) {
                 return null;
             }
@@ -65,10 +200,14 @@ public final class MediaStoreImageScanner {
                 if (tsSec <= 0L) {
                     return null;
                 }
-                tsMs = tsSec * 1000L;
+                tsMs = normalizeEpochSeconds(tsSec) * 1000L;
+            } else if (tsMs < SECOND_TO_MS_THRESHOLD) {
+                tsMs = tsMs * 1000L;
             }
+            boolean snapshotComplete = json.optBoolean("snapshotComplete", true);
+            long generation = json.optLong("generation", 0L);
             Set<Long> ids = new HashSet<>();
-            org.json.JSONArray arr = json.optJSONArray("existingMediaIds");
+            JSONArray arr = json.optJSONArray("existingMediaIds");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
                     long val = arr.optLong(i, -1L);
@@ -77,7 +216,45 @@ public final class MediaStoreImageScanner {
                     }
                 }
             }
-            return new MediaBaseline(tsMs, ids);
+            Set<String> vols = new LinkedHashSet<>();
+            JSONArray volArr = json.optJSONArray("volumeNames");
+            if (volArr != null) {
+                for (int i = 0; i < volArr.length(); i++) {
+                    String v = volArr.optString(i, "").trim();
+                    if (!v.isEmpty()) {
+                        vols.add(v);
+                    }
+                }
+            }
+            Map<String, Long> vGens = new HashMap<>();
+            JSONObject vGenObj = json.optJSONObject("volumeGenerations");
+            if (vGenObj != null) {
+                java.util.Iterator<String> it = vGenObj.keys();
+                while (it.hasNext()) {
+                    String key = it.next();
+                    long val = vGenObj.optLong(key, 0L);
+                    if (val > 0L) {
+                        vGens.put(key, val);
+                    }
+                }
+            }
+            Map<Long, RowSignature> sigs = new HashMap<>();
+            JSONObject sigObj = json.optJSONObject("existingRowSignatures");
+            if (sigObj != null) {
+                java.util.Iterator<String> it = sigObj.keys();
+                while (it.hasNext()) {
+                    String key = it.next();
+                    try {
+                        long id = Long.parseLong(key);
+                        RowSignature sig = RowSignature.fromJson(sigObj.optJSONObject(key));
+                        if (id > 0L && sig != null) {
+                            sigs.put(id, sig);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            return new MediaBaseline(tsMs, ids, snapshotComplete, generation, vols, vGens, sigs);
         }
     }
 
@@ -92,6 +269,13 @@ public final class MediaStoreImageScanner {
         public final long dateTakenMs;
         public final boolean isPending;
         public final ImageArtifactImporter.StreamSupplier streamSupplier;
+        public final String volumeName;
+        public final long generationAdded;
+        public final long generationModified;
+        public final int width;
+        public final int height;
+        public final String relativePath;
+        public final boolean updatedExistingRow;
 
         public DiscoveredImage(
             long mediaStoreId,
@@ -105,16 +289,9 @@ public final class MediaStoreImageScanner {
             boolean isPending
         ) {
             this(
-                mediaStoreId,
-                uri,
-                displayName,
-                mimeType,
-                sizeBytes,
-                dateAddedSec,
-                dateModifiedSec,
-                dateTakenMs,
-                isPending,
-                null
+                mediaStoreId, uri, displayName, mimeType, sizeBytes,
+                dateAddedSec, dateModifiedSec, dateTakenMs, isPending,
+                null, "external", 0L, 0L, 0, 0, "", false
             );
         }
 
@@ -130,6 +307,32 @@ public final class MediaStoreImageScanner {
             boolean isPending,
             ImageArtifactImporter.StreamSupplier streamSupplier
         ) {
+            this(
+                mediaStoreId, uri, displayName, mimeType, sizeBytes,
+                dateAddedSec, dateModifiedSec, dateTakenMs, isPending,
+                streamSupplier, "external", 0L, 0L, 0, 0, "", false
+            );
+        }
+
+        public DiscoveredImage(
+            long mediaStoreId,
+            Uri uri,
+            String displayName,
+            String mimeType,
+            long sizeBytes,
+            long dateAddedSec,
+            long dateModifiedSec,
+            long dateTakenMs,
+            boolean isPending,
+            ImageArtifactImporter.StreamSupplier streamSupplier,
+            String volumeName,
+            long generationAdded,
+            long generationModified,
+            int width,
+            int height,
+            String relativePath,
+            boolean updatedExistingRow
+        ) {
             this.mediaStoreId = mediaStoreId;
             this.uri = uri;
             this.displayName = displayName != null ? displayName : "";
@@ -140,6 +343,33 @@ public final class MediaStoreImageScanner {
             this.dateTakenMs = dateTakenMs;
             this.isPending = isPending;
             this.streamSupplier = streamSupplier;
+            this.volumeName = (volumeName != null && !volumeName.trim().isEmpty())
+                ? volumeName.trim() : "external";
+            this.generationAdded = Math.max(0L, generationAdded);
+            this.generationModified = Math.max(0L, generationModified);
+            this.width = Math.max(0, width);
+            this.height = Math.max(0, height);
+            this.relativePath = relativePath != null ? relativePath : "";
+            this.updatedExistingRow = updatedExistingRow;
+        }
+
+        DiscoveredImage withUpdatedExistingRow(boolean updated) {
+            if (this.updatedExistingRow == updated) {
+                return this;
+            }
+            return new DiscoveredImage(
+                mediaStoreId, uri, displayName, mimeType, sizeBytes,
+                dateAddedSec, dateModifiedSec, dateTakenMs, isPending,
+                streamSupplier, volumeName, generationAdded, generationModified,
+                width, height, relativePath, updated
+            );
+        }
+
+        String dedupeKey() {
+            if (mediaStoreId > 0L) {
+                return volumeName.toLowerCase(Locale.ROOT) + ":" + mediaStoreId;
+            }
+            return "";
         }
     }
 
@@ -152,6 +382,10 @@ public final class MediaStoreImageScanner {
         public final int rejectedPending;
         public final int rejectedEmptySize;
         public final int rejectedScreenshotOrNonImage;
+        public final int acceptedUpdatedExisting;
+        public final int deduplicatedCandidates;
+        public final String baselineSummary;
+        public final String candidateDiagnostics;
 
         public MediaScanSummary(
             String collectionsQueried,
@@ -163,6 +397,28 @@ public final class MediaStoreImageScanner {
             int rejectedEmptySize,
             int rejectedScreenshotOrNonImage
         ) {
+            this(
+                collectionsQueried, rawCandidates, acceptedCount,
+                rejectedPreBaseline, rejectedExistingId, rejectedPending,
+                rejectedEmptySize, rejectedScreenshotOrNonImage,
+                0, 0, "", ""
+            );
+        }
+
+        public MediaScanSummary(
+            String collectionsQueried,
+            int rawCandidates,
+            int acceptedCount,
+            int rejectedPreBaseline,
+            int rejectedExistingId,
+            int rejectedPending,
+            int rejectedEmptySize,
+            int rejectedScreenshotOrNonImage,
+            int acceptedUpdatedExisting,
+            int deduplicatedCandidates,
+            String baselineSummary,
+            String candidateDiagnostics
+        ) {
             this.collectionsQueried = collectionsQueried != null ? collectionsQueried : "";
             this.rawCandidates = rawCandidates;
             this.acceptedCount = acceptedCount;
@@ -171,16 +427,39 @@ public final class MediaStoreImageScanner {
             this.rejectedPending = rejectedPending;
             this.rejectedEmptySize = rejectedEmptySize;
             this.rejectedScreenshotOrNonImage = rejectedScreenshotOrNonImage;
+            this.acceptedUpdatedExisting = acceptedUpdatedExisting;
+            this.deduplicatedCandidates = deduplicatedCandidates;
+            this.baselineSummary = baselineSummary != null ? baselineSummary : "";
+            this.candidateDiagnostics = candidateDiagnostics != null ? candidateDiagnostics : "";
+        }
+
+        public boolean hasPendingWrites() {
+            return rejectedPending > 0;
         }
 
         public String toSummaryString() {
-            return "collections=[" + collectionsQueried + "], raw=" + rawCandidates
-                + ", accepted=" + acceptedCount
-                + ", rejectedPreBaseline=" + rejectedPreBaseline
-                + ", rejectedExistingId=" + rejectedExistingId
-                + ", rejectedPending=" + rejectedPending
-                + ", rejectedEmpty=" + rejectedEmptySize
-                + ", rejectedOther=" + rejectedScreenshotOrNonImage;
+            StringBuilder sb = new StringBuilder();
+            sb.append("collections=[").append(collectionsQueried)
+                .append("], raw=").append(rawCandidates)
+                .append(", accepted=").append(acceptedCount)
+                .append(", rejectedPreBaseline=").append(rejectedPreBaseline)
+                .append(", rejectedExistingId=").append(rejectedExistingId)
+                .append(", rejectedPending=").append(rejectedPending)
+                .append(", rejectedEmpty=").append(rejectedEmptySize)
+                .append(", rejectedOther=").append(rejectedScreenshotOrNonImage);
+            if (acceptedUpdatedExisting > 0) {
+                sb.append(", updatedExisting=").append(acceptedUpdatedExisting);
+            }
+            if (deduplicatedCandidates > 0) {
+                sb.append(", deduped=").append(deduplicatedCandidates);
+            }
+            if (!baselineSummary.isEmpty()) {
+                sb.append(", base=[").append(baselineSummary).append("]");
+            }
+            if (!candidateDiagnostics.isEmpty()) {
+                sb.append(", candidates=[").append(candidateDiagnostics).append("]");
+            }
+            return sb.toString();
         }
     }
 
@@ -207,20 +486,31 @@ public final class MediaStoreImageScanner {
     private MediaStoreImageScanner() {
     }
 
+    /**
+     * Normalizes epoch timestamps expressed in seconds, milliseconds, microseconds, or nanoseconds
+     * into epoch seconds cleanly across Android/OEM MediaProvider implementations.
+     */
     public static long normalizeEpochSeconds(long rawTimestamp) {
         if (rawTimestamp <= 0L) {
             return 0L;
         }
-        // Normalize millisecond timestamps (>= 1e12) to seconds cleanly across OEM/Android builds.
-        if (rawTimestamp >= 1_000_000_000_000L) {
-            return rawTimestamp / 1000L;
+        if (rawTimestamp >= US_TO_NS_THRESHOLD) {
+            return rawTimestamp / 1_000_000_000L;
+        }
+        if (rawTimestamp >= MS_TO_US_THRESHOLD) {
+            return rawTimestamp / 1_000_000L;
+        }
+        if (rawTimestamp >= SECOND_TO_MS_THRESHOLD) {
+            return rawTimestamp / 1_000L;
         }
         return rawTimestamp;
     }
 
     /**
      * Pure filtering rule used by Android scanner and JVM unit tests.
-     * Excludes pending writes, empty files, pre-existing IDs, and any image recorded before baseline.
+     * Supports normalized timestamps, API 30+ generation numbers, updated-in-place existing rows,
+     * and cross-collection deduplication while rejecting pending writes, empty files, screenshots,
+     * non-images, unchanged pre-existing IDs, and genuinely pre-baseline entries.
      */
     public static List<DiscoveredImage> filterNewMediaEntries(
         List<DiscoveredImage> candidates,
@@ -234,66 +524,133 @@ public final class MediaStoreImageScanner {
         MediaBaseline baseline,
         String collectionsLabel
     ) {
+        String baseDiag = baseline != null ? baseline.toDiagnosticString() : "NONE";
         if (candidates == null || candidates.isEmpty() || baseline == null) {
             return new FilterOutcome(
                 Collections.emptyList(),
-                new MediaScanSummary(collectionsLabel, 0, 0, 0, 0, 0, 0, 0)
+                new MediaScanSummary(collectionsLabel, 0, 0, 0, 0, 0, 0, 0, 0, 0, baseDiag, "")
             );
         }
+
+        // Cross-collection deduplication: Images, Downloads, and Files often back the same
+        // (volumeName, _ID) row. Merge richer metadata (MIME, dimensions, DATE_TAKEN, generation)
+        // so one real download is never counted twice or falsely rejected.
+        List<DiscoveredImage> uniqueCandidates = new ArrayList<>(candidates.size());
+        Map<String, Integer> dedupeIndex = new LinkedHashMap<>();
+        int dedupedCount = 0;
+        for (DiscoveredImage row : candidates) {
+            if (row == null) {
+                continue;
+            }
+            String key = row.dedupeKey();
+            if (!key.isEmpty()) {
+                Integer existingIdx = dedupeIndex.get(key);
+                if (existingIdx != null) {
+                    dedupedCount++;
+                    DiscoveredImage prev = uniqueCandidates.get(existingIdx);
+                    uniqueCandidates.set(existingIdx, mergeRicherRow(prev, row));
+                    continue;
+                }
+                dedupeIndex.put(key, uniqueCandidates.size());
+            }
+            uniqueCandidates.add(row);
+        }
+
         List<DiscoveredImage> filtered = new ArrayList<>();
-        Set<Long> seenIds = new HashSet<>();
+        List<String> diagEntries = new ArrayList<>();
         int rejectedPending = 0;
         int rejectedEmpty = 0;
         int rejectedExistingId = 0;
         int rejectedPreBaseline = 0;
         int rejectedOther = 0;
+        int acceptedUpdatedExisting = 0;
 
-        for (DiscoveredImage row : candidates) {
-            if (row == null) {
-                continue;
-            }
+        for (DiscoveredImage row : uniqueCandidates) {
+            long addedSec = normalizeEpochSeconds(row.dateAddedSec);
+            long modifiedSec = normalizeEpochSeconds(row.dateModifiedSec);
+            long baselineGen = baseline.generationForVolume(row.volumeName);
+            boolean hasGenProofNew = baselineGen > 0L && row.generationAdded > baselineGen;
+            boolean hasGenProofModified = baselineGen > 0L && row.generationModified > baselineGen;
+
             if (row.isPending) {
                 rejectedPending++;
+                appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "IS_PENDING");
                 continue;
             }
             if (row.sizeBytes <= 0L) {
                 rejectedEmpty++;
-                continue;
-            }
-            if (row.mediaStoreId > 0L && baseline.existingMediaIds.contains(row.mediaStoreId)) {
-                rejectedExistingId++;
+                appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "EMPTY_SIZE");
                 continue;
             }
             if (!isAcceptableImageEntry(row)) {
                 rejectedOther++;
+                appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "SCREENSHOT_OR_NON_IMAGE");
                 continue;
             }
 
-            long addedSec = normalizeEpochSeconds(row.dateAddedSec);
-            long modifiedSec = normalizeEpochSeconds(row.dateModifiedSec);
-            long effectiveSec = addedSec > 0L ? addedSec : modifiedSec;
-            if (addedSec > 0L && addedSec < baseline.timestampSeconds && modifiedSec > addedSec) {
-                // Handle OEM/DownloadManager updates where a newly written file updates DATE_MODIFIED.
-                effectiveSec = modifiedSec;
-            }
-
-            // A complete pre-click ID snapshot distinguishes a new ID saved
-            // in the same second even when the embedded capture date is old.
-            if (effectiveSec < baseline.timestampSeconds
-                || (effectiveSec == baseline.timestampSeconds
-                    && (!baseline.snapshotComplete || row.mediaStoreId <= 0L))) {
-                rejectedPreBaseline++;
+            if (row.mediaStoreId > 0L && baseline.existingMediaIds.contains(row.mediaStoreId)) {
+                RowSignature prevSig = baseline.existingRowSignatures.get(row.mediaStoreId);
+                boolean updatedInPlace = hasGenProofModified || isSignatureUpdatedSinceBaseline(prevSig, row, modifiedSec, baseline);
+                if (!updatedInPlace) {
+                    rejectedExistingId++;
+                    appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "REJECT", "EXISTING_ID_UNCHANGED");
+                    continue;
+                }
+                acceptedUpdatedExisting++;
+                filtered.add(row.withUpdatedExistingRow(true));
+                appendCandidateDiag(
+                    diagEntries, row, addedSec, modifiedSec, "ACCEPT",
+                    hasGenProofModified ? "UPDATED_EXISTING_GEN_MOD" : "UPDATED_EXISTING_SIG_CHANGE"
+                );
                 continue;
             }
 
-            // DATE_TAKEN is embedded capture metadata, not the time the file
-            // was downloaded. Some generated images carry an older/zero capture
-            // timestamp; normalized DATE_ADDED/DATE_MODIFIED plus the pre-download
-            // ID snapshot is authoritative, with no artificial +120s cutoff.
-            if (row.mediaStoreId > 0L && !seenIds.add(row.mediaStoreId)) {
-                continue;
+            long effectiveSec = Math.max(addedSec, modifiedSec);
+            boolean hasGenProof = hasGenProofNew || hasGenProofModified;
+
+            if (!hasGenProof) {
+                // Without API 30+ generation proof, rely on normalized DATE_ADDED/DATE_MODIFIED
+                // plus the pre-download ID snapshot. DATE_TAKEN is embedded EXIF/capture metadata
+                // and must never cause a newly downloaded file to be rejected.
+                if (effectiveSec < baseline.timestampSeconds) {
+                    rejectedPreBaseline++;
+                    appendCandidateDiag(
+                        diagEntries, row, addedSec, modifiedSec, "REJECT",
+                        "PRE_BASELINE_TS(" + effectiveSec + "<" + baseline.timestampSeconds + ")"
+                    );
+                    continue;
+                }
+                if (effectiveSec == baseline.timestampSeconds
+                    && (!baseline.snapshotComplete || row.mediaStoreId <= 0L)) {
+                    rejectedPreBaseline++;
+                    appendCandidateDiag(
+                        diagEntries, row, addedSec, modifiedSec, "REJECT",
+                        !baseline.snapshotComplete ? "SAME_SEC_INCOMPLETE_SNAPSHOT" : "SAME_SEC_NO_ID"
+                    );
+                    continue;
+                }
             }
+
             filtered.add(row);
+            String reason;
+            if (hasGenProofNew) {
+                reason = "NEW_GEN_ADDED(" + row.generationAdded + ">" + baselineGen + ")";
+            } else if (hasGenProofModified) {
+                reason = "NEW_GEN_MOD(" + row.generationModified + ">" + baselineGen + ")";
+            } else if (effectiveSec == baseline.timestampSeconds) {
+                reason = "SAME_SEC_NEW_ID";
+            } else if (addedSec < baseline.timestampSeconds && modifiedSec >= baseline.timestampSeconds) {
+                reason = "MODIFIED_AFTER_BASELINE";
+            } else {
+                reason = "NEW_AFTER_BASELINE";
+            }
+            appendCandidateDiag(diagEntries, row, addedSec, modifiedSec, "ACCEPT", reason);
+        }
+
+        StringBuilder diagBuilder = new StringBuilder();
+        for (int i = 0; i < diagEntries.size(); i++) {
+            if (i > 0) diagBuilder.append("; ");
+            diagBuilder.append(diagEntries.get(i));
         }
 
         MediaScanSummary summary = new MediaScanSummary(
@@ -304,17 +661,93 @@ public final class MediaStoreImageScanner {
             rejectedExistingId,
             rejectedPending,
             rejectedEmpty,
-            rejectedOther
+            rejectedOther,
+            acceptedUpdatedExisting,
+            dedupedCount,
+            baseDiag,
+            diagBuilder.toString()
         );
         return new FilterOutcome(filtered, summary);
     }
 
-    private static boolean isAcceptableImageEntry(DiscoveredImage row) {
-        String name = row.displayName.toLowerCase(java.util.Locale.ROOT).trim();
-        if (name.startsWith("screenshot") || name.startsWith("screen_record")) {
+    private static boolean isSignatureUpdatedSinceBaseline(
+        RowSignature prevSig,
+        DiscoveredImage row,
+        long modifiedSec,
+        MediaBaseline baseline
+    ) {
+        if (prevSig == null) {
             return false;
         }
-        String mime = row.mimeType.toLowerCase(java.util.Locale.ROOT).trim();
+        if (prevSig.generationModified > 0L && row.generationModified > prevSig.generationModified) {
+            return true;
+        }
+        if (modifiedSec > prevSig.dateModifiedSec && modifiedSec >= baseline.timestampSeconds) {
+            return true;
+        }
+        return prevSig.sizeBytes > 0L && row.sizeBytes != prevSig.sizeBytes
+            && modifiedSec >= baseline.timestampSeconds;
+    }
+
+    private static DiscoveredImage mergeRicherRow(DiscoveredImage a, DiscoveredImage b) {
+        Uri uri = a.uri != null ? a.uri : b.uri;
+        String name = !a.displayName.isEmpty() ? a.displayName : b.displayName;
+        String mime = !a.mimeType.isEmpty() ? a.mimeType : b.mimeType;
+        long size = Math.max(a.sizeBytes, b.sizeBytes);
+        long added = Math.max(a.dateAddedSec, b.dateAddedSec);
+        long mod = Math.max(a.dateModifiedSec, b.dateModifiedSec);
+        long taken = a.dateTakenMs > 0L ? a.dateTakenMs : b.dateTakenMs;
+        boolean pending = a.isPending || b.isPending;
+        ImageArtifactImporter.StreamSupplier sup = a.streamSupplier != null ? a.streamSupplier : b.streamSupplier;
+        String vol = !a.volumeName.isEmpty() ? a.volumeName : b.volumeName;
+        long genAdd = Math.max(a.generationAdded, b.generationAdded);
+        long genMod = Math.max(a.generationModified, b.generationModified);
+        int w = Math.max(a.width, b.width);
+        int h = Math.max(a.height, b.height);
+        String rel = !a.relativePath.isEmpty() ? a.relativePath : b.relativePath;
+        boolean updated = a.updatedExistingRow || b.updatedExistingRow;
+        return new DiscoveredImage(
+            a.mediaStoreId, uri, name, mime, size, added, mod, taken, pending,
+            sup, vol, genAdd, genMod, w, h, rel, updated
+        );
+    }
+
+    private static void appendCandidateDiag(
+        List<String> out,
+        DiscoveredImage row,
+        long addedSec,
+        long modifiedSec,
+        String decision,
+        String reason
+    ) {
+        if (out.size() >= MAX_CANDIDATE_DIAGNOSTICS) {
+            return;
+        }
+        String dims = (row.width > 0 && row.height > 0) ? (row.width + "x" + row.height) : "?";
+        out.add(
+            "id=" + row.mediaStoreId
+                + "(" + row.volumeName + ")"
+                + " " + decision + ":" + reason
+                + " sz=" + row.sizeBytes
+                + " dim=" + dims
+                + " add=" + addedSec
+                + " mod=" + modifiedSec
+                + " gA=" + row.generationAdded
+                + " gM=" + row.generationModified
+                + " name=" + row.displayName
+        );
+    }
+
+    private static boolean isAcceptableImageEntry(DiscoveredImage row) {
+        String rel = row.relativePath.toLowerCase(Locale.ROOT).trim();
+        if (rel.contains("screenshots") || rel.contains("screen_record") || rel.contains("screenrecord")) {
+            return false;
+        }
+        String name = row.displayName.toLowerCase(Locale.ROOT).trim();
+        if (name.startsWith("screenshot") || name.startsWith("screen_record") || name.startsWith("screenrecord")) {
+            return false;
+        }
+        String mime = row.mimeType.toLowerCase(Locale.ROOT).trim();
         if (!mime.isEmpty()) {
             return mime.startsWith("image/");
         }
@@ -323,11 +756,26 @@ public final class MediaStoreImageScanner {
         }
         return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
             || name.endsWith(".webp") || name.endsWith(".bmp") || name.endsWith(".heic")
+            || name.endsWith(".heif") || name.endsWith(".avif")
             || !name.contains(".");
     }
 
     public static MediaScanner createAndroidScanner(Context context, long pollIntervalMs) {
         return new AndroidMediaScanner(context.getApplicationContext(), pollIntervalMs);
+    }
+
+    private static final class CollectionTarget {
+        final String label;
+        final String volumeName;
+        final Uri uri;
+        final boolean filterImageMime;
+
+        CollectionTarget(String label, String volumeName, Uri uri, boolean filterImageMime) {
+            this.label = label;
+            this.volumeName = volumeName;
+            this.uri = uri;
+            this.filterImageMime = filterImageMime;
+        }
     }
 
     private static final class AndroidMediaScanner implements MediaScanner {
@@ -345,16 +793,89 @@ public final class MediaStoreImageScanner {
             return lastScanSummary;
         }
 
+        private List<String> resolveAccessibleVolumes() {
+            LinkedHashSet<String> volumes = new LinkedHashSet<>();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    Set<String> ext = MediaStore.getExternalVolumeNames(appContext);
+                    if (ext != null) {
+                        for (String v : ext) {
+                            if (v != null && !v.trim().isEmpty()) {
+                                volumes.add(v.trim());
+                            }
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (volumes.isEmpty()) {
+                volumes.add("external");
+            }
+            return new ArrayList<>(volumes);
+        }
+
+        private List<CollectionTarget> buildTargets(List<String> volumes) {
+            List<CollectionTarget> targets = new ArrayList<>();
+            for (String vol : volumes) {
+                targets.add(new CollectionTarget("Images(" + vol + ")", vol,
+                    MediaStore.Images.Media.getContentUri(vol), false));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    targets.add(new CollectionTarget("Downloads(" + vol + ")", vol,
+                        MediaStore.Downloads.getContentUri(vol), true));
+                    targets.add(new CollectionTarget("Files(" + vol + ")", vol,
+                        MediaStore.Files.getContentUri(vol), true));
+                }
+            }
+            return targets;
+        }
+
+        private long readVolumeGeneration(String volumeName) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    return Math.max(0L, MediaStore.getGeneration(appContext, volumeName));
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return 0L;
+        }
+
         @Override
         public MediaBaseline captureBaseline() {
             long nowMs = System.currentTimeMillis();
-            Set<Long> existingIds = new HashSet<>();
-            boolean complete = queryExistingImageIds(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, existingIds);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                complete = queryExistingImageIds(MediaStore.Downloads.EXTERNAL_CONTENT_URI, imageFileSelection(), existingIds) && complete;
-                complete = queryExistingImageIds(MediaStore.Files.getContentUri("external"), imageFileSelection(), existingIds) && complete;
+            List<String> volumes = resolveAccessibleVolumes();
+            Map<String, Long> volGens = new HashMap<>();
+            long maxGen = 0L;
+            for (String vol : volumes) {
+                long g = readVolumeGeneration(vol);
+                if (g > 0L) {
+                    volGens.put(vol, g);
+                    if (g > maxGen) maxGen = g;
+                }
             }
-            return new MediaBaseline(nowMs, existingIds, complete);
+
+            Set<Long> existingIds = new HashSet<>();
+            Map<Long, RowSignature> rowSigs = new HashMap<>();
+            boolean anyPrimaryImagesOk = false;
+            for (CollectionTarget target : buildTargets(volumes)) {
+                boolean ok = queryExistingImageIdsAndSignatures(
+                    target.uri,
+                    target.filterImageMime ? imageFileSelection() : null,
+                    existingIds,
+                    rowSigs
+                );
+                if (!target.filterImageMime && ok) {
+                    anyPrimaryImagesOk = true;
+                }
+            }
+            return new MediaBaseline(
+                nowMs,
+                existingIds,
+                anyPrimaryImagesOk,
+                maxGen,
+                new LinkedHashSet<>(volumes),
+                volGens,
+                rowSigs
+            );
         }
 
         @Override
@@ -363,31 +884,93 @@ public final class MediaStoreImageScanner {
                 lastScanSummary = new MediaScanSummary("", 0, 0, 0, 0, 0, 0, 0);
                 return Collections.emptyList();
             }
-            String collectionsLabel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            List<String> volumes = new ArrayList<>(resolveAccessibleVolumes());
+            for (String bv : baseline.volumeNames) {
+                if (bv != null && !bv.isEmpty() && !volumes.contains(bv)) {
+                    volumes.add(bv);
+                }
+            }
+            List<CollectionTarget> targets = buildTargets(volumes);
+            String collectionsLabel = buildCollectionsLabel(volumes);
+
+            final Object wakeLock = new Object();
+            final boolean[] notified = new boolean[]{false};
+            HandlerThread observerThread = null;
+            ContentObserver observer = null;
+            ContentResolver resolver = appContext.getContentResolver();
+            if (resolver != null && timeoutMs > 0L) {
+                try {
+                    observerThread = new HandlerThread("jarvis-mediastore-observer");
+                    observerThread.start();
+                    observer = new ContentObserver(new Handler(observerThread.getLooper())) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            onChange(selfChange, null);
+                        }
+
+                        @Override
+                        public void onChange(boolean selfChange, Uri uri) {
+                            synchronized (wakeLock) {
+                                notified[0] = true;
+                                wakeLock.notifyAll();
+                            }
+                        }
+                    };
+                    for (CollectionTarget target : targets) {
+                        try {
+                            resolver.registerContentObserver(target.uri, true, observer);
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+
+            try {
+                long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+                while (!Thread.currentThread().isInterrupted()) {
+                    FilterOutcome outcome = filterNewMediaEntriesWithSummary(
+                        queryImagesSince(targets, baseline), baseline, collectionsLabel);
+                    lastScanSummary = outcome.summary;
+                    if (!outcome.accepted.isEmpty()) {
+                        // Brief settle pass in case a second image finishes flushing right behind the first.
+                        waitForChangeOrSleep(wakeLock, notified, 300L);
+                        FilterOutcome settled = filterNewMediaEntriesWithSummary(
+                            queryImagesSince(targets, baseline), baseline, collectionsLabel);
+                        if (!settled.accepted.isEmpty()) {
+                            lastScanSummary = settled.summary;
+                            return settled.accepted;
+                        }
+                        return outcome.accepted;
+                    }
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0L) {
+                        return Collections.emptyList();
+                    }
+                    waitForChangeOrSleep(wakeLock, notified, Math.min(pollIntervalMs, remaining));
+                }
+                return Collections.emptyList();
+            } finally {
+                if (resolver != null && observer != null) {
+                    try {
+                        resolver.unregisterContentObserver(observer);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                if (observerThread != null) {
+                    observerThread.quitSafely();
+                }
+            }
+        }
+
+        private static String buildCollectionsLabel(List<String> volumes) {
+            String base = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                 ? "Images,Downloads,Files"
                 : "Images";
-            long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
-            while (!Thread.currentThread().isInterrupted()) {
-                FilterOutcome outcome = filterNewMediaEntriesWithSummary(
-                    queryImagesSince(baseline.timestampSeconds), baseline, collectionsLabel);
-                lastScanSummary = outcome.summary;
-                if (!outcome.accepted.isEmpty()) {
-                    // Brief settle pass in case a second image finishes flushing right behind the first
-                    sleepQuietly(300L);
-                    FilterOutcome settled = filterNewMediaEntriesWithSummary(
-                        queryImagesSince(baseline.timestampSeconds), baseline, collectionsLabel);
-                    if (!settled.accepted.isEmpty()) {
-                        lastScanSummary = settled.summary;
-                        return settled.accepted;
-                    }
-                    return outcome.accepted;
-                }
-                if (System.currentTimeMillis() >= deadline) {
-                    return Collections.emptyList();
-                }
-                sleepQuietly(pollIntervalMs);
+            if (volumes.size() <= 1 && (volumes.isEmpty() || "external".equals(volumes.get(0)))) {
+                return base;
             }
-            return Collections.emptyList();
+            return base + "@" + volumes;
         }
 
         private static String imageFileSelection() {
@@ -395,26 +978,51 @@ public final class MediaStoreImageScanner {
                 + " OR " + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'image/%')";
         }
 
-        private boolean queryExistingImageIds(Uri collection, String selection, Set<Long> ids) {
+        private boolean queryExistingImageIdsAndSignatures(
+            Uri collection,
+            String selection,
+            Set<Long> ids,
+            Map<Long, RowSignature> rowSigs
+        ) {
             ContentResolver resolver = appContext.getContentResolver();
             if (resolver == null) {
                 return false;
             }
-            String[] projection = new String[]{MediaStore.Images.Media._ID};
+            List<String> cols = new ArrayList<>();
+            cols.add(MediaStore.Images.Media._ID);
+            cols.add(MediaStore.MediaColumns.DATE_MODIFIED);
+            cols.add(MediaStore.MediaColumns.SIZE);
+            boolean hasGen = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+            if (hasGen) {
+                cols.add(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            }
             try (Cursor cursor = resolver.query(
                 collection,
-                projection,
+                cols.toArray(new String[0]),
                 selection,
                 null,
                 null
             )) {
                 if (cursor != null) {
                     int idCol = cursor.getColumnIndex(MediaStore.Images.Media._ID);
+                    int modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+                    int sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE);
+                    int genModCol = hasGen ? cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED) : -1;
                     if (idCol < 0) return false;
                     while (cursor.moveToNext()) {
                         long id = cursor.getLong(idCol);
                         if (id > 0L) {
                             ids.add(id);
+                            long mod = modCol >= 0 ? cursor.getLong(modCol) : 0L;
+                            long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
+                            long genMod = genModCol >= 0 ? cursor.getLong(genModCol) : 0L;
+                            RowSignature prev = rowSigs.get(id);
+                            if (prev == null
+                                || mod > prev.dateModifiedSec
+                                || genMod > prev.generationModified
+                                || (size > 0L && prev.sizeBytes == 0L)) {
+                                rowSigs.put(id, new RowSignature(mod, size, genMod));
+                            }
                         }
                     }
                     return true;
@@ -424,22 +1032,24 @@ public final class MediaStoreImageScanner {
             return false;
         }
 
-        private List<DiscoveredImage> queryImagesSince(long timestampSeconds) {
-            long queryStartSec = Math.max(0L, timestampSeconds);
+        private List<DiscoveredImage> queryImagesSince(List<CollectionTarget> targets, MediaBaseline baseline) {
             List<DiscoveredImage> rows = new ArrayList<>();
-            rows.addAll(queryCollection(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, queryStartSec, false));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                rows.addAll(queryCollection(MediaStore.Downloads.EXTERNAL_CONTENT_URI, queryStartSec, true));
-                rows.addAll(queryCollection(MediaStore.Files.getContentUri("external"), queryStartSec, true));
+            for (CollectionTarget target : targets) {
+                rows.addAll(queryCollection(target, baseline));
             }
             return rows;
         }
 
-        private List<DiscoveredImage> queryCollection(Uri collection, long timestampSeconds, boolean filterImageMime) {
+        private List<DiscoveredImage> queryCollection(CollectionTarget target, MediaBaseline baseline) {
             ContentResolver resolver = appContext.getContentResolver();
             if (resolver == null) {
                 return new ArrayList<>();
             }
+            boolean hasQ = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+            boolean hasR = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+            long baselineGen = baseline.generationForVolume(target.volumeName);
+            boolean useGenFilter = hasR && baselineGen > 0L;
+
             List<String> cols = new ArrayList<>();
             cols.add(MediaStore.Images.Media._ID);
             cols.add(MediaStore.Images.Media.DISPLAY_NAME);
@@ -447,32 +1057,49 @@ public final class MediaStoreImageScanner {
             cols.add(MediaStore.Images.Media.SIZE);
             cols.add(MediaStore.Images.Media.DATE_ADDED);
             cols.add(MediaStore.Images.Media.DATE_MODIFIED);
-            if (!filterImageMime) cols.add(MediaStore.Images.Media.DATE_TAKEN);
-            boolean hasPendingCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
-            if (hasPendingCol) {
+            cols.add(MediaStore.MediaColumns.WIDTH);
+            cols.add(MediaStore.MediaColumns.HEIGHT);
+            if (!target.filterImageMime) cols.add(MediaStore.Images.Media.DATE_TAKEN);
+            if (hasQ) {
                 cols.add(MediaStore.MediaColumns.RELATIVE_PATH);
                 cols.add(MediaStore.MediaColumns.IS_PENDING);
             }
+            if (hasR) {
+                cols.add(MediaStore.MediaColumns.GENERATION_ADDED);
+                cols.add(MediaStore.MediaColumns.GENERATION_MODIFIED);
+            }
 
-            String selection = "(" + MediaStore.MediaColumns.DATE_ADDED + " >= ? OR "
-                + MediaStore.MediaColumns.DATE_MODIFIED + " >= ?)";
-            if (filterImageMime) {
-                selection += " AND " + imageFileSelection();
+            // Query using a 1-second safety margin for timestamps AND monotonic API 30+ generation
+            // numbers so files with stale embedded dates or same-second rounding are never dropped
+            // before Java-side filtering and diagnostics.
+            long queryStartSec = Math.max(0L, baseline.timestampSeconds - 1L);
+            List<String> argList = new ArrayList<>();
+            StringBuilder sel = new StringBuilder();
+            sel.append("(").append(MediaStore.MediaColumns.DATE_ADDED).append(" >= ? OR ")
+                .append(MediaStore.MediaColumns.DATE_MODIFIED).append(" >= ?");
+            argList.add(String.valueOf(queryStartSec));
+            argList.add(String.valueOf(queryStartSec));
+            if (useGenFilter) {
+                sel.append(" OR ").append(MediaStore.MediaColumns.GENERATION_ADDED).append(" > ? OR ")
+                    .append(MediaStore.MediaColumns.GENERATION_MODIFIED).append(" > ?");
+                argList.add(String.valueOf(baselineGen));
+                argList.add(String.valueOf(baselineGen));
             }
-            String secArg = String.valueOf(timestampSeconds);
-            String[] args = new String[]{secArg, secArg};
-            if (hasPendingCol) {
-                selection = selection + " AND " + MediaStore.MediaColumns.IS_PENDING + " = 0";
+            sel.append(")");
+            if (target.filterImageMime) {
+                sel.append(" AND ").append(imageFileSelection());
             }
-            String sortOrder = MediaStore.MediaColumns.DATE_ADDED + " ASC, "
-                + MediaStore.Images.Media._ID + " ASC";
+
+            String sortOrder = MediaStore.MediaColumns.DATE_MODIFIED + " DESC, "
+                + MediaStore.MediaColumns.DATE_ADDED + " DESC, "
+                + MediaStore.Images.Media._ID + " DESC";
 
             List<DiscoveredImage> rows = new ArrayList<>();
             try (Cursor cursor = resolver.query(
-                collection,
+                target.uri,
                 cols.toArray(new String[0]),
-                selection,
-                args,
+                sel.toString(),
+                argList.toArray(new String[0]),
                 sortOrder
             )) {
                 if (cursor == null) {
@@ -484,40 +1111,35 @@ public final class MediaStoreImageScanner {
                 int sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE);
                 int addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED);
                 int modifiedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
+                int widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH);
+                int heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT);
                 int takenCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN);
-                int pendingCol = hasPendingCol
-                    ? cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
-                    : -1;
+                int pendingCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING) : -1;
+                int pathCol = hasQ ? cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+                int genAddCol = hasR ? cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_ADDED) : -1;
+                int genModCol = hasR ? cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED) : -1;
 
-                int pathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
                 while (cursor.moveToNext()) {
-                    String path = pathCol >= 0 ? cursor.getString(pathCol) : null;
-                    if (path != null && path.toLowerCase(java.util.Locale.ROOT).contains("screenshots")) continue;
                     long id = idCol >= 0 ? cursor.getLong(idCol) : -1L;
                     if (id <= 0L) {
                         continue;
                     }
-                    Uri itemUri = ContentUris.withAppendedId(
-                        collection,
-                        id
-                    );
+                    String path = pathCol >= 0 ? cursor.getString(pathCol) : "";
+                    Uri itemUri = ContentUris.withAppendedId(target.uri, id);
                     String name = nameCol >= 0 ? cursor.getString(nameCol) : "";
                     String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : "";
                     long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
                     long added = addedCol >= 0 ? cursor.getLong(addedCol) : 0L;
                     long modified = modifiedCol >= 0 ? cursor.getLong(modifiedCol) : 0L;
+                    int width = widthCol >= 0 ? cursor.getInt(widthCol) : 0;
+                    int height = heightCol >= 0 ? cursor.getInt(heightCol) : 0;
                     long taken = takenCol >= 0 ? cursor.getLong(takenCol) : 0L;
                     boolean pending = pendingCol >= 0 && cursor.getInt(pendingCol) != 0;
+                    long genAdd = genAddCol >= 0 ? cursor.getLong(genAddCol) : 0L;
+                    long genMod = genModCol >= 0 ? cursor.getLong(genModCol) : 0L;
                     rows.add(new DiscoveredImage(
-                        id,
-                        itemUri,
-                        name,
-                        mime,
-                        size,
-                        added,
-                        modified,
-                        taken,
-                        pending
+                        id, itemUri, name, mime, size, added, modified, taken, pending,
+                        null, target.volumeName, genAdd, genMod, width, height, path, false
                     ));
                 }
             } catch (RuntimeException ignored) {
@@ -525,14 +1147,21 @@ public final class MediaStoreImageScanner {
             return rows;
         }
 
-        private static void sleepQuietly(long ms) {
-            if (ms <= 0L) {
+        private static void waitForChangeOrSleep(Object wakeLock, boolean[] notified, long waitMs) {
+            if (waitMs <= 0L) {
                 return;
             }
-            try {
-                Thread.sleep(ms);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            synchronized (wakeLock) {
+                if (notified[0]) {
+                    notified[0] = false;
+                    return;
+                }
+                try {
+                    wakeLock.wait(waitMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                notified[0] = false;
             }
         }
     }

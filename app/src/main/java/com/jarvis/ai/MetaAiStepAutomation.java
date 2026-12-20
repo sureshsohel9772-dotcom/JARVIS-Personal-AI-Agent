@@ -857,13 +857,33 @@ public class MetaAiStepAutomation {
             StepOutcome outcome = finishDownloadedImage(
                 projectId, prompts, nextPromptIndex, baseline,
                 diagnosticsListener, diag, existingSummary.verifiedCount, mediaStoreWaitMs);
+            if (outcome.type == StepOutcome.Type.WAITING_USER
+                && "MEDIASTORE_NEW_IMAGE_NOT_FOUND".equals(outcome.waitingReason)
+                && pollIntervalMs > 0L
+                && (diag.downloadConfirmation.startsWith("NOTIFICATION_")
+                    || "UI_FEEDBACK_CONFIRMED".equals(diag.downloadConfirmation))) {
+                // Reconcile the already-confirmed download against the ORIGINAL baseline once
+                // before ever considering another Download tap (handles delayed Android 16 indexing).
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                    "RECONCILING_CONFIRMED_DOWNLOAD", "IMAGE_READY", "MEDIASTORE_RECONCILING",
+                    existingSummary.verifiedCount, "", "Rescan original MediaStore baseline");
+                long reconcileWaitMs = Math.min(Math.max(mediaStoreWaitMs, 2500L), 8000L);
+                outcome = finishDownloadedImage(
+                    projectId, prompts, nextPromptIndex, baseline,
+                    diagnosticsListener, diag, existingSummary.verifiedCount, reconcileWaitMs);
+            }
             if (outcome.type != StepOutcome.Type.WAITING_USER
                 || !"MEDIASTORE_NEW_IMAGE_NOT_FOUND".equals(outcome.waitingReason)
-                || !"SHARE_NEIGHBOR_FALLBACK".equals(dlDiscovery.strategy)
                 || dlAttempt + 1 >= maxDownloadAttempts) {
                 return outcome;
             }
-            skipShareNeighbor = true;
+            if ("SHARE_NEIGHBOR_FALLBACK".equals(dlDiscovery.strategy)) {
+                skipShareNeighbor = true;
+            }
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                "RETRYING_DOWNLOAD_DISCOVERY", "IMAGE_READY", "MEDIASTORE_MISS_RETRYING",
+                existingSummary.verifiedCount, "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
+                "Reconcile UI and retry safe Download action");
         }
         return StepOutcome.waitingUser(
             "Meta AI Download प्रयास के बाद भी MediaStore में नई image नहीं मिली।",
@@ -962,9 +982,24 @@ public class MetaAiStepAutomation {
             "", "Detect newly downloaded image");
         List<DiscoveredImage> rawDiscovered = mediaScanner.findNewImagesSince(baseline, scanTimeoutMs);
         MediaStoreImageScanner.FilterOutcome filterOutcome =
-            MediaStoreImageScanner.filterNewMediaEntriesWithSummary(rawDiscovered, baseline, "Scanner");
-        List<DiscoveredImage> newImages = filterOutcome.accepted;
+            MediaStoreImageScanner.filterNewMediaEntriesWithSummary(rawDiscovered, baseline, "Images,Downloads,Files");
         MediaStoreImageScanner.MediaScanSummary scannerSummary = mediaScanner.getLastScanSummary();
+        // If MediaStore reported active IS_PENDING=1 writes, give indexing one extra bounded pass
+        // against the same baseline instead of failing prematurely.
+        if (filterOutcome.accepted.isEmpty()
+            && pollIntervalMs > 0L
+            && ((scannerSummary != null && scannerSummary.hasPendingWrites())
+                || filterOutcome.summary.hasPendingWrites())) {
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
+                "WAITING_PENDING_MEDIASTORE_WRITE", "READY", "MEDIASTORE_PENDING_FLUSH",
+                previousVerifiedCount, "", "Wait for MediaStore IS_PENDING=0");
+            long extraWaitMs = Math.min(Math.max(scanTimeoutMs, 2500L), 10000L);
+            rawDiscovered = mediaScanner.findNewImagesSince(baseline, extraWaitMs);
+            filterOutcome = MediaStoreImageScanner.filterNewMediaEntriesWithSummary(
+                rawDiscovered, baseline, "Images,Downloads,Files");
+            scannerSummary = mediaScanner.getLastScanSummary();
+        }
+        List<DiscoveredImage> newImages = new ArrayList<>(filterOutcome.accepted);
         diag.mediaStoreQuerySummary = scannerSummary != null
             ? scannerSummary.toSummaryString()
             : filterOutcome.summary.toSummaryString();
@@ -973,11 +1008,36 @@ public class MetaAiStepAutomation {
                 "TASK_INTERRUPTED", "Resume करने पर उसी डाउनलोड की फाइल दोबारा खोजी जाएगी।");
         }
         if (newImages.size() > 1) {
+            // Exclude unchanged IDs that are already imported for an earlier verified scene
+            // so a re-surfaced prior scene row never causes false ambiguity.
+            JSONObject existingArt = projectRepository.loadWorkflowArtifacts(projectId);
+            java.util.Set<Long> importedIds = collectImportedMediaStoreIds(existingArt);
+            if (!importedIds.isEmpty()) {
+                List<DiscoveredImage> pruned = new ArrayList<>();
+                for (DiscoveredImage cand : newImages) {
+                    if (cand.updatedExistingRow || cand.mediaStoreId <= 0L || !importedIds.contains(cand.mediaStoreId)) {
+                        pruned.add(cand);
+                    }
+                }
+                if (!pruned.isEmpty()) {
+                    newImages = pruned;
+                }
+            }
+        }
+        if (newImages.size() > 1) {
             return StepOutcome.waitingUser(
                 "एक Scene के डाउनलोड के बाद एक से अधिक नई images मिलीं। गलत Scene assignment से बचने के लिए import रोका गया।",
                 "META_AI_AMBIGUOUS_DOWNLOAD", "Import Images से इसी Scene की सही image चुनें।");
         }
         if (newImages.isEmpty()) {
+            final String summarySnapshot = diag.mediaStoreQuerySummary;
+            projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                JSONObject cp = current.optJSONObject("metaAiPendingDownload");
+                if (cp != null && cp.optInt("sceneIndex", -1) == nextPromptIndex) {
+                    cp.put("lastScanSummary", summarySnapshot);
+                    cp.put("lastScanAtMs", System.currentTimeMillis());
+                }
+            });
             PermissionStatus latestPerm = permissionController.checkStatus();
             if (latestPerm == PermissionStatus.PARTIAL_USER_SELECTED) {
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_IN_PROGRESS,
@@ -993,7 +1053,8 @@ public class MetaAiStepAutomation {
                 "WAITING_MEDIASTORE_FILE", "IMAGE_READY", "MEDIASTORE_NOT_FOUND", previousVerifiedCount,
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND", "Resume to rescan or Import Images");
             return StepOutcome.waitingUser(
-                "Download क्लिक (timestamp=" + baseline.timestampSeconds + "s) के बाद MediaStore में कोई नई image नहीं मिली। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
+                "Download क्लिक (" + baseline.toDiagnosticString() + ") के बाद MediaStore में कोई नई image नहीं मिली ("
+                    + summarySnapshot + ")। पुरानी या गलत images import नहीं की गईं। Download checkpoint सुरक्षित है।",
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
                 "Resume उसी डाउनलोड की फाइल फिर खोजेगा; Gallery या Downloads में मौजूद सही image को '🖼 Import Images' से भी चुन सकते हैं।"
             );
@@ -1011,7 +1072,9 @@ public class MetaAiStepAutomation {
                 ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
                 img.mediaStoreId,
                 img.dateAddedSec,
-                img.streamSupplier
+                img.streamSupplier,
+                img.updatedExistingRow,
+                img.volumeName
             ));
         }
 
@@ -1101,6 +1164,20 @@ public class MetaAiStepAutomation {
             "IMAGE_ARTIFACT_VERIFICATION_FAILED",
             "Meta AI में valid image दोबारा डाउनलोड करें या '🖼 Import Images' से चुनें।"
         );
+    }
+
+    private static java.util.Set<Long> collectImportedMediaStoreIds(JSONObject artifacts) {
+        java.util.Set<Long> ids = new java.util.HashSet<>();
+        if (artifacts == null) return ids;
+        JSONArray images = artifacts.optJSONArray("generatedImages");
+        if (images == null) return ids;
+        for (int i = 0; i < images.length(); i++) {
+            JSONObject item = images.optJSONObject(i);
+            if (item == null) continue;
+            long id = item.optLong("mediaStoreId", -1L);
+            if (id > 0L) ids.add(id);
+        }
+        return ids;
     }
 
     private boolean savePendingPrompt(String projectId, int index, String prompt) {

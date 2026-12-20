@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-def jarvisVersionCode = providers.gradleProperty('JARVIS_VERSION_CODE').getOrElse('1001')
+def jarvisVersionCode = providers.gradleProperty('JARVIS_VERSION_CODE').getOrElse('1002')
 
 android {
     namespace 'com.jarvis.ai'

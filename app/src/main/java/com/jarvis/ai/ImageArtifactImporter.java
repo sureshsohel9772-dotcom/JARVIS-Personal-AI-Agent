@@ -35,6 +35,8 @@ public class ImageArtifactImporter {
         public final long mediaStoreId;
         public final long dateAddedSec;
         public final StreamSupplier streamSupplier;
+        public final boolean updatedExistingRow;
+        public final String volumeName;
 
         public ImageImportCandidate(
             Uri uri,
@@ -44,6 +46,19 @@ public class ImageArtifactImporter {
             long dateAddedSec,
             StreamSupplier streamSupplier
         ) {
+            this(uri, displayName, source, mediaStoreId, dateAddedSec, streamSupplier, false, "");
+        }
+
+        public ImageImportCandidate(
+            Uri uri,
+            String displayName,
+            String source,
+            long mediaStoreId,
+            long dateAddedSec,
+            StreamSupplier streamSupplier,
+            boolean updatedExistingRow,
+            String volumeName
+        ) {
             this.uri = uri;
             this.displayName = displayName != null ? displayName : "";
             this.source = source != null && !source.trim().isEmpty()
@@ -52,6 +67,8 @@ public class ImageArtifactImporter {
             this.mediaStoreId = mediaStoreId;
             this.dateAddedSec = dateAddedSec;
             this.streamSupplier = streamSupplier;
+            this.updatedExistingRow = updatedExistingRow;
+            this.volumeName = volumeName != null ? volumeName.trim() : "";
         }
 
         public static ImageImportCandidate fromUri(
@@ -61,7 +78,7 @@ public class ImageArtifactImporter {
             long mediaStoreId,
             long dateAddedSec
         ) {
-            return new ImageImportCandidate(uri, displayName, source, mediaStoreId, dateAddedSec, null);
+            return new ImageImportCandidate(uri, displayName, source, mediaStoreId, dateAddedSec, null, false, "");
         }
     }
 
@@ -133,7 +150,7 @@ public class ImageArtifactImporter {
                 if (cand == null) {
                     continue;
                 }
-                if (cand.mediaStoreId > 0L && knownMediaIds.contains(cand.mediaStoreId)) {
+                if (!cand.updatedExistingRow && cand.mediaStoreId > 0L && knownMediaIds.contains(cand.mediaStoreId)) {
                     skippedDuplicates++;
                     continue;
                 }
@@ -198,6 +215,12 @@ public class ImageArtifactImporter {
                     if (cand.dateAddedSec > 0L) {
                         meta.put("dateAddedSec", cand.dateAddedSec);
                     }
+                    if (!cand.volumeName.isEmpty()) {
+                        meta.put("volumeName", cand.volumeName);
+                    }
+                    if (cand.updatedExistingRow) {
+                        meta.put("updatedExistingRow", true);
+                    }
                     meta.put("verifiedAtMs", System.currentTimeMillis());
                     newlyVerified.add(meta);
                 } catch (IOException | SecurityException | JSONException | IllegalArgumentException e) {
@@ -246,7 +269,8 @@ public class ImageArtifactImporter {
                     if (sha.isEmpty() || mergedShas.contains(sha)) {
                         continue;
                     }
-                    if (mId > 0L && mergedMediaIds.contains(mId)) {
+                    if (!entry.optBoolean("updatedExistingRow", false)
+                        && mId > 0L && mergedMediaIds.contains(mId)) {
                         continue;
                     }
                     mergedShas.add(sha);

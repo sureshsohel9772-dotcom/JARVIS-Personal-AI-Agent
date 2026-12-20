@@ -260,12 +260,15 @@ public final class MetaAiCurrentImageAutoSaver {
 
         List<MediaStoreImageScanner.DiscoveredImage> discovered =
             scanner.findNewImagesSince(baseline, 45000L);
-        List<MediaStoreImageScanner.DiscoveredImage> fresh =
-            MediaStoreImageScanner.filterNewMediaEntries(discovered, baseline);
+        MediaStoreImageScanner.FilterOutcome filterOutcome =
+            MediaStoreImageScanner.filterNewMediaEntriesWithSummary(discovered, baseline, "Images,Downloads,Files");
+        List<MediaStoreImageScanner.DiscoveredImage> fresh = filterOutcome.accepted;
         if (fresh.isEmpty()) {
+            MediaStoreImageScanner.MediaScanSummary summary = scanner.getLastScanSummary();
+            String diagSummary = summary != null ? summary.toSummaryString() : filterOutcome.summary.toSummaryString();
             return Result.waiting(
                 "MEDIASTORE_NEW_IMAGE_NOT_FOUND",
-                "Download action के बाद 45 सेकंड में Gallery/MediaStore में नई image नहीं मिली।"
+                "Download action के बाद 45 सेकंड में Gallery/MediaStore में नई image नहीं मिली (" + diagSummary + ")।"
             );
         }
 
@@ -281,7 +284,9 @@ public final class MetaAiCurrentImageAutoSaver {
                 ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
                 image.mediaStoreId,
                 image.dateAddedSec,
-                image.streamSupplier
+                image.streamSupplier,
+                image.updatedExistingRow,
+                image.volumeName
             ));
         }
 

@@ -345,10 +345,12 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     sink.onDiagnosticsUpdated(id,d);
                 }
             });
-            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, narration + Hindi subtitles + transition SFX.");
+            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, original narration + native Hindi infographic + 15% SFX.");
         }catch(InterruptedException e){
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){
+            if(e.getMessage()!=null&&(e.getMessage().contains("SAMPLE4_ARTWORK_TEXT_DETECTED")||e.getMessage().contains("SAMPLE4_ARTWORK_EMPTY_GROUP")))
+                return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","नए text-free image prompts से नया project चलाएँ; पुरानी files सुरक्षित हैं।");
             return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");
         }
     }
@@ -421,10 +423,23 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             try{
                 ProjectResult p=projectRepository.loadProject(projectId);
                 if(!p.ok||p.project==null||expectedSha.length()!=64
-                    ||!LocalFinalVideoService.signature(p.project,artifacts.optJSONArray("generatedClips")).equals(finalVid.optString("inputSignature"))
+                    ||!LocalFinalVideoService.outputSignature(p.project,artifacts,finalVid).equals(finalVid.optString("inputSignature"))
                     ||!audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256")))
                     throw new java.io.IOException("Local output inputs changed");
                 LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
+                if(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))){
+                    if(!"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))||
+                        !"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED".equals(finalVid.optString("artworkTextCheck"))||
+                        !"BLANK_START_END_AND_VISIBLE_SCENES".equals(finalVid.optString("encodedVisualCheck")))
+                        throw new java.io.IOException("Sample 4 visual verification missing");
+                    JSONArray images=artifacts.optJSONArray("generatedImages");
+                    if(images==null)throw new java.io.IOException("Sample 4 artwork missing");
+                    for(int i=0;i<images.length();i++){
+                        JSONObject image=images.optJSONObject(i);
+                        if(image==null||!artifactVerifier.verifyImageFile(projectRepository.resolveArtifactFile(projectId,image.optString("relativePath")),image.optString("sha256")).verified)
+                            throw new java.io.IOException("Sample 4 source artwork changed");
+                    }
+                }
             }catch(java.io.IOException e){
                 return StepOutcome.waitingUser("Local Final verification: "+e.getMessage(),"LOCAL_FINAL_STALE_OR_INVALID","Resume दबाएँ।");
             }
@@ -525,3 +540,4 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         return hex.substring(0, 12) + "…";
     }
 }
+

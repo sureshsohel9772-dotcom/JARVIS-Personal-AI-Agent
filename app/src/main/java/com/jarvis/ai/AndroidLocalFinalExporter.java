@@ -44,12 +44,36 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }catch(RuntimeException e){throw new IOException("Voice-over metadata could not be read",e);}
         finally{x.release();}
     }
+    @Override public boolean usesSample4Pages(){return true;}
+    @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+                                      LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
+        progress.report("SAMPLE4_CHECKING_ARTWORK_HINDI_LATIN_OCR");
+        Sample4ArtworkOverlay.validateArtwork(artwork,scripts,cancel);
+        exportInternal(clips,voice,info,plan,output,cancel,progress,
+            new Sample4ArtworkOverlay(plan,artwork,scripts),LocalFinalVideoService.nativePageSfxCues(plan,scripts));
+    }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
+        exportInternal(clips,voice,info,plan,output,cancel,progress,new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
+    }
+    private void exportInternal(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,
+                                Progress progress,TextureOverlay overlay,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
         File sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
+        File clock=null;
         try{
-            sfx(sound,plan,info,cancel);
+            sfx(sound,plan,info,cancel,cues);
             List<EditedMediaItem> items=new ArrayList<>();
-            for(int i=0;i<clips.size();i++){
+            if(overlay instanceof Sample4ArtworkOverlay){
+                // A single image clock yields a stable 30 fps timeline, independent of Flow cadence.
+                clock=File.createTempFile("jarvis-clock-",".png",output.getParentFile());
+                Bitmap blank=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
+                try(FileOutputStream out=new FileOutputStream(clock)){
+                    blank.eraseColor(Color.WHITE);
+                    if(!blank.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Cannot create frame clock");
+                }finally{blank.recycle();}
+                MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock))
+                    .setImageDurationMs(info.duration).build();
+                items.add(new EditedMediaItem.Builder(image).setFrameRate(30).build());
+            }else for(int i=0;i<clips.size();i++){
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
                 List<Effect> effects=Arrays.asList(new SpeedChangeEffect(scene.speed()),
                     FrameDropEffect.createDefaultFrameDropEffect(30f),
@@ -67,11 +91,43 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 new EditedMediaItemSequence.Builder(narration).build(),
                 new EditedMediaItemSequence.Builder(effectsTrack).build())
                 .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
-                    Collections.<TextureOverlay>singletonList(new Captions(plan)))))).build();
+                    Collections.<TextureOverlay>singletonList(overlay))))).build();
             if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
             run(composition,output,plan.duration,cancel,progress);
             checkTracks(output,plan.duration);
-        }finally{sound.delete();}
+            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,cancel);
+        }finally{sound.delete();if(clock!=null)clock.delete();}
+    }
+    /** Spot-check the encoded result rather than trusting a style metadata flag alone. */
+    private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,Cancellation cancel)throws Exception{
+        MediaMetadataRetriever r=new MediaMetadataRetriever();
+        try{
+            r.setDataSource(output.getAbsolutePath());
+            long[] blankTimes={0L,Math.max(0L,plan.duration-35)};
+            for(long t:blankTimes){
+                LocalFinalVideoService.check(cancel);
+                if(darkFraction(r,t)>.01)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: canvas not blank at "+t+"ms");
+            }
+            for(LocalFinalEditPlan.Scene scene:plan.scenes){
+                LocalFinalVideoService.check(cancel);
+                if(scene.end-scene.start<400)continue;
+                long t=Sample4PagePlan.scrollStart(scene)-Math.min(100,(scene.end-scene.start)/10);
+                if(darkFraction(r,t)<.00015)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number);
+            }
+        }finally{try{r.release();}catch(Exception ignored){}}
+    }
+    private static double darkFraction(MediaMetadataRetriever r,long t)throws IOException{
+        Bitmap b=r.getFrameAtTime(t*1000L,MediaMetadataRetriever.OPTION_CLOSEST);
+        if(b==null)throw new IOException("Sample 4 encoded frame not readable");
+        try{
+            int ink=0,count=0;
+            for(int y=0;y<b.getHeight();y+=8)for(int x=0;x<b.getWidth();x+=8){
+                int c=b.getPixel(x,y);
+                if(Math.min(Color.red(c),Math.min(Color.green(c),Color.blue(c)))<170)ink++;
+                count++;
+            }
+            return ink/(double)Math.max(1,count);
+        }finally{b.recycle();}
     }
     private static void checkTracks(File f,long duration)throws IOException{
         MediaExtractor x=new MediaExtractor();
@@ -108,7 +164,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         HandlerThread thread=new HandlerThread("jarvis-local-editor");thread.start();
         Handler handler=new Handler(thread.getLooper());CountDownLatch done=new CountDownLatch(1);
         AtomicReference<Transformer> active=new AtomicReference<>();AtomicReference<Throwable> err=new AtomicReference<>();
-        int bitrate=(int)Math.max(850000,Math.min(6000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));
+        int bitrate=(int)Math.max(850000,Math.min(8000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));
         Runnable stop=()->{try{Transformer t=active.getAndSet(null);if(t!=null)t.cancel();}
             catch(RuntimeException e){err.compareAndSet(null,e);}finally{done.countDown();}};
         handler.post(()->{
@@ -176,10 +232,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
      * Builds the Sample 4 SFX-only WAV track (zero background music) at exact 15% volume using
      * SOFT_POP, CLICK, WHOOSH, and SWIPE cues aligned to progressive reveals and scene transitions.
      */
-    private static void sfx(File f,LocalFinalEditPlan p,AudioInfo a,Cancellation cancel)throws Exception{
+    private static void sfx(File f,LocalFinalEditPlan p,AudioInfo a,Cancellation cancel,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
         long count=Math.round(a.duration*a.rate/1000.0),bytes=count*2L*a.channels;
         if(bytes>Integer.MAX_VALUE-44)throw new IOException("SFX timeline too long");
-        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.buildSample4SfxCues(p);
         float[] popWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.SOFT_POP,a.rate);
         float[] clickWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.CLICK,a.rate);
         float[] whooshWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.WHOOSH,a.rate);
@@ -213,7 +268,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 for(int k=firstActive;k<timeline.size();k++){
                     ActiveCue ac=timeline.get(k);
                     if(ac.start>n)break;
-                    sample+=ac.wave[(int)(n-ac.start)]*ac.gain;
+                    if(n<ac.end)sample+=ac.wave[(int)(n-ac.start)]*ac.gain;
                 }
                 if(sample>0.98f)sample=0.98f+(float)Math.tanh((sample-0.98f)*2f)*0.02f;
                 else if(sample<-0.98f)sample=-0.98f+(float)Math.tanh((sample+0.98f)*2f)*0.02f;
@@ -226,3 +281,4 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private static void le16(OutputStream o,int x)throws IOException{o.write(x&255);o.write(x>>>8&255);}
     private static void le32(OutputStream o,int x)throws IOException{le16(o,x);le16(o,x>>>16);}
 }
+

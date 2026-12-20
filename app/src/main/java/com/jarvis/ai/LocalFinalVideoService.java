@@ -16,6 +16,11 @@ final class LocalFinalVideoService {
     }
     interface Exporter {
         AudioInfo inspect(File audio)throws IOException;
+        default boolean usesSample4Pages(){return false;}
+        default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
+                                   LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
+            throw new IOException("Native Sample 4 pages unavailable");
+        }
         void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
     }
     private final ProjectRepository repo; private final ArtifactVerifier verifier;private final Exporter exporter;private final File cache;
@@ -28,6 +33,21 @@ final class LocalFinalVideoService {
         StringBuilder b=new StringBuilder("local-editor-v1|").append(p.scriptSha256).append('|').append(p.voiceOverSha256);
         for(int i=0;i<clips.length();i++){JSONObject c=clips.optJSONObject(i);if(c==null)return "";b.append('|').append(c.optInt("sceneNumber")).append(':').append(c.optString("sha256"));}
         return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    static String artworkSignature(ProjectRepository.YouTubeProject p,JSONArray clips,JSONArray images){
+        if(images==null||clips==null||images.length()!=clips.length())return "";
+        StringBuilder b=new StringBuilder(Sample4PagePlan.MODE).append('|').append(signature(p,clips));
+        for(int i=0;i<images.length();i++){
+            JSONObject image=images.optJSONObject(i);
+            if(image==null||image.optInt("sceneNumber")!=i+1||image.optString("sha256").length()!=64)return "";
+            b.append('|').append(image.optString("sha256"));
+        }
+        return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    static String outputSignature(ProjectRepository.YouTubeProject p,JSONObject art,JSONObject meta){
+        return Sample4PagePlan.MODE.equals(meta.optString("renderMode"))?
+            artworkSignature(p,art.optJSONArray("generatedClips"),art.optJSONArray("generatedImages")):
+            signature(p,art.optJSONArray("generatedClips"));
     }
     static ArtifactVerifier.ArtifactCheckResult verify(ArtifactVerifier v,File f,String sha,long duration)throws IOException{
         ArtifactVerifier.ArtifactCheckResult a=v.verifyFinalMp4Output(f,sha);
@@ -92,6 +112,25 @@ final class LocalFinalVideoService {
         }
         return filtered;
     }
+    static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts){
+        List<SoundEffectSynthesizer.SfxCue> result=new ArrayList<>();
+        for(int i=0;i<plan.scenes.size();i++){
+            LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+            List<Long> times=Sample4PagePlan.revealTimes(scene,Sample4PagePlan.groups(scripts.get(i)));
+            long scroll=Sample4PagePlan.scrollStart(scene);
+            for(int j=0;j<times.size();j++){
+                long time=times.get(j);
+                if(scroll-time<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)continue;
+                if(!result.isEmpty()&&time-result.get(result.size()-1).timestampMs<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)continue;
+                result.add(new SoundEffectSynthesizer.SfxCue(j==0?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.CLICK,
+                    time,Sample4StyleProfile.SFX_VOLUME_RATIO,"scene_"+scene.number+"_artwork_reveal_"+j));
+            }
+            if(result.isEmpty()||scroll-result.get(result.size()-1).timestampMs>=SoundEffectSynthesizer.MIN_SFX_SPACING_MS)
+                result.add(new SoundEffectSynthesizer.SfxCue(Sample4StyleProfile.SfxType.SWIPE,scroll,
+                    Sample4StyleProfile.SFX_VOLUME_RATIO,"scene_"+scene.number+"_scroll_off"));
+        }
+        return result;
+    }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
         check(cancel);
         ProjectRepository.ProjectResult p=repo.loadProject(id);
@@ -114,7 +153,22 @@ final class LocalFinalVideoService {
         File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
         if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
         AudioInfo info=exporter.inspect(voice);LocalFinalEditPlan plan=LocalFinalEditPlan.create(scripts,durations,info.duration);
-        String sig=signature(p.project,clips);
+        boolean pages=exporter.usesSample4Pages();
+        JSONArray images=art.optJSONArray("generatedImages");
+        List<File> artwork=new ArrayList<>();
+        if(pages){
+            if(images==null||images.length()!=n)throw new IOException("Sample 4 requires all verified scene artwork");
+            for(int i=0;i<n;i++){
+                JSONObject row=images.optJSONObject(i);
+                if(row==null||row.optInt("sceneNumber")!=i+1||row.optString("sha256").length()!=64)
+                    throw new IOException("Scene artwork order or SHA-256 missing");
+                File f=repo.resolveArtifactFile(id,row.optString("relativePath"));
+                if(!verifier.verifyImageFile(f,row.optString("sha256")).verified)throw new IOException("Scene "+(i+1)+" artwork not verified");
+                artwork.add(f);
+            }
+        }
+        String sig=pages?artworkSignature(p.project,clips,images):signature(p.project,clips);
+        if(sig.isEmpty())throw new IOException("Missing input signature");
         JSONObject old=art.optJSONObject("finalExportedVideo");
         if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
@@ -123,14 +177,16 @@ final class LocalFinalVideoService {
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
         try{
             progress.report("EDITING_1080P_0_PERCENT");
-            exporter.export(files,voice,info,plan,temp,cancel,progress);check(cancel);
+            if(pages)exporter.exportArtwork(files,artwork,scripts,voice,info,plan,temp,cancel,progress);
+            else exporter.export(files,voice,info,plan,temp,cancel,progress);
+            check(cancel);
             String sha=ProjectRepository.computeSha256Hex(temp);verify(verifier,temp,sha,info.duration);
             String name="JARVIS_Final_"+UUID.randomUUID()+".mp4";
             try(FileInputStream in=new FileInputStream(temp)){saved=repo.saveArtifactFromStream(id,"final",name,in);}
             ArtifactVerifier.ArtifactCheckResult result=verify(verifier,saved,sha,info.duration);check(cancel);
             ProjectRepository.ProjectResult latest=repo.loadProject(id);
             if(!latest.ok||latest.project==null||!repo.verifyProjectAudio(id).verified||!p.project.scriptSha256.equals(latest.project.scriptSha256)||!p.project.voiceOverSha256.equals(latest.project.voiceOverSha256))throw new IOException("Original project changed");
-            List<SoundEffectSynthesizer.SfxCue> sfxCues=buildSample4SfxCues(plan);
+            List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts):buildSample4SfxCues(plan);
             JSONArray sfxJson=new JSONArray();
             for(SoundEffectSynthesizer.SfxCue cue:sfxCues)sfxJson.put(cue.toJson());
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
@@ -146,13 +202,17 @@ final class LocalFinalVideoService {
                 .put("voiceOverUnchanged",true)
                 .put("sceneOrderVerified",true)
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
+                .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
+                .put("encodedVisualCheck",pages?"BLANK_START_END_AND_VISIBLE_SCENES":"NOT_RUN")
+                .put("visualTextSource",pages?"NATIVE_EXACT_SCRIPT":"AI_CLIP_WITH_SUBTITLES")
+                .put("artworkTextCheck",pages?"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED":"NOT_RUN")
                 .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText","EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));
             meta.put("sceneTimeline",timeline);
             boolean ok=repo.updateWorkflowArtifacts(id,data->{
-                if(cancel.cancelled()||!sig.equals(signature(p.project,data.optJSONArray("generatedClips"))))throw new JSONException("Inputs changed");
+                if(cancel.cancelled()||!sig.equals(outputSignature(p.project,data,meta)))throw new JSONException("Inputs changed");
                 data.put("sample4ProductionProfile",Sample4StyleProfile.toMetadataJson());
                 data.put("sample4SfxCues",sfxJson);
                 data.put("finalExportedVideo",meta);
@@ -162,3 +222,4 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+

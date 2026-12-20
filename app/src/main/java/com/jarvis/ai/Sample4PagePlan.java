@@ -1,0 +1,63 @@
+package com.jarvis.ai;
+
+import java.util.*;
+
+/** Geometry and clock for the native, text-safe Sample 4 final infographic. */
+final class Sample4PagePlan {
+    static final String MODE = "SAMPLE4_NATIVE_ARTWORK_V2";
+    static final int WIDTH = 1920, HEIGHT = 1080;
+    static final int DOT_SPACING = 42;
+    static final long FADE_MS = 160;
+    private Sample4PagePlan() {}
+
+    static boolean textOnly(String script) {
+        return LocalFinalEditPlan.normalize(script).split(" ").length <= 2;
+    }
+
+    // Use the exact script words; no generated summaries, spelling fixes or dropped numbers.
+    static List<String> groups(String script) {
+        List<String> groups = new ArrayList<>(LocalFinalEditPlan.chunks(script));
+        while (groups.size() > 4) {
+            int best = 0;
+            for (int i = 1; i < groups.size() - 1; i++)
+                if (groups.get(i).length() + groups.get(i+1).length() <
+                    groups.get(best).length() + groups.get(best+1).length()) best = i;
+            groups.set(best, groups.get(best) + " " + groups.remove(best+1));
+        }
+        return groups;
+    }
+
+    static long transitionMs(LocalFinalEditPlan.Scene scene) {
+        return Math.min(Sample4StyleProfile.DEFAULT_TRANSITION_MS, Math.max(80, (scene.end-scene.start)/5));
+    }
+    static long scrollStart(LocalFinalEditPlan.Scene scene) {
+        return scene.end-transitionMs(scene);
+    }
+    static List<Long> revealTimes(LocalFinalEditPlan.Scene scene, List<String> groups) {
+        List<Long> result = new ArrayList<>();
+        int n = groups.size();
+        if(n==0)return result;
+        long span=scene.end-scene.start;
+        long first=scene.start+Math.min(180,span/12);
+        long last=Math.max(first,scrollStart(scene)-Math.min(400,span/6));
+        long total=0, used=0;
+        for(String group:groups)total+=LocalFinalEditPlan.weight(group);
+        long gap=n<=1?0:Math.min(Sample4StyleProfile.MIN_REVEAL_GAP_MS,(last-first)/(n-1));
+        for(int i=0;i<n;i++){
+            long ideal=first+Math.round((last-first)*used/(double)Math.max(1,total));
+            long lower=i==0?first:result.get(i-1)+gap;
+            long upper=last-(n-1-i)*gap;
+            result.add(Math.max(lower,Math.min(ideal,upper)));
+            used+=LocalFinalEditPlan.weight(groups.get(i));
+        }
+        return result;
+    }
+    static float ease(float t) {
+        t=Math.max(0f,Math.min(1f,t));
+        return t*t*(3f-2f*t);
+    }
+    static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {
+        // Reach a genuinely blank frame before the next scene, including the final scene.
+        return ease((timeMs-scrollStart(scene))/(float)Math.max(1,transitionMs(scene)-Math.min(100,transitionMs(scene)/3)));
+    }
+}

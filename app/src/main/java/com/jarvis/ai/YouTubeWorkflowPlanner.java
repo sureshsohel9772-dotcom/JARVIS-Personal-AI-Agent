@@ -128,8 +128,9 @@ public final class YouTubeWorkflowPlanner {
             + (title != null ? title : "My YouTube Project")
             + "\". Create exactly ONE complete, detailed image-generation prompt for Scene "
             + sceneNumber + " ONLY. Do not create prompts for any other scene. Preserve the scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. "
-            + "The prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. Use exact Devanagari spelling and numeric values from the script, never invent, transliterate or duplicate labels. "
-            + "STYLE: 16:9 aspect ratio, 4K; very pale/white dotted background (very few tiny, extremely faint, widely spaced dots on otherwise clean white; no dense grid, stippling, grain or added texture); navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. "
+            + "The prompt must be independently usable in Meta AI and describe composition, view, objects, layout and lighting. JARVIS renders all exact Hindi labels and numeric values natively after generation. Meta AI must produce TEXT-FREE artwork: absolutely no letters, words, numerals, signage, captions, watermarks, or pseudo-writing. "
+            + "STYLE: 16:9 aspect ratio, 4K; pure flat white background without dots, texture, grid, shadows, or gradient (JARVIS adds very few tiny, extremely faint, widely spaced dots and the navy-blue Hindi headline itself); minimal navy thin-line hand-drawn technical infographic illustrations, restrained cyan and light-blue shading, generous whitespace, no photorealism or boxed panels. "
+            + artworkLayout(sceneScript)
             + "Include people only when a technician/customer/person is genuinely required; never add filler characters. Use a distinct composition. No unrelated text or decorative filler icons. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
             + "{\"prompts\":[{\"scene_number\":" + sceneNumber
@@ -154,7 +155,7 @@ public final class YouTubeWorkflowPlanner {
             + "\". Create exactly ONE complete animation prompt for Scene " + sceneNumber
             + " ONLY. Do not create prompts for any other scene. Match the scene's exact meaning. "
             + "Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. "
-            + "APPROVED SAMPLE 4 STYLE: Begin on a blank clean pale/white dotted canvas. Reveal elements progressively in script order with natural visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches, not individual letters. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. "
+            + "APPROVED SAMPLE 4 STYLE: Begin on a blank clean pale/white dotted canvas. Reveal elements progressively in script order with natural visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches if present, not individual letters. For text-free artwork never invent letters or numbers; JARVIS supplies exact native Hindi labels. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. "
             + "Keep motion disciplined and smooth: NO unnecessary zooming, shaking, flashing, or random transitions. Specify second-by-second reveals, movement, smooth transitions, and a final complete whole-page scroll-off transition (left or up) after every reveal animation finishes. "
             + "Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or NO background music; subtle synchronized sound effects only (soft pop, click, whoosh, swipe at 15% relative volume). No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
@@ -166,20 +167,29 @@ public final class YouTubeWorkflowPlanner {
             + sceneScript;
     }
 
+    private static String artworkLayout(String script) {
+        List<String> groups=Sample4PagePlan.groups(script);
+        if (Sample4PagePlan.textOnly(script)) return "Very short spoken introduction: use a single minimal, relevant line-art motif centered on white, with absolutely no text. JARVIS will draw the headline. ";
+        StringBuilder b=new StringBuilder("Arrange exactly ").append(groups.size())
+            .append(" separate illustration groups, left to right, in equal-width columns. Keep all illustrations fully inside the middle 10%-81% vertical region with generous margins and blank gutters; do not draw text, column dividers or arrows. The following phrases ONLY describe the visual meaning; NEVER render them as text: ");
+        for(int i=0;i<groups.size();i++) b.append("Group ").append(i+1).append(": ").append(groups.get(i)).append("; ");
+        return b.toString();
+    }
+
     public static String buildChatGptImagePrompt(String title, List<String> scenes) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are the visual prompt designer for a Hindi YouTube business-education video titled \"")
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete, detailed image-generation prompt for EACH numbered scene below. ")
             .append("Preserve each scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. ")
-            .append("Every prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. Use exact Devanagari spelling and numeric values from the script, never invent, transliterate or duplicate labels. ")
-            .append("STYLE RULES for every scene: 16:9 aspect ratio, 4K; very pale/white dotted background (very few tiny, extremely faint, widely spaced dots on otherwise clean white; no dense grid, stippling, grain or added texture); navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. ")
+            .append("Every prompt must be independently usable in Meta AI and describe composition, view, objects, layout and lighting. JARVIS renders all exact Hindi labels and numeric values natively after generation. Meta AI must produce TEXT-FREE artwork: absolutely no letters, words, numerals, signage, captions, watermarks, or pseudo-writing. ")
+            .append("STYLE RULES for every scene: 16:9 aspect ratio, 4K; pure flat white background without dots, texture, grid, shadows, or gradient (JARVIS adds very few tiny, extremely faint, widely spaced dots and the navy-blue Hindi headline itself); minimal navy thin-line hand-drawn technical infographic illustrations, restrained cyan and light-blue shading, generous whitespace, no photorealism or boxed panels. ")
             .append("Include people only when a technician/customer/person is genuinely required by that scene; never add filler characters. Use a distinct composition per scene. No unrelated text or decorative filler icons. ")
             .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete multi-sentence prompt\"}]}. ")
             .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL prompt as one JSON string, not separate lines or items.\n\n");
         for (int i = 0; i < scenes.size(); i++) {
             sb.append("SCENE ").append(i + 1).append(" — EXACT ORIGINAL HINDI SCRIPT (do not alter):\n")
-                .append(scenes.get(i)).append("\n\n");
+                .append(scenes.get(i)).append("\n").append(artworkLayout(scenes.get(i))).append("\n\n");
         }
         return sb.toString().trim();
     }
@@ -190,7 +200,7 @@ public final class YouTubeWorkflowPlanner {
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete animation prompt for EACH scene below, matching its image and exact script meaning. ")
             .append("Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. ")
-            .append("APPROVED SAMPLE 4 STYLE: Begin on a blank clean pale/white dotted canvas. Reveal elements progressively in script order with natural visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches, not individual letters. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. ")
+            .append("APPROVED SAMPLE 4 STYLE: Begin on a blank clean pale/white dotted canvas. Reveal elements progressively in script order with natural visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches if present, not individual letters. For text-free artwork never invent letters or numbers; JARVIS supplies exact native Hindi labels. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. ")
             .append("Keep motion disciplined and smooth: NO unnecessary zooming, shaking, flashing, or random transitions. Specify second-by-second reveals, movement, smooth transitions, and a final complete whole-page scroll-off transition (left or up) after every reveal animation finishes. ")
             .append("Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or NO background music; subtle synchronized sound effects only (soft pop, click, whoosh, swipe at 15% relative volume). No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. ")
             .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete animation instructions\"}]}. ")
@@ -202,3 +212,4 @@ public final class YouTubeWorkflowPlanner {
         return sb.toString().trim();
     }
 }
+

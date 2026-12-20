@@ -22,9 +22,9 @@ final class FlowOutputQualityPolicy {
             + "No additional dots, dense grid, dark stippling, paper grain, ghost labels or texture. Begin and end on this same blank background with artwork hidden. "
             + "No new text, substitutions, translations, captions, subtitles or logo. Keep the full artwork uncropped and undistorted. "
             + "Audio: only brief non-vocal sound effects synchronized to reveals; absolutely no human/synthetic voice, speech, narration, dialogue, singing, whispering, lip sync, vocalizations or background music. "
-            + "Any people must keep their mouths closed. These constraints override conflicting motion instructions.\n\n"
-            + (savedPrompt == null ? "" : savedPrompt)
-            + "\n\nFINAL SOURCE-LOCK: scene instructions define motion only. Composite unchanged image patches; never repaint Hindi, amounts or background dots. No voice or music. Full 16:9 frame.";
+            + "Any people must keep their mouths closed. These constraints override conflicting motion instructions. "
+            + "FINAL SOURCE-LOCK: scene instructions define motion only. Composite unchanged image patches; never repaint Hindi, amounts or background dots. No voice or music. Full 16:9 frame.\n\n"
+            + (savedPrompt == null ? "" : savedPrompt);
     }
 
     static boolean isLandscape16By9(int width, int height) {

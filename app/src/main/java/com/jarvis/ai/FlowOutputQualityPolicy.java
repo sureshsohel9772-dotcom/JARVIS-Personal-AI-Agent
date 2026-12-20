@@ -17,10 +17,14 @@ final class FlowOutputQualityPolicy {
         return "NON-NEGOTIABLE IMAGE-TO-VIDEO RULES: 16:9 landscape. Treat the attached infographic as immutable finished artwork. "
             + "Reveal existing pixels using masks, wipes, opacity and layer translations; do NOT render, redraw, retype or morph any lettering. "
             + "Preserve every original Hindi/Devanagari glyph, spelling, word, number, punctuation, layout, color and dotted background exactly. "
+            + "Each Hindi label and amount is a locked raster patch: reveal it whole by mask/opacity and hold it still; never animate letters or change any rupee, comma or lakh value. "
+            + "Freeze the original clean near-white background and its existing tiny faint sparse dots (same count, spacing, size, position and opacity). "
+            + "No additional dots, dense grid, dark stippling, paper grain, ghost labels or texture. Begin and end on this same blank background with artwork hidden. "
             + "No new text, substitutions, translations, captions, subtitles or logo. Keep the full artwork uncropped and undistorted. "
             + "Audio: only brief non-vocal sound effects synchronized to reveals; absolutely no human/synthetic voice, speech, narration, dialogue, singing, whispering, lip sync, vocalizations or background music. "
             + "Any people must keep their mouths closed. These constraints override conflicting motion instructions.\n\n"
-            + (savedPrompt == null ? "" : savedPrompt);
+            + (savedPrompt == null ? "" : savedPrompt)
+            + "\n\nFINAL SOURCE-LOCK: scene instructions define motion only. Composite unchanged image patches; never repaint Hindi, amounts or background dots. No voice or music. Full 16:9 frame.";
     }
 
     static boolean isLandscape16By9(int width, int height) {

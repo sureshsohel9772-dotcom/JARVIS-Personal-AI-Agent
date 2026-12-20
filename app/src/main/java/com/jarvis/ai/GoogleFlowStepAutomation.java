@@ -3680,6 +3680,52 @@ public class GoogleFlowStepAutomation {
         return settled;
     }
 
+    /**
+     * Opening a newly submitted result can show an empty/decoding player for many seconds even
+     * when the library already displays a play badge. Keep the saved VIDEO_DETAIL_OPEN stage,
+     * poll the actual native toolbar, and never treat a missing early screenshot as a failed
+     * generation. Return immediately on a verified menu, dialog, library, Home or failure.
+     */
+    private ActionOutcome awaitNativeVideoDownloadToolbar(ActionOutcome initial,
+        FlowTelemetry telemetry, DiagnosticsListener listener) {
+        final long deadline = System.currentTimeMillis() + Math.min(generationWaitMs, 90000L);
+        ActionOutcome latest = initial;
+        int inspections = 0;
+        do {
+            if (Thread.currentThread().isInterrupted() || !isLiveFlow(latest)) return latest;
+            ActionOutcome fresh = driver.inspectScreen("google_flow");
+            if (!isLiveFlow(fresh)) return fresh;
+            if (isDownloadNavigationDestination(fresh.elements)) return fresh;
+            latest = inspectFlowNavigationWithVisual(fresh);
+            if (!isLiveFlow(latest)) return latest;
+            inspections++;
+            if (isDownloadNavigationDestination(latest.elements)) return latest;
+            if (!UiCheckHelper.isGenerationStillInProgress(latest.elements)
+                && FlowDownloadRecovery.detailMoreAction(latest.elements) != null) {
+                telemetry.lastSuccessfulUiTransition = "VIDEO_DETAIL_TOOLBAR_VERIFIED";
+                telemetry.videoGenerationStatus = "VIDEO_READY";
+                telemetry.nextAutomaticAction = "Open verified detail More options and download this scene";
+                emitLiveDiag(listener, telemetry);
+                return latest;
+            }
+            telemetry.currentAction = "WAITING_FLOW_VIDEO_DETAIL_TOOLBAR";
+            telemetry.videoGenerationStatus = "WAITING_FOR_READY_VIDEO_CONTROLS";
+            telemetry.nextAutomaticAction = "Wait for the same scene video to render; verify More options (" + inspections + ")";
+            emitLiveDiag(listener, telemetry);
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0L) break;
+            // Also respect Android's accessibility screenshot-rate limit.
+            sleepQuietly(Math.min(remaining, Math.max(700L, pollIntervalMs)));
+        } while (!Thread.currentThread().isInterrupted());
+        return latest;
+    }
+
+    private static boolean isDownloadNavigationDestination(List<UiElementInfo> elements) {
+        return FlowGenerationFailure.isFailed(elements) || FlowDownloadRecovery.isHome(elements)
+            || FlowDownloadRecovery.isProjectLibrary(elements) || FlowDownloadRecovery.isVideoMenu(elements)
+            || FlowDownloadRecovery.isDownloadDialog(elements);
+    }
+
     private static long getGenerationRecoveryTimestamp(JSONObject artifacts, int sceneNumber) {
         long saved = getSceneGenerationClickedAt(artifacts, sceneNumber);
         // Migration only for an already-persisted post-Generate stage, never for a new/retried scene.
@@ -4125,7 +4171,12 @@ public class GoogleFlowStepAutomation {
                 || "VIDEO_LIBRARY_OPEN".equals(flowStage) || "VIDEO_DETAIL_OPEN".equals(flowStage)
                 || "VIDEO_MENU_OPEN".equals(flowStage) || "DOWNLOAD_DIALOG_OPEN".equals(flowStage);
             if (preDownload) {
-                if (!initialNavigationSettled || !FlowDownloadRecovery.isNavigable(fg.elements)) {
+                final boolean waitingForNativeDetail = "VIDEO_DETAIL_OPEN".equals(flowStage)
+                    && driver.supportsFlowVisualDownloadNavigation() && isLiveFlow(fg);
+                if (waitingForNativeDetail) {
+                    initialNavigationSettled = true;
+                    fg = awaitNativeVideoDownloadToolbar(fg, telemetry, diagnosticsListener);
+                } else if (!initialNavigationSettled || !FlowDownloadRecovery.isNavigable(fg.elements)) {
                     initialNavigationSettled = true;
                     fg = awaitPostGenerationNavigation(fg);
                 }
@@ -4134,7 +4185,7 @@ public class GoogleFlowStepAutomation {
                         "GOOGLE_FLOW_NATIVE_APP_REQUIRED", "Flow foreground verify नहीं हुआ।",
                         "Google Flow खोलकर Resume करें।", telemetry, diagnosticsListener);
                 }
-                if (driver.supportsFlowVisualDownloadNavigation()
+                if (!waitingForNativeDetail && driver.supportsFlowVisualDownloadNavigation()
                     && !FlowGenerationFailure.isHighDemand(fg.elements) && FlowDownloadRecovery.isVideoDetail(fg.elements)
                     && UiCheckHelper.findMoreOptionsAction(fg.elements)==null
                     && UiCheckHelper.findFlowDownloadAction(fg.elements)==null) fg=inspectFlowNavigationWithVisual(fg);
@@ -4143,10 +4194,12 @@ public class GoogleFlowStepAutomation {
                 }
                 if (!FlowDownloadRecovery.isNavigable(fg.elements)) {
                     return failOrWaitScene(projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
-                        "FLOW_POST_GENERATION_SCREEN_UNRECOGNIZED", "Flow की ready screen अभी verify नहीं हुई; splash पर Download नहीं खोजा।",
+                        waitingForNativeDetail ? "FLOW_MORE_MENU_NOT_FOUND" : "FLOW_POST_GENERATION_SCREEN_UNRECOGNIZED",
+                        waitingForNativeDetail ? "Video detail toolbar प्रतीक्षा के बाद भी verify नहीं हुई; generation सुरक्षित है।"
+                            : "Flow की ready screen अभी verify नहीं हुई; splash पर Download नहीं खोजा।",
                         "Flow के project या video screen खुलने पर Resume करें।", telemetry, diagnosticsListener);
                 }
-                if (driver.supportsFlowVisualDownloadNavigation()
+                if (!waitingForNativeDetail && driver.supportsFlowVisualDownloadNavigation()
                     && !FlowDownloadRecovery.isHome(fg.elements) && !FlowDownloadRecovery.isProjectLibrary(fg.elements)
                     && !FlowDownloadRecovery.isVideoDetail(fg.elements) && !FlowDownloadRecovery.isVideoMenu(fg.elements)
                     && !FlowDownloadRecovery.isDownloadDialog(fg.elements) && !UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
@@ -4502,12 +4555,8 @@ public class GoogleFlowStepAutomation {
                 telemetry.currentAction = "OPENING_VIDEO_DOWNLOAD_MENU";
                 emitLiveDiag(diagnosticsListener, telemetry);
 
-                if (driver.supportsFlowVisualDownloadNavigation()
-                    && !FlowDownloadRecovery.isVideoMenu(fg.elements) && !FlowDownloadRecovery.isDownloadDialog(fg.elements)) {
-                    // Always prefer live pixel-confirmed icon bounds over a stale/generic menu selector.
-                    ActionOutcome inspected=inspectFlowNavigationWithVisual(fg);
-                    if (isLiveFlow(inspected)) fg=inspected;
-                }
+                // Native detail was already polled for a fresh, verified toolbar above.
+                // Do not discard the verified screenshot by immediately requesting another one.
                 if (isLiveFlow(fg) && FlowGenerationFailure.isFailed(fg.elements)) {
                     return recoverHighDemandGeneration(projectId,sceneNumber,fg,telemetry,diagnosticsListener);
                 }
@@ -4516,27 +4565,19 @@ public class GoogleFlowStepAutomation {
                     : UiCheckHelper.findFlowDownloadAction(fg.elements);
                 UiElementInfo more = driver.supportsFlowVisualDownloadNavigation()
                     ? FlowDownloadRecovery.detailMoreAction(fg.elements) : UiCheckHelper.findMoreOptionsAction(fg.elements);
-                if (driver.supportsFlowVisualDownloadNavigation() && more==null
-                    && !FlowDownloadRecovery.isVideoMenu(fg.elements) && !FlowDownloadRecovery.isDownloadDialog(fg.elements)) {
-                    sleepQuietly(Math.max(350L,pollIntervalMs));
-                    ActionOutcome refreshed=driver.inspectScreen("google_flow");
-                    if (isLiveFlow(refreshed)) {
-                        fg=inspectFlowNavigationWithVisual(refreshed);
-                        more=FlowDownloadRecovery.detailMoreAction(fg.elements);
-                        if (FlowDownloadRecovery.isVideoMenu(fg.elements)) directDownload=FlowDownloadRecovery.exactDownload(fg.elements);
-                        if (FlowGenerationFailure.isFailed(fg.elements)) return recoverHighDemandGeneration(projectId,sceneNumber,fg,telemetry,diagnosticsListener);
-                    }
-                }
                 if (directDownload != null) {
                     persistFlowStage(projectId, "VIDEO_MENU_OPEN", CHECKPOINT_VIDEO_READY, sceneNumber);
                     continue;
                 }
-                if (more == null) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return flowWait("TASK_INTERRUPTED", "Download toolbar wait interrupted.", "Resume से यही Scene जारी होगी।");
+                }
+                if (more == null || UiCheckHelper.isGenerationStillInProgress(fg.elements)) {
                     return failOrWaitScene(
                         projectId, sceneNumber, SceneState.WAITING_USER, fg.targetPackage,
                         "FLOW_MORE_MENU_NOT_FOUND",
-                        "Video detail में More options button नहीं मिला।",
-                        "तीन-बिंदु menu उपलब्ध होने पर Resume करें।",
+                        "Video detail में More options button bounded wait के बाद भी verify नहीं हुआ।",
+                        "उसी बनी हुई video की detail खुली रखें और Resume करें; Generate दोबारा नहीं होगा।",
                         telemetry, diagnosticsListener
                     );
                 }

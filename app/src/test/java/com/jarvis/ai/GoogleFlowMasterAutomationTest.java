@@ -436,6 +436,46 @@ public class GoogleFlowMasterAutomationTest {
     }
 
     @Test
+    public void newlyGeneratedDetailWaitsForDelayedToolbarThenDownloadsWithoutRegeneration() throws Exception {
+        String projectId="flow-delayed-detail-toolbar";
+        ProjectRepository repo=createProject(projectId,2);
+        addVerifiedClip(repo,projectId,1);
+        String originalHash=ProjectRepository.computeSha256Hex(repo.resolveArtifactFile(projectId,"artifacts/clips/scene_0001.mp4"));
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("googleFlowLastImportedScene",1);
+            art.put("googleFlowStage","VIDEO_DETAIL_OPEN");
+            art.put("googleFlowStageScene",2);
+            art.put("googleFlowCheckpoint","VIDEO_READY");
+            art.put("googleFlowGenerationRequestedAtMs",System.currentTimeMillis()-1000);
+        });
+        FakeScriptedDriver driver=new FakeScriptedDriver();
+        driver.state=FakeScriptedDriver.ScreenState.VIDEO_DETAIL;
+        driver.nativeRecordingUi=true;
+        driver.hiddenDetailModel=true;
+        driver.detailVisualDelay=3;
+        GoogleFlowStepAutomation automation=new GoogleFlowStepAutomation(repo,driver,
+            new ArtifactVerifier(new FakeMediaProbe()),grantedController(true),(src,sn)->null,
+            new FakeClipImporter(repo,5000L),100L,4000L,400L,10L,true);
+        StepOutcome result=automation.execute(projectId);
+        assertEquals(result.waitingReason+" / "+result.detail,StepOutcome.Type.COMPLETED,result.type);
+        assertEquals(Arrays.asList("more","menu-download","dialog-download"),driver.visualDownloadTaps);
+        assertEquals(0,driver.countClicksMatching("Generate"));
+        assertEquals(originalHash,ProjectRepository.computeSha256Hex(repo.resolveArtifactFile(projectId,"artifacts/clips/scene_0001.mp4")));
+        assertEquals(2,GoogleFlowSceneModels.buildFlowReport(repo.loadWorkflowArtifacts(projectId)).getInt("verifiedVideos"));
+    }
+
+    @Test
+    public void guardedPromptKeepsSavedMotionAndLocksExactHindiAndSparseBackground() {
+        String saved="Reveal existing amount ₹1 से 3 लाख, then original water icons.";
+        String guarded=FlowOutputQualityPolicy.guardedPrompt(saved);
+        assertTrue(guarded.contains(saved));
+        assertTrue(guarded.contains("locked raster patch"));
+        assertTrue(guarded.contains("No additional dots"));
+        assertTrue(guarded.contains("No voice or music"));
+        assertTrue(guarded.contains("Full 16:9 frame"));
+    }
+
+    @Test
     public void landscapeDetailPixelToolbar_rejectsPopupAndUnrelatedEllipsis() {
         final int w=1080,h=2400;
         FlowDownloadVisualControls.Pixels scene=(x,y)->{
@@ -457,6 +497,8 @@ public class GoogleFlowMasterAutomationTest {
             x>550&&y>340&&y<810?0x252525:scene.get(x,y),w,h));
         assertNull(FlowDownloadVisualControls.landscapeDetailOverflow((x,y)->
             y>=800&&y<1600?0:scene.get(x,y),w,h));
+        assertNotNull(FlowDownloadVisualControls.landscapeDetailOverflow((x,y)->
+            y>=1170&&y<=1182?0:scene.get(x,y),w,h));
     }
 
     @Test
@@ -797,6 +839,7 @@ public class GoogleFlowMasterAutomationTest {
         boolean hiddenHomeRows = false;
         boolean nativeRecordingUi = false;
         boolean hiddenDetailModel = false;
+        int detailVisualDelay = 0;
         boolean stayOnDetailAfterDownload = false;
         boolean blockHandoffBack = false;
         int handoffBackCount = 0;
@@ -979,6 +1022,7 @@ public class GoogleFlowMasterAutomationTest {
                         result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "Verified video play badge", true, false, false, true, 24, 448, 66, 490));
                         break;
                     case VIDEO_DETAIL:
+                        if (detailVisualDelay > 0) { detailVisualDelay--; break; }
                         result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", hiddenDetailModel
                             ? FlowDownloadRecovery.VERIFIED_DETAIL_TOOLBAR : "FLOW_VIDEO_MODEL", true, false, false, true, 180, 205, 430, 235));
                         result.add(el("", FlowDownloadRecovery.VISUAL_NODE, "", "More options", true, false, false, true, 930, 154, 990, 214));

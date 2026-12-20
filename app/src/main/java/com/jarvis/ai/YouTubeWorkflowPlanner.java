@@ -127,8 +127,8 @@ public final class YouTubeWorkflowPlanner {
             + (title != null ? title : "My YouTube Project")
             + "\". Create exactly ONE complete, detailed image-generation prompt for Scene "
             + sceneNumber + " ONLY. Do not create prompts for any other scene. Preserve the scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. "
-            + "The prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. "
-            + "STYLE: 16:9 aspect ratio, 4K; very pale/white dotted background; navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. "
+            + "The prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. Use exact Devanagari spelling and numeric values from the script, never invent, transliterate or duplicate labels. "
+            + "STYLE: 16:9 aspect ratio, 4K; very pale/white dotted background (very few tiny, extremely faint, widely spaced dots on otherwise clean white; no dense grid, stippling, grain or added texture); navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. "
             + "Include people only when a technician/customer/person is genuinely required; never add filler characters. Use a distinct composition. No unrelated text or decorative filler icons. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
             + "{\"prompts\":[{\"scene_number\":" + sceneNumber
@@ -153,7 +153,7 @@ public final class YouTubeWorkflowPlanner {
             + "\". Create exactly ONE complete animation prompt for Scene " + sceneNumber
             + " ONLY. Do not create prompts for any other scene. Match the scene's exact meaning. "
             + "Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. "
-            + "Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. "
+            + "Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches, not individual letters. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. "
             + "Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. "
             + "Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or background music; sound effects only. No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. "
             + "Return ONLY valid JSON, no markdown fences or explanation, using exactly this schema: "
@@ -171,8 +171,8 @@ public final class YouTubeWorkflowPlanner {
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete, detailed image-generation prompt for EACH numbered scene below. ")
             .append("Preserve each scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. ")
-            .append("Every prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. ")
-            .append("STYLE RULES for every scene: 16:9 aspect ratio, 4K; very pale/white dotted background; navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. ")
+            .append("Every prompt must be independently usable in Meta AI and describe composition, view, objects, layout, lighting, and necessary Hindi on-image labels. Use exact Devanagari spelling and numeric values from the script, never invent, transliterate or duplicate labels. ")
+            .append("STYLE RULES for every scene: 16:9 aspect ratio, 4K; very pale/white dotted background (very few tiny, extremely faint, widely spaced dots on otherwise clean white; no dense grid, stippling, grain or added texture); navy-blue Hindi headline; cyan bars, underlines and arrows; hand-drawn technical infographic panels; light-blue shading. ")
             .append("Include people only when a technician/customer/person is genuinely required by that scene; never add filler characters. Use a distinct composition per scene. No unrelated text or decorative filler icons. ")
             .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete multi-sentence prompt\"}]}. ")
             .append("The prompts array must contain one item for every scene, in order. Each prompt value must contain the FULL prompt as one JSON string, not separate lines or items.\n\n");
@@ -189,7 +189,7 @@ public final class YouTubeWorkflowPlanner {
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete animation prompt for EACH scene below, matching its image and exact script meaning. ")
             .append("Do not specify, request, or constrain clip duration; Google Flow duration settings must remain untouched. ")
-            .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. ")
+            .append("Begin on a blank screen. Reveal elements progressively in script order with small visible gaps; no icons or objects may auto-populate. Reveal the attached image's unchanged complete text/number patches, not individual letters. Keep the same original white background, tiny faint sparse dots and spacing absolutely fixed; never add dots, denser grids, stippling or grain. ")
             .append("Specify second-by-second reveals, movement, camera motion, transitions, and a final whole-page left/down scroll or clear. ")
             .append("Animate only the exact attached infographic pixels in 16:9 landscape. Preserve every Hindi glyph, spelling, number, punctuation and visual layout without retyping or redraw; reveal original elements with masks, wipes or opacity. No human voice or background music; sound effects only. No synthetic voice, narration, dialogue, singing or lip movement; non-vocal effects only. ")
             .append("Return ONLY valid JSON, without markdown fences or explanation, using this schema: {\"prompts\":[{\"scene_number\":1,\"prompt\":\"complete animation instructions\"}]}. ")

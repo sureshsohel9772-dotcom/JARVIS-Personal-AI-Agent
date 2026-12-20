@@ -139,9 +139,17 @@ final class FlowDownloadVisualControls {
         if(total==0 || black<total*.94) return null;
         // The recording has a full-width landscape player centred above the edit bar.
         int mid=(int)(h*.49),in=0,out=0;
+        // A transition, dark infographic panel or scrubber may cover one interior row.
+        // Require a bright full-width media band in one of three rows, rather than one
+        // arbitrary scan line; the static surrounding chrome/margins remain mandatory.
+        for(int offset:new int[]{-(int)(w*.105),0,(int)(w*.105)}) {
+            int row=0;
+            for(double frac:new double[]{.08,.22,.38,.62,.78,.92})
+                if(gray(p,(int)(w*frac),mid+offset)>40) row++;
+            in=Math.max(in,row);
+        }
         for(double frac:new double[]{.08,.22,.38,.62,.78,.92}) {
             int x=(int)(w*frac);
-            if(gray(p,x,mid)>40) in++;
             if(gray(p,x,mid-(int)(w*.36))<12) out++;
             if(gray(p,x,mid+(int)(w*.36))<12) out++;
         }

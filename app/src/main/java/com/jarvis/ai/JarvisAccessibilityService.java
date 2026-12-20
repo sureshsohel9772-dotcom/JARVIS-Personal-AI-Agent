@@ -1787,7 +1787,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!PKG_GOOGLE_FLOW.equals(window.packageName) || isAutomationOperationCancelled()) {
             return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Native Flow not verified.", window.packageName);
         }
-        Bitmap shot = captureEphemeralScreen();
+        Bitmap captured = captureEphemeralScreen();
+        if (captured == null && !Thread.currentThread().isInterrupted() && !isAutomationOperationCancelled()) {
+            // Android can reject back-to-back visual calls while the detail/player is loading.
+            try { Thread.sleep(700L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            WindowValidation retry = validateActiveTargetWindow("google_flow");
+            safeRecycle(retry.root);
+            if (retry.ok && PKG_GOOGLE_FLOW.equals(retry.packageName)
+                && !Thread.currentThread().isInterrupted() && !isAutomationOperationCancelled()) {
+                captured = captureEphemeralScreen();
+            }
+        }
+        final Bitmap shot = captured;
         if (shot == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Flow screenshot unavailable.", PKG_GOOGLE_FLOW);
         com.google.mlkit.vision.text.TextRecognizer recognizer = null;
         com.google.android.gms.tasks.Task<com.google.mlkit.vision.text.Text> task = null;

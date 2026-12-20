@@ -197,7 +197,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             latch.countDown();
         });
         try {
-            if (!latch.await(10L, TimeUnit.SECONDS)) return awaitFailure();
+            if (!latch.await(14L, TimeUnit.SECONDS)) return awaitFailure();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return awaitFailure();

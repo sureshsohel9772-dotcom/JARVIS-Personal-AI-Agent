@@ -5,188 +5,126 @@ import android.text.*;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.BitmapOverlay;
-import com.google.android.gms.tasks.Tasks;
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.TextRecognition;
-import com.google.mlkit.vision.text.TextRecognizer;
-import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
-import java.io.*;
+import java.io.File;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
-/** Full opaque native infographic layer. Flow frames are never used as lettering or art. */
+/** Sample 4: fixed canvas, independently traced script-relevant shapes and native key phrases.
+ *  Never slices a generated picture into arbitrary columns and never uses generated lettering. */
 @UnstableApi
 final class Sample4ArtworkOverlay extends BitmapOverlay {
     private static final int W=Sample4PagePlan.WIDTH,H=Sample4PagePlan.HEIGHT;
-    private static final int BG=0xfff8faf9,NAVY=0xff123354,CYAN=0xff00a8cd,DOT=0xffedf1f1;
+    private static final int BG=0xfff8faf9,NAVY=0xff123354,CYAN=0xff00a8cd,DOT=0xffe9efef,HIGHLIGHT=0xffdff3fa;
     private final LocalFinalEditPlan plan;
-    private final List<File> sources;
-    private final List<String> scripts;
-    private final Set<Integer> fallbackScenes;
-    private List<List<Sample4NativeSketch>> nativeIcons;
-    private final List<List<String>> groups=new ArrayList<>();
-    private final List<List<Long>> revealTimes=new ArrayList<>();
+    private final List<Sample4MotionPlan.Page> pages=new ArrayList<>();
     private final Bitmap frame=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
-    private Bitmap art;
-    private int loaded=-1;
+    private final Bitmap backdrop=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-    private List<StaticLayout> labels;
-    private List<Rect> crops;
-    private List<RectF> destinations;
-
-    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> text,List<Integer> recovery) {
-        plan=p;sources=images;scripts=text;fallbackScenes=new HashSet<>(recovery);
-        for(int i=0;i<text.size();i++){
-            List<String> g=Sample4PagePlan.groups(text.get(i));groups.add(g);
-            revealTimes.add(Sample4PagePlan.revealTimes(p.scenes.get(i),g));
+    private final List<Sample4NativeSketch> sketches=new ArrayList<>();
+    private final List<StaticLayout> labels=new ArrayList<>();
+    private StaticLayout heading;
+    private int loaded=-1;
+    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,List<Integer> recovery){
+        // Source images and clips remain verified and saved; the final frame is authored natively.
+        plan=p;
+        for(int i=0;i<scripts.size();i++)pages.add(Sample4MotionPlan.create(p.scenes.get(i),scripts.get(i)));
+        Canvas bg=new Canvas(backdrop);bg.drawColor(BG);paint.setColor(DOT);
+        for(int y=20;y<H;y+=Sample4PagePlan.DOT_SPACING)
+            for(int x=20;x<W;x+=Sample4PagePlan.DOT_SPACING)bg.drawCircle(x,y,1.1f,paint);
+    }
+    private static int cols(int n){return n<=5?n:Math.min(4,n);}
+    private static StaticLayout layout(String s,int width,int desired,int maxHeight){
+        TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));p.setColor(NAVY);
+        StaticLayout result=null;
+        for(int size=desired;size>=18;size-=2){
+            TextPaint tp=new TextPaint(p);tp.setTextSize(size);
+            result=StaticLayout.Builder.obtain(s,0,s.length(),tp,Math.max(40,width))
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(true).build();
+            if(result.getHeight()<=maxHeight)break;
+        }
+        return result;
+    }
+    private void load(int index){
+        loaded=index;sketches.clear();labels.clear();
+        Sample4MotionPlan.Page page=pages.get(index);
+        int n=page.beats.size(),cols=cols(n),rows=(n+cols-1)/cols;
+        int width=(W-144)/cols-48;
+        heading=page.heading.isEmpty()?null:layout(page.heading,W-240,94,150);
+        int rowH=(H-(heading==null?120:285))/rows;
+        for(Sample4MotionPlan.Beat b:page.beats){
+            sketches.add(b.icon==null?null:Sample4NativeSketch.create(b.icon));
+            labels.add(layout(b.label,width,n==1?(b.icon==null?116:84):n<=3?64:n<=5?54:46,Math.max(48,rowH/3)));
         }
     }
-
-    /** OCR gates both Hindi and Latin/numeric text in the actual artwork area, never claims OCR is perfect. */
-    static List<Integer> validateArtwork(List<File> files,List<String> scripts,LocalFinalVideoService.Cancellation cancel)
-        throws Exception {
-        List<Integer> rejected=new ArrayList<>();
-        TextRecognizer hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
-        TextRecognizer latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        try{
-            for(int i=0;i<files.size();i++){
-                LocalFinalVideoService.check(cancel);
-                if(Sample4PagePlan.textOnly(scripts.get(i)))continue;
-                Bitmap image=decode(files.get(i));
-                try{
-                    int count=Sample4PagePlan.groups(scripts.get(i)).size();
-                    boolean allGroupsHaveInk=true;
-                    for(int j=0;j<count;j++){
-                        int pixels=0,ink=0;
-                        for(int y=image.getHeight()/10;y<image.getHeight()*.81;y+=6)
-                            for(int x=j*image.getWidth()/count;x<(j+1)*image.getWidth()/count;x+=6){
-                                int c=image.getPixel(x,y);
-                                if(Math.min(Color.red(c),Math.min(Color.green(c),Color.blue(c)))<190)ink++;
-                                pixels++;
-                            }
-                        if(ink<Math.max(2,pixels/500))allGroupsHaveInk=false;
-                    }
-                    if(!allGroupsHaveInk){rejected.add(i+1);continue;}
-                    InputImage input=InputImage.fromBitmap(image,0);
-                    String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
-                    String b=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
-                    if(Sample4RecoveryPlan.rejectsArtwork(a,b,true))rejected.add(i+1);
-                }finally{image.recycle();}
-            }
-        }finally{hindi.close();latin.close();}
-        return rejected;
-    }
-    private static Bitmap decode(File file)throws IOException{
-        BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;
-        BitmapFactory.decodeFile(file.getAbsolutePath(),opt);opt.inSampleSize=1;
-        while(Math.max(opt.outWidth,opt.outHeight)/opt.inSampleSize>2400)opt.inSampleSize*=2;
-        opt.inJustDecodeBounds=false;opt.inPreferredConfig=Bitmap.Config.ARGB_8888;
-        Bitmap b=BitmapFactory.decodeFile(file.getAbsolutePath(),opt);
-        if(b==null)throw new IOException("Artwork decode failed: "+file.getName());
-        if(!Sample4StyleProfile.isAspectRatio16By9(b.getWidth(),b.getHeight())){
-            b.recycle();throw new IOException("Artwork must be 16:9: "+file.getName());
+    private void drawLabel(Canvas canvas,StaticLayout label,float cx,float top,float alpha,boolean numeric,float cell){
+        if(alpha<=0)return;
+        float lift=18*(1-alpha);
+        int layer=canvas.saveLayerAlpha(cx-label.getWidth()/2f-18,top+lift-12,
+            cx+label.getWidth()/2f+18,top+lift+label.getHeight()+35,Math.round(alpha*255));
+        canvas.save();canvas.translate(cx-label.getWidth()/2f,top+lift);
+        if(numeric){
+            paint.setColor(HIGHLIGHT);
+            canvas.drawRoundRect(-9,0,label.getWidth()+9,label.getHeight()+9,14,14,paint);
         }
-        return b;
+        label.draw(canvas);canvas.restore();
+        paint.setColor(CYAN);float line=Math.min(cell*.55f,label.getWidth()*.58f)*alpha;
+        float yy=top+lift+label.getHeight()+17;
+        canvas.drawRoundRect(cx-line/2,yy,cx+line/2,yy+6,3,3,paint);
+        canvas.restoreToCount(layer);
     }
-    private void load(int index)throws IOException{
-        if(art!=null){art.recycle();art=null;}loaded=index;
-        List<String> g=groups.get(index);int count=g.size();
-        nativeIcons=new ArrayList<>();labels=new ArrayList<>();crops=new ArrayList<>();destinations=new ArrayList<>();
-        boolean textOnly=Sample4PagePlan.textOnly(scripts.get(index));
-        boolean recovered=fallbackScenes.contains(index+1);
-        if(!textOnly&&!recovered){
-            Bitmap original=decode(sources.get(index));
-            // Preserve coloured/dark artwork pixels; blend its near-white background into the fixed canvas.
-            art=original.copy(Bitmap.Config.ARGB_8888,true);original.recycle();
-            int w=art.getWidth(),h=art.getHeight();int[] row=new int[w];
-            for(int y=0;y<h;y++){
-                art.getPixels(row,0,w,0,y,w,1);
-                for(int x=0;x<w;x++){
-                    int c=row[x],r=Color.red(c),gg=Color.green(c),b=Color.blue(c);
-                    int min=Math.min(r,Math.min(gg,b)),max=Math.max(r,Math.max(gg,b));
-                    if(min>=232&&max-min<=12)row[x]=Color.TRANSPARENT;
-                }
-                art.setPixels(row,0,w,0,y,w,1);
-            }
-        }
-        float cell=(W-160f)/count;
-        for(int i=0;i<count;i++){
-            int width=(int)(textOnly?W-240:cell-36);
-            TextPaint tp=new TextPaint(Paint.ANTI_ALIAS_FLAG);tp.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));tp.setColor(NAVY);
-            StaticLayout label=null;
-            for(int size=textOnly?116:count==1?66:52;size>=26;size-=2){
-                tp=new TextPaint(tp);tp.setTextSize(size);
-                label=StaticLayout.Builder.obtain(g.get(i),0,g.get(i).length(),tp,width)
-                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(true).build();
-                if(label.getHeight()<= (textOnly?340:290))break;
-            }
-            if(label==null||label.getHeight()>(textOnly?340:290))throw new IOException("Scene label too long; split the script into shorter scenes");
-            labels.add(label);
-            List<Sample4NativeSketch> sketches=new ArrayList<>();
-            if(recovered)for(Sample4RecoveryPlan.Icon icon:Sample4RecoveryPlan.icons(g.get(i)))sketches.add(Sample4NativeSketch.create(icon));
-            nativeIcons.add(sketches);
-            if(art!=null){
-                int aw=art.getWidth(),ah=art.getHeight();
-                Rect crop=new Rect(i*aw/count,(int)(ah*.10f),(i+1)*aw/count,(int)(ah*.81f));
-                crops.add(crop);
-                float maxW=cell-34,maxH=440f,scale=Math.min(maxW/crop.width(),maxH/crop.height());
-                float cx=80+cell*(i+.5f),cy=390;
-                destinations.add(new RectF(cx-crop.width()*scale/2,cy-crop.height()*scale/2,
-                    cx+crop.width()*scale/2,cy+crop.height()*scale/2));
-            }
-        }
-    }
-    @Override public Bitmap getBitmap(long timeUs) {
+    @Override public Bitmap getBitmap(long timeUs){
         long ms=timeUs/1000L;
         int index=plan.scenes.size()-1;
         for(int i=0;i<plan.scenes.size();i++)if(ms<plan.scenes.get(i).end){index=i;break;}
-        if(index!=loaded)try{load(index);}catch(IOException e){throw new IllegalStateException(e);}
-        Canvas c=new Canvas(frame);c.drawColor(BG);
-        paint.setColor(DOT);paint.setAlpha(255);
-        for(int y=20;y<H;y+=Sample4PagePlan.DOT_SPACING)
-            for(int x=20;x<W;x+=Sample4PagePlan.DOT_SPACING)c.drawCircle(x,y,1.3f,paint);
+        if(index!=loaded)load(index);
+        Canvas c=new Canvas(frame);
+        paint.setAlpha(255);c.drawBitmap(backdrop,0,0,paint);
         LocalFinalEditPlan.Scene scene=plan.scenes.get(index);
         float scroll=Sample4PagePlan.scroll(scene,ms);
         if(scroll>=1f)return frame;
         c.save();c.translate(-W*scroll,0);
-        float cell=(W-160f)/labels.size();
-        for(int i=0;i<labels.size();i++){
-            float alpha=Sample4PagePlan.ease((ms-revealTimes.get(index).get(i))/(float)Sample4PagePlan.FADE_MS);
-            if(alpha<=0f)continue;
-            int layer=c.saveLayerAlpha(0,0,W,H,Math.round(alpha*255));
-            if(art!=null)c.drawBitmap(art,crops.get(i),destinations.get(i),paint);
+        Sample4MotionPlan.Page page=pages.get(index);
+        if(heading!=null){
+            float a=Sample4PagePlan.ease((ms-page.headingAt)/220f);
+            drawLabel(c,heading,W/2f,81,a,false,W);
+        }
+        int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
+        float cell=(W-144f)/columns;
+        float bodyTop=heading==null?60:275;
+        float rowH=(H-bodyTop-85)/rows;
+        for(int i=0;i<n;i++){
+            Sample4MotionPlan.Beat beat=page.beats.get(i);
+            if(ms<beat.start)continue;
+            int row=i/columns,col=i%columns,count=Math.min(columns,n-row*columns);
+            float cx=W/2f+(col-(count-1)/2f)*cell;
+            float y=bodyTop+rowH*row;
             StaticLayout label=labels.get(i);
-            float cx=80+cell*(i+.5f);
-            List<Sample4NativeSketch> sketches=nativeIcons.get(i);
-            int n=sketches.size();
-            if(n>0){
-                float sz=Math.min(310f,(cell-50f)/n-12f);
-                long reveal=revealTimes.get(index).get(i);
-                long available=Math.max(1,Sample4PagePlan.scrollStart(scene)-reveal-120);
-                float per=Math.max(1,Math.min(500f,available/(float)n));
-                for(int j=0;j<n;j++){
-                    float left=cx-(n*(sz+12)-12)/2f+j*(sz+12);
-                    float q=Math.max(0,Math.min(1,(ms-reveal-j*per)/per));
-                    sketches.get(j).draw(c,new RectF(left,390-sz/2,left+sz,390+sz/2),q);
+            Sample4NativeSketch sketch=sketches.get(i);
+            float iconSize=Math.min(n==1?465:n<=3?375:310,Math.min(cell*.72f,rowH*.58f));
+            float cy=y+rowH*.35f;
+            if(sketch!=null){
+                float progress=Math.max(0,Math.min(1,(ms-beat.start)/(float)Math.max(1,beat.fillEnd-beat.start)));
+                // Subtle per-icon pop only, independent of all other previous icons.
+                float scale=.92f+.08f*Sample4PagePlan.ease(progress/.32f);
+                float sz=iconSize*scale;
+                sketch.draw(c,new RectF(cx-sz/2,cy-sz/2,cx+sz/2,cy+sz/2),progress);
+                if(col>0&&sketches.get(i-1)!=null&&rows==1){
+                    float a=Sample4PagePlan.ease((ms-beat.start)/180f);
+                    float ax=cx-cell/2;
+                    paint.setColor(CYAN);paint.setStrokeWidth(5);paint.setAlpha(Math.round(a*255));
+                    c.drawLine(ax-24,cy,ax+17,cy,paint);
+                    Path arrow=new Path();arrow.moveTo(ax+27,cy);arrow.lineTo(ax+8,cy-11);arrow.lineTo(ax+8,cy+11);arrow.close();
+                    c.drawPath(arrow,paint);paint.setAlpha(255);
                 }
             }
-            float top=art==null&&n==0?(H-label.getHeight())/2f:665;
-            c.save();c.translate(cx-label.getWidth()/2f,top);label.draw(c);c.restore();
-            paint.setColor(CYAN);float line=Math.min(cell*.55f,label.getWidth()*.7f);
-            float yy=top+label.getHeight()+25;
-            c.drawRoundRect(cx-line/2,yy,cx+line/2,yy+6,3,3,paint);
-            if(i>0&&art!=null){
-                float x=80+cell*i,y=390;
-                c.drawLine(x-23,y,x+14,y,paint);
-                Path arrow=new Path();arrow.moveTo(x+21,y);arrow.lineTo(x+4,y-10);arrow.lineTo(x+4,y+10);arrow.close();c.drawPath(arrow,paint);
-            }
-            c.restoreToCount(layer);
+            long labelFade=Math.max(35,Math.min(180,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
+            float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);
+            float top=sketch==null?y+(rowH-label.getHeight())/2f:y+rowH*.70f-label.getHeight()/2f;
+            drawLabel(c,label,cx,top,alpha,beat.numeric(),cell);
         }
         c.restore();return frame;
     }
     @Override public void release()throws VideoFrameProcessingException{
-        try{super.release();}finally{if(art!=null){art.recycle();art=null;}if(!frame.isRecycled())frame.recycle();}
+        try{super.release();}finally{if(!frame.isRecycled())frame.recycle();if(!backdrop.isRecycled())backdrop.recycle();}
     }
 }
-

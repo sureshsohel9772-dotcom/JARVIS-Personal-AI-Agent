@@ -24,6 +24,20 @@ final class Sample4NativeSketch {
     private void oval(float x,float y,float r,float b,int fill){
         Path p=new Path();p.addOval(new RectF(x,y,r,b),Path.Direction.CW);shapes.add(new Shape(p,fill,NAVY,2.3f));
     }
+    private void moneyBundle(float x,float y,float k){
+        poly(0xffa8cab4,x,y+10*k,x+26*k,y+18*k,x+52*k,y+3*k,x+26*k,y-5*k);
+        poly(GREEN,x,y+10*k,x+26*k,y+18*k,x+26*k,y+33*k,x,y+25*k);
+        poly(0xff91b9a4,x+26*k,y+18*k,x+52*k,y+3*k,x+52*k,y+18*k,x+26*k,y+33*k);
+        poly(WHITE,x+9*k,y+13*k,x+17*k,y+16*k,x+43*k,y+1*k,x+35*k,y-1*k);
+        line(NAVY,x,y+15*k,x+26*k,y+23*k,x+52*k,y+8*k);
+        line(NAVY,x,y+20*k,x+26*k,y+28*k,x+52*k,y+13*k);
+    }
+    private void bottle(float x,float y,float k){
+        poly(PALE,x+5*k,y+10*k,x+19*k,y+10*k,x+19*k,y+17*k,x+24*k,y+26*k,x+24*k,y+57*k,x+20*k,y+60*k,x+4*k,y+60*k,x,y+57*k,x,y+26*k,x+5*k,y+17*k);
+        rect(x+4*k,y+4*k,x+20*k,y+12*k,2*k,BLUE);
+        rect(x+1*k,y+36*k,x+23*k,y+51*k,2*k,WHITE);
+        line(CYAN,x+5*k,y+44*k,x+19*k,y+44*k);
+    }
     static Sample4NativeSketch create(Sample4RecoveryPlan.Icon icon){
         Sample4NativeSketch a=new Sample4NativeSketch();
         switch(icon){
@@ -31,13 +45,11 @@ final class Sample4NativeSketch {
                 a.poly(PALE,8,25,34,15,67,27,92,16,92,78,67,89,34,77,8,88);
                 a.line(NAVY,34,15,34,77);a.line(NAVY,67,27,67,89);a.line(CYAN,18,70,28,48,47,56,69,40,82,28);a.oval(76,22,88,34,BLUE);break;
             case INVESTMENT:
-                a.poly(GREEN,7,41,32,23,79,34,54,53,7,41);
-                a.poly(0xff91b9a4,7,41,54,53,79,34,79,57,54,76,7,64);
-                a.poly(WHITE,24,45,36,48,60,29,47,27);
-                a.line(NAVY,7,51,54,63,79,44);a.line(NAVY,54,53,54,76);
-                a.rect(68,48,94,91,5,PALE);a.rect(73,54,89,65,2,WHITE);
-                for(int y=70;y<=82;y+=6)for(int x=74;x<=86;x+=6)a.rect(x,y,x+4,y+4,1,BLUE);
-                a.oval(41,69,62,90,GOLD);break;
+                // Three neatly offset bundles, then calculator; no AI-generated digits.
+                a.moneyBundle(8,37,1.0f);a.moneyBundle(18,22,.92f);a.moneyBundle(29,8,.86f);
+                a.rect(65,32,94,88,5,PALE);a.rect(70,38,89,51,2,WHITE);
+                for(int y=56;y<=75;y+=9)for(int x=71;x<=85;x+=7)a.rect(x,y,x+4.8f,y+5.8f,1,BLUE);
+                a.oval(42,66,64,87,GOLD);a.oval(45,68,61,82,0xffffe7b4);break;
             case EARNINGS:
                 a.rect(7,13,94,86,7,WHITE);a.line(NAVY,16,25,16,76,85,76);
                 a.rect(23,57,34,76,2,PALE);a.rect(39,44,50,76,2,BLUE);a.rect(55,30,66,76,2,BLUE);a.rect(71,20,82,76,2,CYAN);
@@ -49,13 +61,18 @@ final class Sample4NativeSketch {
                 for(int y=49;y<=72;y+=11)for(int x=22;x<=72;x+=13)a.rect(x,y,x+7,y+6,1,PALE);
                 a.oval(65,61,95,91,CYAN);a.line(WHITE,73,75,79,81,88,69);break;
             case WATER:
-                a.poly(PALE,36,13,64,13,64,26,78,38,82,52,82,86,74,91,26,91,18,86,18,52,22,38,36,26);
-                a.rect(34,8,66,20,4,BLUE);a.poly(BLUE,22,55,40,52,58,56,78,52,78,85,73,89,27,89,22,85);
-                a.rect(20,64,80,79,5,WHITE);a.poly(CYAN,50,66,45,72,50,77,55,72);break;
+                a.poly(PALE,40,5,60,5,60,17,75,29,79,47,79,85,73,92,27,92,21,85,21,47,25,29,40,17);
+                a.rect(38,3,62,13,3,BLUE);
+                a.poly(BLUE,25,53,39,50,60,54,75,50,75,85,70,89,30,89,25,85);
+                a.rect(24,57,76,75,5,WHITE);a.poly(CYAN,50,59,44,67,50,73,56,67);
+                a.bottle(3,34,.78f);a.bottle(78,39,.72f);break;
             case PURIFIER:
-                a.rect(8,15,92,68,10,WHITE);a.rect(15,23,85,46,6,PALE);
-                a.oval(65,28,77,40,CYAN);a.rect(44,67,56,79,2,BLUE);a.line(CYAN,50,79,50,91);
-                a.poly(PALE,35,79,65,79,62,96,38,96);break;
+                a.rect(8,9,92,77,10,WHITE);
+                a.rect(15,17,85,44,6,PALE);
+                a.rect(21,23,36,63,4,BLUE);a.rect(43,23,58,63,4,PALE);a.rect(65,23,80,63,4,BLUE);
+                a.line(CYAN,28,20,28,17,50,17,50,22);a.line(CYAN,50,63,50,67,72,67,72,63);
+                a.rect(43,72,57,81,3,BLUE);a.line(CYAN,50,81,50,87);
+                a.poly(PALE,37,84,63,84,60,98,40,98);break;
             case CAMERA:
                 a.rect(12,28,73,68,8,PALE);a.oval(34,35,58,59,BLUE);a.oval(40,41,52,53,NAVY);
                 a.poly(BLUE,73,38,93,26,93,72,73,59);a.line(NAVY,42,68,42,83,26,83);break;
@@ -76,17 +93,21 @@ final class Sample4NativeSketch {
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);
         c.save();c.translate(dest.left,dest.top);c.scale(dest.width()/100f,dest.height()/100f);
-        float trace=Math.min(1,progress/0.70f),remain=trace*shapes.size();
+        float trace=Math.min(1,progress/0.64f);
+        float total=0;for(Shape s:shapes)total+=new PathMeasure(s.path,false).getLength();
+        float remain=trace*total;
         if(progress<1){
             for(Shape s:shapes){
-                float q=Math.max(0,Math.min(1,remain--));if(q<=0)break;
-                PathMeasure pm=new PathMeasure(s.path,false);Path part=new Path();
+                PathMeasure pm=new PathMeasure(s.path,false);
+                float length=pm.getLength();if(length<=0)continue;
+                float q=Math.max(0,Math.min(1,remain/length));remain-=length;if(q<=0)break;
+                Path part=new Path();
                 pm.getSegment(0,pm.getLength()*q,part,true);
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(s.width);p.setColor(s.stroke);c.drawPath(part,p);
             }
         }
-        if(progress>.70f){
-            int alpha=(int)(255*Sample4PagePlan.ease((progress-.70f)/.30f));
+        if(progress>.64f){
+            int alpha=(int)(255*Sample4PagePlan.ease((progress-.64f)/.36f));
             int layer=c.saveLayerAlpha(0,0,100,100,alpha);
             for(Shape s:shapes){
                 if(s.fill!=0){p.setStyle(Paint.Style.FILL);p.setColor(s.fill);c.drawPath(s.path,p);}

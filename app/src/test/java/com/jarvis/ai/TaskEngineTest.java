@@ -482,6 +482,28 @@ public class TaskEngineTest {
         assertFalse(animation.contains("SCENE 1 —"));
     }
 
+    @Test public void completedProjectReeditExecutesOnlyStepEightAndNine() throws Exception {
+        final List<String> executed=Collections.synchronizedList(new ArrayList<>());
+            TaskEngine actual=new TaskEngine(new TaskStateStore(tempFolder.newFolder("reedit_run")),
+                (task,step)->{executed.add(step.stepKey);return StepOutcome.completed("Verified");},10L);
+            try{
+                CountDownLatch first=new CountDownLatch(1),second=new CountDownLatch(1);
+                actual.addListener(snapshot->{
+                    if(snapshot.currentTask==null&&!snapshot.recentHistory.isEmpty()){
+                        if(executed.size()==9)first.countDown();
+                        if(executed.size()==11)second.countDown();
+                    }
+                });
+                actual.enqueueYouTubeProductionTask("p_reedit");
+                assertTrue(first.await(3,TimeUnit.SECONDS));
+                assertFalse(actual.reeditCompletedVideo("another_project"));
+                assertTrue(actual.reeditCompletedVideo("p_reedit"));
+                assertTrue(second.await(3,TimeUnit.SECONDS));
+                assertEquals(Arrays.asList("VN_EDITOR_HANDOFF","FINAL_OUTPUT_VERIFICATION"),executed.subList(9,11));
+                assertEquals(100,actual.getSnapshot().recentHistory.get(0).progressPercent);
+            }finally{actual.shutdown();}
+    }
+
     private static boolean awaitCurrentTaskState(
         TaskEngine engine,
         String projectId,
@@ -511,3 +533,4 @@ public class TaskEngineTest {
         return list;
     }
 }
+

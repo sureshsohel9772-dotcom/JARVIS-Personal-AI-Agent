@@ -98,6 +98,7 @@ public class JarvisBridge {
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
     public static final String ACTION_SWITCH_VIDEO_MODE = "switchVideoMode";
+    public static final String ACTION_REEDIT_FINAL_VIDEO = "reeditFinalVideo";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -161,6 +162,7 @@ public class JarvisBridge {
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         actions.add(ACTION_RETRY_FLOW_SCENE);
         actions.add(ACTION_SWITCH_VIDEO_MODE);
+        actions.add(ACTION_REEDIT_FINAL_VIDEO);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -801,6 +803,10 @@ public class JarvisBridge {
                 }
                 case ACTION_REQUEST_MEDIA_PERMISSION: {
                     handleRequestMediaPermission(requestId, action, replyProxy);
+                    return;
+                }
+                case ACTION_REEDIT_FINAL_VIDEO: {
+                    handleReeditFinalVideo(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_SWITCH_VIDEO_MODE: {
@@ -2071,6 +2077,25 @@ public class JarvisBridge {
         deliverResponse(replyProxy, payload);
     }
 
+    private void handleReeditFinalVideo(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        if(!json.optBoolean("confirmed",false)){
+            deliverResponse(replyProxy,buildErrorPayload(requestId,action,"REEDIT_CONFIRMATION_REQUIRED","Confirm final re-edit first."));
+            return;
+        }
+        ioExecutor.execute(()->{
+            JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo=runtime.getProjectRepository();
+            TaskEngine engine=runtime.getTaskEngine();
+            String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+            boolean started=engine.reeditCompletedVideo(id);
+            String detail=started?"Sample 4 final re-edit started. Steps 1–7 and original files preserved."
+                :"Re-edit is available only for the selected completed project when no other workflow is running. If Step 8 is waiting, use Resume.";
+            deliverResponse(replyProxy,buildTaskControlPayload(requestId,action,started,
+                started?"RUNNING":"REEDIT_NOT_READY",detail,engine.getSnapshot()));
+        });
+    }
+
     private void handleSwitchVideoMode(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
         final String requestedId=boundText(json.optString("projectId",""),64);
         final boolean local=json.optBoolean("local",true);
@@ -3156,3 +3181,4 @@ public class JarvisBridge {
         }
     }
 }
+

@@ -360,7 +360,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         JSONArray scenes=meta.optJSONArray("nativeRecoveryScenes");
         if("OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED".equals(check))
             return scenes==null||scenes.length()==0;
-        if(!Sample4PagePlan.MODE.equals(meta.optString("renderMode"))||
+        if(!"SAMPLE4_NATIVE_ARTWORK_V3".equals(meta.optString("renderMode"))||
             !"OCR_REJECTED_ARTWORK_REPLACED_WITH_NATIVE_SKETCH".equals(check)||images==null||scenes==null||scenes.length()==0)return false;
         java.util.HashSet<Integer> seen=new java.util.HashSet<>();
         for(int i=0;i<scenes.length();i++){
@@ -443,8 +443,12 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     throw new java.io.IOException("Local output inputs changed");
                 LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
                 if(Sample4PagePlan.isNativeMode(finalVid.optString("renderMode"))){
-                    if(!"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))||
-                        !validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"))||
+                    boolean v4=Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"));
+                    boolean textVerified=v4?"NATIVE_SCRIPT_KEY_PHRASES".equals(finalVid.optString("visualTextSource"))
+                        &&"NATIVE_VECTOR_NO_AI_LETTERING".equals(finalVid.optString("artworkTextCheck"))
+                        :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
+                        &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
+                    if(!textVerified||
                         !"BLANK_START_END_AND_VISIBLE_SCENES".equals(finalVid.optString("encodedVisualCheck")))
                         throw new java.io.IOException("Sample 4 visual verification missing");
                     JSONArray images=artifacts.optJSONArray("generatedImages");
@@ -555,5 +559,6 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         return hex.substring(0, 12) + "…";
     }
 }
+
 
 

@@ -49,10 +49,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public boolean usesSample4Pages(){return true;}
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
-        progress.report("SAMPLE4_CHECKING_ARTWORK_HINDI_LATIN_OCR");
+        progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
         fallbackScenes=Collections.emptyList();
-        fallbackScenes=Collections.unmodifiableList(new ArrayList<>(Sample4ArtworkOverlay.validateArtwork(artwork,scripts,cancel)));
-        if(!fallbackScenes.isEmpty())progress.report("SAMPLE4_NATIVE_RECOVERY_SCENES_"+fallbackScenes);
+        LocalFinalVideoService.check(cancel);
         exportInternal(clips,voice,info,plan,output,cancel,progress,
             new Sample4ArtworkOverlay(plan,artwork,scripts,fallbackScenes),LocalFinalVideoService.nativePageSfxCues(plan,scripts));
     }

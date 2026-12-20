@@ -1,0 +1,143 @@
+package com.jarvis.ai;
+
+import java.util.*;
+import java.util.regex.*;
+
+/** Deterministic script-sourced beats. A label is always an exact contiguous source excerpt. */
+final class Sample4MotionPlan {
+    static final class Beat {
+        final Sample4RecoveryPlan.Icon icon;
+        final String label;
+        final int offset;
+        final long start, fillEnd, labelAt;
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
+            icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;
+        }
+        boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
+    }
+    static final class Page {
+        final String heading;
+        final long headingAt;
+        final List<Beat> beats;
+        Page(String h,long t,List<Beat> b){heading=h;headingAt=t;beats=Collections.unmodifiableList(b);}
+    }
+    private static final class Match {
+        final Sample4RecoveryPlan.Icon icon;final String label;final int start,end;
+        Match(Sample4RecoveryPlan.Icon i,String l,int s,int e){icon=i;label=l;start=s;end=e;}
+    }
+    private static final class Rule {
+        final Sample4RecoveryPlan.Icon icon;final Pattern pattern;
+        Rule(Sample4RecoveryPlan.Icon i,String p){icon=i;pattern=Pattern.compile(p,Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);}
+    }
+    private static Rule rule(Sample4RecoveryPlan.Icon i,String p){return new Rule(i,p);}
+    private static final Sample4RecoveryPlan.Icon I=Sample4RecoveryPlan.Icon.INVESTMENT,
+        E=Sample4RecoveryPlan.Icon.EARNINGS,C=Sample4RecoveryPlan.Icon.CALENDAR;
+    private static final String NUM="[0-9०-९]+(?:[,.][0-9०-९]+)*";
+    private static final String UNIT="(?:लाख|करोड़|करोड़|हज़ार|हजार|हज़ार|रुपये|रुपए|रुपया|रुपया|percent|thousand|lakh|crore|million|किलो|लीटर|प्रतिशत|%)";
+    private static final String TIME="(?:महीने|महीना|माह|साल|वर्ष|दिन|घंटे|मिनट|months?|years?|days?)";
+    private static final String AMOUNT="(?:₹\\s*)?"+NUM+"(?:\\s*"+UNIT+")?";
+    private static final Pattern NUMBER=Pattern.compile("(?:सिर्फ\\s+|हर महीने\\s+)?"+AMOUNT+
+        "(?:\\s*(?:से|[-–—]|to)\\s*"+AMOUNT+")?(?:\\s*(?:रुपये|रुपए|तक|"+TIME+"))?(?:\\s+में\\s+(?:ब्रेक[- ]ईवन|break[- ]even))?",
+        Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+    private static final Pattern HEADING=Pattern.compile("^(अगर मैं तुम्हें बताऊँ|अगर मैं आपको बताऊँ|अब जरा सोचिए[.…]*|अब ज़रा सोचिए[.…]*|दोस्तों[,!]?|भाई सुनो[.…]*)");
+    private static final List<Rule> RULES=Arrays.asList(
+        rule(Sample4RecoveryPlan.Icon.PURIFIER,"(?:RO\\s+और\\s+)?(?:वॉटर|वाटर|water)\\s+(?:प्यूरीफायर|प्यूरिफायर|purifier)(?:\\s+बिजनेस[।!]?)?|(?:प्यूरीफायर|प्यूरिफायर|purifier|\\bRO\\b)"),
+        rule(Sample4RecoveryPlan.Icon.ROADMAP,"पूरा रास्ता|रोडमैप|roadmap"),
+        rule(I,"कितना लगता है|लगाकर|निवेश|पूँजी|पूंजी|खर्च|investment"),
+        rule(E,"कितना कमाता है|कमाई|कमाने|मुनाफ[ाे]?|लाभ|income|profit|revenue"),
+        rule(Sample4RecoveryPlan.Icon.WARNING,"कहाँ गलती होती है|कहां गलती होती है|गलती|जोखिम|risk|warning"),
+        rule(C,"ब्रेक[- ]ईवन|break[- ]even|वार्षिक|मेंटेनेंस पैकेज|हर महीने|महीने|महीना|साल|month|year"),
+        rule(Sample4RecoveryPlan.Icon.WATER,"पानी बेचकर[?？]?|पानी|वॉटर|वाटर|water"),
+        rule(Sample4RecoveryPlan.Icon.CAMERA,"कैमरों की सफाई|वीडियो क्वालिटी चेक|कैमरे|कैमरा|कैमरों|CCTV|DVR|NVR"),
+        rule(Sample4RecoveryPlan.Icon.TOOLS,"वायरिंग की जांच|हार्ड डिस्क हेल्थ|रिकॉर्डिंग सेटिंग्स|मेंटेनेंस|मरम्मत|सर्विस|maintenance"),
+        rule(Sample4RecoveryPlan.Icon.CUSTOMER,"ग्राहक|customer|client"),
+        rule(Sample4RecoveryPlan.Icon.STORE,"दुकान|स्टोर|store"),
+        rule(Sample4RecoveryPlan.Icon.DECORATION,"Balloon Decoration|Birthday Backdrop|Welcome Board|Ring Decoration|बैलून|गुब्बारे|सजावट|decoration")
+    );
+    private static boolean overlaps(List<Match> a,int s,int e){
+        for(Match m:a)if(s<m.end&&e>m.start)return true;return false;
+    }
+    private static boolean contains(List<Match> a,Sample4RecoveryPlan.Icon i){for(Match m:a)if(m.icon==i)return true;return false;}
+    private static boolean nearby(List<Match> a,Sample4RecoveryPlan.Icon i,int start,int end){
+        for(Match m:a)if(m.icon==i&&Math.max(start-m.end,m.start-end)<70)return true;return false;
+    }
+    private static Sample4RecoveryPlan.Icon amountIcon(String label,String before,String after){
+        String l=label.toLowerCase(Locale.ROOT);
+        if(l.matches(".*"+TIME+".*")&&!l.startsWith("हर महीने"))return C;
+        if(l.startsWith("हर महीने"))return E;
+        // A date or count with no matching financial context is a text-only fact, not a currency icon.
+        if(l.matches(".*(?:लाख|करोड़|करोड़|ह[ज़जज़]+ार|रुप|₹|lakh|crore|thousand|million).*")){
+            Matcher earn=Pattern.compile("कमाई|कमाता|मुनाफ|लाभ|income|profit").matcher(after);
+            Matcher invest=Pattern.compile("लगाकर|लगता|निवेश|खर्च|investment").matcher(after);
+            int ep=earn.find()?earn.start():Integer.MAX_VALUE,ip=invest.find()?invest.start():Integer.MAX_VALUE;
+            if(ep<ip)return E;if(ip<ep)return I;
+            if(before.matches("(?s).*(हर महीने|कमाई|मुनाफ|लाभ|income|profit).*"))return E;
+            return I;
+        }
+        return null;
+    }
+    static Page create(LocalFinalEditPlan.Scene scene,String original){
+        String s=LocalFinalEditPlan.normalize(original);
+        long span=scene.end-scene.start;
+        long first=scene.start+Math.min(115,Math.max(35,span/12));
+        long scroll=Sample4PagePlan.scrollStart(scene);
+        List<Match> matches=new ArrayList<>();
+        String heading="";
+        Matcher h=HEADING.matcher(s);
+        if(h.find()&&h.end()<s.length()-2)heading=h.group();
+        if(Sample4PagePlan.textOnly(s))matches.add(new Match(null,s,0,s.length()));
+        else {
+            Matcher m=NUMBER.matcher(s);
+            while(m.find()){
+                String label=m.group();
+                String before=s.substring(Math.max(0,m.start()-35),m.start());
+                String after=s.substring(m.end(),Math.min(s.length(),m.end()+48));
+                matches.add(new Match(amountIcon(label,before,after),label,m.start(),m.end()));
+            }
+            for(Rule r:RULES){
+                Matcher q=r.pattern.matcher(s);
+                while(q.find()){
+                    if(overlaps(matches,q.start(),q.end()))continue;
+                    // An amount beat already supplies the nearby concept; don't repeat its verb.
+                    if((r.icon==I||r.icon==E||r.icon==C)&&nearby(matches,r.icon,q.start(),q.end()))continue;
+                    if(r.icon==Sample4RecoveryPlan.Icon.WATER&&contains(matches,Sample4RecoveryPlan.Icon.PURIFIER)
+                        &&q.group().matches("(?i)वॉटर|वाटर|water"))continue;
+                    if(contains(matches,r.icon)&&!q.group().contains(" ")&&r.icon!=Sample4RecoveryPlan.Icon.DECORATION)continue;
+                    matches.add(new Match(r.icon,q.group(),q.start(),q.end()));
+                }
+            }
+        }
+        if(matches.isEmpty()){
+            // Unknown vocabulary: safe exact words only, no unrelated stock icons or AI lettering.
+            int offset=0;
+            for(String chunk:LocalFinalEditPlan.chunks(s)){
+                int p=s.indexOf(chunk,offset);if(p<0)p=offset;
+                matches.add(new Match(null,chunk,p,p+chunk.length()));offset=p+chunk.length();
+            }
+            heading="";
+        }
+        matches.sort(Comparator.comparingInt(a->a.start));
+        int n=matches.size();
+        // Keep room for outline + fill + label and a readable hold before scroll-off.
+        long usable=Math.max(1,scroll-first);
+        long step=Math.max(1,Math.min(900,usable/Math.max(1,n)));
+        long hold=Math.min(440,Math.max(40,step/3));
+        long draw=Math.max(1,Math.min(850,step-hold));
+        long last=Math.max(first,scroll-draw-hold);
+        long gap=n<=1?0:Math.min(Math.max(1,step),(last-first)/(n-1));
+        List<Beat> beats=new ArrayList<>();
+        for(int j=0;j<n;j++){
+            Match match=matches.get(j);
+            int prefix=match.start==0?0:LocalFinalEditPlan.weight(s.substring(0,match.start));
+            long ideal=first+Math.round((last-first)*prefix/(double)LocalFinalEditPlan.weight(s));
+            long lower=j==0?first:beats.get(j-1).start+gap;
+            long upper=last-(n-1-j)*gap;
+            long ts=Math.max(lower,Math.min(ideal,upper));
+            // Leave the headline visible briefly before the first card when there is time.
+            if(j==0&&!heading.isEmpty())ts=Math.min(upper,Math.max(ts,first+Math.min(350,usable/8)));
+            long end=Math.min(scroll-Math.max(1,hold/2),ts+(match.icon==null?0:draw));
+            beats.add(new Beat(match.icon,match.label,match.start,ts,Math.max(ts,end),Math.max(ts,end)));
+        }
+        return new Page(heading,first,beats);
+    }
+}

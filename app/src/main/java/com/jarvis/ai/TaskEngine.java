@@ -595,6 +595,44 @@ public class TaskEngine {
         }
     }
 
+    /** Explicitly rebuild only the local edit and verification of a completed YouTube project.
+     * Never resets generated clips or queues another external-app workflow. */
+    public boolean reeditCompletedVideo(String rawProjectId) {
+        String projectId=ProjectRepository.normalizeProjectId(rawProjectId);
+        if(projectId==null)return false;
+        TaskSnapshot snapshot;
+        synchronized(stateLock){
+            if(shutdownRequested||activeTask!=null||!fifoQueue.isEmpty())return false;
+            TaskRecord restored=null;
+            for(int i=recentHistory.size()-1;i>=0;i--){
+                TaskRecord candidate=recentHistory.get(i);
+                if(!projectId.equals(candidate.projectId)||candidate.state!=TaskState.COMPLETED)continue;
+                if(candidate.steps.size()!=9||!"VN_EDITOR_HANDOFF".equals(candidate.steps.get(7).stepKey)
+                    ||!"FINAL_OUTPUT_VERIFICATION".equals(candidate.steps.get(8).stepKey))continue;
+                boolean ready=true;
+                for(int j=0;j<7;j++)if(candidate.steps.get(j).status!=StepStatus.COMPLETED)ready=false;
+                if(!ready)continue;
+                restored=copyTask(candidate);
+                recentHistory.remove(i);
+                break;
+            }
+            if(restored==null)return false;
+            long now=System.currentTimeMillis();
+            for(int i=7;i<9;i++){
+                TaskStepRecord step=restored.steps.get(i);
+                step.status=StepStatus.PENDING;step.attempts=0;step.startedAtMs=0L;step.finishedAtMs=0L;step.detail="";
+                restored.stepDiagnosticsHistory.remove(step.stepKey);
+            }
+            restored.currentStepIndex=7;restored.state=TaskState.RUNNING;restored.progressPercent=computeProgressPercentLocked(restored);
+            restored.retryCount=0;restored.lastError="";restored.waitingReason="";restored.waitingActionHint="";
+            restored.updatedAtMs=now;restored.statusMessage="Sample 4: rendering final video only; Steps 1–7 preserved.";
+            restored.addHistory(formatTimestamp(now)+" "+restored.statusMessage);
+            archiveAndResetStepDiagnosticsLocked(restored,null,restored.getCurrentStep(),now);
+            activeTask=restored;queuePaused=false;persistLocked();snapshot=createSnapshotLocked();
+        }
+        emitSnapshot(snapshot);scheduleWorkerAfterSnapshot();return true;
+    }
+
     public boolean recheckOrRetryProjectStep(String rawProjectId, String userNote) {
         String projectId = ProjectRepository.normalizeProjectId(rawProjectId);
         if (projectId == null) {
@@ -1208,3 +1246,4 @@ public class TaskEngine {
         return "[" + sdf.format(new Date(millis)) + "]";
     }
 }
+

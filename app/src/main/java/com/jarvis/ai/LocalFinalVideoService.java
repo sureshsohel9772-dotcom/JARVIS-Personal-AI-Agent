@@ -120,20 +120,23 @@ final class LocalFinalVideoService {
         List<SoundEffectSynthesizer.SfxCue> result=new ArrayList<>();
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
-            List<Long> times=Sample4PagePlan.revealTimes(scene,Sample4PagePlan.groups(scripts.get(i)));
+            Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i));
             long scroll=Sample4PagePlan.scrollStart(scene);
-            for(int j=0;j<times.size();j++){
-                long time=times.get(j);
-                if(scroll-time<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)continue;
-                if(!result.isEmpty()&&time-result.get(result.size()-1).timestampMs<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)continue;
-                result.add(new SoundEffectSynthesizer.SfxCue(j==0?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.CLICK,
-                    time,Sample4StyleProfile.SFX_VOLUME_RATIO,"scene_"+scene.number+"_artwork_reveal_"+j));
+            if(!page.heading.isEmpty())addCue(result,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,"headline");
+            for(Sample4MotionPlan.Beat beat:page.beats){
+                addCue(result,beat.start,scroll,beat.icon==null?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.WHOOSH,"sketch_reveal");
+                if(beat.icon!=null)addCue(result,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,"color_label");
             }
             if(result.isEmpty()||scroll-result.get(result.size()-1).timestampMs>=SoundEffectSynthesizer.MIN_SFX_SPACING_MS)
                 result.add(new SoundEffectSynthesizer.SfxCue(Sample4StyleProfile.SfxType.SWIPE,scroll,
                     Sample4StyleProfile.SFX_VOLUME_RATIO,"scene_"+scene.number+"_scroll_off"));
         }
         return result;
+    }
+    private static void addCue(List<SoundEffectSynthesizer.SfxCue> cues,long ts,long scroll,Sample4StyleProfile.SfxType type,String reason){
+        if(scroll-ts<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)return;
+        if(!cues.isEmpty()&&ts-cues.get(cues.size()-1).timestampMs<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)return;
+        cues.add(new SoundEffectSynthesizer.SfxCue(type,ts,Sample4StyleProfile.SFX_VOLUME_RATIO,reason));
     }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
         check(cancel);
@@ -211,10 +214,10 @@ final class LocalFinalVideoService {
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("encodedVisualCheck",pages?"BLANK_START_END_AND_VISIBLE_SCENES":"NOT_RUN")
-                .put("visualTextSource",pages?"NATIVE_EXACT_SCRIPT":"AI_CLIP_WITH_SUBTITLES")
+                .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("nativeRecoveryScenes",recoveryJson)
-                .put("artworkTextCheck",pages?(recovery.isEmpty()?"OFFLINE_HINDI_AND_LATIN_OCR_NO_TEXT_DETECTED":"OCR_REJECTED_ARTWORK_REPLACED_WITH_NATIVE_SKETCH"):"NOT_RUN")
-                .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText","EXACT_SCRIPT")
+                .put("artworkTextCheck",pages?"NATIVE_VECTOR_NO_AI_LETTERING":"NOT_RUN")
+                .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));

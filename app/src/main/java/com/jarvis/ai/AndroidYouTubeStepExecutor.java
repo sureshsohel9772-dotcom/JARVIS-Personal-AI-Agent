@@ -408,8 +408,15 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
 
         String path = finalVid.optString("relativePath", finalVid.optString("filePath", ""));
         String expectedSha = finalVid.optString("sha256", "");
+        long expectedVoMs = finalVid.optLong("voiceOverDurationMs", finalVid.optLong("narrationDurationMs", 0L));
+        if (expectedVoMs <= 0L) {
+            JSONObject sync = artifacts.optJSONObject("sample4VoiceOverSync");
+            if (sync != null && sync.optBoolean("usedAcousticAnalysis", false)) {
+                expectedVoMs = sync.optLong("totalDurationMs", 0L);
+            }
+        }
         File resolved = projectRepository.resolveArtifactFile(projectId, path);
-        ArtifactCheckResult videoCheck = artifactVerifier.verifyFinalMp4Output(resolved, expectedSha);
+        ArtifactCheckResult videoCheck = artifactVerifier.verifyFinalSample4Mp4Output(resolved, expectedSha, expectedVoMs);
         if(LocalFinalVideoService.SOURCE.equals(finalVid.optString("source"))){
             try{
                 ProjectResult p=projectRepository.loadProject(projectId);
@@ -428,6 +435,23 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 "FINAL_MP4_VERIFICATION_FAILED",
                 "कृपया valid audio track वाली 1080p MP4 फ़ाइल '🎬 Import Final MP4' से दोबारा चुनें।"
             );
+        }
+        if (finalVid.has("sample4Profile") || finalVid.optBoolean("autoRendered", false)) {
+            int sfxPct = finalVid.optInt("sfxVolumePercent", -1);
+            boolean bgmAllowed = finalVid.optBoolean("backgroundMusicAllowed", true);
+            boolean voUnchanged = finalVid.optBoolean("voiceOverUnchanged", false);
+            boolean orderOk = finalVid.optBoolean("sceneOrderVerified", false);
+            if (sfxPct != Math.round(Sample4StyleProfile.SFX_VOLUME_RATIO * 100f)
+                || bgmAllowed
+                || !voUnchanged
+                || !orderOk) {
+                return StepOutcome.waitingUser(
+                    "Sample 4 Verification विफल: sfx=" + sfxPct + "%, bgm=" + bgmAllowed
+                        + ", voUnchanged=" + voUnchanged + ", orderOk=" + orderOk,
+                    "SAMPLE_4_METADATA_VERIFICATION_FAILED",
+                    "कृपया Sample 4 profile (15% SFX, नो BGM, मूल Hindi VO सुरक्षित, सही scene order) के साथ final MP4 दोबारा render करें।"
+                );
+            }
         }
 
         boolean persisted=projectRepository.updateWorkflowArtifacts(projectId, art -> {

@@ -74,17 +74,34 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }finally{sound.delete();}
     }
     private static void checkTracks(File f,long duration)throws IOException{
-        MediaExtractor x=new MediaExtractor(); boolean audio=false,video=false;
+        MediaExtractor x=new MediaExtractor();
+        long audioDurationMs=-1L,videoDurationMs=-1L;
+        long toleranceMs=Math.max(650L,Math.min(1200L,duration/100L));
         try{
             x.setDataSource(f.getAbsolutePath());
             for(int i=0;i<x.getTrackCount();i++){
                 MediaFormat m=x.getTrackFormat(i);String mime=m.getString(MediaFormat.KEY_MIME);
                 if(mime==null||(!mime.startsWith("audio/")&&!mime.startsWith("video/")))continue;
-                if(!m.containsKey(MediaFormat.KEY_DURATION)||Math.abs(m.getLong(MediaFormat.KEY_DURATION)/1000L-duration)>Math.max(650,Math.min(1200,duration/100)))
-                    throw new IOException("Exported "+mime+" track duration mismatch");
-                if(mime.startsWith("audio/"))audio=true;else video=true;
+                if(!m.containsKey(MediaFormat.KEY_DURATION))
+                    throw new IOException("Exported "+mime+" track duration missing");
+                long trackMs=m.getLong(MediaFormat.KEY_DURATION)/1000L;
+                if(Math.abs(trackMs-duration)>toleranceMs)
+                    throw new IOException("Exported "+mime+" track duration mismatch ("+trackMs+"ms vs "+duration+"ms)");
+                if(mime.startsWith("audio/")){
+                    audioDurationMs=trackMs;
+                }else{
+                    videoDurationMs=trackMs;
+                    int w=m.containsKey(MediaFormat.KEY_WIDTH)?m.getInteger(MediaFormat.KEY_WIDTH):0;
+                    int h=m.containsKey(MediaFormat.KEY_HEIGHT)?m.getInteger(MediaFormat.KEY_HEIGHT):0;
+                    if(w>0&&h>0&&!Sample4StyleProfile.isAspectRatio16By9(w,h))
+                        throw new IOException("Exported video aspect ratio is not 16:9 ("+w+"x"+h+")");
+                }
             }
-            if(!audio||!video)throw new IOException("Missing final audio or video track");
+            if(audioDurationMs<0L||videoDurationMs<0L)
+                throw new IOException("Missing final audio or video track");
+            long avDriftMs=Math.abs(videoDurationMs-audioDurationMs);
+            if(avDriftMs>Sample4StyleProfile.MAX_AV_SYNC_DRIFT_MS)
+                throw new IOException("A/V sync drift exceeded ("+avDriftMs+"ms; audio="+audioDurationMs+"ms, video="+videoDurationMs+"ms)");
         }finally{x.release();}
     }
     private void run(Composition composition,File output,long duration,Cancellation cancel,Progress progress)throws Exception{
@@ -155,22 +172,52 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             try{super.release();}finally{if(b!=null){b.recycle();b=null;}}
         }
     }
+    /**
+     * Builds the Sample 4 SFX-only WAV track (zero background music) at exact 15% volume using
+     * SOFT_POP, CLICK, WHOOSH, and SWIPE cues aligned to progressive reveals and scene transitions.
+     */
     private static void sfx(File f,LocalFinalEditPlan p,AudioInfo a,Cancellation cancel)throws Exception{
-        long count=Math.round(a.duration*a.rate/1000.0),bytes=count*2*a.channels;
+        long count=Math.round(a.duration*a.rate/1000.0),bytes=count*2L*a.channels;
         if(bytes>Integer.MAX_VALUE-44)throw new IOException("SFX timeline too long");
+        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.buildSample4SfxCues(p);
+        float[] popWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.SOFT_POP,a.rate);
+        float[] clickWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.CLICK,a.rate);
+        float[] whooshWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.WHOOSH,a.rate);
+        float[] swipeWave=SoundEffectSynthesizer.synthesize(Sample4StyleProfile.SfxType.SWIPE,a.rate);
+        final class ActiveCue {
+            final long start,end;final float[] wave;final float gain;
+            ActiveCue(long s,float[] w,float g){start=s;wave=w;gain=g;end=s+w.length;}
+        }
+        List<ActiveCue> timeline=new ArrayList<>(cues.size());
+        for(SoundEffectSynthesizer.SfxCue cue:cues){
+            if(cue==null)continue;
+            float[] wave;
+            switch(cue.type){
+                case CLICK:wave=clickWave;break;
+                case WHOOSH:wave=whooshWave;break;
+                case SWIPE:wave=swipeWave;break;
+                case SOFT_POP:default:wave=popWave;break;
+            }
+            long startSample=Math.max(0L,Math.round(cue.timestampMs*a.rate/1000.0));
+            if(startSample<count)timeline.add(new ActiveCue(startSample,wave,cue.volumeRatio));
+        }
         try(OutputStream o=new BufferedOutputStream(new FileOutputStream(f),65536)){
             o.write(new byte[]{'R','I','F','F'});le32(o,(int)(36+bytes));o.write(new byte[]{'W','A','V','E','f','m','t',' '});
             le32(o,16);le16(o,1);le16(o,a.channels);le32(o,a.rate);le32(o,a.rate*2*a.channels);le16(o,2*a.channels);le16(o,16);
             o.write(new byte[]{'d','a','t','a'});le32(o,(int)bytes);
-            long pulse=Math.max(1,a.rate*95L/1000);int scene=1,at=0;byte[] block=new byte[16384];
+            int firstActive=0,at=0;byte[] block=new byte[16384];
             for(long n=0;n<count;n++){
                 if((n&8191)==0)LocalFinalVideoService.check(cancel);
-                while(scene<p.scenes.size()&&n>=Math.round(p.scenes.get(scene).start*a.rate/1000.0)+pulse)scene++;
-                int v=0;
-                if(scene<p.scenes.size()){
-                    long off=n-Math.round(p.scenes.get(scene).start*a.rate/1000.0);
-                    if(off>=0&&off<pulse){double e=Math.sin(Math.PI*off/pulse),t=off/(double)a.rate;v=(int)(780*e*e*Math.sin(2*Math.PI*(600*t+1500*t*t)));}
+                while(firstActive<timeline.size()&&timeline.get(firstActive).end<=n)firstActive++;
+                float sample=0f;
+                for(int k=firstActive;k<timeline.size();k++){
+                    ActiveCue ac=timeline.get(k);
+                    if(ac.start>n)break;
+                    sample+=ac.wave[(int)(n-ac.start)]*ac.gain;
                 }
+                if(sample>0.98f)sample=0.98f+(float)Math.tanh((sample-0.98f)*2f)*0.02f;
+                else if(sample<-0.98f)sample=-0.98f+(float)Math.tanh((sample+0.98f)*2f)*0.02f;
+                int v=Math.round(Math.max(-1f,Math.min(1f,sample))*32767f);
                 for(int ch=0;ch<a.channels;ch++){block[at++]=(byte)v;block[at++]=(byte)(v>>8);if(at==block.length){o.write(block);at=0;}}
             }
             if(at>0)o.write(block,0,at);

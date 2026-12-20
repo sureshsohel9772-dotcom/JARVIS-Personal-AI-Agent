@@ -35,6 +35,8 @@ public final class Sample4StyleProfile {
 
     /** Maximum allowed A/V duration drift between final MP4 and untouched Hindi voice-over (ms). */
     public static final long MAX_AV_SYNC_DRIFT_MS = 1_500L;
+    /** Target A/V sync drift for Sample 4 exports where device codecs permit (<= 100ms). */
+    public static final long TARGET_AV_SYNC_DRIFT_MS = 100L;
 
     /** Progressive reveal pacing rules (no jitter/zoom-shake/flashing/random transitions). */
     public static final long MIN_REVEAL_GAP_MS = 320L;
@@ -118,11 +120,13 @@ public final class Sample4StyleProfile {
             obj.put("allowZoomShakeOrFlash", ALLOW_ZOOM_SHAKE_OR_FLASH);
             obj.put("minRevealGapMs", MIN_REVEAL_GAP_MS);
             obj.put("transitionDurationMs", DEFAULT_TRANSITION_MS);
+            obj.put("targetAvSyncDriftMs", TARGET_AV_SYNC_DRIFT_MS);
             obj.put("maxAvSyncDriftMs", MAX_AV_SYNC_DRIFT_MS);
             obj.put("summary", String.format(
                 Locale.US,
-                "Sample 4 | 16:9 | SFX %d%% (pop/click/whoosh/swipe) | No BGM | Original Hindi VO untouched",
-                Math.round(SFX_VOLUME_RATIO * 100f)
+                "Sample 4 | 16:9 | SFX %d%% (pop/click/whoosh/swipe) | No BGM | Target A/V drift <=%dms | Original Hindi VO untouched",
+                Math.round(SFX_VOLUME_RATIO * 100f),
+                TARGET_AV_SYNC_DRIFT_MS
             ));
         } catch (JSONException ignored) {
         }

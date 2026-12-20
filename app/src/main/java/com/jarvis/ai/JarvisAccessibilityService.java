@@ -2559,6 +2559,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String dimsDiag = String.format(Locale.US,
                 "shot=%dx%d,disp=%dx%d,tf=%s", sw, sh, displayW, displayH, ct.toDiagnosticString());
 
+            // Explicit native mode row + compact empty prompt is stronger than a
+            // speculative crop of the Video chip. No attachment has been rendered.
+            if (UiCheckHelper.isCompactEmptyFlowComposer(nodes, promptField)) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+                    "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=COMPACT_EMPTY_COMPOSER, " + dimsDiag + ")",
+                    PKG_GOOGLE_FLOW);
+            }
+
             double bestNodeScore = 0.0;
             double bestNodeOtherScore = 0.0;
             boolean bestNodeImageLike = false;
@@ -2691,7 +2699,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 int[] pMapped = ct.mapBounds(promptField.left, promptField.top, promptField.right, promptField.bottom);
                 int pLeft = pMapped[0], pTop = pMapped[1], pRight = pMapped[2], pBottom = pMapped[3];
                 int stripTop = Math.max((int) (sh * 0.22), pTop - Math.min(340, Math.max(180, sh / 7)));
-                int stripBottom = Math.min(Math.min(sh - 1, keyboardTop - 4), Math.max(pTop + 80, Math.min(pBottom, pTop + 200)));
+                int modeBottom = UiCheckHelper.flowComposerModeRowBottom(nodes, promptField);
+                if (modeBottom > 0) {
+                    int mappedModeBottom = ct.mapBounds(0, 0, displayW, modeBottom)[3];
+                    stripTop = Math.max(stripTop, mappedModeBottom + 4);
+                }
+                // Never scan text/controls under the prompt or the mode strip.
+                int stripBottom = Math.min(Math.min(sh - 1, keyboardTop - 4), pTop + 12);
                 int stripLeft = Math.max(0, pLeft - 24);
                 int stripRight = Math.min(sw, Math.max(stripLeft + 260, pRight));
                 int stripW = stripRight - stripLeft;

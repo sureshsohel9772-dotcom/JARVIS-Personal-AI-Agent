@@ -2903,6 +2903,40 @@ public final class UiCheckHelper {
         return false;
     }
 
+    /** Native creation-mode row sits ABOVE the attachment slot, not inside it. */
+    static int flowComposerModeRowBottom(List<UiElementInfo> elements, UiElementInfo prompt) {
+        if (elements == null || prompt == null || prompt.top <= 0) return 0;
+        int bottom = 0;
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable || el.scrollable) continue;
+            String id = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            if (!(id.contains("creation_mode_video") || id.contains("creation_mode_image")
+                || id.contains("creation_mode_photo") || id.contains("creation_mode_tools"))) continue;
+            if (el.bottom > el.top && el.bottom <= prompt.top && el.right > el.left
+                && prompt.top - el.bottom <= 700 && el.bottom - el.top <= 240) {
+                bottom = Math.max(bottom, el.bottom);
+            }
+        }
+        return bottom;
+    }
+
+    /** A compact blank native composer has no room for the rendered media tile.
+     * Require the native mode ID, placeholder, add-media control and no live preview.
+     * Uncertain or expanded composers still require visual verification. */
+    static boolean isCompactEmptyFlowComposer(List<UiElementInfo> elements, UiElementInfo prompt) {
+        if (prompt == null || flowPromptEnteredLength(prompt) != 0
+            || hasFlowAttachedMediaIndicator(elements, prompt)
+            || isFlowImageUploadInProgress(elements)
+            || findFlowMediaTriggerAction(elements) == null) return false;
+        int rowBottom = flowComposerModeRowBottom(elements, prompt);
+        if (rowBottom == 0 || prompt.top < rowBottom) return false;
+        int width = 0;
+        for (UiElementInfo el : elements) if (el != null) width = Math.max(width, el.right);
+        if (width < 320 || prompt.top - rowBottom > width * .14) return false;
+        return !"ENABLED".equals(findFlowGenerateButtonLookup(elements, prompt).state)
+            && findFlowComposerAttachmentCandidates(elements, prompt).isEmpty();
+    }
+
     /**
      * Locates candidate attached-image thumbnail nodes strictly inside Google Flow's video composer
      * region (supporting unlabeled Android 16 Jetpack Compose previews while excluding toolbar icons,
@@ -2931,6 +2965,7 @@ public final class UiCheckHelper {
         boolean hasAnchorBounds = anchor != null && anchor.bottom > anchor.top && anchor.right > anchor.left;
         int composerMinY = hasAnchorBounds ? Math.max(0, anchor.top - 440) : Math.max(0, (int) (screenMaxY * 0.25));
         int composerMaxY = hasAnchorBounds ? anchor.bottom + 260 : screenMaxY;
+        int modeRowBottom = flowComposerModeRowBottom(elements, anchor);
         int topBarCutoff = screenMaxY > 400 ? Math.max(180, (int) (screenMaxY * 0.14)) : 140;
 
         for (UiElementInfo el : elements) {
@@ -2943,6 +2978,8 @@ public final class UiCheckHelper {
             if (w < 64 || h < 64 || w > 620 || h > 620) continue;
             // Exclude top bar / navigation chrome and anything far outside the composer band.
             if (el.bottom <= topBarCutoff) continue;
+            // Reject unlabeled mode-chip wrappers that look like square image nodes.
+            if (modeRowBottom > 0 && el.top < modeRowBottom - 12) continue;
             if (hasAnchorBounds && (el.bottom < composerMinY || el.top > composerMaxY)) continue;
             // Exclude absurdly narrow/wide strips (dividers, full-width prompt bars, chip rows).
             double aspect = w / (double) Math.max(1, h);

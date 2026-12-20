@@ -225,6 +225,34 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
     }
 
     @Test
+    public void realCompactEmptyModeStripOpensPickerAndResetsDiagnosticsOnEachScene() throws Exception {
+        String projectId = "proj-compact-empty-mode-strip";
+        ProjectRepository repo = createProject(projectId, 4, false);
+        FalseNegScenarioDriver driver = new FalseNegScenarioDriver(
+            FalseNegScenarioDriver.Mode.COMPACT_EMPTY_MODE_STRIP, projectId
+        );
+        List<LiveDiagnostics> diags = new ArrayList<>();
+        GoogleFlowStepAutomation automation = new GoogleFlowStepAutomation(
+            repo, driver, new ArtifactVerifier(new FakeMediaProbe()),
+            grantedController(), new FakeRichHandoff(), new FakeClipImporter(repo),
+            120L, 600L, 600L, 10L, true
+        );
+        StepOutcome outcome = automation.execute(projectId, 0, d -> diags.add(d.copy()));
+        assertEquals("Failed: " + outcome.waitingReason + " / " + outcome.detail,
+            StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(4, driver.pickerOpenCount);
+        assertEquals(4, driver.generateClicks);
+        assertEquals(0, driver.initialEmptyChecks);
+        assertEquals(0, driver.removeClicks);
+        assertFalse(driver.generatedWithoutAttachment);
+        assertTrue(diags.stream().anyMatch(d -> "COMPACT_EMPTY_OPEN_PICKER".equals(d.resumeRecoveryDecision)));
+        assertTrue(diags.stream().anyMatch(d -> d.currentScene == 3
+            && "INITIALIZING_SCENE_3".equals(d.currentAction)
+            && d.pickerIdentityEvidence.isEmpty() && d.expectedPromptLength == 0
+            && d.insertedPromptLength == 0 && d.generationConfirmationStatus.isEmpty()));
+    }
+
+    @Test
     public void emptyComposerWithUnlabeledModeNodesAndNoHistory_reopensPicker() throws Exception {
         String projectId = "proj-real-empty-composer-chrome";
         ProjectRepository repo = createProject(projectId, 4, false);
@@ -678,6 +706,7 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
             RESUME_INCONCLUSIVE_NO_EVIDENCE,
             VERIFIED_WRONG_THEN_CORRECT,
             STALE_EMPTY_COMPOSER,
+            COMPACT_EMPTY_MODE_STRIP,
             DELAYED_RENDER
         }
 
@@ -766,6 +795,16 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                     els.add(el("model_veo", "Button", "Veo 3", "Veo 3", "", true, false, false, true, 550, 960, 710, 1040));
                     els.add(el("out_2x", "Button", "2x", "2x", "", true, false, false, true, 730, 960, 830, 1040));
                     els.add(el("add_media_btn", "ImageButton", "Add media", "", "", true, false, false, true, 60, 1260, 180, 1380));
+                    if (mode == Mode.COMPACT_EMPTY_MODE_STRIP && !hasAttached) {
+                        // Mirror the live Moto G96 screen: bottom mode row, blank prompt, no thumbnail.
+                        els.clear();
+                        els.add(el("creation_mode_video", "Button", "Video", "Video", "", true, false, false, true, 150, 1770, 340, 1900));
+                        els.add(el("", "android.view.View", "", "", "", true, false, false, true, 128, 1658, 332, 1862));
+                        els.add(el("flow_prompt_input", "EditText", "Prompt", composerText, "What do you want to make?", true, true, false, true, 73, 1995, 1000, 2080));
+                        els.add(el("add_media_btn", "ImageButton", "Add media", "", "", true, false, false, true, 52, 2108, 172, 2228));
+                        els.add(el("generate_btn", "ImageButton", "Generate", "", "", false, false, false, false, 908, 2108, 1028, 2228));
+                        break;
+                    }
                     if (mode == Mode.STALE_EMPTY_COMPOSER && !hasAttached) {
                         els.add(el("empty_project", "TextView", "", "No assets yet", "", false, false, false, true, 280, 350, 780, 440));
                         els.add(el("add_media_slot", "android.view.View", "", "", "", true, false, false, true, 41, 931, 245, 1135));
@@ -823,6 +862,12 @@ public class GoogleFlowFalseNegativeAttachmentFixTest {
                 // The former production driver returned INCONCLUSIVE even for zero matching image regions.
                 return ActionOutcome.error("ELEMENT_NOT_FOUND",
                     "UNVERIFIED: MISSING_ATTACHMENT (best=0.000, candidates=0, reason=MISSING_ATTACHMENT, evidence=EMPTY_COMPOSER_UI_ONLY)",
+                    JarvisAccessibilityService.PKG_GOOGLE_FLOW);
+            }
+            if (mode == Mode.COMPACT_EMPTY_MODE_STRIP && !hasAttached) {
+                initialEmptyChecks++;
+                return ActionOutcome.error("ELEMENT_NOT_FOUND",
+                    "INCONCLUSIVE (best=0.434, candidates=13, bounds=128,1658,332,1862, method=COMPOSER_STRIP_ROUNDED_INSET_16, reason=INCONCLUSIVE)",
                     JarvisAccessibilityService.PKG_GOOGLE_FLOW);
             }
             if (mode == Mode.STRIP_LOW_SCORE_0174 || mode == Mode.RESUME_INCONCLUSIVE_NO_EVIDENCE) {

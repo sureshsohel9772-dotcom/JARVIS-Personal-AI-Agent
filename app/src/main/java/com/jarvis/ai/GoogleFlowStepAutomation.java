@@ -508,6 +508,15 @@ public class GoogleFlowStepAutomation {
             }
 
             final int sceneNumber = nextSceneIndex + 1;
+            // A prior scene's picker evidence, prompt length, visual score and buttons
+            // must never leak into the next scene's live diagnostics.
+            FlowTelemetry sceneTelemetry = new FlowTelemetry();
+            sceneTelemetry.retryCount = Math.max(0, retryCount);
+            sceneTelemetry.resolvedTargetPackage = telemetry.resolvedTargetPackage;
+            sceneTelemetry.actualForegroundApp = driver.getObservedForegroundPackage();
+            sceneTelemetry.totalScenes = animationPrompts.size();
+            sceneTelemetry.verifiedClipCount = clipSummary.verifiedCount;
+            telemetry = sceneTelemetry;
             telemetry.currentScene = sceneNumber;
             telemetry.sceneCheckpoint = artifacts.optString("googleFlowCheckpoint", "");
             telemetry.imageUploadStatus = "PENDING";
@@ -910,9 +919,16 @@ public class GoogleFlowStepAutomation {
             boolean reliableSelectionEvidence = hasReliableSelectionEvidence(
                 artifacts, projectId, sceneNumber, sourceImageSha256
             );
+            boolean compactEmpty = UiCheckHelper.isCompactEmptyFlowComposer(fg.elements, existingPrompt);
             boolean shouldProbeExistingComposer = existingPrompt != null
                 && sceneIndicatorUnconflicted
                 && (hasVisibleCandidateOrIndicator || checkpointMatchesScene || reliableSelectionEvidence);
+            // Publishing an image is not selecting/attaching it. A freshly opened,
+            // compact composer with no same-scene picker evidence goes straight to Add media.
+            if (compactEmpty && !checkpointMatchesScene && !reliableSelectionEvidence) {
+                shouldProbeExistingComposer = false;
+                telemetry.resumeRecoveryDecision = "COMPACT_EMPTY_OPEN_PICKER";
+            }
             List<String> otherSceneImagePaths = collectOtherSceneImagePaths(
                 projectId, images, sceneNumber
             );
@@ -975,7 +991,8 @@ public class GoogleFlowStepAutomation {
                     emitLiveDiag(diagnosticsListener, telemetry);
                 }
             } else {
-                telemetry.resumeRecoveryDecision = "NO_ATTACHMENT_OPEN_PICKER";
+                telemetry.resumeRecoveryDecision = compactEmpty
+                    ? "COMPACT_EMPTY_OPEN_PICKER" : "NO_ATTACHMENT_OPEN_PICKER";
             }
 
             if (!attachmentVerifiedForScene) {
@@ -2948,6 +2965,7 @@ public class GoogleFlowStepAutomation {
                         data.put("googleFlowPickerImageName", toSave.displayName);
                         if (!keepLaterCp) {
                             data.put("googleFlowCheckpoint", CHECKPOINT_IMAGE_PUBLISHED);
+                            data.put("googleFlowCurrentScene", sceneNumber);
                         }
                         JSONObject map = data.optJSONObject("googleFlowPublishedImages");
                         if (map == null) map = new JSONObject();
@@ -3202,7 +3220,8 @@ public class GoogleFlowStepAutomation {
             // Require a live composer and a successful screenshot result (not a missing screenshot).
             boolean visualMissing = visDetail.contains("MISSING_ATTACHMENT");
             if (promptField != null && !hasIndicator && !screenshotUnavailable
-                && (visualMissing || (emptySlot && isInconclusive))) {
+                && (visualMissing || ((emptySlot
+                    || UiCheckHelper.isCompactEmptyFlowComposer(fg.elements, promptField)) && isInconclusive))) {
                 currentVisibleAttachment = false;
                 emptyComposerRounds++;
                 lastReason = "MISSING_ATTACHMENT";
@@ -3219,7 +3238,8 @@ public class GoogleFlowStepAutomation {
                 }
                 // A genuinely empty composer on Resume is not an upload. Only freshly
                 // selected images or observed loading placeholders get the full render budget.
-                if (!fromFreshPickerDone && !sawPendingPlaceholder && visualMissing
+                if (!fromFreshPickerDone && !sawPendingPlaceholder
+                    && (visualMissing || UiCheckHelper.isCompactEmptyFlowComposer(fg.elements, promptField))
                     && emptyComposerRounds >= 2 && !driver.isKeyboardVisible()) {
                     break;
                 }

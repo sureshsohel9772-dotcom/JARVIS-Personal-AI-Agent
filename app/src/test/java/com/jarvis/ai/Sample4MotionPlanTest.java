@@ -475,5 +475,54 @@ public class Sample4MotionPlanTest {
         }
         assertTrue(Sample4PagePlan.scrollStart(scene)>=scene.speechEnd());
     }
+
+    @Test public void verificationUsesSettledFramesEvenWithLateSpeechAndLongFade(){
+        float[] rms=new float[340];Arrays.fill(rms,290,338,.2f);
+        LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(14,0,6800,6800,new Sample4NarrationClock(rms));
+        String script="CCTV, सर्विस, कमाई";
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+        Sample4ArtworkSlots.SourceLayout layout=new Sample4ArtworkSlots.SourceLayout(
+            new Sample4ArtworkSlots.Bounds(0,0,400,200),Arrays.asList(
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(0,0,180,200),0,false),
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(220,0,400,200),1,false)));
+        Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,layout);
+        List<Long> checks=Sample4PagePlan.visibleCheckTimes(scene,page,clock);
+        assertFalse(checks.isEmpty());
+        assertTrue(checks.get(0)>=Sample4PagePlan.firstSettledText(scene,page,clock));
+        assertTrue(checks.get(checks.size()-1)>=Sample4PagePlan.lastSettledContent(scene,page,clock));
+        assertTrue(checks.get(checks.size()-1)<Sample4PagePlan.scrollStart(scene));
+        assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-25),0f);
+    }
+    @Test public void verifyAllScenesIncludingShortDensePagesAcrossFrameOffsets(){
+        String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स";
+        Random random=new Random(132);
+        for(int i=0;i<120;i++){
+            long start=random.nextInt(10000),span=250+random.nextInt(7000);
+            float[] rms=new float[(int)((start+span+20)/20)];
+            int from=(int)(start/20),until=(int)((start+span)/20);
+            int lead=random.nextInt(Math.max(1,until-from-5));
+            int voiced=5+random.nextInt(Math.max(1,until-from-lead-4));
+            Arrays.fill(rms,from+lead,Math.min(until,from+lead+voiced),.2f);
+            LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(14,start,start+span,span,new Sample4NarrationClock(rms));
+            Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+            List<Sample4ArtworkSlots.Part> parts=new ArrayList<>();
+            int count=1+random.nextInt(9),n=page.beats.size();
+            for(int j=0;j<count;j++)parts.add(new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(j*100,0,(j+1)*100,100),Math.min(n-1,j*n/count),false));
+            Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,new Sample4ArtworkSlots.SourceLayout(new Sample4ArtworkSlots.Bounds(0,0,count*100,100),parts));
+            for(Sample4SourceTimeline source:Arrays.asList(null,clock)){
+                List<Long> checks=Sample4PagePlan.visibleCheckTimes(scene,page,source);
+                assertTrue(checks.get(0)>=Sample4PagePlan.firstSettledText(scene,page,source));
+                assertTrue(checks.get(checks.size()-1)>=Sample4PagePlan.lastSettledContent(scene,page,source));
+                assertTrue(checks.get(checks.size()-1)<Sample4PagePlan.scrollStart(scene));
+                assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-25),0f);
+            }
+        }
+    }
+    @Test public void tinyNativeSceneStillHasMinimumVisualDuration(){
+        LocalFinalEditPlan p=LocalFinalEditPlan.createNative(Arrays.asList("हाँ","यह एक बहुत लंबी स्क्रिप्ट है जिसके हर विषय के लिए अलग समय चाहिए"),1000,null);
+        assertEquals(250,p.scenes.get(0).end);
+        assertEquals(1000,p.duration);
+        assertTrue(p.scenes.get(1).end-p.scenes.get(1).start>=250);
+    }
 }
 

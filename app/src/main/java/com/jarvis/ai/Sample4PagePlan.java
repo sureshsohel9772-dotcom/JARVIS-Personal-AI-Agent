@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V14";
-    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V15";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V14".equals(mode);}
     static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;
@@ -80,7 +80,61 @@ final class Sample4PagePlan {
     // The intro is intentionally blank for a few frames, never several seconds.
     static long firstReveal(LocalFinalEditPlan.Scene scene){
         long intro=scene.start+Math.min(115,Math.max(20,(scene.end-scene.start)/12));
-        return Math.min(scrollStart(scene)-1,Math.max(intro,scene.speechStart()));
+        long scroll=scrollStart(scene);
+        long usable=scroll-scene.start;
+        // Even when the measured speech begins near its scene cut, retain
+        // enough time for a visible page and at least one complete video frame.
+        long reserve=Math.min(440,Math.max(100,usable/3));
+        return Math.max(intro,Math.min(scroll-reserve,Math.max(intro,scene.speechStart())));
+    }
+    /** Shared by renderer and verifier. Reserve a settled frame before scrolling. */
+    static long labelFadeMs(long scroll,long at){
+        return Math.max(1,Math.min(230,(scroll-at-40)/2));
+    }
+    static long labelLatest(long scroll,long start){return Math.max(start,scroll-75);}
+    /** The actual 30fps native image clock uses floor(frame * 1000 / 30).
+     * Sample a frame in the visible interval, never during the intentional fade. */
+    static long frameAtOrBefore(long ms){
+        if(ms<0)return -1;
+        return (((ms+1)*30-1)/1000)*1000/30;
+    }
+    static long frameAtOrAfter(long ms){
+        if(ms<=0)return 0;
+        return ((ms*30+999)/1000)*1000/30;
+    }
+    static long firstSettledText(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
+        long scroll=scrollStart(scene),first=Long.MAX_VALUE;
+        if(!page.heading.isEmpty())first=page.headingAt+labelFadeMs(scroll,page.headingAt);
+        for(int i=0;i<page.beats.size();i++){
+            long at=source==null?page.beats.get(i).labelAt:source.labelAt[i];
+            first=Math.min(first,at+labelFadeMs(scroll,at));
+        }
+        return first;
+    }
+    static long lastSettledContent(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
+        long scroll=scrollStart(scene),last=scene.start;
+        if(!page.heading.isEmpty())last=Math.max(last,page.headingAt+labelFadeMs(scroll,page.headingAt));
+        for(int i=0;i<page.beats.size();i++){
+            Sample4MotionPlan.Beat b=page.beats.get(i);
+            long at=source==null?b.labelAt:source.labelAt[i];
+            last=Math.max(last,at+labelFadeMs(scroll,at));
+            if(source==null)last=Math.max(last,b.fillEnd);
+        }
+        if(source!=null)for(Sample4SourceTimeline.Reveal reveal:source.reveals)last=Math.max(last,reveal.end);
+        return last;
+    }
+    /** Early, middle, and final checkpoints calculated from fully opaque label
+     * timing and completed artwork, including scenes shorter than 400ms. */
+    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
+        long scroll=scrollStart(scene);
+        long first=frameAtOrAfter(firstSettledText(scene,page,source));
+        long late=frameAtOrBefore(scroll-1);
+        long settled=lastSettledContent(scene,page,source);
+        if(first>late||settled>late)throw new IllegalArgumentException("No settled pre-scroll frame at Scene "+scene.number+" (first="+first+", settled="+settled+", scroll="+scroll+")");
+        long desiredEarly=scene.start+Math.min(700,Math.max(180,(scene.end-scene.start)/4));
+        long early=Math.min(late,Math.max(first,frameAtOrAfter(desiredEarly)));
+        long middle=Math.min(late,Math.max(first,frameAtOrAfter(scene.start+(scene.end-scene.start)/2)));
+        return new ArrayList<>(new TreeSet<>(Arrays.asList(early,middle,late)));
     }
     static float rowBaseline(float top,float rowHeight,float maxLabelHeight){
         return top+Math.max(rowHeight*.32f,Math.min(rowHeight*.72f,rowHeight-maxLabelHeight-53));

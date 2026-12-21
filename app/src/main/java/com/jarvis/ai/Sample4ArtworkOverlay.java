@@ -226,7 +226,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for(int i=0;i<n;i++){
             Sample4MotionPlan.Beat b=page.beats.get(i);
             long at=sourceTimeline.labelAt[i];
-            long fade=Math.max(35,Math.min(230,(scroll-at)/2));
+            long fade=Sample4PagePlan.labelFadeMs(scroll,at);
             float alpha=Sample4PagePlan.ease((ms-at)/(float)fade);
             float cx=sourceLabelCenters[i],y=sourceLabelTops[i];
             c.save();
@@ -247,7 +247,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if(scroll>=1f)return frame;
         c.save();c.translate(-W*scroll,0);
         Sample4MotionPlan.Page page=pages.get(index);
-        if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/230f));
+        if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/(float)Sample4PagePlan.labelFadeMs(Sample4PagePlan.scrollStart(scene),page.headingAt)));
         if(sourcePage!=null){
             drawSourcePage(c,page,scene,ms);c.restore();return frame;
         }
@@ -286,7 +286,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 RectF dest=new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline);
                 sketch.draw(c,dest,progress);
             }
-            long labelFade=Math.max(35,Math.min(230,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
+            long labelFade=Sample4PagePlan.labelFadeMs(Sample4PagePlan.scrollStart(scene),beat.labelAt);
             float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);
             float labelHeight=label.getHeight()+(prefix==null?0:prefix.getHeight()+9);
             float top=aspect<=0?y+(rowH-labelHeight)/2f:baseline+Math.min(22,rowH*.035f);

@@ -62,6 +62,10 @@ final class LocalFinalEditPlan {
                 long hi=Math.min(duration-nextMin*(scripts.size()-1-i),end+500);
                 if(lo<=hi)end=clock.sceneBoundary(end,lo,hi);
             }
+            // Every native scene needs a minimum visual clock interval, even
+            // when a very short script phrase receives almost no active speech.
+            if(lengths==null&&i<scripts.size()-1)
+                end=Math.max(start+250,Math.min(end,duration-250L*(scripts.size()-1-i)));
             if(end<=start||(lengths!=null&&lengths.get(i)<=0))throw new IllegalArgumentException("Empty scene duration");
             Scene scene=new Scene(i+1,start,end,lengths==null?end-start:lengths.get(i),clock);
             if(scene.speed()<.08f||scene.speed()>12f)throw new IllegalArgumentException("Scene "+(i+1)+" narration length differs too much");

@@ -39,7 +39,7 @@ final class Sample4SourceTimeline {
             }
             long span=Math.max(1,next-beat.start);
             long reserve=Math.min(b==n-1?420:160,Math.max(0,span/6));
-            long available=Math.max(1,span-reserve);
+            long available=Math.max(1,Math.min(span-reserve,scroll-beat.start-45));
             for(int j=0;j<indices.size();j++){
                 long start=beat.start+(available*j/indices.size());
                 long slotEnd=beat.start+(available*(j+1)/indices.size());
@@ -47,10 +47,10 @@ final class Sample4SourceTimeline {
                 long duration=Math.min(720,Math.max(1,slot-Math.min(110,slot/7)));
                 result.set(indices.get(j),new Reveal(start,Math.min(scroll,start+duration)));
             }
-            labels[b]=Math.max(beat.start,Math.min(scroll-1,beat.labelAt));
+            labels[b]=Math.max(beat.start,Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),beat.labelAt));
             if(!indices.isEmpty()){
                 Reveal first=result.get(indices.get(0));
-                labels[b]=Math.min(scroll-1,Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
+                labels[b]=Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
             }
         }
         return new Sample4SourceTimeline(layout,result,labels);

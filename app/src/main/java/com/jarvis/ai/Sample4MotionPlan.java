@@ -256,7 +256,7 @@ final class Sample4MotionPlan {
         long hold=Math.min(460,Math.max(45,step/3));
         // Do not pull the final keywords forward by an entire animation window.
         // The drawing adapts to the remaining time, not the spoken phrase.
-        long finishReserve=Math.min(240,Math.max(55,step/5));
+        long finishReserve=Math.min(240,Math.max(100,step/5));
         long last=Math.max(first,scroll-finishReserve);
         long gap=n<=1?0:Math.min(160,(last-first)/(n-1));
         List<Long> starts=new ArrayList<>();
@@ -282,7 +282,7 @@ final class Sample4MotionPlan {
                 &&match.label.codePoints().anyMatch(Character::isLetter);
             int components=new Beat(match.icon,match.label,match.start,ts,ts,ts,adaptive).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
-            long end=ts+Math.min(available,desired);
+            long end=Math.min(Math.max(ts,scroll-45),ts+Math.min(available,desired));
             // Bring the exact complete phrase into view near its estimated onset; do not wait
             // until every small illustration detail has finished colouring.
             long target=phraseTarget(scene,s,match.start);
@@ -290,6 +290,7 @@ final class Sample4MotionPlan {
             // Render the first complete native label promptly even if drawing an intricate object.
             // Keep the initial brief blank frame and later speech-proportional cues.
             if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+            label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
             double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
             long phraseEnd=scene.phraseTime(endFraction);
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd));

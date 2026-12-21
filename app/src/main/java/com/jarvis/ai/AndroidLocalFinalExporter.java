@@ -140,6 +140,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         if(!ocrWarnings.isEmpty())progress.report("SAMPLE4_OCR_ADVISORY_ORIGINAL_ARTWORK_RETAINED_SCENES_"+ocrWarnings.keySet());
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
+        for(int i=0;i<plan.scenes.size();i++){
+            LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+            Sample4PagePlan.visibleCheckTimes(scene,Sample4MotionPlan.create(scene,scripts.get(i)),timelines.get(scene.number));
+        }
         exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
             new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines));
     }
@@ -186,11 +190,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
             run(composition,output,plan.duration,cancel,progress);
             checkTracks(output,plan.duration);
-            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,scripts,cancel);
+            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,scripts,timelines,cancel);
         }finally{sound.delete();if(clock!=null)clock.delete();}
     }
     /** Spot-check the encoded result rather than trusting a style metadata flag alone. */
-    private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,List<String> scripts,Cancellation cancel)throws Exception{
+    private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,List<String> scripts,Map<Integer,Sample4SourceTimeline> clocks,Cancellation cancel)throws Exception{
         MediaMetadataRetriever r=new MediaMetadataRetriever();
         try{
             r.setDataSource(output.getAbsolutePath());
@@ -205,19 +209,24 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 // 30 fps clock: even a short scene reserves at least 50ms blank.
                 long tail=Math.max(scene.start,scene.end-25);
                 if(darkFraction(r,tail)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: incomplete scroll at Scene "+scene.number);
-                if(scene.end-scene.start<400)continue;
-                long span=scene.end-scene.start;
-                long late=Sample4PagePlan.scrollStart(scene)-Math.min(100,span/10);
-                // Test the early and middle frames too: checking only the last visible
-                // frame used to let several-second blank introductions through.
-                long early=scene.start+Math.min(700,Math.max(180,span/4));
                 Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(scene.number-1));
-                long first=page.heading.isEmpty()&&!page.beats.isEmpty()?page.beats.get(0).start:page.headingAt;
-                long visibleFrom=Math.min(late,first+120);
-                early=Math.max(early,visibleFrom);
-                long middle=Math.max(scene.start+span/2,visibleFrom);
-                for(long t:new TreeSet<Long>(Arrays.asList(Math.min(early,late),Math.min(middle,late),late))){
-                    if(darkFraction(r,t)<.00008)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number+" ("+t+"ms)");
+                Sample4SourceTimeline clock=clocks.get(scene.number);
+                long first=Sample4PagePlan.firstSettledText(scene,page,clock);
+                long scroll=Sample4PagePlan.scrollStart(scene);
+                List<Long> checks=Sample4PagePlan.visibleCheckTimes(scene,page,clock);
+                for(long t:checks){
+                    LocalFinalVideoService.check(cancel);
+                    if(darkFraction(r,t)<.00008){
+                        // Decoder seek results on mobile can land on an adjacent
+                        // frame. Recheck only within the same settled, pre-scroll
+                        // interval; a truly empty scene still fails.
+                        boolean visible=false;
+                        long floor=t==checks.get(checks.size()-1)?Sample4PagePlan.lastSettledContent(scene,page,clock):first;
+                        for(long retry:new long[]{Sample4PagePlan.frameAtOrBefore(t-1),Sample4PagePlan.frameAtOrAfter(t+1)}){
+                            if(retry>=floor&&retry<scroll&&darkFraction(r,retry)>=.00008){visible=true;break;}
+                        }
+                        if(!visible)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number+" ("+t+"ms; first settled "+first+"ms; scroll "+scroll+"ms)");
+                    }
                 }
             }
         }finally{try{r.release();}catch(Exception ignored){}}

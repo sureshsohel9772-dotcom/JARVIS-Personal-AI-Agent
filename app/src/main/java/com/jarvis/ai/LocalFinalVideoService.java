@@ -347,6 +347,7 @@ final class LocalFinalVideoService {
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("inputRoute",direct?NATIVE_ROUTE:"VERIFIED_CLIPS")
+                .put("visualCheckTiming",pages?"SETTLED_LABEL_AND_ARTWORK_FRAMES":"NOT_RUN")
                 .put("encodedVisualCheck",pages?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")

@@ -1938,7 +1938,7 @@ function renderGoogleFlowReport(flowReport, artifacts) {
   const total = artifacts.sceneCount || 0;
   const prepared = artifacts.videoProductionRoute === "META_IMAGES_DIRECT_V1" ? (artifacts.nativePreparedScenes || 0) : 0;
   const finalVid = artifacts.finalExportedVideo || {};
-  const rendered = finalVid.verified && finalVid.inputRoute === "META_IMAGES_DIRECT_V1";
+  const rendered = finalVid.verified && finalVid.inputRoute === "META_IMAGES_DIRECT_V1" && (!artifacts.nativePreparedSignature || finalVid.inputSignature === artifacts.nativePreparedSignature);
   summaryEl.innerHTML = "• Mode: JARVIS internal · Google Flow not required<br>" +
     "• Prepared images: " + prepared + "/" + total +
     "<br>• Native render: " + (rendered ? "✅ Verified MP4" : "Pending / see LIVE Activity") +
@@ -2042,6 +2042,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
       const prepared = artifacts.videoProductionRoute === "META_IMAGES_DIRECT_V1" ? (artifacts.nativePreparedScenes || 0) : 0;
       const finalVid = artifacts.finalExportedVideo || null;
+      const previousFinal = finalVid && artifacts.nativePreparedSignature && finalVid.inputSignature !== artifacts.nativePreparedSignature;
       let finalLine = "⏳ Automatic export pending";
       if (finalVid && finalVid.verified) {
         const durSec = finalVid.durationMs ? (finalVid.durationMs / 1000).toFixed(1) + "s" : "?";
@@ -2059,20 +2060,21 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : ("⏳ " + animPrompts + "/" + (artifacts.sceneCount || 0) + " saved")),
         "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
           " | Internal Animation: " + prepared + "/" + (artifacts.sceneCount || 0) + " images prepared",
-        "• Final MP4: " + finalLine
+        (previousFinal ? "• Previous verified MP4 (new render pending): " : "• Final MP4: ") + finalLine
       ];
       if (finalVid && finalVid.inputRoute === "META_IMAGES_DIRECT_V1") lines.push("• Direct native render: original images + voice-over, no external video clips");
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
-      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (["ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES", "ESTIMATED_SCRIPT_WITH_GLOBAL_AUDIO_PAUSES"].includes(finalVid.subtitleTiming) ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
-      if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14"].includes(finalVid.renderMode)) {
+      if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (["ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES", "ESTIMATED_SCRIPT_WITH_GLOBAL_AUDIO_PAUSES"].includes(finalVid.subtitleTiming) ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
+      if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode)) {
         const adaptiveCount = (finalVid.adaptiveArtworkScenes || []).length;
         const fallbackCount = (finalVid.nativeRecoveryScenes || []).length;
-        lines.push("• Sample 4 " + (finalVid.renderMode.endsWith("V13") ? "V13" : finalVid.renderMode.endsWith("V12") ? "V12" : finalVid.renderMode.endsWith("V11") ? "V11" : finalVid.renderMode.endsWith("V10") ? "V10" : finalVid.renderMode.endsWith("V9") ? "V9" : "V8") + ": " + adaptiveCount + " verified artwork scenes · " + fallbackCount + " text-safe recovery scenes" + ((finalVid.renderMode.endsWith("V10") || finalVid.renderMode.endsWith("V11") || finalVid.renderMode.endsWith("V12") || finalVid.renderMode.endsWith("V13")) ? " · Meta original illustrations first" : ""));
+        lines.push("• Sample 4 " + (finalVid.renderMode.endsWith("V15") ? "V15" : finalVid.renderMode.endsWith("V14") ? "V14" : finalVid.renderMode.endsWith("V13") ? "V13" : finalVid.renderMode.endsWith("V12") ? "V12" : finalVid.renderMode.endsWith("V11") ? "V11" : finalVid.renderMode.endsWith("V10") ? "V10" : finalVid.renderMode.endsWith("V9") ? "V9" : "V8") + ": " + adaptiveCount + " verified artwork scenes · " + fallbackCount + " text-safe recovery scenes" + ((finalVid.renderMode.endsWith("V10") || finalVid.renderMode.endsWith("V11") || finalVid.renderMode.endsWith("V12") || finalVid.renderMode.endsWith("V13") || finalVid.renderMode.endsWith("V14") || finalVid.renderMode.endsWith("V15")) ? " · Meta original illustrations first" : ""));
       }
       if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V12") lines.push("• V12: original parts revealed separately · artwork-aligned Hindi labels · 15% cue-synced SFX · narration timing estimated");
       if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V13") lines.push("• V13: whole-icon pop-ups · labels grouped under actual illustrations · 15% pop-synced SFX · all scenes scroll to blank · narration timing estimated");
+      if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V15") lines.push("• V15: narration-aligned icons · verification after completed reveals · all scenes checked before publish");
       if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V14") lines.push("• V14: global voice-over pause alignment · phrase-timed icon reveals · narration-aware page scroll · estimated, not word recognition");
-      if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14"].includes(finalVid.renderMode) && Array.isArray(finalVid.sourcePartCounts) && finalVid.sourcePartCounts.length) lines.push("• Original artwork parts: " + finalVid.sourcePartCounts.map(v => "S" + escapeHtmlSafe(String(v.sceneNumber)) + ": " + escapeHtmlSafe(String(v.originalParts))).join(" · "));
+      if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) && Array.isArray(finalVid.sourcePartCounts) && finalVid.sourcePartCounts.length) lines.push("• Original artwork parts: " + finalVid.sourcePartCounts.map(v => "S" + escapeHtmlSafe(String(v.sceneNumber)) + ": " + escapeHtmlSafe(String(v.originalParts))).join(" · "));
       if (finalVid && Array.isArray(finalVid.artworkOcrWarnings) && finalVid.artworkOcrWarnings.length) {
         lines.push("⚠ Original artwork OCR advisory (not a failed scene): " + finalVid.artworkOcrWarnings.map(w => "S" + escapeHtmlSafe(String(w.sceneNumber)) + ": " + escapeHtmlSafe(String(w.message))).join(" · "));
       }

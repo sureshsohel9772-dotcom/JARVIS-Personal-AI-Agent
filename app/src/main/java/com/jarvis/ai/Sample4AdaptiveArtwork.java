@@ -11,7 +11,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Verified, text-free source illustrations for topics outside the authored vector library.
+/** Verified, text-free source illustrations, preferred over generic vector fallbacks.
  * Source pixels are not taken from Flow. Native labels are always rendered separately.
  * OCR and cell geometry are conservative gates, not semantic or perfect spelling verification. */
 final class Sample4AdaptiveArtwork {
@@ -75,7 +75,7 @@ final class Sample4AdaptiveArtwork {
             List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels,w,h,page.beats.size());
             if(bounds.size()!=page.beats.size())throw new IOException("Illustration layout changed");
             for(int i=0;i<page.beats.size();i++){
-                if(!page.beats.get(i).adaptive){result.add(null);continue;}
+                if(!page.beats.get(i).illustrationEligible()){result.add(null);continue;}
                 Sample4ArtworkSlots.Bounds q=bounds.get(i);
                 int cw=q.width(),ch=q.height();
                 int[] color=new int[cw*ch],line=new int[cw*ch];

@@ -359,7 +359,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         String check=meta.optString("artworkTextCheck");
         if("NATIVE_VECTOR_NO_AI_LETTERING".equals(check))
             return meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0;
-        if(!"SAMPLE4_NATIVE_SKETCH_V8".equals(meta.optString("renderMode"))
+        if(!("SAMPLE4_NATIVE_SKETCH_V8".equals(meta.optString("renderMode"))||Sample4PagePlan.MODE.equals(meta.optString("renderMode")))
             ||!"OCR_SCREENED_ARTWORK_NATIVE_LABELS".equals(check)||images==null)return false;
         JSONArray a=meta.optJSONArray("adaptiveArtworkScenes");
         if(a==null||a.length()==0)return false;
@@ -463,8 +463,9 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
                         &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    if(!textVerified||
-                        !"BLANK_START_END_AND_VISIBLE_SCENES".equals(finalVid.optString("encodedVisualCheck")))
+                    String visualCheck=Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))
+                        ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";
+                    if(!textVerified||!visualCheck.equals(finalVid.optString("encodedVisualCheck")))
                         throw new java.io.IOException("Sample 4 visual verification missing");
                     JSONArray images=artifacts.optJSONArray("generatedImages");
                     if(images==null)throw new java.io.IOException("Sample 4 artwork missing");

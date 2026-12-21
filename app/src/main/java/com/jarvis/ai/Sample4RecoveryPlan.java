@@ -5,7 +5,7 @@ import java.util.*;
 /** Local recovery never uses OCR-rejected artwork, and never generates letters or numbers. */
 final class Sample4RecoveryPlan {
     enum Icon { ROADMAP, INVESTMENT, EARNINGS, WARNING, CALENDAR, WATER, PURIFIER,
-        CAMERA, TOOLS, CUSTOMER, STORE, DECORATION }
+        CAMERA, TOOLS, CUSTOMER, STORE, DECORATION, CCTV_CLEAN, CCTV_VIEW, CCTV_WIRING, CCTV_STORAGE, CCTV_RECORDER, MOBILE, PHONE, INSTALL, CONTRACT }
     private Sample4RecoveryPlan(){}
     static boolean rejectsArtwork(String hindi,String latin,boolean allGroupsHaveInk){
         return !allGroupsHaveInk||hasText(hindi)||hasText(latin);

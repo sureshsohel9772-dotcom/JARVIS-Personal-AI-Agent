@@ -129,7 +129,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
         fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();
         LocalFinalVideoService.check(cancel);
-        progress.report("SAMPLE4_CHECKING_NEW_TOPIC_ILLUSTRATIONS");
+        progress.report("SAMPLE4_CHECKING_DETAILED_SCRIPT_ILLUSTRATIONS");
         Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,cancel);
         adaptiveScenes=prepared.accepted;
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
@@ -196,8 +196,15 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             for(LocalFinalEditPlan.Scene scene:plan.scenes){
                 LocalFinalVideoService.check(cancel);
                 if(scene.end-scene.start<400)continue;
-                long t=Sample4PagePlan.scrollStart(scene)-Math.min(100,(scene.end-scene.start)/10);
-                if(darkFraction(r,t)<.00015)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number);
+                long span=scene.end-scene.start;
+                long late=Sample4PagePlan.scrollStart(scene)-Math.min(100,span/10);
+                // Test the early and middle frames too: checking only the last visible
+                // frame used to let several-second blank introductions through.
+                long early=scene.start+Math.min(700,Math.max(180,span/4));
+                long middle=scene.start+span/2;
+                for(long t:new TreeSet<Long>(Arrays.asList(Math.min(early,late),Math.min(middle,late),late))){
+                    if(darkFraction(r,t)<.00008)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number+" ("+t+"ms)");
+                }
             }
         }finally{try{r.release();}catch(Exception ignored){}}
     }

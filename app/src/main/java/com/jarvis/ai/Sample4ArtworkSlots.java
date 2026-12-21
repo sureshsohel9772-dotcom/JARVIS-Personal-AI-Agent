@@ -34,7 +34,8 @@ final class Sample4ArtworkSlots {
     }
     static boolean needsArtwork(Sample4MotionPlan.Page page){
         if(page.beats.isEmpty()||page.beats.size()>MAX_SLOTS)return false;
-        for(Sample4MotionPlan.Beat b:page.beats)if(b.adaptive)return true;
+        // Prefer OCR-screened source illustrations for every visual beat, not just unknown topics.
+        for(Sample4MotionPlan.Beat b:page.beats)if(b.illustrationEligible())return true;
         return false;
     }
     static String instruction(String script){
@@ -45,7 +46,7 @@ final class Sample4ArtworkSlots {
         StringBuilder out=new StringBuilder("Make exactly ").append(n).append(" independent illustration cells in a ")
             .append(columns(n)).append("-column by ").append(rows(n)).append("-row equal grid, row-major, starting at top left. ")
             .append("Keep EACH object within the central 80% of its own cell in both directions. Leave every gutter fully pure white. Do not draw grid lines, arrows between cells, decorations, letters, digits, or captions. ")
-            .append("Render the relevant objects for the meaning of these exact phrases ONLY; never print the phrases. Empty unused last-row cells stay white. ");
+            .append("Render detailed, recognizable professional editorial illustrations of the specific object or action for each exact phrase, not generic pictograms, emoji or stick figures. Use coherent perspective, visible mechanical details and soft cyan fills. Vary viewpoint and composition when a topic repeats. For a process, illustrate the action (e.g., a technician checking equipment), not merely the noun. Never print the phrases. Empty unused last-row cells stay white. ");
         for(int i=0;i<n;i++)out.append("Cell ").append(i+1).append(" meaning: ").append(p.beats.get(i).label).append("; ");
         return out.toString();
     }

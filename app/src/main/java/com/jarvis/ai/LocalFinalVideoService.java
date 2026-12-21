@@ -130,14 +130,18 @@ final class LocalFinalVideoService {
             String sceneId="scene_"+scene.number+"_";
             if(!page.heading.isEmpty())addCue(raw,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
             for(Sample4MotionPlan.Beat beat:page.beats){
-                boolean visual=beat.icon!=null||beat.adaptive&&artworkScenes.contains(scene.number);
+                boolean raster=beat.illustrationEligible()&&artworkScenes.contains(scene.number);
+                boolean visual=beat.icon!=null||raster;
                 if(!visual){
                     addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
                     continue;
                 }
                 addCue(raw,beat.start,scroll,Sample4StyleProfile.SfxType.WHOOSH,sceneId+"sketch_reveal");
                 // Only sound a colour-pop when a real artwork component is rendered.
-                for(int part=0;part<beat.componentCount();part++)
+                if(raster){
+                    long fill=beat.start+Math.round((beat.fillEnd-beat.start)*Sample4PagePlan.TRACE_FRACTION);
+                    addCue(raw,fill,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
+                }else for(int part=0;part<beat.componentCount();part++)
                     addCue(raw,beat.componentFillStart(part),scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
                 addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
             }
@@ -264,7 +268,7 @@ final class LocalFinalVideoService {
                 .put("sceneOrderVerified",true)
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
-                .put("encodedVisualCheck",pages?"BLANK_START_END_AND_VISIBLE_SCENES":"NOT_RUN")
+                .put("encodedVisualCheck",pages?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("nativeRecoveryScenes",recoveryJson)
                 .put("adaptiveArtworkScenes",adaptiveJson)

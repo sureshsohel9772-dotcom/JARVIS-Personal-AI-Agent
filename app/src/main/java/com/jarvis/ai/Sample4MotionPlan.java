@@ -17,6 +17,7 @@ final class Sample4MotionPlan {
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a){
             icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;
         }
+        boolean illustrationEligible(){return icon!=null||adaptive;}
         boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
         // Qualifier and emphasis remain exact substrings, styled on separate lines like the approved sample.
         String prefix(){
@@ -31,7 +32,9 @@ final class Sample4MotionPlan {
             switch(icon){
                 case INVESTMENT: case WATER: case PURIFIER: case DECORATION:return 3;
                 case EARNINGS:return prefix().equals("हर महीने")?2:1;
-                case ROADMAP: case WARNING: case CAMERA: case TOOLS: case CUSTOMER: case STORE:return 2;
+                case ROADMAP: case WARNING: case CAMERA: case TOOLS: case CUSTOMER: case STORE:
+                case CCTV_CLEAN: case CCTV_VIEW: case CCTV_WIRING: case CCTV_STORAGE: case CCTV_RECORDER:
+                case MOBILE: case PHONE: case INSTALL: case CONTRACT:return 2;
                 default:return 1;
             }
         }
@@ -77,10 +80,19 @@ final class Sample4MotionPlan {
         rule(I,"कितना लगता है|लगाकर|निवेश|पूँजी|पूंजी|खर्च|investment"),
         rule(E,"कितना कमाता है|कमाई|कमाने|मुनाफ[ाे]?|लाभ|income|profit|revenue"),
         rule(Sample4RecoveryPlan.Icon.WARNING,"कहाँ गलती होती है|कहां गलती होती है|गलती|जोखिम|risk|warning"),
+        rule(Sample4RecoveryPlan.Icon.CONTRACT,"(?:एक साल का\\s+)?(?:मेंटेनेंस|सर्विस|maintenance|service)\\s+पैकेज|(?:निश्चित\\s+)?कॉन्ट्रैक्ट|अनुबंध|annual contract"),
         rule(C,"ब्रेक[- ]ईवन|break[- ]even|वार्षिक|मेंटेनेंस पैकेज|हर महीने|महीने|महीना|साल|month|year"),
         rule(Sample4RecoveryPlan.Icon.WATER,"(?:और वो भी\\s+)?पानी बेचकर[?？]?|पानी|वॉटर|वाटर|water"),
-        rule(Sample4RecoveryPlan.Icon.CAMERA,"कैमरों की सफाई|वीडियो क्वालिटी चेक|कैमरे|कैमरा|कैमरों|CCTV|DVR|NVR"),
-        rule(Sample4RecoveryPlan.Icon.TOOLS,"वायरिंग की जांच|हार्ड डिस्क हेल्थ|रिकॉर्डिंग सेटिंग्स|मेंटेनेंस|मरम्मत|सर्विस|maintenance"),
+        rule(Sample4RecoveryPlan.Icon.CCTV_CLEAN,"(?:कैमरों|कैमरे)\\s+की\\s+सफाई|camera cleaning"),
+        rule(Sample4RecoveryPlan.Icon.CCTV_VIEW,"वीडियो क्वालिटी चेक|वीडियो की जांच|वीडियो की जाँच|लाइव फीड|video quality check"),
+        rule(Sample4RecoveryPlan.Icon.CCTV_WIRING,"वायरिंग की जांच|वायरिंग की जाँच|वायरिंग|केबल की जांच|wiring check|wiring"),
+        rule(Sample4RecoveryPlan.Icon.CCTV_STORAGE,"हार्ड डिस्क हेल्थ|हार्ड डिस्क की (?:जांच|जाँच|स्थिति)|हार्ड डिस्क|hard disk|HDD"),
+        rule(Sample4RecoveryPlan.Icon.CCTV_RECORDER,"DVR या NVR की स्थिति|DVR\\s*(?:या|और|/)\\s*NVR|रिकॉर्डिंग बंद हो गई|रिकॉर्डिंग सेटिंग्स|रिकॉर्डिंग|DVR|NVR"),
+        rule(Sample4RecoveryPlan.Icon.MOBILE,"मोबाइल में लाइव वीडियो दिखना बंद हो गया|मोबाइल में लाइव वीडियो|मोबाइल पर लाइव वीडियो|मोबाइल|mobile phone"),
+        rule(Sample4RecoveryPlan.Icon.PHONE,"फोन (?:आया|आएगा|करेगा|करता है|करेंगे|करें|किया|आता है|आए)|कॉल (?:आया|करता है|करेगा|करें)|फोन|call"),
+        rule(Sample4RecoveryPlan.Icon.INSTALL,"इंस्टॉलेशन|इंस्टालेशन|इंस्टॉलेशन का पैसा|installation"),
+        rule(Sample4RecoveryPlan.Icon.CAMERA,"कैमरे|कैमरा|कैमरों|CCTV"),
+        rule(Sample4RecoveryPlan.Icon.TOOLS,"मेंटेनेंस|मरम्मत|सर्विस|maintenance"),
         rule(Sample4RecoveryPlan.Icon.CUSTOMER,"ग्राहक|customer|client"),
         rule(Sample4RecoveryPlan.Icon.STORE,"दुकान|स्टोर|store"),
         rule(Sample4RecoveryPlan.Icon.DECORATION,"Balloon Decoration|Birthday Backdrop|Welcome Board|Ring Decoration|बैलून|गुब्बारे|सजावट|decoration")
@@ -137,7 +149,7 @@ final class Sample4MotionPlan {
     static Page create(LocalFinalEditPlan.Scene scene,String original){
         String s=LocalFinalEditPlan.normalize(original);
         long span=scene.end-scene.start;
-        long first=scene.start+Math.min(115,Math.max(35,span/12));
+        long first=Sample4PagePlan.firstReveal(scene);
         long scroll=Sample4PagePlan.scrollStart(scene);
         List<Match> matches=new ArrayList<>();
         String heading="";
@@ -150,7 +162,16 @@ final class Sample4MotionPlan {
                 String label=m.group();
                 String before=s.substring(Math.max(0,m.start()-35),m.start());
                 String after=s.substring(m.end(),Math.min(s.length(),m.end()+48));
-                matches.add(new Match(amountIcon(label,before,after),label,m.start(),m.end()));
+                Sample4RecoveryPlan.Icon amount=amountIcon(label,before,after);
+                if(amount==null){
+                    Matcher counted=Pattern.compile("^\\s+(?:(?:CCTV|सीसीटीवी)\\s+)?(?:कैमरे|कैमरा|कैमरों|cameras?)",Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE).matcher(after);
+                    if(counted.find()){
+                        int end=m.end()+counted.end();
+                        matches.add(new Match(Sample4RecoveryPlan.Icon.CAMERA,s.substring(m.start(),end),m.start(),end));
+                        continue;
+                    }
+                }
+                matches.add(new Match(amount,label,m.start(),m.end()));
             }
             for(Rule r:RULES){
                 Matcher q=r.pattern.matcher(s);
@@ -207,6 +228,12 @@ final class Sample4MotionPlan {
             }
             if(bestA>=0){matches.add(new Match(null,s.substring(bestA,bestB),bestA,bestB));matches.sort(Comparator.comparingInt(a->a.start));}
         }
+        // If a scene has a substantial spoken lead-in before the first visual keyword,
+        // present a contiguous native title rather than a blank waiting for the keyword.
+        if(heading.isEmpty()&&!matches.isEmpty()&&matches.get(0).start>=18){
+            String lead=s.substring(0,matches.get(0).start).trim();
+            if(lead.length()<=65&&lead.codePoints().anyMatch(Character::isLetter))heading=lead;
+        }
         int n=matches.size();
         // Give each topic its own speech-proportional onset; reserve room for a readable hold.
         // The acoustic clock nudges estimates around pauses, never claims word recognition.
@@ -226,7 +253,8 @@ final class Sample4MotionPlan {
             long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
-            if(j==0&&!heading.isEmpty())ts=Math.min(upper,Math.max(ts,first+Math.min(260,usable/9)));
+            // A late keyword must not leave the entire first half of a page blank.
+            if(j==0)ts=heading.isEmpty()?first:Math.min(upper,first+Math.min(260,usable/9));
             starts.add(ts);
         }
         List<Beat> beats=new ArrayList<>();
@@ -244,6 +272,9 @@ final class Sample4MotionPlan {
             long target=phraseTarget(scene,s,match.start);
             long label=components==0?ts:Math.max(ts+Math.round((end-ts)*.42),
                 Math.min(target,ts+Math.round((end-ts)*.68)));
+            // Render the first complete native label promptly even if drawing an intricate object.
+            // Keep the initial brief blank frame and later speech-proportional cues.
+            if(j==0&&heading.isEmpty())label=Math.min(label,ts+Math.min(220,Math.max(0,(end-ts)/2)));
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive));
         }
         return new Page(heading,first,beats);

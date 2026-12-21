@@ -215,4 +215,56 @@ public class Sample4MotionPlanTest {
             }
         }
     }
+
+    @Test public void verifiedArtworkPreferredForKnownTopicsAsWell(){
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview("CCTV कैमरे");
+        assertTrue(p.beats.get(0).illustrationEligible());
+        assertTrue(Sample4ArtworkSlots.needsArtwork(p));
+        assertTrue(Sample4ArtworkSlots.instruction("CCTV कैमरे").contains("not generic pictograms"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V8"));
+        assertFalse(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
+    }
+    @Test public void specificCctvTasksHaveIndependentMeaningAndIllustration(){
+        String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, DVR या NVR की स्थिति, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स की जांच कर सकते हैं।";
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview(script);
+        assertEquals(Arrays.asList(Sample4RecoveryPlan.Icon.CCTV_CLEAN,Sample4RecoveryPlan.Icon.CCTV_VIEW,
+            Sample4RecoveryPlan.Icon.CCTV_WIRING,Sample4RecoveryPlan.Icon.CCTV_RECORDER,
+            Sample4RecoveryPlan.Icon.CCTV_STORAGE,Sample4RecoveryPlan.Icon.CCTV_RECORDER),
+            p.beats.stream().map(b->b.icon).collect(Collectors.toList()));
+        int last=-1;
+        for(Sample4MotionPlan.Beat b:p.beats){
+            assertTrue(script.contains(b.label));assertTrue(b.offset>last);last=b.offset;
+            assertTrue(b.illustrationEligible());assertEquals(2,b.componentCount());
+        }
+    }
+    @Test public void countStaysAttachedToItsSubjectAndRecordingVersusMobile(){
+        String script="दुकान में 16 CCTV कैमरे लगे हैं। रिकॉर्डिंग बंद हो गई या मोबाइल में लाइव वीडियो दिखना बंद हो गया।";
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview(script);
+        assertTrue(p.beats.stream().anyMatch(b->b.icon==Sample4RecoveryPlan.Icon.CAMERA&&b.label.equals("16 CCTV कैमरे")));
+        assertTrue(p.beats.stream().anyMatch(b->b.icon==Sample4RecoveryPlan.Icon.CCTV_RECORDER&&b.label.contains("बंद")));
+        assertTrue(p.beats.stream().anyMatch(b->b.icon==Sample4RecoveryPlan.Icon.MOBILE&&b.label.contains("बंद")));
+        assertFalse(p.beats.stream().anyMatch(b->b.label.equals("16")));
+    }
+    @Test public void lateKeywordNeverLeavesSeveralSecondsOfBlankCanvas(){
+        String[] scripts={"मान लीजिए आपने किसी व्यक्ति को पहले एक सुविधा दी और उसके कुछ समय बाद वही ग्राहक फिर आया।",
+            "सोचिए अगर आपको यह बात पहले समझ आती और फिर आप किसी दिन एक दुकान खोलते।",
+            "भाई सुनो…","कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच"};
+        for(String s:scripts)for(long span:new long[]{450,900,4000,8000,15000}){
+            LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(2,6000,6000+span,8000);
+            Sample4MotionPlan.Page p=Sample4MotionPlan.create(scene,s);
+            assertTrue(!p.beats.isEmpty());
+            if(p.heading.isEmpty()){
+                assertTrue(p.beats.get(0).start-scene.start<=115);
+                assertTrue(p.beats.get(0).labelAt-scene.start<=335);
+            }else assertTrue(p.headingAt-scene.start<=115);
+            assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-1),0f);
+        }
+    }
+    @Test public void longerLabelsUseRoomierLayout(){
+        String s="कैमरे, रिकॉर्डिंग बंद हो गई, मोबाइल में लाइव वीडियो दिखना बंद हो गया, ग्राहक, दुकान";
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview(s);
+        assertEquals(5,p.beats.size());
+        assertEquals(3,Sample4PagePlan.layoutColumns(p.beats));
+        assertEquals(5,Sample4ArtworkSlots.columns(p.beats.size())); // generated source grid is independent
+    }
 }

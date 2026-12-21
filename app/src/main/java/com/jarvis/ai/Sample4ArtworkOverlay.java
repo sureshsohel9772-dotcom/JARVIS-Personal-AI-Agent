@@ -34,7 +34,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for(int y=20;y<H;y+=Sample4PagePlan.DOT_SPACING)
             for(int x=20;x<W;x+=Sample4PagePlan.DOT_SPACING)bg.drawCircle(x,y,1.25f,paint);
     }
-    private static int cols(int n){return Sample4ArtworkSlots.columns(n);}
+    private float bodyTop(){return heading==null?58:Math.max(190,67+heading.getHeight()+65);}
     private void clearSourceArt(){
         for(Sample4AdaptiveArtwork.Illustration a:sourceArt)if(a!=null)a.recycle();
         sourceArt.clear();
@@ -42,7 +42,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private float aspect(int i){
         Sample4NativeSketch sketch=sketches.get(i);
         Sample4AdaptiveArtwork.Illustration art=sourceArt.get(i);
-        return sketch!=null?sketch.aspect():art!=null?art.aspect():0;
+        return art!=null?art.aspect():sketch!=null?sketch.aspect():0;
     }
     private static StaticLayout layout(String s,int width,int desired,int maxHeight,boolean bold,boolean oneLine){
         TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -63,12 +63,13 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             try{sourceArt.addAll(Sample4AdaptiveArtwork.load(sources.get(index),page));}
             catch(java.io.IOException e){throw new IllegalStateException("Verified adaptive illustration changed",e);}
         }else for(int i=0;i<page.beats.size();i++)sourceArt.add(null);
-        int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
+        int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
         int width=(W-88)/columns-24;
         heading=page.heading.isEmpty()?null:layout(page.heading,W-240,98,150,true,true);
-        int rowH=(H-(heading==null?136:300))/rows;
+        int rowH=(int)((H-bodyTop()-56)/rows);
         for(Sample4MotionPlan.Beat b:page.beats){
-            sketches.add(b.icon==null?null:Sample4NativeSketch.create(b));
+            // An approved source cell wins even when the keyword also has a native icon.
+            sketches.add(b.icon==null||sourceArt.get(sketches.size())!=null?null:Sample4NativeSketch.create(b));
             boolean illustrated=b.icon!=null||sourceArt.get(sketches.size()-1)!=null;
             int font=n==1?(illustrated?82:114):n<=3?68:n<=5?60:48;
             labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/3),true,n<=3&&b.highlighted()));
@@ -117,11 +118,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private void drawArrow(Canvas c,float x,float y,float width,float progress){
         if(progress<=0||width<24)return;
         Path curve=new Path();curve.moveTo(x-width/2,y+7);
-        float tip=Math.min(16,width*.36f);
+        float tip=Math.min(23,width*.40f);
         curve.quadTo(x-width*.12f,y-17,x+width/2-tip*.6f,y-3);
         PathMeasure measure=new PathMeasure(curve,false);Path reveal=new Path();
         measure.getSegment(0,measure.getLength()*progress,reveal,true);
-        paint.setColor(CYAN);paint.setStrokeWidth(7);paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setColor(CYAN);paint.setStrokeWidth(8);paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStyle(Paint.Style.STROKE);c.drawPath(reveal,paint);paint.setStyle(Paint.Style.FILL);
         if(progress>.8f){
             int alpha=Math.round(255*(progress-.8f)/.2f);
@@ -143,9 +144,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         c.save();c.translate(-W*scroll,0);
         Sample4MotionPlan.Page page=pages.get(index);
         if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/230f));
-        int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
+        int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
         float cell=(W-88f)/columns;
-        float bodyTop=heading==null?58:190;
+        float bodyTop=bodyTop();
         float rowH=(H-bodyTop-56)/rows;
         float[] rowLabelHeights=new float[rows];
         for(int i=0;i<n;i++){
@@ -177,8 +178,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                         Math.min(110,right-left),Sample4PagePlan.ease((ms-beat.start)/260f));
                 }
                 RectF dest=new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline);
-                if(sketch!=null)sketch.draw(c,dest,progress);
-                else source.draw(c,dest,progress,paint);
+                if(source!=null)source.draw(c,dest,progress,paint);
+                else sketch.draw(c,dest,progress);
             }
             long labelFade=Math.max(35,Math.min(230,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
             float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);

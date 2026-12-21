@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Verified, text-free source illustrations, preferred over generic vector fallbacks.
  * Source pixels are not taken from Flow. Native labels are always rendered separately.
- * OCR and cell geometry are conservative gates, not semantic or perfect spelling verification. */
+ * OCR guards the native text policy; unequal artwork geometry never triggers generic substitution. */
 final class Sample4AdaptiveArtwork {
     static final class Prepared {
         final Set<Integer> accepted,rejected;
@@ -37,7 +37,7 @@ final class Sample4AdaptiveArtwork {
         int[] p=new int[b.getWidth()*b.getHeight()];
         b.getPixels(p,0,b.getWidth(),0,0,b.getWidth(),b.getHeight());return p;
     }
-    static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException{
+    static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException,IOException{
         Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
         TextRecognizer hindi=null,latin=null;
         try{
@@ -48,35 +48,45 @@ final class Sample4AdaptiveArtwork {
                 Bitmap b=null;
                 try{
                     b=decode(images.get(i));
-                    List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels(b),b.getWidth(),b.getHeight(),p.beats.size());
-                    if(bounds.size()!=p.beats.size()){rejected.add(i+1);continue;}
+                    int[] data=pixels(b);
+                    Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(data,b.getWidth(),b.getHeight(),p.beats.size());
+                    if(!Sample4ArtworkSlots.coversSource(data,b.getWidth(),b.getHeight(),layout))
+                        throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained");
                     if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
                     if(latin==null)latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
                     InputImage input=InputImage.fromBitmap(b,0);
                     String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
                     LocalFinalVideoService.check(cancel);
                     String c=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
-                    if(Sample4RecoveryPlan.rejectsArtwork(a,c,true))rejected.add(i+1);
-                    else accepted.add(i+1);
+                    if(Sample4RecoveryPlan.rejectsArtwork(a,c,true))
+                        throw new IOException("SAMPLE4_ARTWORK_TEXT_DETECTED: Scene "+(i+1)+" contains detected text; no generic substitution.");
+                    accepted.add(i+1);
                 }catch(InterruptedException e){throw e;}
-                catch(Exception e){rejected.add(i+1);}
+                catch(IOException e){throw e;}
+                catch(Exception e){throw new IOException("Scene "+(i+1)+" source verification failed; retry without replacing artwork",e);}
                 finally{if(b!=null)b.recycle();}
             }
         }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
         LocalFinalVideoService.check(cancel);
         return new Prepared(accepted,rejected);
     }
-    /** Only the current page's raster assets are retained in memory. */
-    static List<Illustration> load(File file,Sample4MotionPlan.Page page)throws IOException{
+    static final class PageArtwork {
+        final Sample4ArtworkSlots.SourceLayout layout;
+        final List<Illustration> illustrations;
+        PageArtwork(Sample4ArtworkSlots.SourceLayout l,List<Illustration> a){layout=l;illustrations=a;}
+        void recycle(){for(Illustration a:illustrations)if(a!=null)a.recycle();}
+    }
+    /** Only the current page's original raster assets are retained in memory. */
+    static PageArtwork load(File file,Sample4MotionPlan.Page page)throws IOException{
         Bitmap b=decode(file);
         List<Illustration> result=new ArrayList<>();
         try{
             int w=b.getWidth(),h=b.getHeight();int[] pixels=pixels(b);
-            List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels,w,h,page.beats.size());
-            if(bounds.size()!=page.beats.size())throw new IOException("Illustration layout changed");
-            for(int i=0;i<page.beats.size();i++){
-                if(!page.beats.get(i).illustrationEligible()){result.add(null);continue;}
-                Sample4ArtworkSlots.Bounds q=bounds.get(i);
+            Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(pixels,w,h,page.beats.size());
+            if(!Sample4ArtworkSlots.coversSource(pixels,w,h,layout))throw new IOException("Source coverage changed");
+            for(Sample4ArtworkSlots.Part part:layout.parts){
+                if(part.supplement){result.add(null);continue;}
+                Sample4ArtworkSlots.Bounds q=part.bounds;
                 int cw=q.width(),ch=q.height();
                 int[] color=new int[cw*ch],line=new int[cw*ch];
                 for(int y=0;y<ch;y++)for(int x=0;x<cw;x++){
@@ -94,7 +104,7 @@ final class Sample4AdaptiveArtwork {
                 try{outline=Bitmap.createBitmap(line,cw,ch,Bitmap.Config.ARGB_8888);result.add(new Illustration(outline,filled));}
                 catch(RuntimeException e){filled.recycle();if(outline!=null)outline.recycle();throw e;}
             }
-            return result;
+            return new PageArtwork(layout,result);
         }catch(IOException|RuntimeException e){
             for(Illustration art:result)if(art!=null)art.recycle();
             throw e;

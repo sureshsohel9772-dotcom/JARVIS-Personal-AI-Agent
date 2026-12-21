@@ -350,7 +350,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){
             if(e.getMessage()!=null&&(e.getMessage().contains("SAMPLE4_ARTWORK_TEXT_DETECTED")||e.getMessage().contains("SAMPLE4_ARTWORK_EMPTY_GROUP")))
-                return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","Resume दबाएँ; पुरानी files सुरक्षित हैं।");
+                return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","बताए गए Scene की text-free original image जाँचें; पुरानी files सुरक्षित हैं।");
             return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");
         }
     }
@@ -358,8 +358,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     private static boolean validSketchTextEvidence(JSONObject meta,JSONArray images){
         String check=meta.optString("artworkTextCheck");
         if("NATIVE_VECTOR_NO_AI_LETTERING".equals(check))
-            return meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0;
-        if(!("SAMPLE4_NATIVE_SKETCH_V8".equals(meta.optString("renderMode"))||Sample4PagePlan.MODE.equals(meta.optString("renderMode")))
+            return !Sample4PagePlan.MODE.equals(meta.optString("renderMode"))&&(meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0);
+        if(!("SAMPLE4_NATIVE_SKETCH_V8".equals(meta.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(meta.optString("renderMode"))||Sample4PagePlan.MODE.equals(meta.optString("renderMode")))
             ||!"OCR_SCREENED_ARTWORK_NATIVE_LABELS".equals(check)||images==null)return false;
         JSONArray a=meta.optJSONArray("adaptiveArtworkScenes");
         if(a==null||a.length()==0)return false;
@@ -367,6 +367,11 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         for(int i=0;i<a.length();i++){
             int n=a.optInt(i,-1);
             if(n<1||n>images.length()||!seen.add(n))return false;
+        }
+        if(Sample4PagePlan.MODE.equals(meta.optString("renderMode"))){
+            JSONArray recovery=meta.optJSONArray("nativeRecoveryScenes");
+            if(a.length()!=images.length()||recovery==null||recovery.length()!=0||
+                !"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL".equals(meta.optString("sourceArtworkPolicy")))return false;
         }
         return true;
     }
@@ -463,7 +468,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
                         &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    String visualCheck=Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))
+                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode")))
                         ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";
                     if(!textVerified||!visualCheck.equals(finalVid.optString("encodedVisualCheck")))
                         throw new java.io.IOException("Sample 4 visual verification missing");

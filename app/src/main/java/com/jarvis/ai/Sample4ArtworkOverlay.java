@@ -17,7 +17,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final LocalFinalEditPlan plan;
     private final List<File> sources;
     private final Set<Integer> adaptiveScenes;
-    private final List<Sample4AdaptiveArtwork.Illustration> sourceArt=new ArrayList<>();
+    private Sample4AdaptiveArtwork.PageArtwork sourcePage;
+    private final List<Sample4NativeSketch> supplements=new ArrayList<>();
     private final List<Sample4MotionPlan.Page> pages=new ArrayList<>();
     private final Bitmap frame=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
     private final Bitmap backdrop=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
@@ -36,13 +37,12 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     }
     private float bodyTop(){return heading==null?58:Math.max(190,67+heading.getHeight()+65);}
     private void clearSourceArt(){
-        for(Sample4AdaptiveArtwork.Illustration a:sourceArt)if(a!=null)a.recycle();
-        sourceArt.clear();
+        if(sourcePage!=null)sourcePage.recycle();
+        sourcePage=null;supplements.clear();
     }
     private float aspect(int i){
         Sample4NativeSketch sketch=sketches.get(i);
-        Sample4AdaptiveArtwork.Illustration art=sourceArt.get(i);
-        return art!=null?art.aspect():sketch!=null?sketch.aspect():0;
+        return sketch!=null?sketch.aspect():0;
     }
     private static StaticLayout layout(String s,int width,int desired,int maxHeight,boolean bold,boolean oneLine){
         TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -60,17 +60,23 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         loaded=index;sketches.clear();labels.clear();prefixes.clear();clearSourceArt();
         Sample4MotionPlan.Page page=pages.get(index);
         if(adaptiveScenes.contains(index+1)){
-            try{sourceArt.addAll(Sample4AdaptiveArtwork.load(sources.get(index),page));}
+            try{
+                sourcePage=Sample4AdaptiveArtwork.load(sources.get(index),page);
+                for(Sample4ArtworkSlots.Part p:sourcePage.layout.parts){
+                    Sample4MotionPlan.Beat b=page.beats.get(p.beat);
+                    supplements.add(p.supplement&&b.icon!=null?Sample4NativeSketch.create(b):null);
+                }
+            }
             catch(java.io.IOException e){throw new IllegalStateException("Verified adaptive illustration changed",e);}
-        }else for(int i=0;i<page.beats.size();i++)sourceArt.add(null);
+        }
         int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
         int width=(W-88)/columns-24;
         heading=page.heading.isEmpty()?null:layout(page.heading,W-240,98,150,true,true);
         int rowH=(int)((H-bodyTop()-56)/rows);
         for(Sample4MotionPlan.Beat b:page.beats){
             // An approved source cell wins even when the keyword also has a native icon.
-            sketches.add(b.icon==null||sourceArt.get(sketches.size())!=null?null:Sample4NativeSketch.create(b));
-            boolean illustrated=b.icon!=null||sourceArt.get(sketches.size()-1)!=null;
+            sketches.add(b.icon==null||sourcePage!=null?null:Sample4NativeSketch.create(b));
+            boolean illustrated=b.icon!=null||sourcePage!=null;
             int font=n==1?(illustrated?82:114):n<=3?68:n<=5?60:48;
             labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/3),true,n<=3&&b.highlighted()));
             prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?47:37,Math.max(32,rowH/7),false,true));
@@ -131,6 +137,62 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             head.lineTo(x+width/2-tip,y-3+tip*.65f);head.close();c.drawPath(head,paint);paint.setAlpha(255);
         }
     }
+    /** Use all original source pieces in their original relative positions. Native
+     * labels occupy a separate band and supplements can use only proven empty cells. */
+    private void drawSourcePage(Canvas c,Sample4MotionPlan.Page page,LocalFinalEditPlan.Scene scene,long ms){
+        int n=page.beats.size(),cols=Sample4PagePlan.layoutColumns(page.beats),rows=(n+cols-1)/cols;
+        float cell=(W-88f)/cols;
+        float[] labelHeights=new float[rows];
+        for(int i=0;i<n;i++){
+            StaticLayout p=prefixes.get(i);
+            labelHeights[i/cols]=Math.max(labelHeights[i/cols],labels.get(i).getHeight()+(p==null?0:p.getHeight()+9));
+        }
+        float band=30;
+        for(float h:labelHeights)band+=h+45;
+        float top=bodyTop(),bottom=H-42-band;
+        float available=Math.max(80,bottom-top);
+        Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
+        float scale=Math.min((W-128f)/root.width(),available/root.height());
+        float left=(W-root.width()*scale)/2f,y=top+(available-root.height()*scale)/2f;
+        List<Sample4ArtworkSlots.Part> parts=sourcePage.layout.parts;
+        int[] counts=new int[n],seen=new int[n];
+        for(Sample4ArtworkSlots.Part part:parts)counts[part.beat]++;
+        long scroll=Sample4PagePlan.scrollStart(scene);
+        for(int i=0;i<parts.size();i++){
+            Sample4ArtworkSlots.Part part=parts.get(i);
+            Sample4MotionPlan.Beat b=page.beats.get(part.beat);
+            long next=part.beat+1<n?page.beats.get(part.beat+1).start:scroll;
+            long duration=Math.max(1,Math.min(next-b.start,Math.max(360,Math.min(1500,b.fillEnd-b.start))));
+            int rank=seen[part.beat]++;
+            long stagger=Math.min(180,Math.max(1,duration/(counts[part.beat]+1)));
+            long start=b.start+rank*stagger;
+            long end=Math.min(next,Math.min(scroll,b.start+duration));
+            float progress=Math.max(0,Math.min(1,(ms-start)/(float)Math.max(1,end-start)));
+            if(progress<=0)continue;
+            Sample4ArtworkSlots.Bounds q=part.bounds;
+            RectF d=new RectF(left+(q.l-root.l)*scale,y+(q.t-root.t)*scale,
+                left+(q.r-root.l)*scale,y+(q.b-root.t)*scale);
+            Sample4AdaptiveArtwork.Illustration a=sourcePage.illustrations.get(i);
+            if(a!=null)a.draw(c,d,progress,paint);
+            else if(supplements.get(i)!=null){
+                Sample4NativeSketch extra=supplements.get(i);
+                float ew=Math.min(d.width()*.68f,d.height()*.68f*extra.aspect()),eh=ew/extra.aspect();
+                extra.draw(c,new RectF(d.centerX()-ew/2,d.centerY()-eh/2,d.centerX()+ew/2,d.centerY()+eh/2),progress);
+            }
+        }
+        float labelTop=bottom+24;
+        for(int row=0;row<rows;row++){
+            int count=Math.min(cols,n-row*cols);
+            for(int col=0;col<count;col++){
+                int i=row*cols+col;Sample4MotionPlan.Beat b=page.beats.get(i);
+                float cx=W/2f+(col-(count-1)/2f)*cell;
+                long fade=Math.max(35,Math.min(230,(scroll-b.labelAt)/2));
+                float alpha=Sample4PagePlan.ease((ms-b.labelAt)/(float)fade);
+                drawLabel(c,labels.get(i),prefixes.get(i),cx,labelTop,alpha,b.highlighted(),n==1&&!b.highlighted(),cell);
+            }
+            labelTop+=labelHeights[row]+45;
+        }
+    }
     @Override public Bitmap getBitmap(long timeUs){
         long ms=timeUs/1000L;
         int index=plan.scenes.size()-1;
@@ -144,6 +206,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         c.save();c.translate(-W*scroll,0);
         Sample4MotionPlan.Page page=pages.get(index);
         if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/230f));
+        if(sourcePage!=null){
+            drawSourcePage(c,page,scene,ms);c.restore();return frame;
+        }
         int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
         float cell=(W-88f)/columns;
         float bodyTop=bodyTop();
@@ -161,7 +226,6 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             float cx=W/2f+(col-(count-1)/2f)*cell,y=bodyTop+rowH*row;
             StaticLayout label=labels.get(i),prefix=prefixes.get(i);
             Sample4NativeSketch sketch=sketches.get(i);
-            Sample4AdaptiveArtwork.Illustration source=sourceArt.get(i);
             float aspect=aspect(i);
             float baseline=Sample4PagePlan.rowBaseline(y,rowH,rowLabelHeights[row]);
             float maxW=Sample4PagePlan.iconWidth(n,cell),maxH=Sample4PagePlan.iconHeight(rowH,y,baseline);
@@ -178,8 +242,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                         Math.min(110,right-left),Sample4PagePlan.ease((ms-beat.start)/260f));
                 }
                 RectF dest=new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline);
-                if(source!=null)source.draw(c,dest,progress,paint);
-                else sketch.draw(c,dest,progress);
+                sketch.draw(c,dest,progress);
             }
             long labelFade=Math.max(35,Math.min(230,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
             float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);

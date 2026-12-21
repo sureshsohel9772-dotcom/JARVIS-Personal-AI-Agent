@@ -130,7 +130,7 @@ final class LocalFinalVideoService {
             String sceneId="scene_"+scene.number+"_";
             if(!page.heading.isEmpty())addCue(raw,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
             for(Sample4MotionPlan.Beat beat:page.beats){
-                boolean raster=beat.illustrationEligible()&&artworkScenes.contains(scene.number);
+                boolean raster=artworkScenes.contains(scene.number);
                 boolean visual=beat.icon!=null||raster;
                 if(!visual){
                     addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
@@ -250,6 +250,7 @@ final class LocalFinalVideoService {
             JSONArray sfxJson=new JSONArray();
             for(SoundEffectSynthesizer.SfxCue cue:sfxCues)sfxJson.put(cue.toJson());
             List<Integer> recovery=pages?exporter.artworkFallbackScenes():Collections.emptyList();
+            if(pages&&(adaptive.size()!=n||!recovery.isEmpty()))throw new IOException("Sample 4 source artwork coverage incomplete");
             JSONArray recoveryJson=new JSONArray();
             for(Integer number:recovery)recoveryJson.put(number);
             JSONArray adaptiveJson=new JSONArray();
@@ -270,6 +271,7 @@ final class LocalFinalVideoService {
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("encodedVisualCheck",pages?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
+                .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
                 .put("nativeRecoveryScenes",recoveryJson)
                 .put("adaptiveArtworkScenes",adaptiveJson)
                 .put("artworkTextCheck",pages?(adaptive.isEmpty()?"NATIVE_VECTOR_NO_AI_LETTERING":"OCR_SCREENED_ARTWORK_NATIVE_LABELS"):"NOT_RUN")

@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V9";
-    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V10";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode);}
     static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;

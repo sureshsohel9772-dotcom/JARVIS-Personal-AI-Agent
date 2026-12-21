@@ -158,7 +158,7 @@ public class Sample4MotionPlanTest {
         assertEquals(script,p.beats.get(0).label);
         assertTrue(Sample4ArtworkSlots.instruction(script).contains("Cell 1 meaning: "+script));
         assertTrue(Sample4ArtworkSlots.needsArtwork(p));
-        assertFalse(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
+        assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
         assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("सौर ऊर्जा")));
         String clauses="सूरज से ऊर्जा मिलती है। पैनल बिजली बनाते हैं।";
         Sample4MotionPlan.Page multi=Sample4ArtworkSlots.preview(clauses);
@@ -222,7 +222,7 @@ public class Sample4MotionPlanTest {
         assertTrue(Sample4ArtworkSlots.needsArtwork(p));
         assertTrue(Sample4ArtworkSlots.instruction("CCTV कैमरे").contains("not generic pictograms"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V8"));
-        assertFalse(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
+        assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
     }
     @Test public void specificCctvTasksHaveIndependentMeaningAndIllustration(){
         String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, DVR या NVR की स्थिति, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स की जांच कर सकते हैं।";
@@ -266,5 +266,39 @@ public class Sample4MotionPlanTest {
         assertEquals(5,p.beats.size());
         assertEquals(3,Sample4PagePlan.layoutColumns(p.beats));
         assertEquals(5,Sample4ArtworkSlots.columns(p.beats.size())); // generated source grid is independent
+    }
+    private static void block(int[] a,int w,int l,int t,int r,int b){
+        for(int y=t;y<b;y++)for(int x=l;x<r;x++)a[y*w+x]=0xff264767;
+    }
+    @Test public void unevenSourceArtKeepsAllOriginalPieces(){
+        int w=640,h=360;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);
+        block(a,w,10,70,185,280);block(a,w,240,120,320,320);
+        block(a,w,350,60,630,170);block(a,w,435,195,590,300);
+        assertTrue(Sample4ArtworkSlots.inspect(a,w,h,3).isEmpty());
+        Sample4ArtworkSlots.SourceLayout p=Sample4ArtworkSlots.sourceLayout(a,w,h,3);
+        assertTrue(p.valid());assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,p));
+        assertTrue(p.parts.size()>=3);assertFalse(p.parts.stream().anyMatch(v->v.supplement));
+    }
+    @Test public void connectedActionArtNeverReplacedEvenWhenSeveralLabels(){
+        int w=400,h=240;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);block(a,w,10,40,390,200);
+        Sample4ArtworkSlots.SourceLayout p=Sample4ArtworkSlots.sourceLayout(a,w,h,5);
+        assertEquals(1,p.parts.size());assertFalse(p.parts.get(0).supplement);
+        assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,p));
+    }
+    @Test public void verifiedBlankAlignedCellAllowsSupplementOnlyThere(){
+        int w=600,h=300;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);
+        block(a,w,40,60,160,240);block(a,w,440,60,560,240);
+        Sample4ArtworkSlots.SourceLayout p=Sample4ArtworkSlots.sourceLayout(a,w,h,3);
+        assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,p));assertEquals(3,p.parts.size());
+        assertTrue(p.parts.get(1).supplement);assertEquals(1,p.parts.get(1).beat);
+        assertFalse(p.parts.get(0).supplement);assertFalse(p.parts.get(2).supplement);
+    }
+    @Test public void greetingCanRevealMultipleSourceIconsWithoutLosingAny(){
+        int w=600,h=300;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);
+        for(int i=0;i<5;i++)block(a,w,20+i*115,100,90+i*115,200);
+        Sample4ArtworkSlots.SourceLayout p=Sample4ArtworkSlots.sourceLayout(a,w,h,1);
+        assertTrue(p.parts.size()>1);assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,p));
+        for(Sample4ArtworkSlots.Part part:p.parts)assertEquals(0,part.beat);
+        Arrays.fill(a,0xffffffff);assertFalse(Sample4ArtworkSlots.sourceLayout(a,w,h,1).valid());
     }
 }

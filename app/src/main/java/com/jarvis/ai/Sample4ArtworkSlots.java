@@ -33,10 +33,7 @@ final class Sample4ArtworkSlots {
         return Sample4MotionPlan.create(new LocalFinalEditPlan.Scene(1,0,12000,8000),script);
     }
     static boolean needsArtwork(Sample4MotionPlan.Page page){
-        if(page.beats.isEmpty()||page.beats.size()>MAX_SLOTS)return false;
-        // Prefer OCR-screened source illustrations for every visual beat, not just unknown topics.
-        for(Sample4MotionPlan.Beat b:page.beats)if(b.illustrationEligible())return true;
-        return false;
+        return !page.beats.isEmpty();
     }
     static String instruction(String script){
         Sample4MotionPlan.Page p=preview(script);
@@ -45,7 +42,7 @@ final class Sample4ArtworkSlots {
         if(n<1||n>MAX_SLOTS)return "Use separated text-free relevant line-art illustrations in the order of the scene script. No visible text. ";
         StringBuilder out=new StringBuilder("Make exactly ").append(n).append(" independent illustration cells in a ")
             .append(columns(n)).append("-column by ").append(rows(n)).append("-row equal grid, row-major, starting at top left. ")
-            .append("Keep EACH object within the central 80% of its own cell in both directions. Leave every gutter fully pure white. Do not draw grid lines, arrows between cells, decorations, letters, digits, or captions. ")
+            .append("Keep every relevant original object in the cell with generous white margins. Never omit illustrations needed by the script. Leave every gutter fully pure white. Do not draw grid lines, arrows between cells, decorations, letters, digits, or captions. ")
             .append("Render detailed, recognizable professional editorial illustrations of the specific object or action for each exact phrase, not generic pictograms, emoji or stick figures. Use coherent perspective, visible mechanical details and soft cyan fills. Vary viewpoint and composition when a topic repeats. For a process, illustrate the action (e.g., a technician checking equipment), not merely the noun. Never print the phrases. Empty unused last-row cells stay white. ");
         for(int i=0;i<n;i++)out.append("Cell ").append(i+1).append(" meaning: ").append(p.beats.get(i).label).append("; ");
         return out.toString();
@@ -90,6 +87,121 @@ final class Sample4ArtworkSlots {
             result.add(new Bounds(Math.max(l,minX-margin),Math.max(t,minY-margin),Math.min(r,maxX+1+margin),Math.min(b,maxY+1+margin)));
         }
         return result;
+    }
+    /** Source-first groups: cuts are permitted only across fully white gaps. */
+    static final class Part {
+        final Bounds bounds; final int beat; final boolean supplement;
+        Part(Bounds b,int i,boolean s){bounds=b;beat=i;supplement=s;}
+    }
+    static final class SourceLayout {
+        final Bounds canvas; final List<Part> parts;
+        SourceLayout(Bounds b,List<Part> p){canvas=b;parts=Collections.unmodifiableList(new ArrayList<>(p));}
+        boolean valid(){return canvas!=null&&!parts.isEmpty();}
+    }
+    private static Bounds trim(int[] a,int w,Bounds b){
+        int l=b.r,t=b.b,r=b.l,d=b.t;
+        for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++){
+            if(whiteEnough(a[y*w+x]))continue;
+            l=Math.min(l,x);t=Math.min(t,y);r=Math.max(r,x+1);d=Math.max(d,y+1);
+        }
+        return r<=l||d<=t?null:new Bounds(l,t,r,d);
+    }
+    private static boolean meaningful(int[] a,int w,Bounds b){
+        int n=0;
+        for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++){
+            int p=a[y*w+x];
+            if(ink(p)&&Math.min((p>>>16)&255,Math.min((p>>>8)&255,p&255))<160&&++n>=8)return true;
+        }
+        return false;
+    }
+    private static final class Cut {
+        final boolean vertical;final int at;final float score;
+        Cut(boolean v,int a,float s){vertical=v;at=a;score=s;}
+    }
+    private static Cut bestCut(int[] a,int w,Bounds b){
+        int[] cols=new int[b.width()],rows=new int[b.height()];
+        for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++)if(!whiteEnough(a[y*w+x])){
+            cols[x-b.l]++;rows[y-b.t]++;
+        }
+        Cut best=null;
+        for(int axis=0;axis<2;axis++){
+            int[] hist=axis==0?cols:rows;
+            int gap=Math.max(4,Math.round(hist.length*.025f)),side=Math.max(6,Math.round(hist.length*.07f));
+            for(int i=0;i<hist.length;){
+                if(hist[i]!=0){i++;continue;}
+                int start=i;while(i<hist.length&&hist[i]==0)i++;
+                int len=i-start;if(len<gap||start<side||hist.length-i<side)continue;
+                float score=(len/(float)hist.length)*(axis==0?1.15f:1f);
+                if(best==null||score>best.score)best=new Cut(axis==0,(axis==0?b.l:b.t)+(i+start)/2,score);
+            }
+        }
+        return best;
+    }
+    private static List<Bounds> splitGroups(int[] a,int w,Bounds root,int limit){
+        List<Bounds> groups=new ArrayList<>();groups.add(root);
+        while(groups.size()<limit){
+            int best=-1;Cut cut=null;
+            for(int i=0;i<groups.size();i++){
+                Cut c=bestCut(a,w,groups.get(i));
+                if(c!=null&&(cut==null||c.score>cut.score)){best=i;cut=c;}
+            }
+            if(cut==null)break;
+            Bounds b=groups.get(best);
+            Bounds first=trim(a,w,cut.vertical?new Bounds(b.l,b.t,cut.at,b.b):new Bounds(b.l,b.t,b.r,cut.at));
+            Bounds second=trim(a,w,cut.vertical?new Bounds(cut.at,b.t,b.r,b.b):new Bounds(b.l,cut.at,b.r,b.b));
+            if(first==null||second==null)break;
+            groups.set(best,first);groups.add(best+1,second);
+        }
+        return groups;
+    }
+    /** Only genuinely independent grid cells with at least two source anchors
+     * can license supplementary icons; irregular pictures are never replaced. */
+    private static SourceLayout aligned(int[] a,int w,int h,int n,Bounds root){
+        if(n<2||n>MAX_SLOTS)return null;
+        int cols=columns(n),rows=rows(n),anchors=0,missing=0;
+        List<Part> out=new ArrayList<>();
+        for(int i=0;i<cols*rows;i++){
+            Bounds cell=new Bounds(i%cols*w/cols,i/cols*h/rows,(i%cols+1)*w/cols,(i/cols+1)*h/rows);
+            Bounds b=trim(a,w,cell);
+            if(b==null){if(i<n){missing++;out.add(new Part(cell,i,true));}continue;}
+            int px=Math.max(2,cell.width()/14),py=Math.max(2,cell.height()/14);
+            if(i>=n||!meaningful(a,w,b)||b.l<cell.l+px||b.r>cell.r-px||b.t<cell.t+py||b.b>cell.b-py)return null;
+            anchors++;
+            for(Bounds group:splitGroups(a,w,b,4))out.add(new Part(group,i,false));
+        }
+        return anchors>=2&&missing<=anchors?new SourceLayout(missing==0?root:new Bounds(0,0,w,h),out):null;
+    }
+    static SourceLayout sourceLayout(int[] a,int w,int h,int beats){
+        if(w<64||h<64||beats<1||a.length!=(long)w*h)return new SourceLayout(null,Collections.emptyList());
+        Bounds root=trim(a,w,new Bounds(0,0,w,h));
+        if(root==null||!meaningful(a,w,root))return new SourceLayout(null,Collections.emptyList());
+        SourceLayout exact=aligned(a,w,h,beats,root);
+        if(exact!=null)return exact;
+        List<Bounds> groups=splitGroups(a,w,root,Math.max(4,Math.min(16,beats*3)));
+        List<Part> parts=new ArrayList<>();
+        for(int i=0;i<groups.size();i++){
+            int beat=groups.size()<=1?0:groups.size()<beats?
+                Math.round(i*(beats-1f)/(groups.size()-1)):Math.min(beats-1,i*beats/groups.size());
+            parts.add(new Part(groups.get(i),beat,false));
+        }
+        return new SourceLayout(root,parts);
+    }
+    /** All source pixels outside the white background must be retained once. */
+    static boolean coversSource(int[] pixels,int w,int h,SourceLayout layout){
+        if(!layout.valid())return false;
+        long total=0,kept=0;
+        for(int pixel:pixels)if(!whiteEnough(pixel))total++;
+        for(int i=0;i<layout.parts.size();i++){
+            Part p=layout.parts.get(i);if(p.supplement)continue;
+            Bounds b=p.bounds;
+            if(b.l<0||b.t<0||b.r>w||b.b>h)return false;
+            for(int j=0;j<i;j++){
+                Part q=layout.parts.get(j);if(q.supplement)continue;
+                Bounds a=q.bounds;if(b.l<a.r&&a.l<b.r&&b.t<a.b&&a.t<b.b)return false;
+            }
+            for(int y=b.t;y<b.b;y++)for(int x=b.l;x<b.r;x++)if(!whiteEnough(pixels[y*w+x]))kept++;
+        }
+        return total>0&&total==kept;
     }
     private Sample4ArtworkSlots(){}
 }

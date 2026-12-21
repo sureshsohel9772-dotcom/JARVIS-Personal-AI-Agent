@@ -82,14 +82,14 @@ public class GoogleFlowRealUiRegressionTest {
             if ("GOOGLE_FLOW_VIDEO_GENERATION".equals(step.stepKey)) {
                 // Step 7 must NOT see Meta AI's stale com.facebook.stella in active liveDiagnostics
                 assertNotEquals("com.facebook.stella", task.liveDiagnostics.resolvedTargetPackage);
-                assertEquals("google_flow", task.liveDiagnostics.expectedTargetApp);
+                assertEquals("", task.liveDiagnostics.expectedTargetApp);
                 assertEquals("", task.liveDiagnostics.imageGenerationStatus);
                 // Meta AI diagnostics remain preserved in stepDiagnosticsHistory
                 LiveDiagnostics archivedMeta = task.stepDiagnosticsHistory.get("META_AI_IMAGE_GENERATION");
                 assertNotNull(archivedMeta);
                 assertEquals("com.facebook.stella", archivedMeta.resolvedTargetPackage);
                 assertEquals(4, archivedMeta.verifiedImageCount);
-                return StepOutcome.waitingUser("Inspecting Flow", "FLOW_INSPECT_OK", "Continue");
+                return StepOutcome.waitingUser("Inspecting native inputs", "LOCAL_ANIMATION_TEST_WAIT", "Continue");
             }
             return StepOutcome.completed("ok: " + step.stepKey);
         }, 10L);
@@ -112,7 +112,7 @@ public class GoogleFlowRealUiRegressionTest {
         assertNotNull(snap.currentTask);
         assertEquals("GOOGLE_FLOW_VIDEO_GENERATION", snap.currentTask.getCurrentStep().stepKey);
         LiveDiagnostics activeDiag = snap.currentTask.liveDiagnostics;
-        assertEquals("google_flow", activeDiag.expectedTargetApp);
+        assertEquals("", activeDiag.expectedTargetApp);
         assertNotEquals("com.facebook.stella", activeDiag.resolvedTargetPackage);
         assertEquals("", activeDiag.imageGenerationStatus);
 

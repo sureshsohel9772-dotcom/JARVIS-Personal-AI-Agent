@@ -262,8 +262,8 @@ public class JarvisBridgeValidationTest {
         assertTrue(html.contains("id=\"flowAutomationReportCard\""));
         assertTrue(html.contains("id=\"flowReportSummary\""));
         assertTrue(html.contains("id=\"flowDiagnosticsList\""));
-        assertTrue(html.contains("id=\"retryFlowSceneBtn\""));
-        assertTrue(html.contains("id=\"skipFlowSceneBtn\""));
+        assertFalse(html.contains("id=\"retryFlowSceneBtn\""));
+        assertFalse(html.contains("id=\"skipFlowSceneBtn\""));\n        assertTrue(html.contains("JARVIS Internal Animation Report"));\n        assertTrue(html.contains("META_IMAGES_DIRECT_V1"));
         assertTrue(html.contains("retryFlowScene"));
         assertTrue(html.contains("skipFlowScene"));
         assertTrue(html.contains("getFlowReport"));

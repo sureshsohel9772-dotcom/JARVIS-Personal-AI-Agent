@@ -100,7 +100,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         // Reserve real space for all labels, then center the uncut art above them.
         // When one illustration explains multiple spoken phrases, stack those
         // complete phrases immediately beneath the same illustration.
-        float band=Math.min((H-top)*.55f,Math.max(166,65+118*maxStack));
+        float band=Math.min((H-top)*.60f,Math.max(205,75+135*maxStack));
         float bottom=H-45-band,available=Math.max(80,bottom-top);
         Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
         artScale=Math.min((W-128f)/root.width(),available/root.height());
@@ -114,7 +114,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             Sample4SourceTimeline.LabelGroup group=groups.get(g);
             float cx=centers[g],left=g==0?40:(centers[g-1]+cx)/2f;
             float right=g==groups.size()-1?W-40:(cx+centers[g+1])/2f;
-            float cell=Math.max(40,2*Math.min(cx-left,right-cx)-16);
+            // Use the entire non-overlapping label column rather than the symmetric
+            // width around an off-centre icon. The column centre stays near the artwork
+            // and avoids tiny labels on illustrations near the edge.
+            float cell=Math.max(40,right-left-24);
+            float labelCx=(left+right)/2f;
             float labelTop=artTop+(group.bottom-root.t)*artScale+30;
             float room=Math.max(40,H-45-labelTop);
             int budget=Math.max(26,(int)(room/group.beats.size()-18));
@@ -133,7 +137,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             float fitted=Math.min(1f,room/Math.max(1,total+22));
             float y=labelTop;
             for(int i:group.beats){
-                sourceLabelCenters[i]=cx;sourceLabelWidths[i]=cell;
+                sourceLabelCenters[i]=labelCx;sourceLabelWidths[i]=cell;
                 sourceLabelTops[i]=y;sourceLabelScales[i]=fitted;
                 y+=(labelHeight(i)+18)*fitted;
             }
@@ -296,4 +300,5 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         try{super.release();}finally{clearSourceArt();if(!frame.isRecycled())frame.recycle();if(!backdrop.isRecycled())backdrop.recycle();}
     }
 }
+
 

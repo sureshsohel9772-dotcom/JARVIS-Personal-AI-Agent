@@ -43,7 +43,7 @@ public final class TaskModels {
         CHATGPT_IMAGE_PROMPT_GENERATION("ChatGPT Image Prompt Generation", false, "chatgpt"),
         CHATGPT_ANIMATION_PROMPT_GENERATION("ChatGPT Animation Prompt Generation", false, "chatgpt"),
         META_AI_IMAGE_GENERATION("Meta AI Image Generation", true, "meta_ai"),
-        GOOGLE_FLOW_VIDEO_GENERATION("Google Flow Video Generation", true, "google_flow"),
+        GOOGLE_FLOW_VIDEO_GENERATION("JARVIS Internal Animation Preparation", false, ""),
         VN_EDITOR_HANDOFF("JARVIS Automatic Video Editing", false, ""),
         FINAL_OUTPUT_VERIFICATION("Final Output Verification", false, "");
 
@@ -170,13 +170,14 @@ public final class TaskModels {
             }
             String key=json.optString("stepKey", "");
             boolean localEdit=ProductionStepType.VN_EDITOR_HANDOFF.name().equals(key);
+            boolean localAnimation=ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.name().equals(key);
             boolean localFinal=ProductionStepType.FINAL_OUTPUT_VERIFICATION.name().equals(key);
             return new TaskStepRecord(
                 json.optInt("index", 0),
                 key,
-                localEdit?ProductionStepType.VN_EDITOR_HANDOFF.displayName:json.optString("label", ""),
-                (localEdit||localFinal)?false:json.optBoolean("requiresUserConfirmation", false),
-                (localEdit||localFinal)?"":json.optString("targetApp", ""),
+                localAnimation?ProductionStepType.GOOGLE_FLOW_VIDEO_GENERATION.displayName:localEdit?ProductionStepType.VN_EDITOR_HANDOFF.displayName:json.optString("label", ""),
+                (localAnimation||localEdit||localFinal)?false:json.optBoolean("requiresUserConfirmation", false),
+                (localAnimation||localEdit||localFinal)?"":json.optString("targetApp", ""),
                 parsedStatus,
                 json.optString("detail", ""),
                 json.optInt("attempts", 0),
@@ -885,3 +886,4 @@ public final class TaskModels {
         }
     }
 }
+

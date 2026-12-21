@@ -95,6 +95,7 @@ public final class YouTubeWorkflowPlanner {
             artifacts.put("title", project.title);
             artifacts.put("voiceOverSha256", project.voiceOverSha256);
             artifacts.put("sceneCount", scenes.size());
+            artifacts.put("videoProductionRoute", LocalFinalVideoService.NATIVE_ROUTE);
 
             JSONArray sceneArr = new JSONArray();
             for (int i = 0; i < scenes.size(); i++) {
@@ -207,4 +208,5 @@ public final class YouTubeWorkflowPlanner {
         return sb.toString().trim();
     }
 }
+
 

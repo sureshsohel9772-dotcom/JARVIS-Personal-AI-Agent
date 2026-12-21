@@ -30,7 +30,6 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     private final ArtifactVerifier artifactVerifier;
     private final ChatGptStepAutomation chatGptAutomation;
     private final MetaAiStepAutomation metaAiAutomation;
-    private final GoogleFlowStepAutomation googleFlowAutomation;
     private final LocalFinalVideoService finalEditor;
     private final LocalFinalVideoPublisher finalPublisher;
     private final java.util.concurrent.atomic.AtomicLong editorEpoch=new java.util.concurrent.atomic.AtomicLong();
@@ -112,13 +111,6 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             resolvedPermController,
             MediaStoreImageScanner.createAndroidScanner(appContext, 600L),
             new ImageArtifactImporter(appContext, projectRepository, artifactVerifier)
-        );
-        this.googleFlowAutomation = new GoogleFlowStepAutomation(
-            appContext,
-            projectRepository,
-            automationDriver,
-            artifactVerifier,
-            resolvedPermController
         );
         finalEditor=new LocalFinalVideoService(projectRepository,artifactVerifier,new AndroidLocalFinalExporter(appContext),appContext.getCacheDir());
         finalPublisher=new LocalFinalVideoPublisher(appContext);
@@ -207,13 +199,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 );
                 break;
             case GOOGLE_FLOW_VIDEO_GENERATION:
-                outcome = googleFlowAutomation.execute(
-                    task.projectId,
-                    Math.max(task.retryCount, step.attempts),
-                    sink != null
-                        ? diag -> sink.onDiagnosticsUpdated(task.projectId, diag)
-                        : null
-                );
+                outcome = prepareNativeAnimation(task.projectId,epoch);
                 break;
             case VN_EDITOR_HANDOFF:
                 outcome = executeLocalEditor(task.projectId,epoch,sink);
@@ -304,6 +290,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             existing.put("voiceOverSha256", fresh.optString("voiceOverSha256", loaded.project.voiceOverSha256));
             existing.put("originalScriptSha256", scriptSha);
             existing.put("sceneCount", scenes.size());
+            existing.put("videoProductionRoute",LocalFinalVideoService.NATIVE_ROUTE);
             existing.put("scenes", fresh.optJSONArray("scenes"));
             existing.put("imagePromptTemplate", fresh.optString("imagePromptTemplate", ""));
             existing.put("animationPromptTemplate", fresh.optString("animationPromptTemplate", ""));
@@ -321,6 +308,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
 
                 existing.remove("generatedImages");
                 existing.remove("generatedClips");
+                existing.remove("nativePreparedScenes");
+                existing.remove("nativePreparedSignature");
                 existing.remove("vnEditingSequence");
                 existing.remove("finalExportedVideo");
             }
@@ -334,8 +323,26 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         );
     }
 
+    /** Step 7 verifies the original assets, not disposable intermediate videos. The
+     * stable legacy step key is retained so existing tasks can Resume after upgrading. */
+    private StepOutcome prepareNativeAnimation(String id,long epoch){
+        try{
+            LocalFinalVideoService.check(()->editorEpoch.get()!=epoch);
+            int count=finalEditor.prepareNativeInputs(id,()->editorEpoch.get()!=epoch);
+            // Return to our own dashboard if Meta AI (or an old Flow session) is visible.
+            // No external app is launched and rendering does not depend on dashboard focus.
+            JarvisAccessibilityService.openWorkflowPermissionDashboard(appContext);
+            return StepOutcome.completed("JARVIS internal animation ready: "+count+" original images verified; no Google Flow clips required.");
+        }catch(InterruptedException e){
+            return StepOutcome.waitingUser("Internal preparation paused; original files safe.","LOCAL_ANIMATION_INTERRUPTED","Resume दबाएँ।");
+        }catch(Exception e){
+            return StepOutcome.waitingUser("JARVIS source verification: "+e.getMessage(),"LOCAL_ANIMATION_INPUT_INVALID","Meta AI images और मूल voice-over जाँचें, फिर Resume दबाएँ।");
+        }
+    }
+
     private StepOutcome executeLocalEditor(String id,long epoch,DiagnosticsSink sink){
         try{
+            finalEditor.prepareNativeInputs(id,()->editorEpoch.get()!=epoch);
             ArtifactCheckResult a=finalEditor.render(id,()->editorEpoch.get()!=epoch,action->{
                 if(sink!=null&&editorEpoch.get()==epoch){
                     TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
@@ -470,6 +477,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             try{
                 ProjectResult p=projectRepository.loadProject(projectId);
                 if(!p.ok||p.project==null||expectedSha.length()!=64
+                    ||finalVid.optString("inputSignature").isEmpty()
                     ||!LocalFinalVideoService.outputSignature(p.project,artifacts,finalVid).equals(finalVid.optString("inputSignature"))
                     ||!audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256")))
                     throw new java.io.IOException("Local output inputs changed");
@@ -594,6 +602,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         return hex.substring(0, 12) + "…";
     }
 }
+
 
 
 

@@ -1280,7 +1280,7 @@ function getYoutubeMemory() {
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
-      Images और Google Flow clips को Scene 1 → Scene N क्रम में Import करें। हर clip Import होने पर JARVIS अगला Scene शुरू करेगा।
+      Meta AI images Scene 1 → Scene N क्रम में verified होते ही JARVIS अंदर ही animation और final MP4 तैयार करेगा। Google Flow clips की जरूरत नहीं है।
     </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
       <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
@@ -1294,20 +1294,11 @@ function getYoutubeMemory() {
     </div>
     <div id="flowAutomationReportCard" style="margin-top:10px;padding-top:10px;border-top:1px solid #334155;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-        <strong style="color:#a78bfa;">🎥 Google Flow Automation Report &amp; Diagnostics</strong>
+        <strong style="color:#a78bfa;">🎥 JARVIS Internal Animation Report</strong>
         <button id="refreshFlowReportBtn" type="button" onclick="refreshFlowReportFromDashboard()" style="font-size:12px;padding:6px 10px;background:#334155;color:#e2e8f0;">📊 Refresh Report</button>
       </div>
-      <div id="flowReportSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">Google Flow scene report यहाँ दिखेगा।</div>
-      <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;">
-        <div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;width:100%;">
-          <button type="button" onclick="switchVideoModeFromDashboard(true,false)" style="font-size:12px;background:#16a34a;color:#052e16">Original Image Animation · बाकी Scenes</button>
-          <button type="button" onclick="switchVideoModeFromDashboard(true,true)" style="font-size:12px;background:#15803d;color:white">Original Image Animation · सभी Scenes दोबारा</button>
-          <button type="button" onclick="switchVideoModeFromDashboard(false,false)" style="font-size:12px;background:#334155;color:#f1f5f9">Google Flow mode</button>
-          <small style="display:block;width:100%;color:#94a3b8">Step 7 WAITING_USER में विकल्प बदलें। Local: 16:9, मूल image pixels, बिना आवाज़; पुरानी clips की files सुरक्षित।</small>
-        </div>
-        <button id="retryFlowSceneBtn" type="button" onclick="retryFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#0ea5e9;color:#082f49;">🔁 Retry Failed Scene</button>
-        <button id="skipFlowSceneBtn" type="button" onclick="skipFailedFlowSceneFromDashboard()" style="font-size:12px;padding:8px 12px;background:#f59e0b;color:#422006;">⏭ Skip Failed Scene</button>
-      </div>
+      <div id="flowReportSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">Verified image preparation और final rendering यहाँ दिखेंगे।</div>
+      <small style="display:block;color:#94a3b8;margin-top:8px">Step 7: source verification · Step 8: native animation + voice-over · Step 9: MP4 Gallery export. Pause/Resume से जारी रखें।</small>
       <div id="flowDiagnosticsList" style="display:none;margin-top:8px;max-height:160px;overflow-y:auto;padding:8px;border-radius:6px;background:#020617;border:1px solid #1e293b;font-size:11px;color:#94a3b8;line-height:1.4;"></div>
     </div>
   </div>
@@ -1936,92 +1927,23 @@ function renderGoogleFlowReport(flowReport, artifacts) {
   const skipBtn = document.getElementById("skipFlowSceneBtn");
   if (!summaryEl) return;
 
-  let rep = flowReport;
-  if (!rep && artifacts) {
-    const animCount = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
-    const total = Math.max(animCount, artifacts.sceneCount || 0);
-    const clipsCount = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
-    const scenesArr = Array.isArray(artifacts.googleFlowScenes) ? artifacts.googleFlowScenes : [];
-    const diagsArr = Array.isArray(artifacts.googleFlowDiagnostics) ? artifacts.googleFlowDiagnostics : [];
-    rep = {
-      totalScenes: total,
-      completedScenes: clipsCount,
-      pendingScenes: Math.max(0, total - clipsCount),
-      failedScenes: scenesArr.filter(function(s) { return s && s.state === "FAILED"; }).length,
-      skippedScenes: scenesArr.filter(function(s) { return s && s.state === "SKIPPED"; }).length,
-      downloadedVideos: clipsCount,
-      verifiedVideos: clipsCount,
-      lastSuccessfulScene: clipsCount,
-      currentScene: artifacts.googleFlowCurrentScene || artifacts.googleFlowStageScene || 0,
-      currentAutomationState: artifacts.googleFlowCurrentState || artifacts.googleFlowStage || "IDLE",
-      lastError: artifacts.googleFlowLastError || "",
-      scenes: scenesArr,
-      diagnostics: diagsArr
-    };
-  }
-  if (!rep) {
-    lastRenderedFlowReport = null;
-    summaryEl.innerHTML = "कोई Google Flow डेटा अभी मौजूद नहीं है।";
-    if (diagEl) {
-      diagEl.style.display = "none";
-      diagEl.innerHTML = "";
-    }
-    if (retryBtn) retryBtn.disabled = false;
-    if (skipBtn) skipBtn.disabled = false;
+  if (diagEl) { diagEl.style.display = "none"; diagEl.innerHTML = ""; }
+  lastRenderedFlowReport = null;
+  if (!artifacts) {
+    // A legacy report-only event must not replace the native preparation status.
+    if (!summaryEl.dataset.nativeStatus) summaryEl.textContent = "Meta AI images verify होने के बाद local animation शुरू होगा।";
     return;
   }
-  lastRenderedFlowReport = rep;
+  summaryEl.dataset.nativeStatus = "1";
+  const total = artifacts.sceneCount || 0;
+  const prepared = artifacts.videoProductionRoute === "META_IMAGES_DIRECT_V1" ? (artifacts.nativePreparedScenes || 0) : 0;
+  const finalVid = artifacts.finalExportedVideo || {};
+  const rendered = finalVid.verified && finalVid.inputRoute === "META_IMAGES_DIRECT_V1";
+  summaryEl.innerHTML = "• Mode: JARVIS internal · Google Flow not required<br>" +
+    "• Prepared images: " + prepared + "/" + total +
+    "<br>• Native render: " + (rendered ? "✅ Verified MP4" : "Pending / see LIVE Activity") +
+    "<br>• Gallery: " + (rendered && finalVid.galleryVerified ? "✅ Published" : "Pending");
 
-  const sceneRows = Array.isArray(rep.scenes) ? rep.scenes : [];
-  const badges = sceneRows.map(function(s) {
-    const sn = s.sceneNumber || "?";
-    const st = String(s.state || "PENDING");
-    let icon = "⬜";
-    if (st === "COMPLETED") icon = "✅";
-    else if (st === "FAILED") icon = "❌";
-    else if (st === "SKIPPED") icon = "⏭";
-    else if (st === "WAITING_USER") icon = "⏸";
-    else if (st !== "PENDING") icon = "⚡";
-    return "<span style='display:inline-block;margin:2px 4px 2px 0;padding:2px 6px;border-radius:4px;background:#1e293b;'>"
-      + icon + " S" + escapeHtmlSafe(String(sn)) + ": " + escapeHtmlSafe(st) + "</span>";
-  }).join("");
-
-  const errLine = rep.lastError
-    ? ("<br><span style='color:#fca5a5;'>Last Error: " + escapeHtmlSafe(rep.lastError) + "</span>")
-    : "";
-  summaryEl.innerHTML =
-    "• Video mode: " + (artifacts && artifacts.googleFlowVideoMode === "ORIGINAL_IMAGE_LOCAL" ? "Original Image Animation (local)" : "Google Flow") + "<br>" +
-    "• Scenes: " + (rep.completedScenes || 0) + "/" + (rep.totalScenes || 0) + " completed" +
-    " | Pending: " + (rep.pendingScenes || 0) +
-    " | Failed: " + (rep.failedScenes || 0) +
-    " | Skipped: " + (rep.skippedScenes || 0) +
-    "<br>• Downloaded/Verified Clips: " + (rep.downloadedVideos || 0) + "/" + (rep.verifiedVideos || 0) +
-    " | Last OK: " + (rep.lastSuccessfulScene ? ("Scene " + rep.lastSuccessfulScene) : "—") +
-    " | Active: " + (rep.currentScene ? ("Scene " + rep.currentScene) : "—") +
-    " (" + escapeHtmlSafe(rep.currentAutomationState || "IDLE") + ")" +
-    errLine +
-    (badges ? ("<div style='margin-top:6px;'>" + badges + "</div>") : "");
-
-  if (diagEl) {
-    const diags = Array.isArray(rep.diagnostics) ? rep.diagnostics : [];
-    if (diags.length === 0) {
-      diagEl.style.display = "none";
-      diagEl.innerHTML = "";
-    } else {
-      diagEl.style.display = "block";
-      diagEl.innerHTML = diags.slice(-8).reverse().map(function(d) {
-        const ts = escapeHtmlSafe((d.timestampIso || "").slice(11, 19) || "");
-        const act = escapeHtmlSafe((d.action || "") + " -> " + (d.result || ""));
-        const err = d.errorDetails ? (" | " + escapeHtmlSafe(d.errorDetails)) : "";
-        return "<div style='padding:2px 0;border-bottom:1px solid #0f172a;'>"
-          + "[" + ts + "] S" + escapeHtmlSafe(String(d.sceneNumber || 0))
-          + " [" + escapeHtmlSafe(d.automationState || "") + "] "
-          + act + err
-          + (d.foregroundPackage ? (" (" + escapeHtmlSafe(d.foregroundPackage) + ")") : "")
-          + "</div>";
-      }).join("");
-    }
-  }
 }
 window.renderGoogleFlowReport = renderGoogleFlowReport;
 
@@ -2118,7 +2040,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       const imgPrompts = Array.isArray(artifacts.chatgptImagePrompts) ? artifacts.chatgptImagePrompts.length : 0;
       const animPrompts = Array.isArray(artifacts.chatgptAnimationPrompts) ? artifacts.chatgptAnimationPrompts.length : 0;
       const images = Array.isArray(artifacts.generatedImages) ? artifacts.generatedImages.length : 0;
-      const clips = Array.isArray(artifacts.generatedClips) ? artifacts.generatedClips.length : 0;
+      const prepared = artifacts.videoProductionRoute === "META_IMAGES_DIRECT_V1" ? (artifacts.nativePreparedScenes || 0) : 0;
       const finalVid = artifacts.finalExportedVideo || null;
       let finalLine = "⏳ Automatic export pending";
       if (finalVid && finalVid.verified) {
@@ -2136,9 +2058,10 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Image Prompts: " + (artifacts.chatgptImagePromptsVerified ? ("✅ " + imgPrompts) : ("⏳ " + imgPrompts + "/" + (artifacts.sceneCount || 0) + " saved")) +
           " | Animation Prompts: " + (artifacts.chatgptAnimationPromptsVerified ? ("✅ " + animPrompts) : ("⏳ " + animPrompts + "/" + (artifacts.sceneCount || 0) + " saved")),
         "• Meta AI Images: " + (images > 0 ? ("✅ " + images + " verified") : "⏳ 0") +
-          " | Video Clips: " + (clips > 0 ? ("✅ " + clips + "/" + (animPrompts || artifacts.sceneCount || 0) + " verified") : "⏳ 0"),
+          " | Internal Animation: " + prepared + "/" + (artifacts.sceneCount || 0) + " images prepared",
         "• Final MP4: " + finalLine
       ];
+      if (finalVid && finalVid.inputRoute === "META_IMAGES_DIRECT_V1") lines.push("• Direct native render: original images + voice-over, no external video clips");
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
       if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (finalVid.subtitleTiming === "ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES" ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13"].includes(finalVid.renderMode)) {
@@ -3016,5 +2939,6 @@ document.addEventListener("visibilitychange", function() {
 
 </body>
 </html>
+
 
 

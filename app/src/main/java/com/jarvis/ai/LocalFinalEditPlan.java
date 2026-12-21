@@ -33,8 +33,11 @@ final class LocalFinalEditPlan {
     static LocalFinalEditPlan create(List<String> scripts,List<Long> lengths,long duration){
         return create(scripts,lengths,duration,null);
     }
+    static LocalFinalEditPlan createNative(List<String> scripts,long duration,Sample4NarrationClock clock){
+        return create(scripts,null,duration,clock);
+    }
     static LocalFinalEditPlan create(List<String> scripts,List<Long> lengths,long duration,Sample4NarrationClock clock){
-        if(scripts.isEmpty()||scripts.size()!=lengths.size()||duration<scripts.size()*250L)
+        if(scripts.isEmpty()||(lengths!=null&&scripts.size()!=lengths.size())||duration<scripts.size()*250L)
             throw new IllegalArgumentException("Invalid narration timeline");
         LocalFinalEditPlan p=new LocalFinalEditPlan(duration);
         if(clock!=null&&!clock.usable())clock=null;
@@ -50,8 +53,8 @@ final class LocalFinalEditPlan {
                 long hi=Math.min(duration-nextMin*(scripts.size()-1-i),end+500);
                 if(lo<=hi)end=clock.sceneBoundary(end,lo,hi);
             }
-            if(end<=start||lengths.get(i)<=0)throw new IllegalArgumentException("Empty scene duration");
-            Scene scene=new Scene(i+1,start,end,lengths.get(i),clock);
+            if(end<=start||(lengths!=null&&lengths.get(i)<=0))throw new IllegalArgumentException("Empty scene duration");
+            Scene scene=new Scene(i+1,start,end,lengths==null?end-start:lengths.get(i),clock);
             if(scene.speed()<.08f||scene.speed()>12f)throw new IllegalArgumentException("Scene "+(i+1)+" narration length differs too much");
             p.scenes.add(scene);
             List<String> parts=chunks(s);long weights=0,done=0,begin=start;
@@ -67,5 +70,6 @@ final class LocalFinalEditPlan {
     }
     Cue cueAt(long ms){for(Cue c:cues)if(ms>=c.start&&ms<c.end)return c;return null;}
 }
+
 
 

@@ -8,6 +8,7 @@ import org.json.*;
 /** Verified, resumable automatic final export. Never changes the input script, clips or voice file. */
 final class LocalFinalVideoService {
     static final String SOURCE="jarvis_local_editor";
+    static final String NATIVE_ROUTE="META_IMAGES_DIRECT_V1";
     interface Cancellation {boolean cancelled();}
     interface Progress {void report(String value);}
     static final class AudioInfo {
@@ -53,9 +54,61 @@ final class LocalFinalVideoService {
         return ProjectRepository.computeSha256Hex(b.toString().getBytes(StandardCharsets.UTF_8));
     }
     static String outputSignature(ProjectRepository.YouTubeProject p,JSONObject art,JSONObject meta){
+        if(NATIVE_ROUTE.equals(meta.optString("inputRoute")))
+            return nativeSignature(p,art,meta.optString("renderMode"));
         return Sample4PagePlan.isNativeMode(meta.optString("renderMode"))?
             artworkSignature(p,art.optJSONArray("generatedClips"),art.optJSONArray("generatedImages"),meta.optString("renderMode")):
             signature(p,art.optJSONArray("generatedClips"));
+    }
+    /** Binds native exports to ordered verified image identities, the exact
+     * scene script, and original audio; legacy clip metadata is deliberately irrelevant. */
+    static String nativeSignature(ProjectRepository.YouTubeProject p,JSONObject art,String mode){
+        if(p==null||art==null||!Sample4PagePlan.isNativeMode(mode))return "";
+        JSONArray images=art.optJSONArray("generatedImages"),rows=art.optJSONArray("scenes");
+        int n=art.optInt("sceneCount");
+        if(n<1||images==null||rows==null||images.length()!=n||rows.length()!=n)return "";
+        StringBuilder combined=new StringBuilder(),key=new StringBuilder(NATIVE_ROUTE).append('|').append(mode)
+            .append('|').append(p.scriptSha256).append('|').append(p.voiceOverSha256);
+        for(int i=0;i<n;i++){
+            JSONObject image=images.optJSONObject(i),row=rows.optJSONObject(i);
+            if(image==null||row==null||image.optInt("sceneNumber")!=i+1||row.optInt("sceneNumber")!=i+1)return "";
+            String sha=image.optString("sha256"),script=row.optString("scriptExcerpt");
+            if(!sha.matches("[0-9a-fA-F]{64}")||LocalFinalEditPlan.normalize(script).isEmpty())return "";
+            if(i>0)combined.append(' ');
+            combined.append(script);
+            key.append('|').append(i+1).append(':').append(sha).append(':')
+                .append(ProjectRepository.computeSha256Hex(script.getBytes(StandardCharsets.UTF_8)));
+        }
+        if(!LocalFinalEditPlan.normalize(combined.toString()).equals(LocalFinalEditPlan.normalize(p.originalScript)))return "";
+        return ProjectRepository.computeSha256Hex(key.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    private List<File> verifiedArtwork(String id,JSONObject art,Cancellation cancel)throws Exception{
+        List<File> result=new ArrayList<>();JSONArray images=art.optJSONArray("generatedImages");
+        for(int i=0;i<images.length();i++){
+            check(cancel);JSONObject row=images.getJSONObject(i);
+            File f=repo.resolveArtifactFile(id,row.optString("relativePath"));
+            if(!verifier.verifyImageFile(f,row.optString("sha256")).verified)throw new IOException("Scene "+(i+1)+" artwork not verified");
+            result.add(f);
+        }
+        return result;
+    }
+    int prepareNativeInputs(String id,Cancellation cancel)throws Exception{
+        check(cancel);
+        ProjectRepository.ProjectResult p=repo.loadProject(id);
+        if(!p.ok||p.project==null||!repo.verifyProjectAudio(id).verified)throw new IOException("Original voice-over not verified");
+        JSONObject art=repo.loadWorkflowArtifacts(id);
+        String sig=nativeSignature(p.project,art,Sample4PagePlan.MODE);
+        if(sig.isEmpty())throw new IOException("All ordered images and exact scene scripts required");
+        int n=verifiedArtwork(id,art,cancel).size();
+        check(cancel);
+        if(!repo.updateWorkflowArtifacts(id,data->{
+            if(cancel.cancelled()||!sig.equals(nativeSignature(p.project,data,Sample4PagePlan.MODE)))
+                throw new JSONException("Native inputs changed");
+            data.put("videoProductionRoute",NATIVE_ROUTE);
+            data.put("nativePreparedScenes",n);
+            data.put("nativePreparedSignature",sig);
+        }))throw new IOException("Native preparation checkpoint could not be saved");
+        return n;
     }
     static ArtifactVerifier.ArtifactCheckResult verify(ArtifactVerifier v,File f,String sha,long duration)throws IOException{
         ArtifactVerifier.ArtifactCheckResult a=v.verifyFinalMp4Output(f,sha);
@@ -198,23 +251,31 @@ final class LocalFinalVideoService {
         if(!p.ok||p.project==null||!repo.verifyProjectAudio(id).verified)throw new IOException("Original voice-over not verified");
         JSONObject art=repo.loadWorkflowArtifacts(id);if(art==null)throw new IOException("Workflow data missing");
         JSONArray clips=art.optJSONArray("generatedClips"),rows=art.optJSONArray("scenes");
-        int n=art.optInt("sceneCount");if(n<1||clips==null||rows==null||clips.length()!=n||rows.length()!=n)throw new IOException("All ordered scenes and clips required");
+        boolean pages=exporter.usesSample4Pages();
+        boolean direct=pages;
+        int n=art.optInt("sceneCount");
+        if(n<1||rows==null||rows.length()!=n||(!direct&&(clips==null||clips.length()!=n)))
+            throw new IOException("All ordered scenes and required assets must be present");
         List<File> files=new ArrayList<>();List<Long> durations=new ArrayList<>();List<String> scripts=new ArrayList<>();
         for(int i=0;i<n;i++){
-            check(cancel);JSONObject clip=clips.optJSONObject(i),row=rows.optJSONObject(i);
-            if(clip==null||row==null||clip.optInt("sceneNumber")!=i+1||row.optInt("sceneNumber")!=i+1)throw new IOException("Scene order mismatch");
-            String sha=clip.optString("sha256");if(sha.length()!=64)throw new IOException("Missing clip SHA-256");
-            File f=repo.resolveArtifactFile(id,clip.optString("relativePath"));
-            ArtifactVerifier.ArtifactCheckResult a=verifier.verifyFlowLandscapeClipFile(f,sha);
-            if(!a.verified)throw new IOException("Scene "+(i+1)+": "+a.detail);
-            files.add(f);durations.add(a.durationMs);scripts.add(row.optString("scriptExcerpt"));
+            check(cancel);JSONObject row=rows.optJSONObject(i);
+            if(row==null||row.optInt("sceneNumber")!=i+1)throw new IOException("Scene order mismatch");
+            scripts.add(row.optString("scriptExcerpt"));
+            if(!direct){
+                JSONObject clip=clips.optJSONObject(i);
+                if(clip==null||clip.optInt("sceneNumber")!=i+1)throw new IOException("Clip order mismatch");
+                String sha=clip.optString("sha256");if(sha.length()!=64)throw new IOException("Missing clip SHA-256");
+                File f=repo.resolveArtifactFile(id,clip.optString("relativePath"));
+                ArtifactVerifier.ArtifactCheckResult a=verifier.verifyFlowLandscapeClipFile(f,sha);
+                if(!a.verified)throw new IOException("Scene "+(i+1)+": "+a.detail);
+                files.add(f);durations.add(a.durationMs);
+            }
         }
         StringBuilder all=new StringBuilder();for(String s:scripts){if(all.length()>0)all.append(' ');all.append(s);}
         if(!LocalFinalEditPlan.normalize(all.toString()).equals(LocalFinalEditPlan.normalize(p.project.originalScript)))throw new IOException("Scene script differs from original");
         File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
         if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
         AudioInfo info=exporter.inspect(voice);
-        boolean pages=exporter.usesSample4Pages();
         Sample4NarrationClock clock=null;
         if(pages){
             progress.report("SAMPLE4_ANALYZING_NARRATION_PAUSES");
@@ -223,26 +284,15 @@ final class LocalFinalVideoService {
             catch(Exception unsupported){progress.report("SAMPLE4_SCRIPT_TIMING_FALLBACK");}
         }
         LocalFinalEditPlan prepared;
-        try{prepared=LocalFinalEditPlan.create(scripts,durations,info.duration,clock);}
+        try{prepared=direct?LocalFinalEditPlan.createNative(scripts,info.duration,clock):LocalFinalEditPlan.create(scripts,durations,info.duration,clock);}
         catch(IllegalArgumentException timingError){
             if(clock==null)throw timingError;
-            prepared=LocalFinalEditPlan.create(scripts,durations,info.duration);
+            prepared=direct?LocalFinalEditPlan.createNative(scripts,info.duration,null):LocalFinalEditPlan.create(scripts,durations,info.duration);
         }
         final LocalFinalEditPlan plan=prepared;
-        JSONArray images=art.optJSONArray("generatedImages");
-        List<File> artwork=new ArrayList<>();
-        if(pages){
-            if(images==null||images.length()!=n)throw new IOException("Sample 4 requires all verified scene artwork");
-            for(int i=0;i<n;i++){
-                JSONObject row=images.optJSONObject(i);
-                if(row==null||row.optInt("sceneNumber")!=i+1||row.optString("sha256").length()!=64)
-                    throw new IOException("Scene artwork order or SHA-256 missing");
-                File f=repo.resolveArtifactFile(id,row.optString("relativePath"));
-                if(!verifier.verifyImageFile(f,row.optString("sha256")).verified)throw new IOException("Scene "+(i+1)+" artwork not verified");
-                artwork.add(f);
-            }
-        }
-        String sig=pages?artworkSignature(p.project,clips,images):signature(p.project,clips);
+        String sig=direct?nativeSignature(p.project,art,Sample4PagePlan.MODE):signature(p.project,clips);
+        if(sig.isEmpty())throw new IOException("Missing input signature or ordered source artwork");
+        List<File> artwork=direct?verifiedArtwork(id,art,cancel):Collections.emptyList();
         if(sig.isEmpty())throw new IOException("Missing input signature");
         JSONObject old=art.optJSONObject("finalExportedVideo");
         if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
@@ -296,6 +346,7 @@ final class LocalFinalVideoService {
                 .put("sceneOrderVerified",true)
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
+                .put("inputRoute",direct?NATIVE_ROUTE:"VERIFIED_CLIPS")
                 .put("encodedVisualCheck",pages?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
@@ -306,12 +357,17 @@ final class LocalFinalVideoService {
                 .put("sourceRevealTiming",pages?(plan.pauseAssisted?"SOURCE_POP_SHARED_AUDIO_PAUSE_ESTIMATE":"SOURCE_POP_SHARED_SCRIPT_ESTIMATE"):"NOT_RUN")
                 .put("sourcePartCounts",partsJson)
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
-                .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
+                .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio",direct?"NOT_REQUIRED":"REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));
             meta.put("sceneTimeline",timeline);
             boolean ok=repo.updateWorkflowArtifacts(id,data->{
                 if(cancel.cancelled()||!sig.equals(outputSignature(p.project,data,meta)))throw new JSONException("Inputs changed");
+                if(direct){
+                    data.put("videoProductionRoute",NATIVE_ROUTE);
+                    data.put("nativePreparedScenes",n);
+                    data.put("nativePreparedSignature",sig);
+                }
                 data.put("sample4ProductionProfile",Sample4StyleProfile.toMetadataJson());
                 data.put("sample4SfxCues",sfxJson);
                 data.put("finalExportedVideo",meta);
@@ -321,6 +377,7 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+
 
 
 

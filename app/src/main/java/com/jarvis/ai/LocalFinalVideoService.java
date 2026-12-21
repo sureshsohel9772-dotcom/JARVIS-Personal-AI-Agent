@@ -125,6 +125,9 @@ final class LocalFinalVideoService {
             if(!page.heading.isEmpty())addCue(result,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,"headline");
             for(Sample4MotionPlan.Beat beat:page.beats){
                 addCue(result,beat.start,scroll,beat.icon==null?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.WHOOSH,"sketch_reveal");
+                // The exact subcomponent clock drives subtle accents; minimum spacing avoids noisy stacking.
+                for(int part=1;part<beat.componentCount();part++)
+                    addCue(result,beat.componentStart(part),scroll,Sample4StyleProfile.SfxType.SOFT_POP,"sketch_component");
                 if(beat.icon!=null)addCue(result,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,"color_label");
             }
             if(result.isEmpty()||scroll-result.get(result.size()-1).timestampMs>=SoundEffectSynthesizer.MIN_SFX_SPACING_MS)

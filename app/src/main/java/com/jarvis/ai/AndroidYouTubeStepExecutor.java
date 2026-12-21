@@ -443,7 +443,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     throw new java.io.IOException("Local output inputs changed");
                 LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
                 if(Sample4PagePlan.isNativeMode(finalVid.optString("renderMode"))){
-                    boolean v4=Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"));
+                    boolean v4=Sample4PagePlan.isSketchMode(finalVid.optString("renderMode"));
                     boolean textVerified=v4?"NATIVE_SCRIPT_KEY_PHRASES".equals(finalVid.optString("visualTextSource"))
                         &&"NATIVE_VECTOR_NO_AI_LETTERING".equals(finalVid.optString("artworkTextCheck"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))

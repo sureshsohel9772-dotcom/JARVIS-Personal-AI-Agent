@@ -14,6 +14,28 @@ final class Sample4MotionPlan {
             icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;
         }
         boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
+        // Qualifier and emphasis remain exact substrings, styled on separate lines like the approved sample.
+        String prefix(){
+            for(String p:Arrays.asList("सिर्फ","हर महीने","और वो भी"))
+                if(label.startsWith(p+" "))return p;
+            return "";
+        }
+        String mainLabel(){String p=prefix();return p.isEmpty()?label:label.substring(p.length()+1);}
+        boolean highlighted(){return numeric()||icon==Sample4RecoveryPlan.Icon.WATER&&label.contains("बेचकर");}
+        int componentCount(){
+            if(icon==null)return 0;
+            switch(icon){
+                case INVESTMENT: case WATER: case PURIFIER: case DECORATION:return 3;
+                case EARNINGS:return prefix().equals("हर महीने")?2:1;
+                case ROADMAP: case WARNING: case CAMERA: case TOOLS: case CUSTOMER: case STORE:return 2;
+                default:return 1;
+            }
+        }
+        long componentStart(int component){
+            int count=componentCount();
+            if(component<0||component>=count)throw new IllegalArgumentException("Invalid sketch component");
+            return start+Math.round((fillEnd-start)*component/(double)count);
+        }
     }
     static final class Page {
         final String heading;
@@ -39,7 +61,7 @@ final class Sample4MotionPlan {
     private static final Pattern NUMBER=Pattern.compile("(?:सिर्फ\\s+|हर महीने\\s+)?"+AMOUNT+
         "(?:\\s*(?:से|[-–—]|to)\\s*"+AMOUNT+")?(?:\\s*(?:रुपये|रुपए|तक|"+TIME+"))?(?:\\s+में\\s+(?:ब्रेक[- ]ईवन|break[- ]even))?",
         Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
-    private static final Pattern HEADING=Pattern.compile("^(अगर मैं तुम्हें बताऊँ|अगर मैं आपको बताऊँ|अब जरा सोचिए[.…]*|अब ज़रा सोचिए[.…]*|दोस्तों[,!]?|भाई सुनो[.…]*)");
+    private static final Pattern HEADING=Pattern.compile("^(अगर मैं तुम्हें बताऊँ|अगर मैं आपको बताऊँ|अब जरा सोचिए[.…]*|अब ज़रा सोचिए[.…]*|दोस्तों[,!]?|भाई सुनो[.…]*|आज के वीडियो में|हाँ[!！]|हां[!！])");
     private static final List<Rule> RULES=Arrays.asList(
         rule(Sample4RecoveryPlan.Icon.PURIFIER,"(?:RO\\s+और\\s+)?(?:वॉटर|वाटर|water)\\s+(?:प्यूरीफायर|प्यूरिफायर|purifier)(?:\\s+बिजनेस[।!]?)?|(?:प्यूरीफायर|प्यूरिफायर|purifier|\\bRO\\b)"),
         rule(Sample4RecoveryPlan.Icon.ROADMAP,"पूरा रास्ता|रोडमैप|roadmap"),
@@ -47,7 +69,7 @@ final class Sample4MotionPlan {
         rule(E,"कितना कमाता है|कमाई|कमाने|मुनाफ[ाे]?|लाभ|income|profit|revenue"),
         rule(Sample4RecoveryPlan.Icon.WARNING,"कहाँ गलती होती है|कहां गलती होती है|गलती|जोखिम|risk|warning"),
         rule(C,"ब्रेक[- ]ईवन|break[- ]even|वार्षिक|मेंटेनेंस पैकेज|हर महीने|महीने|महीना|साल|month|year"),
-        rule(Sample4RecoveryPlan.Icon.WATER,"पानी बेचकर[?？]?|पानी|वॉटर|वाटर|water"),
+        rule(Sample4RecoveryPlan.Icon.WATER,"(?:और वो भी\\s+)?पानी बेचकर[?？]?|पानी|वॉटर|वाटर|water"),
         rule(Sample4RecoveryPlan.Icon.CAMERA,"कैमरों की सफाई|वीडियो क्वालिटी चेक|कैमरे|कैमरा|कैमरों|CCTV|DVR|NVR"),
         rule(Sample4RecoveryPlan.Icon.TOOLS,"वायरिंग की जांच|हार्ड डिस्क हेल्थ|रिकॉर्डिंग सेटिंग्स|मेंटेनेंस|मरम्मत|सर्विस|maintenance"),
         rule(Sample4RecoveryPlan.Icon.CUSTOMER,"ग्राहक|customer|client"),
@@ -120,9 +142,9 @@ final class Sample4MotionPlan {
         int n=matches.size();
         // Keep room for outline + fill + label and a readable hold before scroll-off.
         long usable=Math.max(1,scroll-first);
-        long step=Math.max(1,Math.min(900,usable/Math.max(1,n)));
-        long hold=Math.min(440,Math.max(40,step/3));
-        long draw=Math.max(1,Math.min(850,step-hold));
+        long step=Math.max(1,Math.min(1750,usable/Math.max(1,n)));
+        long hold=Math.min(550,Math.max(40,step/4));
+        long draw=Math.max(1,Math.min(1400,step-hold));
         long last=Math.max(first,scroll-draw-hold);
         long gap=n<=1?0:Math.min(Math.max(1,step),(last-first)/(n-1));
         List<Beat> beats=new ArrayList<>();

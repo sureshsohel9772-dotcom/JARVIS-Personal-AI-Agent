@@ -4,8 +4,9 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V4";
-    static boolean isNativeMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V5";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode);}
+    static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;
     static final long FADE_MS = 160;
@@ -52,6 +53,11 @@ final class Sample4PagePlan {
             used+=LocalFinalEditPlan.weight(groups.get(i));
         }
         return result;
+    }
+    /** Each independently drawn component resolves in sequence, not as one global fade. */
+    static float partProgress(float progress,int part,int count){
+        if(count<1||part<0||part>=count)throw new IllegalArgumentException("Invalid sketch part");
+        return Math.max(0f,Math.min(1f,progress*count-part));
     }
     static float ease(float t) {
         t=Math.max(0f,Math.min(1f,t));

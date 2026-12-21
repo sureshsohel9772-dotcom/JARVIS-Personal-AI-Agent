@@ -31,6 +31,12 @@ final class Sample4SourceTimeline {
             // Reserve a final readable hold where possible and divide the actual
             // phrase interval among its source components, rather than starting
             // every component within the same first 180ms.
+            // Do not distribute one spoken concept over a long unrelated silence or
+            // the remainder of the scene. Keep its real art pieces near the phrase.
+            if(scene.clock!=null){
+                long phraseWindow=Math.max(beat.phraseEnd+120,beat.start+Math.max(240,indices.size()*220L));
+                next=Math.min(next,phraseWindow);
+            }
             long span=Math.max(1,next-beat.start);
             long reserve=Math.min(b==n-1?420:160,Math.max(0,span/6));
             long available=Math.max(1,span-reserve);

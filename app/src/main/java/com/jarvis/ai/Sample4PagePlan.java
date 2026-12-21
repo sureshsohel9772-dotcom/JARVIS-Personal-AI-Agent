@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V13";
-    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V14";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode);}
     static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;
@@ -32,10 +32,16 @@ final class Sample4PagePlan {
     }
 
     static long transitionMs(LocalFinalEditPlan.Scene scene) {
-        return Math.min(620, Math.max(100, (scene.end-scene.start)/5));
+        long span=scene.end-scene.start;
+        if(scene.clock==null)return Math.min(420,Math.max(100,span/7));
+        // Prioritize holding the complete page through the spoken phrase.
+        // If there is no usable pause, only a short exit can fit without altering the narration.
+        long quiet=Math.max(0,scene.end-scene.speechEnd());
+        long desired=Math.max(220,Math.min(620,quiet));
+        return Math.min(desired,Math.max(100,span/4));
     }
     static long blankTailMs(LocalFinalEditPlan.Scene scene){
-        return Math.min(160,Math.max(50,transitionMs(scene)/3));
+        return Math.min(90,Math.max(50,transitionMs(scene)/5));
     }
     static long scrollStart(LocalFinalEditPlan.Scene scene) {
         return scene.end-transitionMs(scene);
@@ -73,7 +79,8 @@ final class Sample4PagePlan {
     static float iconWidth(int count,float cell){return count==1?Math.min(1120,cell*.90f):cell*(count<=3?.87f:.84f);}
     // The intro is intentionally blank for a few frames, never several seconds.
     static long firstReveal(LocalFinalEditPlan.Scene scene){
-        return scene.start+Math.min(115,Math.max(20,(scene.end-scene.start)/12));
+        long intro=scene.start+Math.min(115,Math.max(20,(scene.end-scene.start)/12));
+        return Math.min(scrollStart(scene)-1,Math.max(intro,scene.speechStart()));
     }
     static float rowBaseline(float top,float rowHeight,float maxLabelHeight){
         return top+Math.max(rowHeight*.32f,Math.min(rowHeight*.72f,rowHeight-maxLabelHeight-53));

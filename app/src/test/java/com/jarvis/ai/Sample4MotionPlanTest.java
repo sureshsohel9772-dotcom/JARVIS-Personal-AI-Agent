@@ -49,6 +49,7 @@ public class Sample4MotionPlanTest {
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V6"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V7"));
         assertTrue(Sample4PagePlan.isSketchMode(Sample4PagePlan.MODE));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V13"));
         assertFalse(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_ARTWORK_V3"));
     }
     @Test public void roadmapBeatsAreSeparateAndBreakEvenIsOneLabel(){
@@ -101,12 +102,12 @@ public class Sample4MotionPlanTest {
         assertEquals(10000,plan.scenes.get(1).end);
         assertEquals(String.join(" ",scripts),plan.cues.stream().map(c->c.text).collect(Collectors.joining(" ")));
     }
-    @Test public void phraseClockSkipsLongSilencesWithBoundedCorrection(){
+    @Test public void phraseClockUsesActualActiveSpeechAndSkipsLongSilences(){
         float[] rms=new float[500];Arrays.fill(rms,.2f);
         Arrays.fill(rms,0,50,0);
         Sample4NarrationClock clock=new Sample4NarrationClock(rms);
         long onset=clock.phraseTime(0,10000,0);
-        assertTrue(onset>0&&onset<=650);
+        assertEquals(1000,onset);
         long previous=-1;
         for(int i=0;i<=20;i++){
             long t=clock.phraseTime(0,10000,i/20.0);
@@ -132,7 +133,7 @@ public class Sample4MotionPlanTest {
     @Test public void pauseOnsetSnapsOnlyWithinBoundedWindow(){
         float[] rms=new float[500];Arrays.fill(rms,.2f);Arrays.fill(rms,240,250,0);
         Sample4NarrationClock clock=new Sample4NarrationClock(rms);
-        long base=clock.phraseTime(0,10000,.49),onset=clock.phraseOnset(0,10000,.49);
+        long base=clock.phraseTime(0,10000,.5),onset=clock.phraseOnset(0,10000,.5);
         assertEquals(5000,onset);assertTrue(Math.abs(onset-base)<=240);
         long far=clock.phraseTime(0,10000,.2);
         assertEquals(far,clock.phraseOnset(0,10000,.2));
@@ -436,6 +437,43 @@ public class Sample4MotionPlanTest {
             assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-50),0f);
             assertEquals(0f,Sample4PagePlan.scroll(scene,Sample4PagePlan.scrollStart(scene)),0f);
         }
+    }
+
+    @Test public void nativeSceneSeamsFollowActiveSpeechInsteadOfWallTime(){
+        // Two equal scripts, equal active speech, but a long pause and lead-in.
+        float[] rms=new float[600];Arrays.fill(rms,50,200,.2f);Arrays.fill(rms,400,550,.2f);
+        Sample4NarrationClock clock=new Sample4NarrationClock(rms);
+        LocalFinalEditPlan plan=LocalFinalEditPlan.createNative(Arrays.asList("पहला कदम","पहला कदम"),12000,clock);
+        LocalFinalEditPlan.Scene a=plan.scenes.get(0),b=plan.scenes.get(1);
+        assertEquals(0,a.start);assertEquals(12000,b.end);
+        assertEquals(a.end,b.start);assertTrue(a.end>=7800&&a.end<=8000);
+        assertEquals(1000,a.speechStart());assertEquals(4000,a.speechEnd());
+        assertEquals(8000,b.speechStart());assertEquals(11000,b.speechEnd());
+        assertTrue(Sample4PagePlan.scrollStart(a)>=a.speechEnd());
+        assertTrue(Sample4PagePlan.scrollStart(b)>=b.speechEnd());
+    }
+    @Test public void noPauseKeepsArtworkLateAndShortensExitWithoutChangingAudio(){
+        float[] rms=new float[500];Arrays.fill(rms,.2f);
+        LocalFinalEditPlan.Scene scene=LocalFinalEditPlan.createNative(
+            Collections.singletonList("कोई भी नया व्यवसाय"),10000,new Sample4NarrationClock(rms)).scenes.get(0);
+        assertEquals(10000,scene.end);assertEquals(10000,scene.speechEnd());
+        assertTrue(Sample4PagePlan.scrollStart(scene)>=9700);
+        assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-50),0f);
+    }
+    @Test public void densePhraseRevealsStayOrderedAndNearActiveSpeech(){
+        String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स";
+        float[] rms=new float[600];Arrays.fill(rms,.2f);Arrays.fill(rms,150,210,0);Arrays.fill(rms,570,600,0);
+        LocalFinalEditPlan.Scene scene=LocalFinalEditPlan.createNative(Collections.singletonList(script),12000,new Sample4NarrationClock(rms)).scenes.get(0);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+        long previous=-1;
+        for(Sample4MotionPlan.Beat beat:page.beats){
+            assertTrue(beat.start>previous);
+            long expected=Sample4MotionPlan.phraseTarget(scene,script,beat.offset);
+            assertTrue(Math.abs(beat.start-expected)<=300);
+            assertTrue(beat.fillEnd<Sample4PagePlan.scrollStart(scene));
+            previous=beat.start;
+        }
+        assertTrue(Sample4PagePlan.scrollStart(scene)>=scene.speechEnd());
     }
 }
 

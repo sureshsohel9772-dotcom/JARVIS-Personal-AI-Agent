@@ -140,14 +140,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         if(!ocrWarnings.isEmpty())progress.report("SAMPLE4_OCR_ADVISORY_ORIGINAL_ARTWORK_RETAINED_SCENES_"+ocrWarnings.keySet());
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
-        exportInternal(clips,voice,info,plan,output,cancel,progress,
+        exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
             new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines));
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
-        exportInternal(clips,voice,info,plan,output,cancel,progress,new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
+        exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
     }
     private void exportInternal(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,
-                                Progress progress,TextureOverlay overlay,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
+                                Progress progress,List<String> scripts,TextureOverlay overlay,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
         File sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
         File clock=null;
         try{
@@ -186,11 +186,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
             run(composition,output,plan.duration,cancel,progress);
             checkTracks(output,plan.duration);
-            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,cancel);
+            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,scripts,cancel);
         }finally{sound.delete();if(clock!=null)clock.delete();}
     }
     /** Spot-check the encoded result rather than trusting a style metadata flag alone. */
-    private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,Cancellation cancel)throws Exception{
+    private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,List<String> scripts,Cancellation cancel)throws Exception{
         MediaMetadataRetriever r=new MediaMetadataRetriever();
         try{
             r.setDataSource(output.getAbsolutePath());
@@ -211,7 +211,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 // Test the early and middle frames too: checking only the last visible
                 // frame used to let several-second blank introductions through.
                 long early=scene.start+Math.min(700,Math.max(180,span/4));
-                long middle=scene.start+span/2;
+                Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(scene.number-1));
+                long first=page.heading.isEmpty()&&!page.beats.isEmpty()?page.beats.get(0).start:page.headingAt;
+                long visibleFrom=Math.min(late,first+120);
+                early=Math.max(early,visibleFrom);
+                long middle=Math.max(scene.start+span/2,visibleFrom);
                 for(long t:new TreeSet<Long>(Arrays.asList(Math.min(early,late),Math.min(middle,late),late))){
                     if(darkFraction(r,t)<.00008)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number+" ("+t+"ms)");
                 }
@@ -383,6 +387,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private static void le16(OutputStream o,int x)throws IOException{o.write(x&255);o.write(x>>>8&255);}
     private static void le32(OutputStream o,int x)throws IOException{le16(o,x);le16(o,x>>>16);}
 }
+
 
 
 

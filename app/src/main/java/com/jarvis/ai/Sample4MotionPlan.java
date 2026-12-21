@@ -10,12 +10,15 @@ final class Sample4MotionPlan {
         final String label;
         final int offset;
         final boolean adaptive;
-        final long start, fillEnd, labelAt;
+        final long start, fillEnd, labelAt, phraseEnd;
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
             this(i,l,o,s,f,t,false);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a){
-            icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;
+            this(i,l,o,s,f,t,a,f);
+        }
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe){
+            icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;phraseEnd=pe;
         }
         boolean illustrationEligible(){return icon!=null||adaptive;}
         boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
@@ -251,21 +254,23 @@ final class Sample4MotionPlan {
         long usable=Math.max(1,scroll-first);
         long step=Math.max(1,Math.min(1500,usable/Math.max(1,n)));
         long hold=Math.min(460,Math.max(45,step/3));
-        long finishReserve=Math.min(1100,Math.max(100,step));
-        long last=Math.max(first,scroll-finishReserve-hold);
-        long gap=n<=1?0:Math.min(Sample4StyleProfile.MIN_REVEAL_GAP_MS,(last-first)/(n-1));
+        // Do not pull the final keywords forward by an entire animation window.
+        // The drawing adapts to the remaining time, not the spoken phrase.
+        long finishReserve=Math.min(240,Math.max(55,step/5));
+        long last=Math.max(first,scroll-finishReserve);
+        long gap=n<=1?0:Math.min(160,(last-first)/(n-1));
         List<Long> starts=new ArrayList<>();
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             long speech=phraseTarget(scene,s,match.start);
             // Start the sketch just ahead of its phrase, so the full label can arrive on speech.
-            long lead=Math.min(120,Math.max(40,step/5));
+            long lead=Math.min(65,Math.max(20,step/9));
             long ideal=speech-(match.icon==null?0:lead);
             long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
             // A late keyword must not leave the entire first half of a page blank.
-            if(j==0&&heading.isEmpty())ts=first;
+            if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))ts=first;
             starts.add(ts);
         }
         List<Beat> beats=new ArrayList<>();
@@ -284,8 +289,10 @@ final class Sample4MotionPlan {
             long label=Math.max(ts,Math.min(target,end));
             // Render the first complete native label promptly even if drawing an intricate object.
             // Keep the initial brief blank frame and later speech-proportional cues.
-            if(j==0&&heading.isEmpty())label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
-            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive));
+            if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+            double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
+            long phraseEnd=scene.phraseTime(endFraction);
+            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd));
         }
         return new Page(heading,first,beats);
     }

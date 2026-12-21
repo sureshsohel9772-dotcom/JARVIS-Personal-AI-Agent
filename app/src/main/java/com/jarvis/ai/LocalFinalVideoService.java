@@ -356,10 +356,12 @@ final class LocalFinalVideoService {
                 .put("artworkOcrWarnings",ocrJson)
                 .put("sourceRevealTiming",pages?(plan.pauseAssisted?"SOURCE_POP_SHARED_AUDIO_PAUSE_ESTIMATE":"SOURCE_POP_SHARED_SCRIPT_ESTIMATE"):"NOT_RUN")
                 .put("sourcePartCounts",partsJson)
+                .put("narrationAlignment",plan.pauseAssisted?(direct?"GLOBAL_ACTIVE_SPEECH_PAUSE_ESTIMATE":"SCENE_PAUSE_ESTIMATE"):"SCRIPT_PROPORTIONAL_ESTIMATE")
+                .put("scrollTiming",pages?"HOLD_THROUGH_NARRATION_PAUSE_WHEN_AVAILABLE":"NOT_RUN")
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio",direct?"NOT_REQUIRED":"REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
-            for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));
+            for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
             boolean ok=repo.updateWorkflowArtifacts(id,data->{
                 if(cancel.cancelled()||!sig.equals(outputSignature(p.project,data,meta)))throw new JSONException("Inputs changed");

@@ -9,6 +9,8 @@ final class LocalFinalEditPlan {
         Scene(int n,long s,long e,long d,Sample4NarrationClock c){number=n;start=s;end=e;source=d;clock=c;}
         long phraseTime(double fraction){return clock==null?start+Math.round((end-start)*fraction):clock.phraseTime(start,end,fraction);}
         long phraseOnset(double fraction){return clock==null?phraseTime(fraction):clock.phraseOnset(start,end,fraction);}
+        long speechStart(){return clock==null?start:clock.speechStart(start,end);}
+        long speechEnd(){return clock==null?end:clock.speechEnd(start,end);}
         float speed(){return source/(float)(end-start);}
     }
     static final class Cue {
@@ -43,11 +45,18 @@ final class LocalFinalEditPlan {
         if(clock!=null&&!clock.usable())clock=null;
         p.pauseAssisted=clock!=null;
         double total=0,used=0;long start=0;
-        for(String s:scripts){if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");total+=Math.max(1,Sample4MotionPlan.speechWeight(s));}
+        double[] weights=new double[scripts.size()];
+        for(int i=0;i<scripts.size();i++){
+            String s=scripts.get(i);
+            if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");
+            weights[i]=Math.max(1,Sample4MotionPlan.speechWeight(s));total+=weights[i];
+        }
+        long[] aligned=clock!=null&&lengths==null?clock.alignedBoundaries(weights,duration):null;
         for(int i=0;i<scripts.size();i++){
             String s=scripts.get(i);used+=Math.max(1,Sample4MotionPlan.speechWeight(s));
             long end=i==scripts.size()-1?duration:Math.round(duration*used/(double)total);
-            if(clock!=null&&i<scripts.size()-1){
+            if(aligned!=null)end=aligned[i+1];
+            else if(clock!=null&&i<scripts.size()-1){
                 long nextMin=Math.min(300,Math.max(100,(duration-end)/(scripts.size()-1-i)));
                 long lo=Math.max(start+Math.min(300,Math.max(80,(end-start)/2)),end-500);
                 long hi=Math.min(duration-nextMin*(scripts.size()-1-i),end+500);

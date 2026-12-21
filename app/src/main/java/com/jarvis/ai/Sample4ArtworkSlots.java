@@ -42,10 +42,13 @@ final class Sample4ArtworkSlots {
         if(n<1||n>MAX_SLOTS)return "Use separated text-free relevant line-art illustrations in the order of the scene script. No visible text. ";
         StringBuilder out=new StringBuilder("Make exactly ").append(n).append(" independent illustration cells in a ")
             .append(columns(n)).append("-column by ").append(rows(n)).append("-row equal grid, row-major, starting at top left. ")
-            .append("Keep every relevant original object in the cell with generous white margins. Never omit illustrations needed by the script. Leave every gutter fully pure white. Do not draw grid lines, arrows between cells, decorations, letters, digits, or captions. ")
+            .append("One self-contained composition per meaning below; maintain this exact cell count and left-to-right, top-to-bottom order even when adjacent meanings are closely related. Never combine multiple cells into one continuous scene or add extra cells. ")
+            .append("Keep every relevant original object in its own cell with generous white margins: at least 10 percent of the cell width on both left and right and 10 percent of the cell height on both top and bottom. Leave every gutter fully pure white edge to edge; no shared props, cables, walls, floor lines, shadows or outlines may cross any gutter. Keep visual scale and the baseline balanced within each row, with complete uncropped objects. Never omit illustrations needed by the script. Do not draw grid lines, arrows between cells, decorations, letters, digits, or captions. ")
             .append("Render detailed, recognizable professional editorial illustrations of the specific object or action for each exact phrase, not generic pictograms, emoji or stick figures. Use coherent perspective, visible mechanical details and soft cyan fills. Vary viewpoint and composition when a topic repeats. For a process, illustrate the action (e.g., a technician checking equipment), not merely the noun. Never print the phrases. Empty unused last-row cells stay white. ");
         for(int i=0;i<n;i++)out.append("Cell ").append(i+1).append(" meaning: ").append(p.beats.get(i).label).append("; ");
-        return out.toString();
+        // The downstream animator must independently reveal each spoken concept.
+        // The approved V15 renderer and its timing are unchanged.
+        return out.append("In the final Meta AI image-generation prompt explicitly preserve the cell count, each cell's subject in order, and the uninterrupted white gutters. Require one separate whole illustration per cell so the corresponding native Hindi label can appear directly underneath. ").toString();
     }
     static final class Bounds {
         final int l,t,r,b;

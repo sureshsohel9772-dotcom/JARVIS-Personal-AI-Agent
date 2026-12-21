@@ -175,6 +175,12 @@ public class Sample4MotionPlanTest {
         String prompt=Sample4ArtworkSlots.instruction(script);
         assertTrue(prompt.contains("2-column by 1-row"));
         assertTrue(prompt.indexOf("सौर पैनल लगाएँ")<prompt.indexOf("ग्राहक"));
+        // Production prompts retain independent artwork for each ordered beat.
+        assertTrue(prompt.contains("Never combine multiple cells into one continuous scene"));
+        assertTrue(prompt.contains("10 percent of the cell width"));
+        assertTrue(prompt.contains("no shared props, cables, walls, floor lines, shadows or outlines"));
+        assertTrue(prompt.contains("one separate whole illustration per cell"));
+        assertTrue(prompt.contains("native Hindi label can appear directly underneath"));
         assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("सौर पैनल लगाने में 50 हजार रुपये का निवेश करें")));
     }
     @Test public void sourceSheetRejectsEmptyMergedAndColoredBackground(){

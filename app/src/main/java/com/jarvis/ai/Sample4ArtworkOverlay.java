@@ -48,14 +48,14 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         loaded=index;sketches.clear();labels.clear();prefixes.clear();
         Sample4MotionPlan.Page page=pages.get(index);
         int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
-        int width=(W-112)/columns-22;
+        int width=(W-88)/columns-24;
         heading=page.heading.isEmpty()?null:layout(page.heading,W-240,98,150,true,true);
         int rowH=(H-(heading==null?136:300))/rows;
         for(Sample4MotionPlan.Beat b:page.beats){
             sketches.add(b.icon==null?null:Sample4NativeSketch.create(b));
-            int font=n==1?(b.icon==null?114:82):n<=3?62:n<=5?57:46;
+            int font=n==1?(b.icon==null?114:82):n<=3?68:n<=5?60:48;
             labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/3),true,n<=3&&b.highlighted()));
-            prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?45:36,Math.max(32,rowH/7),false,true));
+            prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?47:37,Math.max(32,rowH/7),false,true));
         }
     }
     private static float textWidth(StaticLayout label){
@@ -76,7 +76,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private void drawLabel(Canvas c,StaticLayout label,StaticLayout prefix,float cx,float top,float alpha,
                            boolean emphasis,boolean title,float cell){
         if(alpha<=0)return;
-        float lift=8*(1-alpha),y=top+lift;
+        float lift=18*(1-alpha),y=top+lift;
         float prefixH=prefix==null?0:prefix.getHeight()+9;
         float bottom=y+prefixH+label.getHeight()+30;
         int layer=c.saveLayerAlpha(cx-cell/2,y-12,cx+cell/2,bottom,Math.round(alpha*255));
@@ -98,9 +98,10 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         c.restoreToCount(layer);
     }
     private void drawArrow(Canvas c,float x,float y,float width,float progress){
-        if(progress<=0||width<16)return;
+        if(progress<=0||width<24)return;
         Path curve=new Path();curve.moveTo(x-width/2,y+7);
-        curve.quadTo(x-width*.12f,y-17,x+width/2-10,y-3);
+        float tip=Math.min(16,width*.36f);
+        curve.quadTo(x-width*.12f,y-17,x+width/2-tip*.6f,y-3);
         PathMeasure measure=new PathMeasure(curve,false);Path reveal=new Path();
         measure.getSegment(0,measure.getLength()*progress,reveal,true);
         paint.setColor(CYAN);paint.setStrokeWidth(7);paint.setStrokeCap(Paint.Cap.ROUND);
@@ -108,8 +109,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if(progress>.8f){
             int alpha=Math.round(255*(progress-.8f)/.2f);
             paint.setAlpha(Math.min(255,alpha));
-            Path head=new Path();head.moveTo(x+width/2,y-3);head.lineTo(x+width/2-22,y-18);
-            head.lineTo(x+width/2-22,y+11);head.close();c.drawPath(head,paint);paint.setAlpha(255);
+            Path head=new Path();head.moveTo(x+width/2,y-3);head.lineTo(x+width/2-tip,y-3-tip*.65f);
+            head.lineTo(x+width/2-tip,y-3+tip*.65f);head.close();c.drawPath(head,paint);paint.setAlpha(255);
         }
     }
     @Override public Bitmap getBitmap(long timeUs){
@@ -126,9 +127,15 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         Sample4MotionPlan.Page page=pages.get(index);
         if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/230f));
         int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
-        float cell=(W-112f)/columns;
-        float bodyTop=heading==null?68:232;
-        float rowH=(H-bodyTop-68)/rows;
+        float cell=(W-88f)/columns;
+        float bodyTop=heading==null?58:222;
+        float rowH=(H-bodyTop-56)/rows;
+        float[] rowLabelHeights=new float[rows];
+        for(int i=0;i<n;i++){
+            StaticLayout prefix=prefixes.get(i);
+            rowLabelHeights[i/columns]=Math.max(rowLabelHeights[i/columns],
+                labels.get(i).getHeight()+(prefix==null?0:prefix.getHeight()+9));
+        }
         for(int i=0;i<n;i++){
             Sample4MotionPlan.Beat beat=page.beats.get(i);
             if(ms<beat.start)continue;
@@ -136,21 +143,26 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             float cx=W/2f+(col-(count-1)/2f)*cell,y=bodyTop+rowH*row;
             StaticLayout label=labels.get(i),prefix=prefixes.get(i);
             Sample4NativeSketch sketch=sketches.get(i);
-            float baseline=y+rowH*.61f;
-            float maxW=n==1?680:cell*.83f,maxH=rowH*.54f;
+            float baseline=Sample4PagePlan.rowBaseline(y,rowH,rowLabelHeights[row]);
+            float maxW=Sample4PagePlan.iconWidth(n,cell),maxH=Sample4PagePlan.iconHeight(rowH,y,baseline);
             if(sketch!=null){
                 float iconW=Math.min(maxW,maxH*sketch.aspect());
                 float iconH=iconW/sketch.aspect();
                 float progress=Math.max(0,Math.min(1,(ms-beat.start)/(float)Math.max(1,beat.fillEnd-beat.start)));
                 // The illustrations share a bottom alignment and use their real (trimmed) bounds.
-                if(col>0&&sketches.get(i-1)!=null)
-                    drawArrow(c,cx-cell/2,baseline-maxH*.40f,Math.max(32,cell-maxW-8),Sample4PagePlan.ease((ms-beat.start)/260f));
+                if(col>0&&sketches.get(i-1)!=null){
+                    // Use the real empty gap between the two artworks, never draw over either icon.
+                    float previousW=Math.min(maxW,maxH*sketches.get(i-1).aspect());
+                    float left=cx-cell+previousW/2+9,right=cx-iconW/2-9;
+                    drawArrow(c,(left+right)/2,baseline-Math.min(iconH,maxH)*.45f,
+                        Math.min(110,right-left),Sample4PagePlan.ease((ms-beat.start)/260f));
+                }
                 sketch.draw(c,new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline),progress);
             }
             long labelFade=Math.max(35,Math.min(230,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
             float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);
             float labelHeight=label.getHeight()+(prefix==null?0:prefix.getHeight()+9);
-            float top=sketch==null?y+(rowH-labelHeight)/2f:baseline+Math.min(28,rowH*.04f);
+            float top=sketch==null?y+(rowH-labelHeight)/2f:baseline+Math.min(22,rowH*.035f);
             // Preserve every complete native glyph and keep the labels inside their own cells.
             top=Math.min(top,y+rowH-labelHeight-35);
             drawLabel(c,label,prefix,cx,top,alpha,beat.highlighted(),n==1&&!beat.highlighted(),cell);

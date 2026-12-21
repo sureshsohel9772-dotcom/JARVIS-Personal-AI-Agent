@@ -46,6 +46,7 @@ public class Sample4MotionPlanTest {
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V4"));
         assertTrue(Sample4PagePlan.isNativeMode("SAMPLE4_NATIVE_SKETCH_V4"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V5"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V6"));
         assertTrue(Sample4PagePlan.isSketchMode(Sample4PagePlan.MODE));
         assertFalse(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_ARTWORK_V3"));
     }
@@ -112,6 +113,42 @@ public class Sample4MotionPlanTest {
         }
         Sample4NarrationClock silent=new Sample4NarrationClock(new float[500]);
         assertFalse(silent.usable());assertEquals(2500,silent.phraseTime(0,10000,.25));
+    }
+    @Test public void numericSpeechWeightAndEarlierLabelReveal(){
+        assertTrue(Sample4MotionPlan.speechWeight("50")>2);
+        assertTrue(Sample4MotionPlan.speechWeight("1")>1);
+        String script="अगर मैं तुम्हें बताऊँ कि सिर्फ 1 से 3 लाख रुपये लगाकर ऐसा बिजनेस शुरू कर सकते हो जिसमें हर महीने 50 हजार से 1 लाख तक की कमाई हो जाए… और वो भी पानी बेचकर?";
+        LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(1,0,12500,8000);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+        for(Sample4MotionPlan.Beat b:page.beats){
+            long duration=b.fillEnd-b.start;
+            assertTrue(b.labelAt<=b.start+Math.round(duration*.68));
+            assertTrue(b.labelAt>=b.start+Math.round(duration*.42));
+            assertTrue(b.start<=b.labelAt);
+        }
+        assertTrue(Sample4MotionPlan.phraseTarget(scene,script,script.indexOf("हर महीने"))>
+            Sample4MotionPlan.phraseTarget(scene,script,script.indexOf("सिर्फ")));
+    }
+    @Test public void pauseOnsetSnapsOnlyWithinBoundedWindow(){
+        float[] rms=new float[500];Arrays.fill(rms,.2f);Arrays.fill(rms,240,250,0);
+        Sample4NarrationClock clock=new Sample4NarrationClock(rms);
+        long base=clock.phraseTime(0,10000,.49),onset=clock.phraseOnset(0,10000,.49);
+        assertEquals(5000,onset);assertTrue(Math.abs(onset-base)<=240);
+        long far=clock.phraseTime(0,10000,.2);
+        assertEquals(far,clock.phraseOnset(0,10000,.2));
+    }
+    @Test public void largerIconGeometryReservesRealLabelSpace(){
+        for(int n:new int[]{1,3,5,8}){
+            float cell=1832f/Math.min(n,5);
+            float width=Sample4PagePlan.iconWidth(n,cell);
+            assertTrue(width<=cell*.9f+.01f);
+            if(n>1)assertTrue(width>cell*.83f);
+            float rowH=n==8?400:800,top=222,maxLabelHeight=n==8?100:150;
+            float baseline=Sample4PagePlan.rowBaseline(top,rowH,maxLabelHeight);
+            float height=Sample4PagePlan.iconHeight(rowH,top,baseline);
+            assertTrue(baseline-height>=top);
+            assertTrue(baseline+maxLabelHeight+53<=top+rowH+.01f);
+        }
     }
     @Test public void shortSceneAndDenseBeatsStayBeforeScroll(){
         String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स";

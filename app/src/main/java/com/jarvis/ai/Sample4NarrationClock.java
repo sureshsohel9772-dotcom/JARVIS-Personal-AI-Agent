@@ -37,6 +37,24 @@ final class Sample4NarrationClock {
         }
         return result;
     }
+    /** Near an estimated phrase onset, use the end of a genuine short pause if present.
+     * Limit the snap to 240ms; no word recognition or invented word timestamps. */
+    long phraseOnset(long start,long end,double fraction){
+        long target=phraseTime(start,end,fraction);
+        if(!usable()||end<=start)return target;
+        int from=Math.max(1,(int)((target-390)/WINDOW_MS));
+        int to=Math.min(levels.length-1,(int)((target+240)/WINDOW_MS));
+        long best=target,dist=241;
+        for(int j=from;j<=to;j++){
+            if(quiet(j)||!quiet(j-1))continue;
+            int i=j-1;
+            while(i>=0&&quiet(i)&&j-i<=24)i--;
+            if(j-i-1<4)continue;
+            long onset=j*(long)WINDOW_MS,d=Math.abs(onset-target);
+            if(onset>=start&&onset<end&&d<dist){best=onset;dist=d;}
+        }
+        return best;
+    }
     /** Retain phrase order; distribute estimated words over active speech rather than long pauses. */
     long phraseTime(long start,long end,double fraction){
         fraction=Math.max(0,Math.min(1,fraction));

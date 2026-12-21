@@ -8,6 +8,7 @@ final class LocalFinalEditPlan {
         Scene(int n,long s,long e,long d){this(n,s,e,d,null);}
         Scene(int n,long s,long e,long d,Sample4NarrationClock c){number=n;start=s;end=e;source=d;clock=c;}
         long phraseTime(double fraction){return clock==null?start+Math.round((end-start)*fraction):clock.phraseTime(start,end,fraction);}
+        long phraseOnset(double fraction){return clock==null?phraseTime(fraction):clock.phraseOnset(start,end,fraction);}
         float speed(){return source/(float)(end-start);}
     }
     static final class Cue {

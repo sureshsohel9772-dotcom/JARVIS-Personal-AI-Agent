@@ -103,6 +103,33 @@ final class Sample4MotionPlan {
         }
         return null;
     }
+    // Numeric groups are spoken as words; UTF-16 count gives them unrealistically little time.
+    // Devanagari combining signs are not independent consonants. This remains an estimate.
+    static double speechWeight(String text){
+        double sum=0;
+        for(int i=0;i<text.length();){
+            int cp=text.codePointAt(i);
+            if(Character.isDigit(cp)){
+                int j=i;
+                while(j<text.length()&&Character.isDigit(text.codePointAt(j)))j+=Character.charCount(text.codePointAt(j));
+                int digits=text.codePointCount(i,j);
+                sum+=digits<=2?3.5:digits<=4?5.0:digits*1.5;
+                i=j;continue;
+            }
+            int type=Character.getType(cp);
+            if(type==Character.NON_SPACING_MARK||type==Character.COMBINING_SPACING_MARK)sum+=.35;
+            else if(Character.isLetter(cp))sum+=1.0;
+            else if(Character.isWhitespace(cp))sum+=.12;
+            else if(cp==','||cp=='।'||cp=='…'||cp=='—'||cp=='!'||cp=='?')sum+=1.5;
+            else sum+=.20;
+            i+=Character.charCount(cp);
+        }
+        return sum;
+    }
+    static long phraseTarget(LocalFinalEditPlan.Scene scene,String text,int offset){
+        double fraction=speechWeight(text.substring(0,Math.max(0,Math.min(offset,text.length()))))/Math.max(1,speechWeight(text));
+        return scene.phraseOnset(fraction);
+    }
     static Page create(LocalFinalEditPlan.Scene scene,String original){
         String s=LocalFinalEditPlan.normalize(original);
         long span=scene.end-scene.start;
@@ -156,9 +183,10 @@ final class Sample4MotionPlan {
         List<Long> starts=new ArrayList<>();
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
-            int prefix=match.start==0?0:LocalFinalEditPlan.weight(s.substring(0,match.start));
-            double fraction=prefix/(double)LocalFinalEditPlan.weight(s);
-            long ideal=scene.phraseTime(fraction)-Math.min(120,usable/18);
+            long speech=phraseTarget(scene,s,match.start);
+            // Start the sketch just ahead of its phrase, so the full label can arrive on speech.
+            long lead=Math.min(380,Math.max(70,step/3));
+            long ideal=speech-(match.icon==null?0:lead);
             long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
@@ -173,8 +201,11 @@ final class Sample4MotionPlan {
             int components=new Beat(match.icon,match.label,match.start,ts,ts,ts).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
             long end=ts+Math.min(available,desired);
-            // The text appears as the artwork finishes, not long after the narrated concept.
-            long label=components==0?ts:ts+Math.round((end-ts)*.82);
+            // Bring the exact complete phrase into view near its estimated onset; do not wait
+            // until every small illustration detail has finished colouring.
+            long target=phraseTarget(scene,s,match.start);
+            long label=components==0?ts:Math.max(ts+Math.round((end-ts)*.42),
+                Math.min(target,ts+Math.round((end-ts)*.68)));
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label));
         }
         return new Page(heading,first,beats);

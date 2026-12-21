@@ -153,8 +153,10 @@ final class LocalFinalVideoService {
     }
     private static int cuePriority(SoundEffectSynthesizer.SfxCue c){
         if(c.type==Sample4StyleProfile.SfxType.SWIPE)return 4;
-        if(c.reason.endsWith("sketch_reveal")||c.reason.endsWith("headline"))return 3;
-        if(c.type==Sample4StyleProfile.SfxType.CLICK)return 2;
+        // Prioritize the visible title and complete label, then a real component colour-pop.
+        // The drawing whoosh is optional if it would crowd the pop or click.
+        if(c.reason.endsWith("headline")||c.type==Sample4StyleProfile.SfxType.CLICK)return 3;
+        if(c.reason.endsWith("sketch_component_fill")||c.type==Sample4StyleProfile.SfxType.SOFT_POP)return 2;
         return 1;
     }
     private static void addCue(List<SoundEffectSynthesizer.SfxCue> cues,long ts,long scroll,Sample4StyleProfile.SfxType type,String reason){

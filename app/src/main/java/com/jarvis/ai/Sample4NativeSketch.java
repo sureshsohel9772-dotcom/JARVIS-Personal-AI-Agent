@@ -19,6 +19,7 @@ final class Sample4NativeSketch {
     private final List<List<Shape>> parts=new ArrayList<>();
     private List<Shape> shapes;
     private RectF artworkBounds;
+    private final List<RectF> partBounds=new ArrayList<>();
     private Sample4NativeSketch(){part();}
     private void part(){shapes=new ArrayList<>();parts.add(shapes);}
     private void shape(Path p,int fill,int stroke,float width){shapes.add(new Shape(p,fill,stroke,width));}
@@ -42,6 +43,7 @@ final class Sample4NativeSketch {
         for(int j=1;j<=4;j++)line(0xff668d82,x,y+(10+j*3)*k,x+26*k,y+(18+j*3)*k,x+52*k,y+(3+j*3)*k);
         poly(PALE,x+12*k,y+14*k,x+19*k,y+16*k,x+45*k,y+1*k,x+38*k,y-1*k);
         poly(0xffa6cbdb,x+12*k,y+14*k,x+19*k,y+16*k,x+19*k,y+31*k,x+12*k,y+29*k);
+        line(0xff7ba18d,x+4*k,y+9*k,x+25*k,y+15*k,x+34*k,y+10*k);
     }
     private void calculator(float x,float y){
         rect(x,y,x+29,y+57,5,PALE);rect(x+4,y+4,x+25,y+19,2,0xffd4e8e7);
@@ -95,6 +97,8 @@ final class Sample4NativeSketch {
         drop.cubicTo(cx-5*k,y+66*k,cx+5*k,y+66*k,cx+5*k,y+60*k);
         drop.cubicTo(cx+5*k,y+57*k,cx+2*k,y+55*k,cx,y+51*k);drop.close();
         shape(drop,main?CYAN:BLUE,NAVY,.85f);
+        line(0xfff6fdff,x+5*k,y+32*k,x+5*k,y+42*k);
+        line(0xfff6fdff,x+7*k,y+76*k,x+7*k,y+82*k);
     }
     static Sample4NativeSketch create(Sample4MotionPlan.Beat beat){
         Sample4NativeSketch a=new Sample4NativeSketch();
@@ -145,10 +149,15 @@ final class Sample4NativeSketch {
         // Strip the unused view-box margin so the real illustration, not its invisible box,
         // occupies the requested screen area. Keep a little stroke padding.
         RectF bounds=new RectF(),tmp=new RectF();
-        for(List<Shape> group:a.parts)for(Shape shape:group){
-            shape.path.computeBounds(tmp,true);
-            tmp.inset(-3f,-3f);
-            if(bounds.isEmpty())bounds.set(tmp);else bounds.union(tmp);
+        for(List<Shape> group:a.parts){
+            RectF part=new RectF();
+            for(Shape shape:group){
+                shape.path.computeBounds(tmp,true);
+                tmp.inset(-3f,-3f);
+                if(part.isEmpty())part.set(tmp);else part.union(tmp);
+            }
+            a.partBounds.add(part);
+            if(bounds.isEmpty())bounds.set(part);else bounds.union(part);
         }
         a.artworkBounds=bounds.isEmpty()?new RectF(0,0,VW,VH):bounds;
         return a;
@@ -164,11 +173,11 @@ final class Sample4NativeSketch {
         c.scale(scale,scale);c.translate(-artworkBounds.left,-artworkBounds.top);
         for(int i=0;i<parts.size();i++){
             float q=Sample4PagePlan.partProgress(progress,i,parts.size());
-            if(q<=0)continue;drawPart(c,p,parts.get(i),q);
+            if(q<=0)continue;drawPart(c,p,parts.get(i),partBounds.get(i),q);
         }
         c.restore();
     }
-    private static void drawPart(Canvas c,Paint p,List<Shape> group,float q){
+    private static void drawPart(Canvas c,Paint p,List<Shape> group,RectF bounds,float q){
         float trace=Sample4PagePlan.ease(q/Sample4PagePlan.TRACE_FRACTION),total=0;
         for(Shape s:group)total+=s.length;
         if(trace<1){
@@ -181,19 +190,28 @@ final class Sample4NativeSketch {
             }
             return;
         }
-        // Composite final opaque artwork offscreen and fade it over the finished outlines.
-        // Painting whole shapes in authored order keeps overlap/occlusion correct.
+        // Keep the completed line sketch visible while a diagonal colour wipe travels across
+        // this component. Whole shapes are composited in authored order, so overlapping objects
+        // never become transparent or redraw unrelated pixels.
         float fill=Sample4PagePlan.ease((q-Sample4PagePlan.TRACE_FRACTION)/(1-Sample4PagePlan.TRACE_FRACTION));
         if(fill<1){
             for(Shape s:group){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(s.width);p.setColor(s.stroke);c.drawPath(s.path,p);}
         }
         if(fill>0){
-            int layer=c.saveLayerAlpha(0,0,VW,VH,Math.round(fill*255));
+            c.save();
+            if(fill<1){
+                float slope=bounds.height()*.24f;
+                float front=bounds.left-slope+fill*(bounds.width()+2*slope);
+                Path wipe=new Path();wipe.moveTo(bounds.left-2*slope,bounds.top);
+                wipe.lineTo(front+slope,bounds.top);wipe.lineTo(front-slope,bounds.bottom);
+                wipe.lineTo(bounds.left-2*slope,bounds.bottom);wipe.close();
+                c.clipRect(bounds);c.clipPath(wipe);
+            }
             for(Shape s:group){
                 if(s.fill!=0){p.setStyle(Paint.Style.FILL);p.setColor(s.fill);c.drawPath(s.path,p);}
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(s.width);p.setColor(s.stroke);c.drawPath(s.path,p);
             }
-            c.restoreToCount(layer);
+            c.restore();
         }
     }
 }

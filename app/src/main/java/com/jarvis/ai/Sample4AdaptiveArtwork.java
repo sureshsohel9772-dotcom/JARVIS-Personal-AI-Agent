@@ -1,0 +1,125 @@
+package com.jarvis.ai;
+
+import android.graphics.*;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+/** Verified, text-free source illustrations for topics outside the authored vector library.
+ * Source pixels are not taken from Flow. Native labels are always rendered separately.
+ * OCR and cell geometry are conservative gates, not semantic or perfect spelling verification. */
+final class Sample4AdaptiveArtwork {
+    static final class Prepared {
+        final Set<Integer> accepted,rejected;
+        Prepared(Set<Integer> a,Set<Integer> r){
+            accepted=Collections.unmodifiableSet(new HashSet<>(a));
+            rejected=Collections.unmodifiableSet(new HashSet<>(r));
+        }
+    }
+    private static Bitmap decode(File f)throws IOException{
+        BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+        BitmapFactory.decodeFile(f.getAbsolutePath(),o);
+        if(!Sample4StyleProfile.isAspectRatio16By9(o.outWidth,o.outHeight))throw new IOException("Source not landscape");
+        o.inSampleSize=1;
+        while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;
+        o.inJustDecodeBounds=false;o.inPreferredConfig=Bitmap.Config.ARGB_8888;
+        Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath(),o);
+        if(b==null)throw new IOException("Cannot decode source illustration");
+        return b;
+    }
+    private static int[] pixels(Bitmap b){
+        int[] p=new int[b.getWidth()*b.getHeight()];
+        b.getPixels(p,0,b.getWidth(),0,0,b.getWidth(),b.getHeight());return p;
+    }
+    static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException{
+        Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
+        TextRecognizer hindi=null,latin=null;
+        try{
+            for(int i=0;i<scripts.size();i++){
+                LocalFinalVideoService.check(cancel);
+                Sample4MotionPlan.Page p=Sample4MotionPlan.create(plan.scenes.get(i),scripts.get(i));
+                if(!Sample4ArtworkSlots.needsArtwork(p))continue;
+                Bitmap b=null;
+                try{
+                    b=decode(images.get(i));
+                    List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels(b),b.getWidth(),b.getHeight(),p.beats.size());
+                    if(bounds.size()!=p.beats.size()){rejected.add(i+1);continue;}
+                    if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
+                    if(latin==null)latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                    InputImage input=InputImage.fromBitmap(b,0);
+                    String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
+                    LocalFinalVideoService.check(cancel);
+                    String c=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
+                    if(Sample4RecoveryPlan.rejectsArtwork(a,c,true))rejected.add(i+1);
+                    else accepted.add(i+1);
+                }catch(InterruptedException e){throw e;}
+                catch(Exception e){rejected.add(i+1);}
+                finally{if(b!=null)b.recycle();}
+            }
+        }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
+        LocalFinalVideoService.check(cancel);
+        return new Prepared(accepted,rejected);
+    }
+    /** Only the current page's raster assets are retained in memory. */
+    static List<Illustration> load(File file,Sample4MotionPlan.Page page)throws IOException{
+        Bitmap b=decode(file);
+        List<Illustration> result=new ArrayList<>();
+        try{
+            int w=b.getWidth(),h=b.getHeight();int[] pixels=pixels(b);
+            List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels,w,h,page.beats.size());
+            if(bounds.size()!=page.beats.size())throw new IOException("Illustration layout changed");
+            for(int i=0;i<page.beats.size();i++){
+                if(!page.beats.get(i).adaptive){result.add(null);continue;}
+                Sample4ArtworkSlots.Bounds q=bounds.get(i);
+                int cw=q.width(),ch=q.height();
+                int[] color=new int[cw*ch],line=new int[cw*ch];
+                for(int y=0;y<ch;y++)for(int x=0;x<cw;x++){
+                    int src=pixels[(q.t+y)*w+q.l+x],idx=y*cw+x;
+                    if(Sample4ArtworkSlots.whiteEnough(src))continue;
+                    color[idx]=src;
+                    int lum=luma(src);
+                    int gx=Math.abs(luma(pixels[(q.t+y)*w+Math.min(w-1,q.l+x+1)])-luma(pixels[(q.t+y)*w+Math.max(0,q.l+x-1)]));
+                    int gy=Math.abs(luma(pixels[Math.min(h-1,q.t+y+1)*w+q.l+x])-luma(pixels[Math.max(0,q.t+y-1)*w+q.l+x]));
+                    // Dark original strokes plus detected edges make a native-coloured contour layer.
+                    if(lum<132||gx+gy>50)line[idx]=((Math.min(255,Math.max(100,Math.max((180-lum)*3,(gx+gy)*2))))<<24)|0x00264767;
+                }
+                Bitmap filled=Bitmap.createBitmap(color,cw,ch,Bitmap.Config.ARGB_8888);
+                Bitmap outline=null;
+                try{outline=Bitmap.createBitmap(line,cw,ch,Bitmap.Config.ARGB_8888);result.add(new Illustration(outline,filled));}
+                catch(RuntimeException e){filled.recycle();if(outline!=null)outline.recycle();throw e;}
+            }
+            return result;
+        }catch(IOException|RuntimeException e){
+            for(Illustration art:result)if(art!=null)art.recycle();
+            throw e;
+        }finally{b.recycle();}
+    }
+    private static int luma(int c){return (((c>>>16)&255)*77+((c>>>8)&255)*150+(c&255)*29)>>8;}
+    static final class Illustration {
+        final Bitmap outline,filled;
+        Illustration(Bitmap a,Bitmap b){outline=a;filled=b;}
+        float aspect(){return filled.getWidth()/(float)filled.getHeight();}
+        void draw(Canvas c,RectF d,float q,Paint p){
+            if(q<=0)return;
+            p.setAlpha(255);p.setStyle(Paint.Style.FILL);
+            float trace=Sample4PagePlan.ease(q/Sample4PagePlan.TRACE_FRACTION);
+            float fill=Sample4PagePlan.ease((q-Sample4PagePlan.TRACE_FRACTION)/(1-Sample4PagePlan.TRACE_FRACTION));
+            if(fill<1){
+                c.save();c.clipRect(d.left,d.top,d.left+d.width()*trace,d.bottom);
+                c.drawBitmap(outline,null,d,p);c.restore();
+            }
+            if(fill>0){
+                c.save();c.clipRect(d.left,d.top,d.left+d.width()*fill,d.bottom);
+                c.drawBitmap(filled,null,d,p);c.restore();
+            }
+        }
+        void recycle(){outline.recycle();filled.recycle();}
+    }
+    private Sample4AdaptiveArtwork(){}
+}

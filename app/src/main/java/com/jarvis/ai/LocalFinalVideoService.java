@@ -19,6 +19,7 @@ final class LocalFinalVideoService {
         default boolean usesSample4Pages(){return false;}
         default Sample4NarrationClock narrationClock(File voice,AudioInfo info,Cancellation cancel)throws Exception{return null;}
         default List<Integer> artworkFallbackScenes(){return Collections.emptyList();}
+        default Set<Integer> adaptiveArtworkScenes(){return Collections.emptySet();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -118,6 +119,9 @@ final class LocalFinalVideoService {
         return filtered;
     }
     static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts){
+        return nativePageSfxCues(plan,scripts,Collections.emptySet());
+    }
+    static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts,Set<Integer> artworkScenes){
         List<SoundEffectSynthesizer.SfxCue> raw=new ArrayList<>();
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
@@ -126,11 +130,16 @@ final class LocalFinalVideoService {
             String sceneId="scene_"+scene.number+"_";
             if(!page.heading.isEmpty())addCue(raw,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
             for(Sample4MotionPlan.Beat beat:page.beats){
-                addCue(raw,beat.start,scroll,beat.icon==null?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.WHOOSH,sceneId+"sketch_reveal");
-                // Accent the actual color-fill onset of each component, not an unrelated caption clock.
+                boolean visual=beat.icon!=null||beat.adaptive&&artworkScenes.contains(scene.number);
+                if(!visual){
+                    addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
+                    continue;
+                }
+                addCue(raw,beat.start,scroll,Sample4StyleProfile.SfxType.WHOOSH,sceneId+"sketch_reveal");
+                // Only sound a colour-pop when a real artwork component is rendered.
                 for(int part=0;part<beat.componentCount();part++)
                     addCue(raw,beat.componentFillStart(part),scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
-                if(beat.icon!=null)addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
+                addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
             }
             raw.add(new SoundEffectSynthesizer.SfxCue(Sample4StyleProfile.SfxType.SWIPE,scroll,
                 Sample4StyleProfile.SFX_VOLUME_RATIO,sceneId+"scroll_off"));
@@ -232,12 +241,15 @@ final class LocalFinalVideoService {
             ArtifactVerifier.ArtifactCheckResult result=verify(verifier,saved,sha,info.duration);check(cancel);
             ProjectRepository.ProjectResult latest=repo.loadProject(id);
             if(!latest.ok||latest.project==null||!repo.verifyProjectAudio(id).verified||!p.project.scriptSha256.equals(latest.project.scriptSha256)||!p.project.voiceOverSha256.equals(latest.project.voiceOverSha256))throw new IOException("Original project changed");
-            List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts):buildSample4SfxCues(plan);
+            Set<Integer> adaptive=pages?exporter.adaptiveArtworkScenes():Collections.emptySet();
+            List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts,adaptive):buildSample4SfxCues(plan);
             JSONArray sfxJson=new JSONArray();
             for(SoundEffectSynthesizer.SfxCue cue:sfxCues)sfxJson.put(cue.toJson());
             List<Integer> recovery=pages?exporter.artworkFallbackScenes():Collections.emptyList();
             JSONArray recoveryJson=new JSONArray();
             for(Integer number:recovery)recoveryJson.put(number);
+            JSONArray adaptiveJson=new JSONArray();
+            for(Integer number:new TreeSet<>(adaptive))adaptiveJson.put(number);
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
                 .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
                 .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
@@ -255,7 +267,8 @@ final class LocalFinalVideoService {
                 .put("encodedVisualCheck",pages?"BLANK_START_END_AND_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("nativeRecoveryScenes",recoveryJson)
-                .put("artworkTextCheck",pages?"NATIVE_VECTOR_NO_AI_LETTERING":"NOT_RUN")
+                .put("adaptiveArtworkScenes",adaptiveJson)
+                .put("artworkTextCheck",pages?(adaptive.isEmpty()?"NATIVE_VECTOR_NO_AI_LETTERING":"OCR_SCREENED_ARTWORK_NATIVE_LABELS"):"NOT_RUN")
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();

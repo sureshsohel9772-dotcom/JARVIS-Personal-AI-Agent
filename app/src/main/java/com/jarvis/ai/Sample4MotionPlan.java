@@ -9,9 +9,13 @@ final class Sample4MotionPlan {
         final Sample4RecoveryPlan.Icon icon;
         final String label;
         final int offset;
+        final boolean adaptive;
         final long start, fillEnd, labelAt;
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
-            icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;
+            this(i,l,o,s,f,t,false);
+        }
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a){
+            icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;
         }
         boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
         // Qualifier and emphasis remain exact substrings, styled on separate lines like the approved sample.
@@ -23,7 +27,7 @@ final class Sample4MotionPlan {
         String mainLabel(){String p=prefix();return p.isEmpty()?label:label.substring(p.length()+1);}
         boolean highlighted(){return numeric()||icon==Sample4RecoveryPlan.Icon.WATER&&label.contains("बेचकर");}
         int componentCount(){
-            if(icon==null)return 0;
+            if(icon==null)return adaptive?1:0;
             switch(icon){
                 case INVESTMENT: case WATER: case PURIFIER: case DECORATION:return 3;
                 case EARNINGS:return prefix().equals("हर महीने")?2:1;
@@ -162,15 +166,47 @@ final class Sample4MotionPlan {
             }
         }
         if(matches.isEmpty()){
-            // Unknown vocabulary: safe exact words only, no unrelated stock icons or AI lettering.
+            // The new subject gets its own exact script-derived illustration slots.
+            // An OCR-screened source sheet supplies the art; if unavailable, only the text is used.
             int offset=0;
-            for(String chunk:LocalFinalEditPlan.chunks(s)){
+            for(String chunk:Sample4ArtworkSlots.adaptivePhrases(s)){
                 int p=s.indexOf(chunk,offset);if(p<0)p=offset;
                 matches.add(new Match(null,chunk,p,p+chunk.length()));offset=p+chunk.length();
             }
             heading="";
+        }else if(!Sample4PagePlan.textOnly(s)){
+            // Preserve previously unmatched independent clauses in mixed-topic scenes as well.
+            // Do not turn incidental words inside an already covered clause into extra icons.
+            Matcher clauses=Pattern.compile("[^,;।!?…—]+").matcher(s);
+            while(clauses.find()&&matches.size()<8){
+                int a=clauses.start(),b=clauses.end();
+                while(a<b&&Character.isWhitespace(s.charAt(a)))a++;
+                while(b>a&&Character.isWhitespace(s.charAt(b-1)))b--;
+                if(a>=b||overlaps(matches,a,b))continue;
+                String phrase=s.substring(a,b);
+                if(phrase.equals(heading)||phrase.split(" ").length<3||phrase.length()>100)continue;
+                matches.add(new Match(null,phrase,a,b));
+            }
         }
         matches.sort(Comparator.comparingInt(a->a.start));
+        // When only generic business keywords matched, preserve the otherwise missing subject.
+        // This is especially important for e.g. a new product followed by its investment amount.
+        if(!Sample4PagePlan.textOnly(s)&&heading.isEmpty()&&matches.size()<Sample4ArtworkSlots.MAX_SLOTS
+            &&matches.stream().allMatch(m->m.icon!=null&&(m.icon==I||m.icon==E||m.icon==C
+                ||m.icon==Sample4RecoveryPlan.Icon.CUSTOMER||m.icon==Sample4RecoveryPlan.Icon.STORE
+                ||m.icon==Sample4RecoveryPlan.Icon.WARNING))){
+            int at=0,bestA=-1,bestB=-1;
+            for(int k=0;k<=matches.size();k++){
+                int end=k<matches.size()?matches.get(k).start:s.length(),a=at,b=end;
+                while(a<b&&(Character.isWhitespace(s.charAt(a))||",;—".indexOf(s.charAt(a))>=0))a++;
+                while(b>a&&(Character.isWhitespace(s.charAt(b-1))||",;—।".indexOf(s.charAt(b-1))>=0))b--;
+                if(b-a>=8&&b-a<=100&&s.substring(a,b).split(" ").length>=3&&(bestA<0||b-a>bestB-bestA)){
+                    bestA=a;bestB=b;
+                }
+                if(k<matches.size())at=Math.max(at,matches.get(k).end);
+            }
+            if(bestA>=0){matches.add(new Match(null,s.substring(bestA,bestB),bestA,bestB));matches.sort(Comparator.comparingInt(a->a.start));}
+        }
         int n=matches.size();
         // Give each topic its own speech-proportional onset; reserve room for a readable hold.
         // The acoustic clock nudges estimates around pauses, never claims word recognition.
@@ -198,7 +234,9 @@ final class Sample4MotionPlan {
             Match match=matches.get(j);
             long ts=starts.get(j),next=j+1<n?starts.get(j+1):scroll;
             long available=Math.max(1,next-ts-Math.min(hold,Math.max(25,(next-ts)/4)));
-            int components=new Beat(match.icon,match.label,match.start,ts,ts,ts).componentCount();
+            boolean adaptive=match.icon==null&&!Sample4PagePlan.textOnly(s)&&n<=Sample4ArtworkSlots.MAX_SLOTS
+                &&match.label.codePoints().anyMatch(Character::isLetter);
+            int components=new Beat(match.icon,match.label,match.start,ts,ts,ts,adaptive).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
             long end=ts+Math.min(available,desired);
             // Bring the exact complete phrase into view near its estimated onset; do not wait
@@ -206,7 +244,7 @@ final class Sample4MotionPlan {
             long target=phraseTarget(scene,s,match.start);
             long label=components==0?ts:Math.max(ts+Math.round((end-ts)*.42),
                 Math.min(target,ts+Math.round((end-ts)*.68)));
-            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label));
+            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive));
         }
         return new Page(heading,first,beats);
     }

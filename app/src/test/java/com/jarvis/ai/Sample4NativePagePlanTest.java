@@ -11,7 +11,7 @@ public class Sample4NativePagePlanTest {
         assertEquals(script,String.join(" ",groups));
         assertTrue(groups.size()<=4);
         assertTrue(YouTubeWorkflowPlanner.buildChatGptImagePromptForScene("Test",2,script).contains("TEXT-FREE artwork"));
-        assertTrue(YouTubeWorkflowPlanner.buildChatGptImagePromptForScene("Test",2,script).contains("exactly "+groups.size()+" separate illustration groups"));
+        assertTrue(YouTubeWorkflowPlanner.buildChatGptImagePromptForScene("Test",2,script).contains("exactly "+Sample4ArtworkSlots.preview(script).beats.size()+" independent illustration cells"));
     }
     @Test public void blankRevealHoldAndScrollIncludingLastScene(){
         String script="आज के वीडियो में मैं तुम्हें पूरा रास्ता बताने वाला हूँ — कितना लगता है, कितना कमाता है, कहाँ गलती होती है और कैसे 6-8 महीने में ब्रेक-ईवन आ जाता है।";

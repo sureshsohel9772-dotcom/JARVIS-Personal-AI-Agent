@@ -47,6 +47,7 @@ public class Sample4MotionPlanTest {
         assertTrue(Sample4PagePlan.isNativeMode("SAMPLE4_NATIVE_SKETCH_V4"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V5"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V6"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V7"));
         assertTrue(Sample4PagePlan.isSketchMode(Sample4PagePlan.MODE));
         assertFalse(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_ARTWORK_V3"));
     }
@@ -149,6 +150,55 @@ public class Sample4MotionPlanTest {
             assertTrue(baseline-height>=top);
             assertTrue(baseline+maxLabelHeight+53<=top+rowH+.01f);
         }
+    }
+    @Test public void newTopicUsesAdaptiveSlotAndExactText(){
+        String script="सौर पैनल से बिजली बनती है।";
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview(script);
+        assertEquals(1,p.beats.size());assertTrue(p.beats.get(0).adaptive);
+        assertEquals(script,p.beats.get(0).label);
+        assertTrue(Sample4ArtworkSlots.instruction(script).contains("Cell 1 meaning: "+script));
+        assertTrue(Sample4ArtworkSlots.needsArtwork(p));
+        assertFalse(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("भाई सुनो…")));
+        assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("सौर ऊर्जा")));
+        String clauses="सूरज से ऊर्जा मिलती है। पैनल बिजली बनाते हैं।";
+        Sample4MotionPlan.Page multi=Sample4ArtworkSlots.preview(clauses);
+        assertEquals(2,multi.beats.size());
+        assertEquals(clauses,multi.beats.stream().map(b->b.label).collect(Collectors.joining(" ")));
+        assertTrue(multi.beats.stream().allMatch(b->b.adaptive));
+    }
+    @Test public void mixedKnownAndUnknownTopicsKeepTheirOwnSlots(){
+        String script="सौर पैनल लगाएँ, ग्राहक से बात करें।";
+        Sample4MotionPlan.Page p=Sample4ArtworkSlots.preview(script);
+        assertEquals(2,p.beats.size());assertTrue(p.beats.get(0).adaptive);
+        assertEquals("सौर पैनल लगाएँ",p.beats.get(0).label);
+        assertEquals(Sample4RecoveryPlan.Icon.CUSTOMER,p.beats.get(1).icon);
+        String prompt=Sample4ArtworkSlots.instruction(script);
+        assertTrue(prompt.contains("2-column by 1-row"));
+        assertTrue(prompt.indexOf("सौर पैनल लगाएँ")<prompt.indexOf("ग्राहक"));
+        assertTrue(Sample4ArtworkSlots.needsArtwork(Sample4ArtworkSlots.preview("सौर पैनल लगाने में 50 हजार रुपये का निवेश करें")));
+    }
+    @Test public void sourceSheetRejectsEmptyMergedAndColoredBackground(){
+        int w=320,h=180;int[] pixels=new int[w*h];Arrays.fill(pixels,0xffffffff);
+        assertTrue(Sample4ArtworkSlots.inspect(pixels,w,h,2).isEmpty());
+        // Isolated ink in each cell; crop bounds must follow the actual shape.
+        for(int cell=0;cell<2;cell++)for(int y=50;y<130;y++)for(int x=cell*160+40;x<cell*160+120;x++)pixels[y*w+x]=0xff264767;
+        List<Sample4ArtworkSlots.Bounds> bounds=Sample4ArtworkSlots.inspect(pixels,w,h,2);
+        assertEquals(2,bounds.size());assertTrue(bounds.get(0).l>0);assertTrue(bounds.get(1).l>160);
+        for(int y=60;y<120;y++)for(int x=100;x<220;x++)pixels[y*w+x]=0xff264767;
+        assertTrue(Sample4ArtworkSlots.inspect(pixels,w,h,2).isEmpty());
+        Arrays.fill(pixels,0xff91d2e5);
+        assertTrue(Sample4ArtworkSlots.inspect(pixels,w,h,2).isEmpty());
+    }
+    @Test public void unknownTopicAudioUsesOnlyActualVisuals(){
+        String script="सौर पैनल से बिजली बनती है।";
+        List<String> scripts=Collections.singletonList(script);
+        LocalFinalEditPlan p=LocalFinalEditPlan.create(scripts,Collections.singletonList(8000L),8000);
+        List<SoundEffectSynthesizer.SfxCue> rendered=LocalFinalVideoService.nativePageSfxCues(p,scripts,Collections.singleton(1));
+        List<SoundEffectSynthesizer.SfxCue> fallback=LocalFinalVideoService.nativePageSfxCues(p,scripts);
+        assertTrue(rendered.stream().anyMatch(c->c.reason.endsWith("color_label")));
+        assertFalse(fallback.stream().anyMatch(c->c.reason.endsWith("sketch_component_fill")||c.reason.endsWith("sketch_reveal")));
+        assertTrue(fallback.stream().anyMatch(c->c.reason.endsWith("headline")));
+        for(SoundEffectSynthesizer.SfxCue c:rendered)assertEquals(.15f,c.volumeRatio,.0001f);
     }
     @Test public void shortSceneAndDenseBeatsStayBeforeScroll(){
         String script="कैमरों की सफाई, वीडियो क्वालिटी चेक, वायरिंग की जांच, हार्ड डिस्क हेल्थ और रिकॉर्डिंग सेटिंग्स";

@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V7";
-    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V8";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode);}
     static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;
@@ -14,7 +14,8 @@ final class Sample4PagePlan {
     private Sample4PagePlan() {}
 
     static boolean textOnly(String script) {
-        return LocalFinalEditPlan.normalize(script).split(" ").length <= 2;
+        String shortText=LocalFinalEditPlan.normalize(script).replaceAll("[\\p{P}…]+$","").trim();
+        return shortText.matches("(?i)भाई सुनो|सुनो|सुनिए|जी हाँ|जी हां|हाँ|हां|दोस्तों|नमस्कार|धन्यवाद|स्वागत है|अब सुनिए|hello|hi|thank you");
     }
 
     // Use the exact script words; no generated summaries, spelling fixes or dropped numbers.
@@ -61,9 +62,9 @@ final class Sample4PagePlan {
         return Math.max(0f,Math.min(1f,progress*count-part));
     }
     /** Keep gutters for connectors, and use more of the page for the actual artwork. */
-    static float iconWidth(int count,float cell){return count==1?Math.min(900,cell*.90f):cell*.89f;}
+    static float iconWidth(int count,float cell){return count==1?Math.min(900,cell*.90f):cell*(count<=3?.87f:.84f);}
     static float rowBaseline(float top,float rowHeight,float maxLabelHeight){
-        return top+Math.max(rowHeight*.32f,Math.min(rowHeight*.74f,rowHeight-maxLabelHeight-53));
+        return top+Math.max(rowHeight*.32f,Math.min(rowHeight*.66f,rowHeight-maxLabelHeight-53));
     }
     static float iconHeight(float rowHeight,float top,float baseline){
         return Math.max(1,Math.min(rowHeight*.69f,baseline-top-12));

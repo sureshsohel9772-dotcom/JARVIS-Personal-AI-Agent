@@ -23,6 +23,8 @@ import com.jarvis.ai.LocalFinalVideoService.*;
 final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter {
     private final Context ctx;
     private List<Integer> fallbackScenes=Collections.emptyList();
+    private Set<Integer> adaptiveScenes=Collections.emptySet();
+    @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
     AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();}
     @Override public AudioInfo inspect(File audio)throws IOException{
@@ -125,10 +127,15 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
-        fallbackScenes=Collections.emptyList();
+        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();
+        LocalFinalVideoService.check(cancel);
+        progress.report("SAMPLE4_CHECKING_NEW_TOPIC_ILLUSTRATIONS");
+        Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,cancel);
+        adaptiveScenes=prepared.accepted;
+        fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         exportInternal(clips,voice,info,plan,output,cancel,progress,
-            new Sample4ArtworkOverlay(plan,artwork,scripts,fallbackScenes),LocalFinalVideoService.nativePageSfxCues(plan,scripts));
+            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes));
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));

@@ -124,7 +124,7 @@ public final class YouTubeWorkflowPlanner {
         if (sceneNumber < 1 || sceneScript == null || sceneScript.trim().isEmpty()) {
             return "";
         }
-        return "You are the visual prompt designer for a Hindi YouTube business-education video titled \""
+        return "You are the visual prompt designer for a Hindi YouTube video titled \""
             + (title != null ? title : "My YouTube Project")
             + "\". Create exactly ONE complete, detailed image-generation prompt for Scene "
             + sceneNumber + " ONLY. Do not create prompts for any other scene. Preserve the scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. "
@@ -168,17 +168,12 @@ public final class YouTubeWorkflowPlanner {
     }
 
     private static String artworkLayout(String script) {
-        List<String> groups=Sample4PagePlan.groups(script);
-        if (Sample4PagePlan.textOnly(script)) return "Very short spoken introduction: use a single minimal, relevant line-art motif centered on white, with absolutely no text. JARVIS will draw the headline. ";
-        StringBuilder b=new StringBuilder("Arrange exactly ").append(groups.size())
-            .append(" separate illustration groups, left to right, in equal-width columns. Keep all illustrations fully inside the middle 10%-81% vertical region with generous margins and blank gutters; do not draw text, column dividers or arrows. The following phrases ONLY describe the visual meaning; NEVER render them as text: ");
-        for(int i=0;i<groups.size();i++) b.append("Group ").append(i+1).append(": ").append(groups.get(i)).append("; ");
-        return b.toString();
+        return Sample4ArtworkSlots.instruction(script);
     }
 
     public static String buildChatGptImagePrompt(String title, List<String> scenes) {
         StringBuilder sb = new StringBuilder();
-        sb.append("You are the visual prompt designer for a Hindi YouTube business-education video titled \"")
+        sb.append("You are the visual prompt designer for a Hindi YouTube video titled \"")
             .append(title != null ? title : "My YouTube Project")
             .append("\". Create exactly ONE complete, detailed image-generation prompt for EACH numbered scene below. ")
             .append("Preserve each scene's meaning and all important facts; do not rewrite, shorten, merge, or invent script content. ")

@@ -122,9 +122,8 @@ public class Sample4MotionPlanTest {
         LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(1,0,12500,8000);
         Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
         for(Sample4MotionPlan.Beat b:page.beats){
-            long duration=b.fillEnd-b.start;
-            assertTrue(b.labelAt<=b.start+Math.round(duration*.68));
-            assertTrue(b.labelAt>=b.start+Math.round(duration*.42));
+            long target=Sample4MotionPlan.phraseTarget(scene,script,b.offset);
+            assertEquals(Math.max(b.start,Math.min(target,b.fillEnd)),b.labelAt);
             assertTrue(b.start<=b.labelAt);
         }
         assertTrue(Sample4MotionPlan.phraseTarget(scene,script,script.indexOf("हर महीने"))>
@@ -377,6 +376,66 @@ public class Sample4MotionPlanTest {
         assertEquals("लेकिन कुछ महीनों बाद",Sample4MotionPlan.completeLead("लेकिन कुछ महीनों बाद किसी"));
         assertEquals("आज के वीडियो में",Sample4MotionPlan.completeLead("आज के वीडियो में"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V11"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V12"));
+    }
+
+    @Test public void missingMiddleLabelSharesTheActualSourceColumn(){
+        String script="CCTV इंस्टॉलेशन, तो वीडियो को अंत तक जरूर देखिए";
+        LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(1,0,10000,8000);
+        List<Sample4MotionPlan.Beat> beats=Arrays.asList(
+            new Sample4MotionPlan.Beat(Sample4RecoveryPlan.Icon.CAMERA,"CCTV",0,100,800,220),
+            new Sample4MotionPlan.Beat(Sample4RecoveryPlan.Icon.INSTALL,"इंस्टॉलेशन",5,2300,2800,2400),
+            new Sample4MotionPlan.Beat(null,"तो वीडियो को अंत तक जरूर देखिए",18,6000,6800,6120,true));
+        Sample4MotionPlan.Page page=new Sample4MotionPlan.Page("",0,beats);
+        Sample4ArtworkSlots.SourceLayout layout=new Sample4ArtworkSlots.SourceLayout(
+            new Sample4ArtworkSlots.Bounds(0,0,1000,420),Arrays.asList(
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(20,0,430,410),0,false),
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(550,80,990,390),2,false)));
+        Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,layout);
+        List<Sample4SourceTimeline.LabelGroup> groups=clock.labelGroups(page);
+        assertEquals(2,groups.size());
+        assertEquals(Arrays.asList(0,1),groups.get(0).beats);
+        assertEquals(Collections.singletonList(2),groups.get(1).beats);
+        assertEquals(225f,groups.get(0).center(),0f);
+        assertEquals(410,groups.get(0).bottom);
+    }
+    @Test public void fullObjectPopNeverExpandsBeyondItsOwnSourceBounds(){
+        assertEquals(0f,Sample4PagePlan.popOpacity(0),0f);
+        assertEquals(1f,Sample4PagePlan.popOpacity(1),0f);
+        assertEquals(1f,Sample4PagePlan.popScale(1),0f);
+        assertEquals(1f,Sample4PagePlan.popFill(1),0f);
+        float prev=0;
+        for(int i=0;i<=100;i++){
+            float q=i/100f,scale=Sample4PagePlan.popScale(q);
+            assertTrue(scale>=prev&&scale<=1f);prev=scale;
+        }
+    }
+    @Test public void popSoundsUseExactSharedSourceClockAndKeepFifteenPercent(){
+        List<String> scripts=Collections.singletonList("CCTV, सर्विस, कमाई");
+        LocalFinalEditPlan plan=LocalFinalEditPlan.create(scripts,Collections.singletonList(8000L),12000L);
+        LocalFinalEditPlan.Scene scene=plan.scenes.get(0);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(0));
+        assertEquals(3,page.beats.size());
+        Sample4ArtworkSlots.SourceLayout layout=new Sample4ArtworkSlots.SourceLayout(
+            new Sample4ArtworkSlots.Bounds(0,0,900,300),Arrays.asList(
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(0,0,200,300),0,false),
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(350,0,550,300),1,false),
+                new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(700,0,900,300),2,false)));
+        Sample4SourceTimeline timeline=Sample4SourceTimeline.create(scene,page,layout);
+        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,
+            Collections.singleton(1),Collections.singletonMap(1,timeline));
+        List<Long> pops=cues.stream().filter(c->c.reason.endsWith("source_part_pop")).map(c->c.timestampMs).collect(Collectors.toList());
+        assertEquals(timeline.reveals.stream().map(r->r.start).collect(Collectors.toList()),pops);
+        for(SoundEffectSynthesizer.SfxCue cue:cues)assertEquals(.15f,cue.volumeRatio,.00001f);
+        assertEquals(Sample4StyleProfile.SfxType.SWIPE,cues.get(cues.size()-1).type);
+    }
+    @Test public void eachSceneReservesARealBlankTailAtThirtyFps(){
+        for(long span:new long[]{250,450,900,4000,12000}){
+            LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(1,5000,5000+span,8000);
+            assertTrue(Sample4PagePlan.blankTailMs(scene)>=50);
+            assertEquals(1f,Sample4PagePlan.scroll(scene,scene.end-50),0f);
+            assertEquals(0f,Sample4PagePlan.scroll(scene,Sample4PagePlan.scrollStart(scene)),0f);
+        }
     }
 }
 

@@ -38,18 +38,66 @@ final class Sample4SourceTimeline {
                 long start=beat.start+(available*j/indices.size());
                 long slotEnd=beat.start+(available*(j+1)/indices.size());
                 long slot=Math.max(1,slotEnd-start);
-                long duration=Math.min(1050,Math.max(1,slot-Math.min(110,slot/7)));
+                long duration=Math.min(720,Math.max(1,slot-Math.min(110,slot/7)));
                 result.set(indices.get(j),new Reveal(start,Math.min(scroll,start+duration)));
             }
             labels[b]=Math.max(beat.start,Math.min(scroll-1,beat.labelAt));
             if(!indices.isEmpty()){
                 Reveal first=result.get(indices.get(0));
-                labels[b]=Math.min(scroll-1,Math.max(first.start+Math.min(100,(first.end-first.start)/3),labels[b]));
+                labels[b]=Math.min(scroll-1,Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
             }
         }
         return new Sample4SourceTimeline(layout,result,labels);
     }
 
+    /** Source geometry is the only anchor. A phrase with no independent raster
+     * (e.g. CCTV + installation sharing the technician image) stays in the same
+     * label column as its preceding source, not as a floating middle column. */
+    static final class LabelGroup {
+        final List<Integer> beats=new ArrayList<>();
+        int left,right,bottom;
+        LabelGroup(int l,int r,int b){left=l;right=r;bottom=b;}
+        float center(){return (left+right)/2f;}
+        void merge(LabelGroup other){
+            left=Math.min(left,other.left);right=Math.max(right,other.right);
+            bottom=Math.max(bottom,other.bottom);beats.addAll(other.beats);
+            Collections.sort(beats);
+        }
+    }
+    List<LabelGroup> labelGroups(Sample4MotionPlan.Page page){
+        int n=labelAt.length;
+        LabelGroup[] byBeat=new LabelGroup[n];
+        for(Sample4ArtworkSlots.Part p:layout.parts){
+            if(p.supplement&&page.beats.get(p.beat).icon==null)continue;
+            Sample4ArtworkSlots.Bounds q=p.bounds;
+            LabelGroup g=byBeat[p.beat];
+            if(g==null)byBeat[p.beat]=new LabelGroup(q.l,q.r,q.b);
+            else{g.left=Math.min(g.left,q.l);g.right=Math.max(g.right,q.r);g.bottom=Math.max(g.bottom,q.b);}
+        }
+        List<LabelGroup> groups=new ArrayList<>();
+        for(int i=0;i<n;i++)if(byBeat[i]!=null)groups.add(byBeat[i]);
+        if(groups.isEmpty()){
+            LabelGroup g=new LabelGroup(layout.canvas.l,layout.canvas.r,layout.canvas.b);
+            groups.add(g);for(int i=0;i<n;i++)g.beats.add(i);return groups;
+        }
+        LabelGroup previous=null;
+        for(int i=0;i<n;i++){
+            if(byBeat[i]!=null)previous=byBeat[i];
+            LabelGroup owner=previous;
+            if(owner==null)for(int j=i+1;j<n;j++)if(byBeat[j]!=null){owner=byBeat[j];break;}
+            owner.beats.add(i);
+        }
+        groups.sort(Comparator.comparingDouble(LabelGroup::center));
+        // Vertically stacked source cells may share the same horizontal region.
+        // Consolidate overlapping columns to ensure a lower label cannot cover artwork.
+        for(int i=1;i<groups.size();){
+            LabelGroup a=groups.get(i-1),b=groups.get(i);
+            if(a.right>b.left||b.center()-a.center()<layout.canvas.width()*.055f){
+                a.merge(b);groups.remove(i);
+            }else i++;
+        }
+        return groups;
+    }
     /** Anchor labels to actual projected artwork. Missing/connected groups are
      * placed between anchors; monotone, bounded centres leave room for text. */
     float[] labelCenters(int first,int count,float artLeft,float scale,float frameWidth){

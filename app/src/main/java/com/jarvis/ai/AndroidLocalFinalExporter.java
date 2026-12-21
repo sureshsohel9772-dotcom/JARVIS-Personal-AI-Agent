@@ -197,10 +197,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             long[] blankTimes={0L,Math.max(0L,plan.duration-35)};
             for(long t:blankTimes){
                 LocalFinalVideoService.check(cancel);
-                if(darkFraction(r,t)>.01)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: canvas not blank at "+t+"ms");
+                if(darkFraction(r,t)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: canvas not blank at "+t+"ms");
             }
             for(LocalFinalEditPlan.Scene scene:plan.scenes){
                 LocalFinalVideoService.check(cancel);
+                // Check the encoded blank tail of each page, including the final page.
+                // 30 fps clock: even a short scene reserves at least 50ms blank.
+                long tail=Math.max(scene.start,scene.end-25);
+                if(darkFraction(r,tail)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: incomplete scroll at Scene "+scene.number);
                 if(scene.end-scene.start<400)continue;
                 long span=scene.end-scene.start;
                 long late=Sample4PagePlan.scrollStart(scene)-Math.min(100,span/10);

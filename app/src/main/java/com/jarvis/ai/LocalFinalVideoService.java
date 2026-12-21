@@ -140,8 +140,8 @@ final class LocalFinalVideoService {
                     Sample4ArtworkSlots.Part part=clock.layout.parts.get(k);
                     if(part.supplement&&page.beats.get(part.beat).icon==null)continue;
                     Sample4SourceTimeline.Reveal reveal=clock.reveals.get(k);
-                    addCue(raw,reveal.start,scroll,Sample4StyleProfile.SfxType.WHOOSH,sceneId+"source_part_reveal");
-                    addCue(raw,reveal.fillAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
+                    // Exactly the same timestamp as the first visible whole-object pop.
+                    addCue(raw,reveal.start,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"source_part_pop");
                 }
                 for(long at:clock.labelAt)addCue(raw,at,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
             }else for(Sample4MotionPlan.Beat beat:page.beats){
@@ -180,7 +180,8 @@ final class LocalFinalVideoService {
         return result;
     }
     private static int cuePriority(SoundEffectSynthesizer.SfxCue c){
-        if(c.type==Sample4StyleProfile.SfxType.SWIPE)return 4;
+        if(c.type==Sample4StyleProfile.SfxType.SWIPE)return 5;
+        if(c.reason.endsWith("source_part_pop"))return 4;
         // Prioritize the visible title and complete label, then a real component colour-pop.
         // The drawing whoosh is optional if it would crowd the pop or click.
         if(c.reason.endsWith("headline")||c.type==Sample4StyleProfile.SfxType.CLICK)return 3;
@@ -295,14 +296,14 @@ final class LocalFinalVideoService {
                 .put("sceneOrderVerified",true)
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
-                .put("encodedVisualCheck",pages?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
+                .put("encodedVisualCheck",pages?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
                 .put("nativeRecoveryScenes",recoveryJson)
                 .put("adaptiveArtworkScenes",adaptiveJson)
                 .put("artworkTextCheck",pages?"ORIGINAL_ARTWORK_OCR_ADVISORY_NATIVE_LABELS":"NOT_RUN")
                 .put("artworkOcrWarnings",ocrJson)
-                .put("sourceRevealTiming",pages?(plan.pauseAssisted?"SEQUENTIAL_ORIGINAL_PARTS_AUDIO_PAUSE_ESTIMATE":"SEQUENTIAL_ORIGINAL_PARTS_SCRIPT_ESTIMATE"):"NOT_RUN")
+                .put("sourceRevealTiming",pages?(plan.pauseAssisted?"SOURCE_POP_SHARED_AUDIO_PAUSE_ESTIMATE":"SOURCE_POP_SHARED_SCRIPT_ESTIMATE"):"NOT_RUN")
                 .put("sourcePartCounts",partsJson)
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());

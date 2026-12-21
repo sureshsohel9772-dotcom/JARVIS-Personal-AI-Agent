@@ -4,8 +4,8 @@ import java.util.*;
 
 /** Geometry and clock for the native, text-safe Sample 4 final infographic. */
 final class Sample4PagePlan {
-    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V12";
-    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode);}
+    static final String MODE = "SAMPLE4_NATIVE_SKETCH_V13";
+    static boolean isSketchMode(String mode){return MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V4".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V5".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V6".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V7".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V10".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode);}
     static boolean isNativeMode(String mode){return isSketchMode(mode)||"SAMPLE4_NATIVE_ARTWORK_V3".equals(mode)||"SAMPLE4_NATIVE_ARTWORK_V2".equals(mode);}
     static final int WIDTH = 1920, HEIGHT = 1080;
     static final int DOT_SPACING = 42;
@@ -32,7 +32,10 @@ final class Sample4PagePlan {
     }
 
     static long transitionMs(LocalFinalEditPlan.Scene scene) {
-        return Math.min(Sample4StyleProfile.DEFAULT_TRANSITION_MS, Math.max(80, (scene.end-scene.start)/5));
+        return Math.min(620, Math.max(100, (scene.end-scene.start)/5));
+    }
+    static long blankTailMs(LocalFinalEditPlan.Scene scene){
+        return Math.min(160,Math.max(50,transitionMs(scene)/3));
     }
     static long scrollStart(LocalFinalEditPlan.Scene scene) {
         return scene.end-transitionMs(scene);
@@ -82,9 +85,15 @@ final class Sample4PagePlan {
         t=Math.max(0f,Math.min(1f,t));
         return t*t*(3f-2f*t);
     }
+    // A short local pop, never an expanding or shaking whole-page camera.
+    static float popScale(float q){
+        return .86f+.14f*ease(q/.64f);
+    }
+    static float popOpacity(float q){return ease(q/.40f);}
+    static float popFill(float q){return ease((q-TRACE_FRACTION)/(1-TRACE_FRACTION));}
     static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {
         // Reach a genuinely blank frame before the next scene, including the final scene.
-        return ease((timeMs-scrollStart(scene))/(float)Math.max(1,transitionMs(scene)-Math.min(100,transitionMs(scene)/3)));
+        return ease((timeMs-scrollStart(scene))/(float)Math.max(1,transitionMs(scene)-blankTailMs(scene)));
     }
 }
 

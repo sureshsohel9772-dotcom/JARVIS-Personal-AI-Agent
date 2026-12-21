@@ -253,13 +253,13 @@ final class Sample4MotionPlan {
         long hold=Math.min(460,Math.max(45,step/3));
         long finishReserve=Math.min(1100,Math.max(100,step));
         long last=Math.max(first,scroll-finishReserve-hold);
-        long gap=n<=1?0:Math.min(Math.max(1,step),(last-first)/(n-1));
+        long gap=n<=1?0:Math.min(Sample4StyleProfile.MIN_REVEAL_GAP_MS,(last-first)/(n-1));
         List<Long> starts=new ArrayList<>();
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             long speech=phraseTarget(scene,s,match.start);
             // Start the sketch just ahead of its phrase, so the full label can arrive on speech.
-            long lead=Math.min(380,Math.max(70,step/3));
+            long lead=Math.min(120,Math.max(40,step/5));
             long ideal=speech-(match.icon==null?0:lead);
             long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
@@ -281,11 +281,10 @@ final class Sample4MotionPlan {
             // Bring the exact complete phrase into view near its estimated onset; do not wait
             // until every small illustration detail has finished colouring.
             long target=phraseTarget(scene,s,match.start);
-            long label=components==0?ts:Math.max(ts+Math.round((end-ts)*.42),
-                Math.min(target,ts+Math.round((end-ts)*.68)));
+            long label=Math.max(ts,Math.min(target,end));
             // Render the first complete native label promptly even if drawing an intricate object.
             // Keep the initial brief blank frame and later speech-proportional cues.
-            if(j==0&&heading.isEmpty())label=Math.min(label,ts+Math.min(220,Math.max(0,(end-ts)/2)));
+            if(j==0&&heading.isEmpty())label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive));
         }
         return new Page(heading,first,beats);

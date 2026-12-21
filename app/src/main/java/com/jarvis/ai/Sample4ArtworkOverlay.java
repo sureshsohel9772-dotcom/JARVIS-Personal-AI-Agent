@@ -19,8 +19,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Set<Integer> adaptiveScenes;
     private final Map<Integer,Sample4SourceTimeline> timelines;
     private Sample4SourceTimeline sourceTimeline;
-    private float artLeft,artTop,artScale,sourceLabelTop,sourceRowHeight;
-    private float[] sourceLabelCenters,sourceLabelWidths;
+    private float artLeft,artTop,artScale;
+    private float[] sourceLabelCenters,sourceLabelWidths,sourceLabelTops,sourceLabelScales;
     private Sample4AdaptiveArtwork.PageArtwork sourcePage;
     private final List<Sample4NativeSketch> supplements=new ArrayList<>();
     private final List<Sample4MotionPlan.Page> pages=new ArrayList<>();
@@ -92,37 +92,55 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if(sourcePage!=null)layoutSourceLabels(page);
     }
     private void layoutSourceLabels(Sample4MotionPlan.Page page){
-        int n=page.beats.size(),cols=Sample4PagePlan.layoutColumns(page.beats),rows=(n+cols-1)/cols;
+        int n=page.beats.size();
         float top=bodyTop();
-        // Stable artwork and label regions. Reserve readable native text first:
-        // an unusually long phrase can wrap without covering a source object.
-        int maxLabel=0;
-        for(int i=0;i<n;i++)maxLabel=Math.max(maxLabel,labels.get(i).getHeight()+
-            (prefixes.get(i)==null?0:prefixes.get(i).getHeight()+9));
-        sourceRowHeight=rows==1?Math.max(160,Math.min(275,maxLabel+76)):Math.min(190,(H-top)*.25f);
-        float bottom=H-56-sourceRowHeight*rows,available=Math.max(80,bottom-top);
-        sourceLabelTop=bottom+24;
+        List<Sample4SourceTimeline.LabelGroup> groups=sourceTimeline.labelGroups(page);
+        int maxStack=1;
+        for(Sample4SourceTimeline.LabelGroup group:groups)maxStack=Math.max(maxStack,group.beats.size());
+        // Reserve real space for all labels, then center the uncut art above them.
+        // When one illustration explains multiple spoken phrases, stack those
+        // complete phrases immediately beneath the same illustration.
+        float band=Math.min((H-top)*.55f,Math.max(166,65+118*maxStack));
+        float bottom=H-45-band,available=Math.max(80,bottom-top);
         Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
         artScale=Math.min((W-128f)/root.width(),available/root.height());
-        artLeft=(W-root.width()*artScale)/2f;artTop=top+(available-root.height()*artScale)/2f;
+        artLeft=(W-root.width()*artScale)/2f;
+        artTop=top+(available-root.height()*artScale)/2f;
         sourceLabelCenters=new float[n];sourceLabelWidths=new float[n];
-        for(int row=0;row<rows;row++){
-            int first=row*cols,count=Math.min(cols,n-first);
-            float[] centers=sourceTimeline.labelCenters(first,count,artLeft,artScale,W);
-            for(int j=0;j<count;j++){
-                int i=first+j;float cx=centers[j];
-                float left=j==0?44:(centers[j-1]+cx)/2f;
-                float right=j==count-1?W-44:(cx+centers[j+1])/2f;
-                float cell=Math.max(90,2*Math.min(cx-left,right-cx)-18);
-                sourceLabelCenters[i]=cx;sourceLabelWidths[i]=cell;
+        sourceLabelTops=new float[n];sourceLabelScales=new float[n];
+        float[] centers=new float[groups.size()];
+        for(int i=0;i<groups.size();i++)centers[i]=artLeft+(groups.get(i).center()-root.l)*artScale;
+        for(int g=0;g<groups.size();g++){
+            Sample4SourceTimeline.LabelGroup group=groups.get(g);
+            float cx=centers[g],left=g==0?40:(centers[g-1]+cx)/2f;
+            float right=g==groups.size()-1?W-40:(cx+centers[g+1])/2f;
+            float cell=Math.max(40,2*Math.min(cx-left,right-cx)-16);
+            float labelTop=artTop+(group.bottom-root.t)*artScale+30;
+            float room=Math.max(40,H-45-labelTop);
+            int budget=Math.max(26,(int)(room/group.beats.size()-18));
+            float total=0;
+            for(int i:group.beats){
                 Sample4MotionPlan.Beat b=page.beats.get(i);
-                int font=n==1?82:n<=3?68:n<=5?60:48;
-                StaticLayout prefix=b.prefix().isEmpty()?null:layout(b.prefix(),(int)cell,n<=3?47:37,(int)(sourceRowHeight*.23f),false,true);
+                int font=n==1?82:groups.size()<=3?68:groups.size()<=5?60:48;
+                StaticLayout prefix=b.prefix().isEmpty()?null:layout(b.prefix(),(int)cell,43,Math.max(24,budget/3),false,true);
                 prefixes.set(i,prefix);
-                int maxH=Math.max(48,(int)sourceRowHeight-49-(prefix==null?0:prefix.getHeight()+9));
-                labels.set(i,layout(b.mainLabel(),(int)cell,font,maxH,true,n<=3&&b.highlighted()));
+                labels.set(i,layout(b.mainLabel(),(int)cell,font,Math.max(24,budget-(prefix==null?0:prefix.getHeight()+9)),true,false));
+                total+=labelHeight(i)+18;
+            }
+            // Rare dense or unusually long clauses remain fully visible; scale
+            // the whole text group only if even the smallest measured layouts
+            // exceed available space. Never truncate a native Hindi glyph.
+            float fitted=Math.min(1f,room/Math.max(1,total+22));
+            float y=labelTop;
+            for(int i:group.beats){
+                sourceLabelCenters[i]=cx;sourceLabelWidths[i]=cell;
+                sourceLabelTops[i]=y;sourceLabelScales[i]=fitted;
+                y+=(labelHeight(i)+18)*fitted;
             }
         }
+    }
+    private float labelHeight(int i){
+        return labels.get(i).getHeight()+(prefixes.get(i)==null?0:prefixes.get(i).getHeight()+9);
     }
     private static float textWidth(StaticLayout label){
         float w=0;for(int i=0;i<label.getLineCount();i++)w=Math.max(w,label.getLineWidth(i));return w;
@@ -182,7 +200,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     /** Use all original source pieces in their original relative positions. Native
      * labels occupy a separate band and supplements can use only proven empty cells. */
     private void drawSourcePage(Canvas c,Sample4MotionPlan.Page page,LocalFinalEditPlan.Scene scene,long ms){
-        int n=page.beats.size(),cols=Sample4PagePlan.layoutColumns(page.beats);
+        int n=page.beats.size();
         Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
         List<Sample4ArtworkSlots.Part> parts=sourcePage.layout.parts;
         long scroll=Sample4PagePlan.scrollStart(scene);
@@ -206,8 +224,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             long at=sourceTimeline.labelAt[i];
             long fade=Math.max(35,Math.min(230,(scroll-at)/2));
             float alpha=Sample4PagePlan.ease((ms-at)/(float)fade);
-            drawLabel(c,labels.get(i),prefixes.get(i),sourceLabelCenters[i],
-                sourceLabelTop+(i/cols)*sourceRowHeight,alpha,b.highlighted(),n==1&&!b.highlighted(),sourceLabelWidths[i]);
+            float cx=sourceLabelCenters[i],y=sourceLabelTops[i];
+            c.save();
+            c.scale(sourceLabelScales[i],sourceLabelScales[i],cx,y);
+            drawLabel(c,labels.get(i),prefixes.get(i),cx,y,alpha,b.highlighted(),n==1&&!b.highlighted(),sourceLabelWidths[i]);
+            c.restore();
         }
     }
     @Override public Bitmap getBitmap(long timeUs){

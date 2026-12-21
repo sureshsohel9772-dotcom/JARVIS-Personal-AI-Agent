@@ -136,16 +136,21 @@ final class Sample4AdaptiveArtwork {
         void draw(Canvas c,RectF d,float q,Paint p){
             if(q<=0)return;
             p.setAlpha(255);p.setStyle(Paint.Style.FILL);
-            float trace=Sample4PagePlan.ease(q/Sample4PagePlan.TRACE_FRACTION);
-            float fill=Sample4PagePlan.ease((q-Sample4PagePlan.TRACE_FRACTION)/(1-Sample4PagePlan.TRACE_FRACTION));
+            // Fade the complete outline into view, then the complete original artwork.
+            // No clipRect/wipe: a character or object is never sliced in half.
+            float scale=Sample4PagePlan.popScale(q);
+            float alpha=Sample4PagePlan.popOpacity(q),fill=Sample4PagePlan.popFill(q);
+            float dx=d.width()*(1-scale)/2f,dy=d.height()*(1-scale)/2f;
+            RectF pop=new RectF(d.left+dx,d.top+dy,d.right-dx,d.bottom-dy);
             if(fill<1){
-                c.save();c.clipRect(d.left,d.top,d.left+d.width()*trace,d.bottom);
-                c.drawBitmap(outline,null,d,p);c.restore();
+                p.setAlpha(Math.round(255*alpha*(1-fill)));
+                c.drawBitmap(outline,null,pop,p);
             }
             if(fill>0){
-                c.save();c.clipRect(d.left,d.top,d.left+d.width()*fill,d.bottom);
-                c.drawBitmap(filled,null,d,p);c.restore();
+                p.setAlpha(Math.round(255*fill));
+                c.drawBitmap(filled,null,pop,p);
             }
+            p.setAlpha(255);
         }
         void recycle(){outline.recycle();filled.recycle();}
     }

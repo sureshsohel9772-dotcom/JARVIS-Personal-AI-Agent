@@ -22,6 +22,8 @@ import com.jarvis.ai.LocalFinalVideoService.*;
 @UnstableApi
 final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter {
     private final Context ctx;
+    private int verifiedParts;
+    @Override public int verifiedRenderParts(){return verifiedParts;}
     private List<Integer> fallbackScenes=Collections.emptyList();
     private Set<Integer> adaptiveScenes=Collections.emptySet();
     private Map<Integer,String> ocrWarnings=Collections.emptyMap();
@@ -46,7 +48,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 }
                 int rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE),channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                 if(us<=0||rate<8000||rate>192000||channels<1||channels>2)throw new IOException("Unsupported voice-over format");
-                if(us>30L*60*1000000)throw new IOException("Editor supports narration up to 30 minutes");
+                if(us>LongVideoExportPlan.MAX_DURATION_MS*1000L)throw new IOException("Editor supports narration up to 30 minutes");
                 return new AudioInfo(Math.round(us/1000.0),rate,channels);
             }
             throw new IOException("No audio track found");
@@ -73,7 +75,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             int rate=info.rate,channels=info.channels,encoding=AudioFormat.ENCODING_PCM_16BIT;
             MediaCodec.BufferInfo bufferInfo=new MediaCodec.BufferInfo();
             boolean inputDone=false,outputDone=false;long firstPts=Long.MIN_VALUE;
-            long deadline=SystemClock.elapsedRealtime()+Math.max(12000L,Math.min(180000L,info.duration+15000L));
+            long deadline=SystemClock.elapsedRealtime()+Math.max(12000L,Math.min(
+                LongVideoExportPlan.segmented(info.duration)?600000L:180000L,info.duration+15000L));
             while(!outputDone){
                 LocalFinalVideoService.check(cancel);
                 if(SystemClock.elapsedRealtime()>deadline)throw new IOException("Narration timing analysis timed out");
@@ -130,6 +133,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public boolean usesSample4Pages(){return true;}
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
+        exportArtworkCheckpointed(clips,artwork,scripts,voice,info,plan,output,null,cancel,progress);
+    }
+    @Override public void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+                                      LocalFinalEditPlan plan,File output,File checkpoints,Cancellation cancel,Progress progress)throws Exception{
+        verifiedParts=0;
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
         fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();timelines=Collections.emptyMap();
         LocalFinalVideoService.check(cancel);
@@ -144,11 +152,211 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
             Sample4PagePlan.visibleCheckTimes(scene,Sample4MotionPlan.create(scene,scripts.get(i)),timelines.get(scene.number));
         }
-        exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
-            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines));
+        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
+        if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
+            exportLongArtwork(artwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
+        }else exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
+            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),cues);
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
+    }
+    /** The directory is already bound to verified original audio, script, and
+     * ordered artwork SHA-256 by LocalFinalVideoService. Additionally bind each
+     * cached video stream to the exact global native visual clock and encoder settings. */
+    private String renderClockKey(LocalFinalEditPlan plan,List<String> scripts,List<LongVideoExportPlan.Part> parts){
+        StringBuilder key=new StringBuilder("sample4-long-global-v1|").append(Sample4PagePlan.MODE)
+            .append('|').append(LongVideoExportPlan.VIDEO_BITRATE).append('|').append(plan.duration);
+        for(LongVideoExportPlan.Part part:parts)key.append('|').append(part.start).append(':').append(part.end);
+        for(int i=0;i<plan.scenes.size();i++){
+            LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+            Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i));
+            key.append('|').append(scene.number).append(':').append(scene.start).append(':').append(scene.end)
+                .append(':').append(scene.speechStart()).append(':').append(scene.speechEnd()).append(':')
+                .append(Sample4PagePlan.scrollStart(scene)).append(':').append(page.headingAt);
+            for(Sample4MotionPlan.Beat beat:page.beats)key.append(';').append(beat.start).append(':')
+                .append(beat.fillEnd).append(':').append(beat.labelAt).append(':').append(beat.phraseEnd);
+            Sample4SourceTimeline clock=timelines.get(scene.number);
+            if(clock!=null){
+                for(long at:clock.labelAt)key.append('@').append(at);
+                for(Sample4SourceTimeline.Reveal reveal:clock.reveals)key.append('/').append(reveal.start).append(':').append(reveal.end);
+            }
+        }
+        return ProjectRepository.computeSha256Hex(key.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    private static File partFile(File folder,LongVideoExportPlan.Part part,String extension){
+        return new File(folder,String.format(Locale.ROOT,"part-%03d.%s",part.number,extension));
+    }
+    private static File makeClock(File directory)throws IOException{
+        File clock=File.createTempFile("jarvis-clock-",".png",directory);
+        boolean ok=false;
+        Bitmap blank=Bitmap.createBitmap(1920,1080,Bitmap.Config.ARGB_8888);
+        try(FileOutputStream out=new FileOutputStream(clock)){
+            blank.eraseColor(Color.WHITE);
+            if(!blank.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Cannot create frame clock");
+            ok=true;
+        }finally{blank.recycle();if(!ok)clock.delete();}
+        return clock;
+    }
+    /** Check every video-only checkpoint's codec, dimensions, length, sample
+     * count, start keyframe and file digest; incomplete writes never qualify. */
+    private static void checkPart(File f,LongVideoExportPlan.Part part,boolean last,Cancellation cancel)throws Exception{
+        MediaExtractor extractor=new MediaExtractor();
+        try{
+            extractor.setDataSource(f.getAbsolutePath());
+            if(extractor.getTrackCount()!=1)throw new IOException("Render part is not video-only");
+            MediaFormat m=extractor.getTrackFormat(0);
+            if(!"video/avc".equals(m.getString(MediaFormat.KEY_MIME))||
+                m.getInteger(MediaFormat.KEY_WIDTH)!=1920||m.getInteger(MediaFormat.KEY_HEIGHT)!=1080||
+                !m.containsKey(MediaFormat.KEY_DURATION)||
+                Math.abs(m.getLong(MediaFormat.KEY_DURATION)-part.duration()*1000L)>67_000)
+                throw new IOException("Render part format/duration mismatch: "+part.number);
+            extractor.selectTrack(0);
+            long frames=0,min=Long.MAX_VALUE,max=-1;
+            while(extractor.getSampleTrackIndex()>=0){
+                if((frames&255)==0)LocalFinalVideoService.check(cancel);
+                long pts=extractor.getSampleTime();
+                if(frames==0&&(extractor.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)==0)
+                    throw new IOException("Render part must start with a keyframe");
+                min=Math.min(min,pts);max=Math.max(max,pts);frames++;
+                extractor.advance();
+            }
+            if(frames<=0||Math.abs(frames-part.frames())>(last?1:0)||min<0||min>34_000||
+                Math.abs(max-(part.frames()-1)*1_000_000L/30)>67_000)
+                throw new IOException("Render part frame clock mismatch: "+part.number+" ("+frames+"/"+part.frames()+")");
+        }finally{extractor.release();}
+    }
+    private static boolean verifiedPart(File folder,LongVideoExportPlan.Part part,boolean last,Cancellation cancel)throws InterruptedException{
+        File f=partFile(folder,part,"mp4"),sha=partFile(folder,part,"sha256");
+        if(!f.isFile()||!sha.isFile()||sha.length()!=64)return false;
+        try{
+            String expected;
+            try(BufferedReader r=new BufferedReader(new InputStreamReader(new FileInputStream(sha),java.nio.charset.StandardCharsets.US_ASCII))){
+                expected=r.readLine();
+            }
+            if(expected==null||!expected.matches("[0-9a-f]{64}")||!expected.equals(ProjectRepository.computeSha256Hex(f)))return false;
+            checkPart(f,part,last,cancel);return true;
+        }catch(InterruptedException e){throw e;}
+        catch(Exception invalid){return false;}
+    }
+    private static void commitPart(File folder,LongVideoExportPlan.Part part,File pending,Cancellation cancel)throws Exception{
+        String sha=ProjectRepository.computeSha256Hex(pending);LocalFinalVideoService.check(cancel);
+        File dest=partFile(folder,part,"mp4"),stamp=partFile(folder,part,"sha256"),tempStamp=partFile(folder,part,"pending.sha256");
+        if(stamp.exists()&&!stamp.delete())throw new IOException("Cannot invalidate old render checkpoint");
+        if(dest.exists()&&!dest.delete())throw new IOException("Cannot replace invalid render part");
+        if(!pending.renameTo(dest))throw new IOException("Cannot commit video part");
+        try(FileOutputStream out=new FileOutputStream(tempStamp)){
+            out.write(sha.getBytes(java.nio.charset.StandardCharsets.US_ASCII));out.getFD().sync();
+        }
+        if(!tempStamp.renameTo(stamp))throw new IOException("Cannot commit render part digest");
+    }
+    private void exportLongArtwork(List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+                                    LocalFinalEditPlan plan,File output,File checkpoints,Cancellation cancel,Progress progress,
+                                    List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
+        List<LongVideoExportPlan.Part> parts=LongVideoExportPlan.parts(plan);
+        File folder=new File(checkpoints,renderClockKey(plan,scripts,parts));
+        if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("Long-video checkpoint storage unavailable");
+        boolean[] cached=new boolean[parts.size()];long remaining=0;
+        for(int i=0;i<parts.size();i++){
+            LocalFinalVideoService.check(cancel);
+            LongVideoExportPlan.Part part=parts.get(i);
+            progress.report("LONG_VIDEO_CHECKING_PART_"+part.number+"_OF_"+parts.size());
+            cached[i]=verifiedPart(folder,part,i==parts.size()-1,cancel);
+            if(!cached[i]){
+                for(String suffix:new String[]{"mp4","sha256","pending.mp4","pending.sha256"}){
+                    File stale=partFile(folder,part,suffix);if(stale.exists()&&!stale.delete())throw new IOException("Cannot remove invalid render checkpoint");
+                }
+                remaining+=LongVideoExportPlan.estimatedMp4Bytes(part.duration());
+            }
+        }
+        long target=LongVideoExportPlan.estimatedMp4Bytes(info.duration);
+        long wavBytes=Math.round(info.duration*info.rate/1000.0)*2L*info.channels+44;
+        // Internal output and its verified saved copy may coexist; after commit
+        // chunks are deleted before Gallery publication. Account for full SFX WAV.
+        long required=remaining+2*target+wavBytes+128L*1024*1024;
+        long available=folder.getUsableSpace();
+        if(available>0&&available<required)
+            throw new IOException("Long-video storage: need about "+((required+1048575)/1048576)+" MiB free; available "+(available/1048576)+" MiB. Verified parts retained; free space and Resume.");
+        File clock=makeClock(output.getParentFile()),sound=null;
+        List<EditedMediaItem> video=new ArrayList<>();
+        try{
+            for(int i=0;i<parts.size();i++){
+                final LongVideoExportPlan.Part part=parts.get(i);
+                LocalFinalVideoService.check(cancel);
+                File dest=partFile(folder,part,"mp4");
+                if(!cached[i]){
+                    File pending=partFile(folder,part,"pending.mp4");
+                    progress.report("LONG_VIDEO_RENDERING_PART_"+part.number+"_OF_"+parts.size());
+                    try{
+                        MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock)).setImageDurationMs(part.duration()).build();
+                        EditedMediaItem item=new EditedMediaItem.Builder(image).setFrameRate(30).build();
+                        Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines,part.start);
+                        Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(Collections.singletonList(item)).build())
+                            .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
+                                Collections.<TextureOverlay>singletonList(overlay))))).build();
+                        run(composition,pending,part.duration(),cancel,value->progress.report("PART_"+part.number+"_OF_"+parts.size()+"_"+value),
+                            LongVideoExportPlan.VIDEO_BITRATE,false);
+                        checkPart(pending,part,i==parts.size()-1,cancel);
+                        commitPart(folder,part,pending,cancel);
+                    }finally{pending.delete();}
+                }else progress.report("LONG_VIDEO_REUSED_VERIFIED_PART_"+part.number+"_OF_"+parts.size());
+                verifiedParts=i+1;
+                video.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(dest)))
+                    .setRemoveAudio(true).setDurationUs(part.duration()*1000L).build());
+                progress.report("LONG_VIDEO_VERIFIED_PARTS_"+verifiedParts+"_OF_"+parts.size());
+            }
+            LocalFinalVideoService.check(cancel);
+            progress.report("LONG_VIDEO_PREPARING_CONTINUOUS_ORIGINAL_AUDIO_AND_SFX");
+            sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
+            sfx(sound,plan,info,cancel,cues);
+            EditedMediaItem narration=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voice)))
+                .setRemoveVideo(true).setDurationUs(info.duration*1000L)
+                .setEffects(new Effects(Collections.singletonList(new ToInt16PcmAudioProcessor()),Collections.emptyList())).build();
+            EditedMediaItem effectsTrack=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(sound)))
+                .setRemoveVideo(true).setDurationUs(info.duration*1000L).build();
+            // The original audio is mixed once across the ENTIRE duration. Video
+            // chunks are copied in order without re-encoding or artificial gaps.
+            Composition merge=new Composition.Builder(new EditedMediaItemSequence.Builder(video).build(),
+                new EditedMediaItemSequence.Builder(narration).build(),new EditedMediaItemSequence.Builder(effectsTrack).build())
+                .setTransmuxVideo(true).build();
+            if(output.exists()&&!output.delete())throw new IOException("Cannot prepare final long-video output");
+            progress.report("LONG_VIDEO_JOINING_VERIFIED_PARTS");
+            run(merge,output,plan.duration,cancel,value->progress.report("LONG_VIDEO_JOIN_"+value),LongVideoExportPlan.VIDEO_BITRATE,true);
+            checkTracks(output,plan.duration);
+            checkJoinedFrameClock(output,plan.duration,cancel);
+            progress.report("LONG_VIDEO_VERIFYING_EVERY_ENCODED_SCENE");
+            checkNativeVisuals(output,plan,scripts,timelines,cancel);
+        }finally{clock.delete();if(sound!=null)sound.delete();}
+    }
+    /** Check that joining did not accumulate per-part frame losses, duplicates or
+     * durations. Audio/video duration and every scene's settled artwork/blank tail
+     * are separately verified by the original Sample 4 checks. */
+    private static void checkJoinedFrameClock(File output,long duration,Cancellation cancel)throws Exception{
+        MediaExtractor extractor=new MediaExtractor();
+        try{
+            extractor.setDataSource(output.getAbsolutePath());
+            int track=-1;
+            for(int i=0;i<extractor.getTrackCount();i++){
+                MediaFormat m=extractor.getTrackFormat(i);
+                String mime=m.getString(MediaFormat.KEY_MIME);
+                if(mime!=null&&mime.startsWith("video/")){
+                    if(track!=-1)throw new IOException("Joined MP4 has multiple video tracks");
+                    if(!m.containsKey(MediaFormat.KEY_DURATION)||Math.abs(m.getLong(MediaFormat.KEY_DURATION)-duration*1000L)>100_000)
+                        throw new IOException("Joined video frame duration mismatch");
+                    track=i;
+                }
+            }
+            if(track<0)throw new IOException("Joined MP4 video track missing");
+            extractor.selectTrack(track);long count=0,min=Long.MAX_VALUE,max=-1;
+            while(extractor.getSampleTrackIndex()>=0){
+                if((count&511)==0)LocalFinalVideoService.check(cancel);
+                long pts=extractor.getSampleTime();min=Math.min(min,pts);max=Math.max(max,pts);count++;extractor.advance();
+            }
+            long expected=(duration*30+999)/1000;
+            if(Math.abs(count-expected)>1||min<0||min>34_000||
+                Math.abs(max-(expected-1)*1_000_000L/30)>100_000)
+                throw new IOException("Joined MP4 frame clock mismatch: "+count+"/"+expected);
+        }finally{extractor.release();}
     }
     private void exportInternal(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,
                                 Progress progress,List<String> scripts,TextureOverlay overlay,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
@@ -276,10 +484,13 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }finally{x.release();}
     }
     private void run(Composition composition,File output,long duration,Cancellation cancel,Progress progress)throws Exception{
+        int bitrate=(int)Math.max(850000,Math.min(8000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));
+        run(composition,output,duration,cancel,progress,bitrate,false);
+    }
+    private void run(Composition composition,File output,long duration,Cancellation cancel,Progress progress,int bitrate,boolean longJoin)throws Exception{
         HandlerThread thread=new HandlerThread("jarvis-local-editor");thread.start();
         Handler handler=new Handler(thread.getLooper());CountDownLatch done=new CountDownLatch(1);
         AtomicReference<Transformer> active=new AtomicReference<>();AtomicReference<Throwable> err=new AtomicReference<>();
-        int bitrate=(int)Math.max(850000,Math.min(8000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));
         Runnable stop=()->{try{Transformer t=active.getAndSet(null);if(t!=null)t.cancel();}
             catch(RuntimeException e){err.compareAndSet(null,e);}finally{done.countDown();}};
         handler.post(()->{
@@ -304,7 +515,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             }catch(RuntimeException|LinkageError e){err.set(e);stop.run();}
         });
         try{
-            long deadline=SystemClock.elapsedRealtime()+Math.max(180000L,Math.min(1800000L,duration*8+120000));
+            long deadline=SystemClock.elapsedRealtime()+Math.max(180000L,Math.min(longJoin?5400000L:1800000L,duration*8+120000));
             while(!done.await(500,TimeUnit.MILLISECONDS)){
                 if(cancel.cancelled()){handler.post(stop);break;}
                 if(SystemClock.elapsedRealtime()>=deadline){err.compareAndSet(null,new IOException("Editor timed out"));handler.post(stop);break;}
@@ -375,10 +586,22 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             o.write(new byte[]{'R','I','F','F'});le32(o,(int)(36+bytes));o.write(new byte[]{'W','A','V','E','f','m','t',' '});
             le32(o,16);le16(o,1);le16(o,a.channels);le32(o,a.rate);le32(o,a.rate*2*a.channels);le16(o,2*a.channels);le16(o,16);
             o.write(new byte[]{'d','a','t','a'});le32(o,(int)bytes);
-            int firstActive=0,at=0;byte[] block=new byte[16384];
+            int firstActive=0,at=0;byte[] block=new byte[16384],zeros=new byte[65536];
             for(long n=0;n<count;n++){
                 if((n&8191)==0)LocalFinalVideoService.check(cancel);
                 while(firstActive<timeline.size()&&timeline.get(firstActive).end<=n)firstActive++;
+                long next=firstActive==timeline.size()?count:Math.min(count,timeline.get(firstActive).start);
+                if(next>n){
+                    // Render the identical silent PCM samples in blocks rather
+                    // than spending millions of loop iterations on quiet gaps.
+                    if(at>0){o.write(block,0,at);at=0;}
+                    long left=(next-n)*2L*a.channels;
+                    while(left>0){
+                        LocalFinalVideoService.check(cancel);
+                        int size=(int)Math.min(left,zeros.length);o.write(zeros,0,size);left-=size;
+                    }
+                    n=next-1;continue;
+                }
                 float sample=0f;
                 for(int k=firstActive;k<timeline.size();k++){
                     ActiveCue ac=timeline.get(k);

@@ -1266,8 +1266,10 @@ public class ProjectRepository {
                     int read;
                     while ((read = in.read(buffer)) != -1) {
                         total += read;
-                        if (total > 256L * 1024L * 1024L) {
-                            throw new IOException("Artifact exceeds 256 MB size cap.");
+                        if (total > LongVideoExportPlan.artifactLimit(subDirName)) {
+                            throw new IOException("final".equals(subDirName)
+                                ? "Final MP4 exceeds 3 GiB size cap."
+                                : "Artifact exceeds 256 MB size cap.");
                         }
                         digest.update(buffer, 0, read);
                         out.write(buffer, 0, read);

@@ -27,6 +27,11 @@ final class LocalFinalVideoService {
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
         }
+        default void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
+                                   LocalFinalEditPlan plan,File output,File checkpoints,Cancellation cancel,Progress progress)throws Exception {
+            exportArtwork(clips,artwork,scripts,audio,info,plan,output,cancel,progress);
+        }
+        default int verifiedRenderParts(){return 0;}
         void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
     }
     private final ProjectRepository repo; private final ArtifactVerifier verifier;private final Exporter exporter;private final File cache;
@@ -299,10 +304,14 @@ final class LocalFinalVideoService {
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
         }
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
+        File checkpoints=pages&&LongVideoExportPlan.segmented(info.duration)
+            ?repo.resolveArtifactFile(id,"artifacts/native_render/"+sig):null;
+        if(pages&&LongVideoExportPlan.segmented(info.duration)&&checkpoints==null)
+            throw new IOException("Long-video render checkpoint path unavailable");
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
         try{
             progress.report("EDITING_1080P_0_PERCENT");
-            if(pages)exporter.exportArtwork(files,artwork,scripts,voice,info,plan,temp,cancel,progress);
+            if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,cancel,progress);
             else exporter.export(files,voice,info,plan,temp,cancel,progress);
             check(cancel);
             String sha=ProjectRepository.computeSha256Hex(temp);verify(verifier,temp,sha,info.duration);
@@ -361,6 +370,8 @@ final class LocalFinalVideoService {
                 .put("scrollTiming",pages?"HOLD_THROUGH_NARRATION_PAUSE_WHEN_AVAILABLE":"NOT_RUN")
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio",direct?"NOT_REQUIRED":"REMOVED").put("verifiedAtMs",System.currentTimeMillis());
+            meta.put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
+                .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
@@ -376,9 +387,25 @@ final class LocalFinalVideoService {
                 data.put("finalExportedVideo",meta);
             });
             if(!ok)throw new IOException("Could not save final metadata");
-            committed=true;progress.report("FINAL_MP4_SAVED");return result;
+            committed=true;
+            // Only after verified final MP4 + metadata are durable may disposable
+            // verified chunks be removed. Pause/failure preserves completed parts.
+            if(checkpoints!=null)removeRenderCheckpoints(checkpoints);
+            progress.report("FINAL_MP4_SAVED");return result;
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
+    private static void removeRenderCheckpoints(File directory){
+        // Only generated fingerprint folders and known part files, never project inputs.
+        File[] children=directory.listFiles();if(children==null)return;
+        for(File child:children){
+            if(!child.isDirectory()||!child.getName().matches("[0-9a-f]{64}"))continue;
+            File[] parts=child.listFiles();if(parts==null)continue;
+            for(File part:parts)if(part.isFile()&&part.getName().matches("part-[0-9]{3}\\.(mp4|sha256|pending\\.mp4|pending\\.sha256)"))part.delete();
+            child.delete();
+        }
+        directory.delete();
+    }
+
 }
 
 

@@ -15,6 +15,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private static final int BG=0xfff9fbfb,NAVY=0xff143253,CYAN=0xff00a8cd,DOT=0xffeaf0f0,
         HIGHLIGHT=0xffdceff5,MUTED=0xff365c73;
     private final LocalFinalEditPlan plan;
+    private final long timeOffsetUs;
     private final List<File> sources;
     private final Set<Integer> adaptiveScenes;
     private final Map<Integer,Sample4SourceTimeline> timelines;
@@ -35,7 +36,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         this(p,images,scripts,approved,Collections.emptyMap());
     }
     Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,Set<Integer> approved,Map<Integer,Sample4SourceTimeline> clocks){
-        plan=p;sources=images;adaptiveScenes=approved;timelines=clocks;
+        this(p,images,scripts,approved,clocks,0L);
+    }
+    /** Chunk-local encoder timestamps are translated to the unchanged global clock. */
+    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,Set<Integer> approved,Map<Integer,Sample4SourceTimeline> clocks,long offsetMs){
+        plan=p;sources=images;adaptiveScenes=approved;timelines=clocks;timeOffsetUs=offsetMs*1000L;
         for(int i=0;i<scripts.size();i++)pages.add(Sample4MotionPlan.create(p.scenes.get(i),scripts.get(i)));
         Canvas bg=new Canvas(backdrop);bg.drawColor(BG);paint.setColor(DOT);
         // Fixed coordinates and very faint dots. No AI artwork or background regeneration.
@@ -236,9 +241,13 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
     }
     @Override public Bitmap getBitmap(long timeUs){
-        long ms=timeUs/1000L;
-        int index=plan.scenes.size()-1;
-        for(int i=0;i<plan.scenes.size();i++)if(ms<plan.scenes.get(i).end){index=i;break;}
+        long ms=(timeUs+timeOffsetUs)/1000L;
+        int index=loaded;
+        if(index<0||ms<plan.scenes.get(index).start||ms>=plan.scenes.get(index).end){
+            int lo=0,hi=plan.scenes.size()-1;
+            while(lo<hi){int mid=(lo+hi)/2;if(ms<plan.scenes.get(mid).end)hi=mid;else lo=mid+1;}
+            index=lo;
+        }
         if(index!=loaded)load(index);
         Canvas c=new Canvas(frame);
         paint.setAlpha(255);paint.setStyle(Paint.Style.FILL);c.drawBitmap(backdrop,0,0,paint);

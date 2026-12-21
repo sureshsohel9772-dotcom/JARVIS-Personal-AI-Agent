@@ -45,13 +45,13 @@ final class LocalFinalEditPlan {
         if(clock!=null&&!clock.usable())clock=null;
         p.pauseAssisted=clock!=null;
         double total=0,used=0;long start=0;
-        double[] weights=new double[scripts.size()];
+        double[] sceneWeights=new double[scripts.size()];
         for(int i=0;i<scripts.size();i++){
             String s=scripts.get(i);
             if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");
-            weights[i]=Math.max(1,Sample4MotionPlan.speechWeight(s));total+=weights[i];
+            sceneWeights[i]=Math.max(1,Sample4MotionPlan.speechWeight(s));total+=sceneWeights[i];
         }
-        long[] aligned=clock!=null&&lengths==null?clock.alignedBoundaries(weights,duration):null;
+        long[] aligned=clock!=null&&lengths==null?clock.alignedBoundaries(sceneWeights,duration):null;
         for(int i=0;i<scripts.size();i++){
             String s=scripts.get(i);used+=Math.max(1,Sample4MotionPlan.speechWeight(s));
             long end=i==scripts.size()-1?duration:Math.round(duration*used/(double)total);

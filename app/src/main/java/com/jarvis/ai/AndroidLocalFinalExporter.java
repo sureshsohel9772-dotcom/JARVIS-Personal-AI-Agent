@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.*;
 import androidx.media3.transformer.*;
 import java.io.*;
+import java.nio.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,6 +46,80 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             throw new IOException("No audio track found");
         }catch(RuntimeException e){throw new IOException("Voice-over metadata could not be read",e);}
         finally{x.release();}
+    }
+    /** Local audio-only decode feeds compact RMS windows; never touches the original file or mix.
+     * A decoder failure falls back to proportional script timing in the service. */
+    @Override public Sample4NarrationClock narrationClock(File voice,AudioInfo info,Cancellation cancel)throws Exception{
+        MediaExtractor extractor=new MediaExtractor();MediaCodec decoder=null;
+        int windows=(int)((info.duration+Sample4NarrationClock.WINDOW_MS-1)/Sample4NarrationClock.WINDOW_MS)+1;
+        double[] squares=new double[windows];int[] samples=new int[windows];
+        try{
+            extractor.setDataSource(voice.getAbsolutePath());
+            MediaFormat source=null;
+            for(int i=0;i<extractor.getTrackCount();i++){
+                MediaFormat candidate=extractor.getTrackFormat(i);
+                String mime=candidate.getString(MediaFormat.KEY_MIME);
+                if(mime!=null&&mime.startsWith("audio/")){source=candidate;extractor.selectTrack(i);break;}
+            }
+            if(source==null)return null;
+            decoder=MediaCodec.createDecoderByType(source.getString(MediaFormat.KEY_MIME));
+            decoder.configure(source,null,null,0);decoder.start();
+            int rate=info.rate,channels=info.channels,encoding=AudioFormat.ENCODING_PCM_16BIT;
+            MediaCodec.BufferInfo bufferInfo=new MediaCodec.BufferInfo();
+            boolean inputDone=false,outputDone=false;long firstPts=Long.MIN_VALUE;
+            long deadline=SystemClock.elapsedRealtime()+Math.max(12000L,Math.min(180000L,info.duration+15000L));
+            while(!outputDone){
+                LocalFinalVideoService.check(cancel);
+                if(SystemClock.elapsedRealtime()>deadline)throw new IOException("Narration timing analysis timed out");
+                if(!inputDone){
+                    int idx=decoder.dequeueInputBuffer(5000);
+                    if(idx>=0){
+                        ByteBuffer in=decoder.getInputBuffer(idx);
+                        if(in==null)throw new IOException("Audio decoder buffer unavailable");
+                        in.clear();int size=extractor.readSampleData(in,0);
+                        if(size<0){decoder.queueInputBuffer(idx,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}
+                        else{decoder.queueInputBuffer(idx,0,size,Math.max(0,extractor.getSampleTime()),0);extractor.advance();}
+                    }
+                }
+                int idx=decoder.dequeueOutputBuffer(bufferInfo,5000);
+                if(idx==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
+                    MediaFormat f=decoder.getOutputFormat();rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                    channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                    encoding=f.containsKey(MediaFormat.KEY_PCM_ENCODING)?f.getInteger(MediaFormat.KEY_PCM_ENCODING):AudioFormat.ENCODING_PCM_16BIT;
+                    if(rate<=0||channels<1||channels>8||(encoding!=AudioFormat.ENCODING_PCM_16BIT&&encoding!=AudioFormat.ENCODING_PCM_FLOAT))return null;
+                }else if(idx>=0){
+                    try{
+                        ByteBuffer out=decoder.getOutputBuffer(idx);
+                        if(out!=null&&bufferInfo.size>0){
+                            out.order(ByteOrder.nativeOrder());out.position(bufferInfo.offset);out.limit(bufferInfo.offset+bufferInfo.size);
+                            if(firstPts==Long.MIN_VALUE)firstPts=bufferInfo.presentationTimeUs;
+                            long baseUs=Math.max(0,bufferInfo.presentationTimeUs-firstPts);
+                            int sampleBytes=encoding==AudioFormat.ENCODING_PCM_FLOAT?4:2;
+                            int frame=0;
+                            while(out.remaining()>=channels*sampleBytes){
+                                int window=(int)((baseUs+frame*1000000L/rate)/(Sample4NarrationClock.WINDOW_MS*1000L));
+                                if(window>=windows)break;
+                                double energy=0;
+                                for(int ch=0;ch<channels;ch++){
+                                    float v=sampleBytes==4?out.getFloat():out.getShort()/32768f;
+                                    if(Float.isFinite(v))energy+=v*v;
+                                }
+                                squares[window]+=energy/channels;samples[window]++;frame++;
+                            }
+                        }
+                        outputDone=(bufferInfo.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                    }finally{decoder.releaseOutputBuffer(idx,false);}
+                }
+            }
+            float[] levels=new float[windows];int covered=0;
+            for(int i=0;i<windows;i++)if(samples[i]>0){levels[i]=(float)Math.sqrt(squares[i]/samples[i]);covered++;}
+            if(covered<windows*.8)return null;
+            Sample4NarrationClock clock=new Sample4NarrationClock(levels);
+            return clock.usable()?clock:null;
+        }finally{
+            if(decoder!=null){try{decoder.stop();}catch(Exception ignored){}try{decoder.release();}catch(Exception ignored){}}
+            extractor.release();
+        }
     }
     @Override public boolean usesSample4Pages(){return true;}
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,

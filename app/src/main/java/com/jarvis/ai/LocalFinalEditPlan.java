@@ -4,8 +4,10 @@ import java.util.*;
 /** Estimates scene/caption timing from the exact script and measured narration length. */
 final class LocalFinalEditPlan {
     static final class Scene {
-        final long start,end,source; final int number;
-        Scene(int n,long s,long e,long d){number=n;start=s;end=e;source=d;}
+        final long start,end,source; final int number; final Sample4NarrationClock clock;
+        Scene(int n,long s,long e,long d){this(n,s,e,d,null);}
+        Scene(int n,long s,long e,long d,Sample4NarrationClock c){number=n;start=s;end=e;source=d;clock=c;}
+        long phraseTime(double fraction){return clock==null?start+Math.round((end-start)*fraction):clock.phraseTime(start,end,fraction);}
         float speed(){return source/(float)(end-start);}
     }
     static final class Cue {
@@ -13,6 +15,7 @@ final class LocalFinalEditPlan {
         Cue(long s,long e,String t){start=s;end=e;text=t;}
     }
     final long duration;
+    boolean pauseAssisted;
     final List<Scene> scenes=new ArrayList<>();
     final List<Cue> cues=new ArrayList<>();
     private LocalFinalEditPlan(long d){duration=d;}
@@ -27,15 +30,27 @@ final class LocalFinalEditPlan {
         if(b.length()>0)a.add(b.toString());return a;
     }
     static LocalFinalEditPlan create(List<String> scripts,List<Long> lengths,long duration){
+        return create(scripts,lengths,duration,null);
+    }
+    static LocalFinalEditPlan create(List<String> scripts,List<Long> lengths,long duration,Sample4NarrationClock clock){
         if(scripts.isEmpty()||scripts.size()!=lengths.size()||duration<scripts.size()*250L)
             throw new IllegalArgumentException("Invalid narration timeline");
-        LocalFinalEditPlan p=new LocalFinalEditPlan(duration);long total=0,used=0,start=0;
+        LocalFinalEditPlan p=new LocalFinalEditPlan(duration);
+        if(clock!=null&&!clock.usable())clock=null;
+        p.pauseAssisted=clock!=null;
+        long total=0,used=0,start=0;
         for(String s:scripts){if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");total+=weight(s);}
         for(int i=0;i<scripts.size();i++){
             String s=scripts.get(i);used+=weight(s);
             long end=i==scripts.size()-1?duration:Math.round(duration*used/(double)total);
+            if(clock!=null&&i<scripts.size()-1){
+                long nextMin=Math.min(300,Math.max(100,(duration-end)/(scripts.size()-1-i)));
+                long lo=Math.max(start+Math.min(300,Math.max(80,(end-start)/2)),end-500);
+                long hi=Math.min(duration-nextMin*(scripts.size()-1-i),end+500);
+                if(lo<=hi)end=clock.sceneBoundary(end,lo,hi);
+            }
             if(end<=start||lengths.get(i)<=0)throw new IllegalArgumentException("Empty scene duration");
-            Scene scene=new Scene(i+1,start,end,lengths.get(i));
+            Scene scene=new Scene(i+1,start,end,lengths.get(i),clock);
             if(scene.speed()<.08f||scene.speed()>12f)throw new IllegalArgumentException("Scene "+(i+1)+" narration length differs too much");
             p.scenes.add(scene);
             List<String> parts=chunks(s);long weights=0,done=0,begin=start;
@@ -51,3 +66,4 @@ final class LocalFinalEditPlan {
     }
     Cue cueAt(long ms){for(Cue c:cues)if(ms>=c.start&&ms<c.end)return c;return null;}
 }
+

@@ -31,6 +31,11 @@ final class Sample4MotionPlan {
                 default:return 1;
             }
         }
+        long componentFillStart(int component){
+            long a=componentStart(component);
+            long b=component==componentCount()-1?fillEnd:componentStart(component+1);
+            return a+Math.round((b-a)*Sample4PagePlan.TRACE_FRACTION);
+        }
         long componentStart(int component){
             int count=componentCount();
             if(component<0||component>=count)throw new IllegalArgumentException("Invalid sketch component");
@@ -140,25 +145,37 @@ final class Sample4MotionPlan {
         }
         matches.sort(Comparator.comparingInt(a->a.start));
         int n=matches.size();
-        // Keep room for outline + fill + label and a readable hold before scroll-off.
+        // Give each topic its own speech-proportional onset; reserve room for a readable hold.
+        // The acoustic clock nudges estimates around pauses, never claims word recognition.
         long usable=Math.max(1,scroll-first);
-        long step=Math.max(1,Math.min(1750,usable/Math.max(1,n)));
-        long hold=Math.min(550,Math.max(40,step/4));
-        long draw=Math.max(1,Math.min(1400,step-hold));
-        long last=Math.max(first,scroll-draw-hold);
+        long step=Math.max(1,Math.min(1500,usable/Math.max(1,n)));
+        long hold=Math.min(460,Math.max(45,step/3));
+        long finishReserve=Math.min(1100,Math.max(100,step));
+        long last=Math.max(first,scroll-finishReserve-hold);
         long gap=n<=1?0:Math.min(Math.max(1,step),(last-first)/(n-1));
-        List<Beat> beats=new ArrayList<>();
+        List<Long> starts=new ArrayList<>();
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             int prefix=match.start==0?0:LocalFinalEditPlan.weight(s.substring(0,match.start));
-            long ideal=first+Math.round((last-first)*prefix/(double)LocalFinalEditPlan.weight(s));
-            long lower=j==0?first:beats.get(j-1).start+gap;
+            double fraction=prefix/(double)LocalFinalEditPlan.weight(s);
+            long ideal=scene.phraseTime(fraction)-Math.min(120,usable/18);
+            long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
-            // Leave the headline visible briefly before the first card when there is time.
-            if(j==0&&!heading.isEmpty())ts=Math.min(upper,Math.max(ts,first+Math.min(350,usable/8)));
-            long end=Math.min(scroll-Math.max(1,hold/2),ts+(match.icon==null?0:draw));
-            beats.add(new Beat(match.icon,match.label,match.start,ts,Math.max(ts,end),Math.max(ts,end)));
+            if(j==0&&!heading.isEmpty())ts=Math.min(upper,Math.max(ts,first+Math.min(260,usable/9)));
+            starts.add(ts);
+        }
+        List<Beat> beats=new ArrayList<>();
+        for(int j=0;j<n;j++){
+            Match match=matches.get(j);
+            long ts=starts.get(j),next=j+1<n?starts.get(j+1):scroll;
+            long available=Math.max(1,next-ts-Math.min(hold,Math.max(25,(next-ts)/4)));
+            int components=new Beat(match.icon,match.label,match.start,ts,ts,ts).componentCount();
+            long desired=components==0?0:Math.min(1460,410+components*325L);
+            long end=ts+Math.min(available,desired);
+            // The text appears as the artwork finishes, not long after the narrated concept.
+            long label=components==0?ts:ts+Math.round((end-ts)*.82);
+            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label));
         }
         return new Page(heading,first,beats);
     }

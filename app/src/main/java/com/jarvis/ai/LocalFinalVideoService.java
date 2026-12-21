@@ -17,6 +17,7 @@ final class LocalFinalVideoService {
     interface Exporter {
         AudioInfo inspect(File audio)throws IOException;
         default boolean usesSample4Pages(){return false;}
+        default Sample4NarrationClock narrationClock(File voice,AudioInfo info,Cancellation cancel)throws Exception{return null;}
         default List<Integer> artworkFallbackScenes(){return Collections.emptyList();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
@@ -117,28 +118,47 @@ final class LocalFinalVideoService {
         return filtered;
     }
     static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts){
-        List<SoundEffectSynthesizer.SfxCue> result=new ArrayList<>();
+        List<SoundEffectSynthesizer.SfxCue> raw=new ArrayList<>();
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
             Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i));
             long scroll=Sample4PagePlan.scrollStart(scene);
-            if(!page.heading.isEmpty())addCue(result,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,"headline");
+            String sceneId="scene_"+scene.number+"_";
+            if(!page.heading.isEmpty())addCue(raw,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
             for(Sample4MotionPlan.Beat beat:page.beats){
-                addCue(result,beat.start,scroll,beat.icon==null?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.WHOOSH,"sketch_reveal");
-                // The exact subcomponent clock drives subtle accents; minimum spacing avoids noisy stacking.
-                for(int part=1;part<beat.componentCount();part++)
-                    addCue(result,beat.componentStart(part),scroll,Sample4StyleProfile.SfxType.SOFT_POP,"sketch_component");
-                if(beat.icon!=null)addCue(result,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,"color_label");
+                addCue(raw,beat.start,scroll,beat.icon==null?Sample4StyleProfile.SfxType.SOFT_POP:Sample4StyleProfile.SfxType.WHOOSH,sceneId+"sketch_reveal");
+                // Accent the actual color-fill onset of each component, not an unrelated caption clock.
+                for(int part=0;part<beat.componentCount();part++)
+                    addCue(raw,beat.componentFillStart(part),scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
+                if(beat.icon!=null)addCue(raw,beat.labelAt,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
             }
-            if(result.isEmpty()||scroll-result.get(result.size()-1).timestampMs>=SoundEffectSynthesizer.MIN_SFX_SPACING_MS)
-                result.add(new SoundEffectSynthesizer.SfxCue(Sample4StyleProfile.SfxType.SWIPE,scroll,
-                    Sample4StyleProfile.SFX_VOLUME_RATIO,"scene_"+scene.number+"_scroll_off"));
+            raw.add(new SoundEffectSynthesizer.SfxCue(Sample4StyleProfile.SfxType.SWIPE,scroll,
+                Sample4StyleProfile.SFX_VOLUME_RATIO,sceneId+"scroll_off"));
         }
+        // Major reveals and transitions win over decorative accents when the timeline is tight.
+        // A SWIPE lasts 340ms, so use its real length rather than a 260ms universal gap.
+        raw.sort(Comparator.comparingInt(LocalFinalVideoService::cuePriority).reversed().thenComparingLong(c->c.timestampMs));
+        List<SoundEffectSynthesizer.SfxCue> result=new ArrayList<>();
+        for(SoundEffectSynthesizer.SfxCue cue:raw){
+            boolean overlaps=false;
+            for(SoundEffectSynthesizer.SfxCue prev:result){
+                SoundEffectSynthesizer.SfxCue earlier=cue.timestampMs<prev.timestampMs?cue:prev;
+                long spacing=Math.max(SoundEffectSynthesizer.MIN_SFX_SPACING_MS,earlier.type==Sample4StyleProfile.SfxType.SWIPE?340:0);
+                if(Math.abs(cue.timestampMs-prev.timestampMs)<spacing){overlaps=true;break;}
+            }
+            if(!overlaps)result.add(cue);
+        }
+        result.sort(Comparator.comparingLong(c->c.timestampMs));
         return result;
     }
+    private static int cuePriority(SoundEffectSynthesizer.SfxCue c){
+        if(c.type==Sample4StyleProfile.SfxType.SWIPE)return 4;
+        if(c.reason.endsWith("sketch_reveal")||c.reason.endsWith("headline"))return 3;
+        if(c.type==Sample4StyleProfile.SfxType.CLICK)return 2;
+        return 1;
+    }
     private static void addCue(List<SoundEffectSynthesizer.SfxCue> cues,long ts,long scroll,Sample4StyleProfile.SfxType type,String reason){
-        if(scroll-ts<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)return;
-        if(!cues.isEmpty()&&ts-cues.get(cues.size()-1).timestampMs<SoundEffectSynthesizer.MIN_SFX_SPACING_MS)return;
+        if(ts>=scroll)return;
         cues.add(new SoundEffectSynthesizer.SfxCue(type,ts,Sample4StyleProfile.SFX_VOLUME_RATIO,reason));
     }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
@@ -162,8 +182,22 @@ final class LocalFinalVideoService {
         if(!LocalFinalEditPlan.normalize(all.toString()).equals(LocalFinalEditPlan.normalize(p.project.originalScript)))throw new IOException("Scene script differs from original");
         File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
         if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
-        AudioInfo info=exporter.inspect(voice);LocalFinalEditPlan plan=LocalFinalEditPlan.create(scripts,durations,info.duration);
+        AudioInfo info=exporter.inspect(voice);
         boolean pages=exporter.usesSample4Pages();
+        Sample4NarrationClock clock=null;
+        if(pages){
+            progress.report("SAMPLE4_ANALYZING_NARRATION_PAUSES");
+            try{clock=exporter.narrationClock(voice,info,cancel);}
+            catch(InterruptedException interrupted){throw interrupted;}
+            catch(Exception unsupported){progress.report("SAMPLE4_SCRIPT_TIMING_FALLBACK");}
+        }
+        LocalFinalEditPlan prepared;
+        try{prepared=LocalFinalEditPlan.create(scripts,durations,info.duration,clock);}
+        catch(IllegalArgumentException timingError){
+            if(clock==null)throw timingError;
+            prepared=LocalFinalEditPlan.create(scripts,durations,info.duration);
+        }
+        final LocalFinalEditPlan plan=prepared;
         JSONArray images=art.optJSONArray("generatedImages");
         List<File> artwork=new ArrayList<>();
         if(pages){
@@ -220,7 +254,7 @@ final class LocalFinalVideoService {
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("nativeRecoveryScenes",recoveryJson)
                 .put("artworkTextCheck",pages?"NATIVE_VECTOR_NO_AI_LETTERING":"NOT_RUN")
-                .put("subtitleTiming","ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
+                .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source));

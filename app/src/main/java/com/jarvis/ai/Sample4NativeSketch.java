@@ -18,6 +18,7 @@ final class Sample4NativeSketch {
     }
     private final List<List<Shape>> parts=new ArrayList<>();
     private List<Shape> shapes;
+    private RectF artworkBounds;
     private Sample4NativeSketch(){part();}
     private void part(){shapes=new ArrayList<>();parts.add(shapes);}
     private void shape(Path p,int fill,int stroke,float width){shapes.add(new Shape(p,fill,stroke,width));}
@@ -38,12 +39,13 @@ final class Sample4NativeSketch {
         poly(GREEN,x,y+10*k,x+26*k,y+18*k,x+52*k,y+3*k,x+26*k,y-5*k);
         poly(0xffb2d3a6,x,y+10*k,x+26*k,y+18*k,x+26*k,y+33*k,x,y+25*k);
         poly(GREEN_DARK,x+26*k,y+18*k,x+52*k,y+3*k,x+52*k,y+18*k,x+26*k,y+33*k);
-        for(int j=1;j<=3;j++)line(0xff668d82,x,y+(10+j*4)*k,x+26*k,y+(18+j*4)*k,x+52*k,y+(3+j*4)*k);
+        for(int j=1;j<=4;j++)line(0xff668d82,x,y+(10+j*3)*k,x+26*k,y+(18+j*3)*k,x+52*k,y+(3+j*3)*k);
         poly(PALE,x+12*k,y+14*k,x+19*k,y+16*k,x+45*k,y+1*k,x+38*k,y-1*k);
         poly(0xffa6cbdb,x+12*k,y+14*k,x+19*k,y+16*k,x+19*k,y+31*k,x+12*k,y+29*k);
     }
     private void calculator(float x,float y){
         rect(x,y,x+29,y+57,5,PALE);rect(x+4,y+4,x+25,y+19,2,0xffd4e8e7);
+        line(0xffaecbc9,x+8,y+15,x+20,y+15);
         for(int row=0;row<4;row++)for(int col=0;col<3;col++){
             float l=x+4+col*7.5f,t=y+24+row*7.4f;
             rect(l,t,l+5.5f,t+5.5f,1.1f,row==3&&col==2?MID:WHITE);
@@ -140,13 +142,26 @@ final class Sample4NativeSketch {
                 a.part();a.oval(47,29,83,72,RED);a.line(NAVY,33,55,65,91,96,54);a.line(NAVY,65,72,65,91);break;
         }
         if(a.parts.size()!=beat.componentCount())throw new IllegalStateException("Sketch component schedule mismatch");
+        // Strip the unused view-box margin so the real illustration, not its invisible box,
+        // occupies the requested screen area. Keep a little stroke padding.
+        RectF bounds=new RectF(),tmp=new RectF();
+        for(List<Shape> group:a.parts)for(Shape shape:group){
+            shape.path.computeBounds(tmp,true);
+            tmp.inset(-3f,-3f);
+            if(bounds.isEmpty())bounds.set(tmp);else bounds.union(tmp);
+        }
+        a.artworkBounds=bounds.isEmpty()?new RectF(0,0,VW,VH):bounds;
         return a;
     }
+    float aspect(){return artworkBounds.width()/Math.max(1f,artworkBounds.height());}
     void draw(Canvas c,RectF dest,float progress){
         if(progress<=0)return;
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);
-        c.save();c.translate(dest.left,dest.top);c.scale(dest.width()/VW,dest.height()/VH);
+        c.save();c.translate(dest.left,dest.top);
+        float scale=Math.min(dest.width()/artworkBounds.width(),dest.height()/artworkBounds.height());
+        c.translate((dest.width()-artworkBounds.width()*scale)/2f,(dest.height()-artworkBounds.height()*scale)/2f);
+        c.scale(scale,scale);c.translate(-artworkBounds.left,-artworkBounds.top);
         for(int i=0;i<parts.size();i++){
             float q=Sample4PagePlan.partProgress(progress,i,parts.size());
             if(q<=0)continue;drawPart(c,p,parts.get(i),q);
@@ -154,7 +169,7 @@ final class Sample4NativeSketch {
         c.restore();
     }
     private static void drawPart(Canvas c,Paint p,List<Shape> group,float q){
-        float trace=Math.min(1,q/.62f),total=0;
+        float trace=Sample4PagePlan.ease(q/Sample4PagePlan.TRACE_FRACTION),total=0;
         for(Shape s:group)total+=s.length;
         if(trace<1){
             float remaining=trace*total;
@@ -168,7 +183,7 @@ final class Sample4NativeSketch {
         }
         // Composite final opaque artwork offscreen and fade it over the finished outlines.
         // Painting whole shapes in authored order keeps overlap/occlusion correct.
-        float fill=Sample4PagePlan.ease((q-.62f)/.38f);
+        float fill=Sample4PagePlan.ease((q-Sample4PagePlan.TRACE_FRACTION)/(1-Sample4PagePlan.TRACE_FRACTION));
         if(fill<1){
             for(Shape s:group){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(s.width);p.setColor(s.stroke);c.drawPath(s.path,p);}
         }

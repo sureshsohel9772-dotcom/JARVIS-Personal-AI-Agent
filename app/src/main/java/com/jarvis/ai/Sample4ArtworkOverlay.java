@@ -32,7 +32,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             for(int x=20;x<W;x+=Sample4PagePlan.DOT_SPACING)bg.drawCircle(x,y,1.25f,paint);
     }
     private static int cols(int n){return n<=5?n:Math.min(4,n);}
-    private static StaticLayout layout(String s,int width,int desired,int maxHeight,boolean bold){
+    private static StaticLayout layout(String s,int width,int desired,int maxHeight,boolean bold,boolean oneLine){
         TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);
         p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));p.setColor(bold?NAVY:MUTED);
         StaticLayout result=null;
@@ -40,7 +40,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             TextPaint tp=new TextPaint(p);tp.setTextSize(size);
             result=StaticLayout.Builder.obtain(s,0,s.length(),tp,Math.max(40,width))
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(true).build();
-            if(result.getHeight()<=maxHeight)break;
+            if(result.getHeight()<=maxHeight&&(!oneLine||result.getLineCount()==1||size<=44))break;
         }
         return result;
     }
@@ -48,14 +48,14 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         loaded=index;sketches.clear();labels.clear();prefixes.clear();
         Sample4MotionPlan.Page page=pages.get(index);
         int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
-        int width=(W-144)/columns-38;
-        heading=page.heading.isEmpty()?null:layout(page.heading,W-240,96,150,true);
-        int rowH=(H-(heading==null?120:245))/rows;
+        int width=(W-112)/columns-22;
+        heading=page.heading.isEmpty()?null:layout(page.heading,W-240,98,150,true,true);
+        int rowH=(H-(heading==null?136:300))/rows;
         for(Sample4MotionPlan.Beat b:page.beats){
             sketches.add(b.icon==null?null:Sample4NativeSketch.create(b));
-            int font=n==1?(b.icon==null?114:82):n<=3?64:n<=5?54:44;
-            labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/4),true));
-            prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?47:36,Math.max(32,rowH/7),false));
+            int font=n==1?(b.icon==null?114:82):n<=3?62:n<=5?57:46;
+            labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/3),true,n<=3&&b.highlighted()));
+            prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?45:36,Math.max(32,rowH/7),false,true));
         }
     }
     private static float textWidth(StaticLayout label){
@@ -76,7 +76,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private void drawLabel(Canvas c,StaticLayout label,StaticLayout prefix,float cx,float top,float alpha,
                            boolean emphasis,boolean title,float cell){
         if(alpha<=0)return;
-        float lift=12*(1-alpha),y=top+lift;
+        float lift=8*(1-alpha),y=top+lift;
         float prefixH=prefix==null?0:prefix.getHeight()+9;
         float bottom=y+prefixH+label.getHeight()+30;
         int layer=c.saveLayerAlpha(cx-cell/2,y-12,cx+cell/2,bottom,Math.round(alpha*255));
@@ -126,8 +126,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         Sample4MotionPlan.Page page=pages.get(index);
         if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/230f));
         int n=page.beats.size(),columns=cols(n),rows=(n+columns-1)/columns;
-        float cell=(W-144f)/columns;
-        float bodyTop=heading==null?68:247;
+        float cell=(W-112f)/columns;
+        float bodyTop=heading==null?68:232;
         float rowH=(H-bodyTop-68)/rows;
         for(int i=0;i<n;i++){
             Sample4MotionPlan.Beat beat=page.beats.get(i);
@@ -136,20 +136,22 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             float cx=W/2f+(col-(count-1)/2f)*cell,y=bodyTop+rowH*row;
             StaticLayout label=labels.get(i),prefix=prefixes.get(i);
             Sample4NativeSketch sketch=sketches.get(i);
-            float iconW=Math.min(n==1?630:cell*.84f,rowH*.61f*1.32f);
-            float iconH=iconW/1.32f,cy=y+rowH*.39f;
+            float baseline=y+rowH*.61f;
+            float maxW=n==1?680:cell*.83f,maxH=rowH*.54f;
             if(sketch!=null){
+                float iconW=Math.min(maxW,maxH*sketch.aspect());
+                float iconH=iconW/sketch.aspect();
                 float progress=Math.max(0,Math.min(1,(ms-beat.start)/(float)Math.max(1,beat.fillEnd-beat.start)));
-                // Curved connector appears as the next item begins; completed artwork stays still.
+                // The illustrations share a bottom alignment and use their real (trimmed) bounds.
                 if(col>0&&sketches.get(i-1)!=null)
-                    drawArrow(c,cx-cell/2,cy,Math.max(33,cell-iconW-10),Sample4PagePlan.ease((ms-beat.start)/210f));
-                sketch.draw(c,new RectF(cx-iconW/2,cy-iconH/2,cx+iconW/2,cy+iconH/2),progress);
+                    drawArrow(c,cx-cell/2,baseline-maxH*.40f,Math.max(32,cell-maxW-8),Sample4PagePlan.ease((ms-beat.start)/260f));
+                sketch.draw(c,new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline),progress);
             }
-            long labelFade=Math.max(35,Math.min(220,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
+            long labelFade=Math.max(35,Math.min(230,(Sample4PagePlan.scrollStart(scene)-beat.labelAt)/2));
             float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);
             float labelHeight=label.getHeight()+(prefix==null?0:prefix.getHeight()+9);
-            float top=sketch==null?y+(rowH-labelHeight)/2f:cy+iconH/2+Math.min(55,rowH*.085f);
-            // Reserve the bottom of each row for the complete Hindi label, including any qualifier.
+            float top=sketch==null?y+(rowH-labelHeight)/2f:baseline+Math.min(28,rowH*.04f);
+            // Preserve every complete native glyph and keep the labels inside their own cells.
             top=Math.min(top,y+rowH-labelHeight-35);
             drawLabel(c,label,prefix,cx,top,alpha,beat.highlighted(),n==1&&!beat.highlighted(),cell);
         }

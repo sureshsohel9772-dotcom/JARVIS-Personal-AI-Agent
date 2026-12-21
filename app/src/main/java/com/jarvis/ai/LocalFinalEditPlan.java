@@ -39,10 +39,10 @@ final class LocalFinalEditPlan {
         LocalFinalEditPlan p=new LocalFinalEditPlan(duration);
         if(clock!=null&&!clock.usable())clock=null;
         p.pauseAssisted=clock!=null;
-        long total=0,used=0,start=0;
-        for(String s:scripts){if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");total+=weight(s);}
+        double total=0,used=0;long start=0;
+        for(String s:scripts){if(normalize(s).isEmpty())throw new IllegalArgumentException("Missing scene script");total+=Math.max(1,Sample4MotionPlan.speechWeight(s));}
         for(int i=0;i<scripts.size();i++){
-            String s=scripts.get(i);used+=weight(s);
+            String s=scripts.get(i);used+=Math.max(1,Sample4MotionPlan.speechWeight(s));
             long end=i==scripts.size()-1?duration:Math.round(duration*used/(double)total);
             if(clock!=null&&i<scripts.size()-1){
                 long nextMin=Math.min(300,Math.max(100,(duration-end)/(scripts.size()-1-i)));
@@ -67,4 +67,5 @@ final class LocalFinalEditPlan {
     }
     Cue cueAt(long ms){for(Cue c:cues)if(ms>=c.start&&ms<c.end)return c;return null;}
 }
+
 

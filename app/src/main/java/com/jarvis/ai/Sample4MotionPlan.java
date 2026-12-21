@@ -78,7 +78,7 @@ final class Sample4MotionPlan {
         rule(Sample4RecoveryPlan.Icon.PURIFIER,"(?:RO\\s+और\\s+)?(?:वॉटर|वाटर|water)\\s+(?:प्यूरीफायर|प्यूरिफायर|purifier)(?:\\s+बिजनेस[।!]?)?|(?:प्यूरीफायर|प्यूरिफायर|purifier|\\bRO\\b)"),
         rule(Sample4RecoveryPlan.Icon.ROADMAP,"पूरा रास्ता|रोडमैप|roadmap"),
         rule(I,"कितना लगता है|लगाकर|निवेश|पूँजी|पूंजी|खर्च|investment"),
-        rule(E,"कितना कमाता है|कमाई|कमाने|मुनाफ[ाे]?|लाभ|income|profit|revenue"),
+        rule(E,"कितना कमाता है|(?:दोबारा\\s+)?कमाई|कमाने|मुनाफ[ाे]?|लाभ|income|profit|revenue"),
         rule(Sample4RecoveryPlan.Icon.WARNING,"कहाँ गलती होती है|कहां गलती होती है|गलती|जोखिम|risk|warning"),
         rule(Sample4RecoveryPlan.Icon.CONTRACT,"(?:एक साल का\\s+)?(?:मेंटेनेंस|सर्विस|maintenance|service)\\s+पैकेज|(?:निश्चित\\s+)?कॉन्ट्रैक्ट|अनुबंध|annual contract"),
         rule(C,"ब्रेक[- ]ईवन|break[- ]even|वार्षिक|मेंटेनेंस पैकेज|हर महीने|महीने|महीना|साल|month|year"),
@@ -93,8 +93,8 @@ final class Sample4MotionPlan {
         rule(Sample4RecoveryPlan.Icon.INSTALL,"इंस्टॉलेशन|इंस्टालेशन|इंस्टॉलेशन का पैसा|installation"),
         rule(Sample4RecoveryPlan.Icon.CAMERA,"कैमरे|कैमरा|कैमरों|CCTV"),
         rule(Sample4RecoveryPlan.Icon.TOOLS,"मेंटेनेंस|मरम्मत|सर्विस|maintenance"),
-        rule(Sample4RecoveryPlan.Icon.CUSTOMER,"ग्राहक|customer|client"),
-        rule(Sample4RecoveryPlan.Icon.STORE,"दुकान|स्टोर|store"),
+        rule(Sample4RecoveryPlan.Icon.CUSTOMER,"ग्राहक\\s+(?:बनाया|बनाना|मिलता है|से बात करें)|ग्राहक|customer|client"),
+        rule(Sample4RecoveryPlan.Icon.STORE,"दुकान(?:[, ]+\\s*(?:स्कूल|विद्यालय|फैक्ट्री|फैक्टरी|कारखाना))?(?:\\s*(?:या|और)\\s*(?:स्कूल|विद्यालय|फैक्ट्री|फैक्टरी|कारखाना))?|स्कूल|फैक्ट्री|स्टोर|store"),
         rule(Sample4RecoveryPlan.Icon.DECORATION,"Balloon Decoration|Birthday Backdrop|Welcome Board|Ring Decoration|बैलून|गुब्बारे|सजावट|decoration")
     );
     private static boolean overlaps(List<Match> a,int s,int e){
@@ -145,6 +145,15 @@ final class Sample4MotionPlan {
     static long phraseTarget(LocalFinalEditPlan.Scene scene,String text,int offset){
         double fraction=speechWeight(text.substring(0,Math.max(0,Math.min(offset,text.length()))))/Math.max(1,speechWeight(text));
         return scene.phraseOnset(fraction);
+    }
+    static String completeLead(String lead){
+        String result=lead.trim();
+        while(result.matches("(?s).*(?:^|\\s)(?:कि|किसी|कोई|एक|और|या|वह|उस|इस|के|की|का|से|को)$")){
+            String next=result.replaceFirst("(?:^|\\s)(?:कि|किसी|कोई|एक|और|या|वह|उस|इस|के|की|का|से|को)$","").trim();
+            if(next.equals(result))break;
+            result=next;
+        }
+        return result;
     }
     static Page create(LocalFinalEditPlan.Scene scene,String original){
         String s=LocalFinalEditPlan.normalize(original);
@@ -232,8 +241,10 @@ final class Sample4MotionPlan {
         // present a contiguous native title rather than a blank waiting for the keyword.
         if(heading.isEmpty()&&!matches.isEmpty()&&matches.get(0).start>=18){
             String lead=s.substring(0,matches.get(0).start).trim();
-            if(lead.length()<=65&&lead.codePoints().anyMatch(Character::isLetter))heading=lead;
+            String complete=completeLead(lead);
+            if(complete.length()<=65&&complete.codePoints().anyMatch(Character::isLetter))heading=complete;
         }
+        heading=completeLead(heading);
         int n=matches.size();
         // Give each topic its own speech-proportional onset; reserve room for a readable hold.
         // The acoustic clock nudges estimates around pauses, never claims word recognition.
@@ -254,7 +265,7 @@ final class Sample4MotionPlan {
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
             // A late keyword must not leave the entire first half of a page blank.
-            if(j==0)ts=heading.isEmpty()?first:Math.min(upper,first+Math.min(260,usable/9));
+            if(j==0&&heading.isEmpty())ts=first;
             starts.add(ts);
         }
         List<Beat> beats=new ArrayList<>();
@@ -280,3 +291,4 @@ final class Sample4MotionPlan {
         return new Page(heading,first,beats);
     }
 }
+

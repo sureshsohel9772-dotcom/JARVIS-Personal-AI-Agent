@@ -310,4 +310,73 @@ public class Sample4MotionPlanTest {
         assertTrue(word.contains("नमस्ते"));assertTrue(word.contains("CCTV"));
         assertTrue(Sample4RecoveryPlan.artworkOcrAdvisory(null,null,false).contains("original artwork retained"));
     }
+
+    @Test public void fiveNarrowGuttersKeepAllFiveSourceGroupsAndSeparateCues(){
+        int w=1536,h=864;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);
+        // Equivalent geometry to the original Scene 12: every gutter is
+        // smaller than 2.5% of the entire montage width, but fully white.
+        int[][] rects={{47,284,323,583},{352,276,566,589},{599,308,868,579},
+            {894,287,1204,596},{1231,285,1508,570}};
+        for(int[] r:rects)block(a,w,r[0],r[1],r[2],r[3]);
+        String script="आज के वीडियो में CCTV, सर्विस, कमाई, सर्विस पैकेज और ग्राहक।";
+        LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(12,0,14000,8000);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+        assertEquals(5,page.beats.size());
+        Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(a,w,h,5);
+        assertEquals(5,layout.parts.size());assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,layout));
+        Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,layout);
+        for(int k=0;k<5;k++){
+            assertEquals(k,layout.parts.get(k).beat);
+            assertTrue(clock.reveals.get(k).start>=page.beats.get(k).start);
+            if(k>0)assertTrue(clock.reveals.get(k).start>=clock.reveals.get(k-1).end);
+            assertTrue(clock.reveals.get(k).end<=Sample4PagePlan.scrollStart(scene));
+            assertEquals(1f,clock.reveals.get(k).progress(Sample4PagePlan.scrollStart(scene)),0f);
+        }
+        assertTrue(clock.reveals.get(4).start-clock.reveals.get(0).start>3000);
+    }
+    @Test public void severalOriginalPartsInOneBeatRevealWithoutOverlapping(){
+        int w=600,h=300;int[] a=new int[w*h];Arrays.fill(a,0xffffffff);
+        for(int i=0;i<5;i++)block(a,w,20+i*115,100,90+i*115,200);
+        String script="नमस्कार!";
+        LocalFinalEditPlan plan=LocalFinalEditPlan.create(Collections.singletonList(script),Collections.singletonList(8000L),8000L);
+        LocalFinalEditPlan.Scene scene=plan.scenes.get(0);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,script);
+        Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(a,w,h,1);
+        Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,layout);
+        assertTrue(layout.parts.size()>=4);
+        assertTrue(Sample4ArtworkSlots.coversSource(a,w,h,layout));
+        long prev=-1;
+        Set<Long> events=new HashSet<>();events.add(Sample4PagePlan.scrollStart(scene));events.add(clock.labelAt[0]);
+        for(Sample4SourceTimeline.Reveal r:clock.reveals){
+            assertTrue(r.start>=prev);assertTrue(r.end<Sample4PagePlan.scrollStart(scene));prev=r.end;
+            events.add(r.start);events.add(r.fillAt);
+        }
+        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,
+            Collections.singletonList(script),Collections.singleton(1),Collections.singletonMap(1,clock));
+        for(SoundEffectSynthesizer.SfxCue cue:cues){assertEquals(.15f,cue.volumeRatio,.0001f);assertTrue(events.contains(cue.timestampMs));}
+        assertTrue(cues.size()>2);
+    }
+    @Test public void originalGeometryDeterminesLabelCenters(){
+        Sample4ArtworkSlots.Bounds root=new Sample4ArtworkSlots.Bounds(0,0,1000,400);
+        List<Sample4ArtworkSlots.Part> parts=Arrays.asList(
+            new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(10,10,220,300),0,false),
+            new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(340,10,500,300),1,false),
+            new Sample4ArtworkSlots.Part(new Sample4ArtworkSlots.Bounds(800,10,990,300),2,false));
+        Sample4ArtworkSlots.SourceLayout layout=new Sample4ArtworkSlots.SourceLayout(root,parts);
+        LocalFinalEditPlan.Scene scene=new LocalFinalEditPlan.Scene(1,0,10000,8000);
+        Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,"CCTV, सर्विस और कमाई।");
+        assertEquals(3,page.beats.size());
+        Sample4SourceTimeline clock=Sample4SourceTimeline.create(scene,page,layout);
+        float[] centers=clock.labelCenters(0,3,120,1.6f,1920);
+        assertTrue(centers[0]<centers[1]&&centers[1]<centers[2]);
+        assertTrue(Math.abs(centers[1]-(120+420*1.6f))<25);
+        assertTrue(centers[0]>52&&centers[2]<1868);
+    }
+    @Test public void headingDoesNotEndInIncompleteConnector(){
+        assertEquals("मान लीजिए आपने",Sample4MotionPlan.completeLead("मान लीजिए आपने किसी"));
+        assertEquals("लेकिन कुछ महीनों बाद",Sample4MotionPlan.completeLead("लेकिन कुछ महीनों बाद किसी"));
+        assertEquals("आज के वीडियो में",Sample4MotionPlan.completeLead("आज के वीडियो में"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V11"));
+    }
 }
+

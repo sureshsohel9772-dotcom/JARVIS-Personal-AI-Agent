@@ -25,6 +25,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private List<Integer> fallbackScenes=Collections.emptyList();
     private Set<Integer> adaptiveScenes=Collections.emptySet();
     private Map<Integer,String> ocrWarnings=Collections.emptyMap();
+    private Map<Integer,Sample4SourceTimeline> timelines=Collections.emptyMap();
+    @Override public Map<Integer,Sample4SourceTimeline> sourceTimelines(){return timelines;}
     @Override public Map<Integer,String> artworkOcrWarnings(){return ocrWarnings;}
     @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
@@ -129,17 +131,17 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
-        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();
+        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();timelines=Collections.emptyMap();
         LocalFinalVideoService.check(cancel);
         progress.report("SAMPLE4_CHECKING_DETAILED_SCRIPT_ILLUSTRATIONS");
         Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,cancel);
         adaptiveScenes=prepared.accepted;
-        ocrWarnings=prepared.ocrWarnings;
+        ocrWarnings=prepared.ocrWarnings;timelines=prepared.timelines;
         if(!ocrWarnings.isEmpty())progress.report("SAMPLE4_OCR_ADVISORY_ORIGINAL_ARTWORK_RETAINED_SCENES_"+ocrWarnings.keySet());
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         exportInternal(clips,voice,info,plan,output,cancel,progress,
-            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes));
+            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines));
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
@@ -377,5 +379,6 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private static void le16(OutputStream o,int x)throws IOException{o.write(x&255);o.write(x>>>8&255);}
     private static void le32(OutputStream o,int x)throws IOException{le16(o,x);le16(o,x>>>16);}
 }
+
 
 

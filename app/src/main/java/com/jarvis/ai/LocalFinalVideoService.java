@@ -21,6 +21,7 @@ final class LocalFinalVideoService {
         default List<Integer> artworkFallbackScenes(){return Collections.emptyList();}
         default Set<Integer> adaptiveArtworkScenes(){return Collections.emptySet();}
         default Map<Integer,String> artworkOcrWarnings(){return Collections.emptyMap();}
+        default Map<Integer,Sample4SourceTimeline> sourceTimelines(){return Collections.emptyMap();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -123,6 +124,9 @@ final class LocalFinalVideoService {
         return nativePageSfxCues(plan,scripts,Collections.emptySet());
     }
     static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts,Set<Integer> artworkScenes){
+        return nativePageSfxCues(plan,scripts,artworkScenes,Collections.emptyMap());
+    }
+    static List<SoundEffectSynthesizer.SfxCue> nativePageSfxCues(LocalFinalEditPlan plan,List<String> scripts,Set<Integer> artworkScenes,Map<Integer,Sample4SourceTimeline> clocks){
         List<SoundEffectSynthesizer.SfxCue> raw=new ArrayList<>();
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
@@ -130,7 +134,17 @@ final class LocalFinalVideoService {
             long scroll=Sample4PagePlan.scrollStart(scene);
             String sceneId="scene_"+scene.number+"_";
             if(!page.heading.isEmpty())addCue(raw,page.headingAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"headline");
-            for(Sample4MotionPlan.Beat beat:page.beats){
+            Sample4SourceTimeline clock=clocks.get(scene.number);
+            if(clock!=null){
+                for(int k=0;k<clock.reveals.size();k++){
+                    Sample4ArtworkSlots.Part part=clock.layout.parts.get(k);
+                    if(part.supplement&&page.beats.get(part.beat).icon==null)continue;
+                    Sample4SourceTimeline.Reveal reveal=clock.reveals.get(k);
+                    addCue(raw,reveal.start,scroll,Sample4StyleProfile.SfxType.WHOOSH,sceneId+"source_part_reveal");
+                    addCue(raw,reveal.fillAt,scroll,Sample4StyleProfile.SfxType.SOFT_POP,sceneId+"sketch_component_fill");
+                }
+                for(long at:clock.labelAt)addCue(raw,at,scroll,Sample4StyleProfile.SfxType.CLICK,sceneId+"color_label");
+            }else for(Sample4MotionPlan.Beat beat:page.beats){
                 boolean raster=artworkScenes.contains(scene.number);
                 boolean visual=beat.icon!=null||raster;
                 if(!visual){
@@ -247,7 +261,7 @@ final class LocalFinalVideoService {
             ProjectRepository.ProjectResult latest=repo.loadProject(id);
             if(!latest.ok||latest.project==null||!repo.verifyProjectAudio(id).verified||!p.project.scriptSha256.equals(latest.project.scriptSha256)||!p.project.voiceOverSha256.equals(latest.project.voiceOverSha256))throw new IOException("Original project changed");
             Set<Integer> adaptive=pages?exporter.adaptiveArtworkScenes():Collections.emptySet();
-            List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts,adaptive):buildSample4SfxCues(plan);
+            List<SoundEffectSynthesizer.SfxCue> sfxCues=pages?nativePageSfxCues(plan,scripts,adaptive,exporter.sourceTimelines()):buildSample4SfxCues(plan);
             JSONArray sfxJson=new JSONArray();
             for(SoundEffectSynthesizer.SfxCue cue:sfxCues)sfxJson.put(cue.toJson());
             List<Integer> recovery=pages?exporter.artworkFallbackScenes():Collections.emptyList();
@@ -259,6 +273,14 @@ final class LocalFinalVideoService {
             JSONArray ocrJson=new JSONArray();
             if(pages)for(Map.Entry<Integer,String> entry:new TreeMap<>(exporter.artworkOcrWarnings()).entrySet())
                 ocrJson.put(new JSONObject().put("sceneNumber",entry.getKey()).put("message",entry.getValue()));
+            JSONArray partsJson=new JSONArray();
+            if(pages)for(Map.Entry<Integer,Sample4SourceTimeline> entry:new TreeMap<>(exporter.sourceTimelines()).entrySet()){
+                int originalParts=0,extraParts=0;
+                for(Sample4ArtworkSlots.Part part:entry.getValue().layout.parts){
+                    if(part.supplement)extraParts++;else originalParts++;
+                }
+                partsJson.put(new JSONObject().put("sceneNumber",entry.getKey()).put("originalParts",originalParts).put("alignedEmptySlots",extraParts));
+            }
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
                 .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
                 .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
@@ -280,6 +302,8 @@ final class LocalFinalVideoService {
                 .put("adaptiveArtworkScenes",adaptiveJson)
                 .put("artworkTextCheck",pages?"ORIGINAL_ARTWORK_OCR_ADVISORY_NATIVE_LABELS":"NOT_RUN")
                 .put("artworkOcrWarnings",ocrJson)
+                .put("sourceRevealTiming",pages?(plan.pauseAssisted?"SEQUENTIAL_ORIGINAL_PARTS_AUDIO_PAUSE_ESTIMATE":"SEQUENTIAL_ORIGINAL_PARTS_SCRIPT_ESTIMATE"):"NOT_RUN")
+                .put("sourcePartCounts",partsJson)
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();
@@ -296,5 +320,6 @@ final class LocalFinalVideoService {
         }finally{temp.delete();if(!committed&&saved!=null)saved.delete();}
     }
 }
+
 
 

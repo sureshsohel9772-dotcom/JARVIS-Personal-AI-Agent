@@ -18,10 +18,12 @@ final class Sample4AdaptiveArtwork {
     static final class Prepared {
         final Set<Integer> accepted,rejected;
         final Map<Integer,String> ocrWarnings;
-        Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings){
+        final Map<Integer,Sample4SourceTimeline> timelines;
+        Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks){
             accepted=Collections.unmodifiableSet(new HashSet<>(a));
             rejected=Collections.unmodifiableSet(new HashSet<>(r));
             ocrWarnings=Collections.unmodifiableMap(new TreeMap<>(warnings));
+            timelines=Collections.unmodifiableMap(new TreeMap<>(clocks));
         }
     }
     private static Bitmap decode(File f)throws IOException{
@@ -42,6 +44,7 @@ final class Sample4AdaptiveArtwork {
     static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException,IOException{
         Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
         Map<Integer,String> warnings=new TreeMap<>();
+        Map<Integer,Sample4SourceTimeline> clocks=new TreeMap<>();
         TextRecognizer hindi=null,latin=null;
         try{
             for(int i=0;i<scripts.size();i++){
@@ -71,6 +74,7 @@ final class Sample4AdaptiveArtwork {
                     }
                     LocalFinalVideoService.check(cancel);
                     if(!warning.isEmpty())warnings.put(i+1,warning);
+                    clocks.put(i+1,Sample4SourceTimeline.create(plan.scenes.get(i),p,layout));
                     accepted.add(i+1);
                 }catch(InterruptedException e){throw e;}
                 catch(IOException e){throw e;}
@@ -79,7 +83,7 @@ final class Sample4AdaptiveArtwork {
             }
         }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
         LocalFinalVideoService.check(cancel);
-        return new Prepared(accepted,rejected,warnings);
+        return new Prepared(accepted,rejected,warnings,clocks);
     }
     static final class PageArtwork {
         final Sample4ArtworkSlots.SourceLayout layout;
@@ -89,11 +93,14 @@ final class Sample4AdaptiveArtwork {
     }
     /** Only the current page's original raster assets are retained in memory. */
     static PageArtwork load(File file,Sample4MotionPlan.Page page)throws IOException{
+        return load(file,page,null);
+    }
+    static PageArtwork load(File file,Sample4MotionPlan.Page page,Sample4SourceTimeline timeline)throws IOException{
         Bitmap b=decode(file);
         List<Illustration> result=new ArrayList<>();
         try{
             int w=b.getWidth(),h=b.getHeight();int[] pixels=pixels(b);
-            Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(pixels,w,h,page.beats.size());
+            Sample4ArtworkSlots.SourceLayout layout=timeline==null?Sample4ArtworkSlots.sourceLayout(pixels,w,h,page.beats.size()):timeline.layout;
             if(!Sample4ArtworkSlots.coversSource(pixels,w,h,layout))throw new IOException("Source coverage changed");
             for(Sample4ArtworkSlots.Part part:layout.parts){
                 if(part.supplement){result.add(null);continue;}
@@ -144,3 +151,4 @@ final class Sample4AdaptiveArtwork {
     }
     private Sample4AdaptiveArtwork(){}
 }
+

@@ -126,12 +126,12 @@ final class Sample4ArtworkSlots {
         Cut best=null;
         for(int axis=0;axis<2;axis++){
             int[] hist=axis==0?cols:rows;
-            int gap=Math.max(4,Math.round(hist.length*.025f)),side=Math.max(6,Math.round(hist.length*.07f));
+            int gap=Math.max(4,Math.round(hist.length*.008f)),side=Math.max(6,Math.round(hist.length*.035f));
             for(int i=0;i<hist.length;){
                 if(hist[i]!=0){i++;continue;}
                 int start=i;while(i<hist.length&&hist[i]==0)i++;
                 int len=i-start;if(len<gap||start<side||hist.length-i<side)continue;
-                float score=(len/(float)hist.length)*(axis==0?1.15f:1f);
+                float score=(len/(float)hist.length)*(axis==0?1.3f:1f);
                 if(best==null||score>best.score)best=new Cut(axis==0,(axis==0?b.l:b.t)+(i+start)/2,score);
             }
         }
@@ -149,7 +149,7 @@ final class Sample4ArtworkSlots {
             Bounds b=groups.get(best);
             Bounds first=trim(a,w,cut.vertical?new Bounds(b.l,b.t,cut.at,b.b):new Bounds(b.l,b.t,b.r,cut.at));
             Bounds second=trim(a,w,cut.vertical?new Bounds(cut.at,b.t,b.r,b.b):new Bounds(b.l,cut.at,b.r,b.b));
-            if(first==null||second==null)break;
+            if(first==null||second==null||!meaningful(a,w,first)||!meaningful(a,w,second))break;
             groups.set(best,first);groups.add(best+1,second);
         }
         return groups;
@@ -179,10 +179,25 @@ final class Sample4ArtworkSlots {
         if(exact!=null)return exact;
         List<Bounds> groups=splitGroups(a,w,root,Math.max(4,Math.min(16,beats*3)));
         List<Part> parts=new ArrayList<>();
-        for(int i=0;i<groups.size();i++){
-            int beat=groups.size()<=1?0:groups.size()<beats?
-                Math.round(i*(beats-1f)/(groups.size()-1)):Math.min(beats-1,i*beats/groups.size());
-            parts.add(new Part(groups.get(i),beat,false));
+        // A wide one-row montage has spatially arranged concepts; assign its pieces
+        // to the corresponding horizontal speech slot. Constrain the assignment to
+        // preserve order and, when possible, give every beat original artwork.
+        boolean horizontal=root.width()>=root.height()*1.45f;
+        int previous=0,m=groups.size();
+        for(int i=0;i<m;i++){
+            Bounds b=groups.get(i);
+            int beat;
+            if(m==1)beat=0;
+            else if(m==beats)beat=i;
+            else if(m<beats)beat=Math.round(i*(beats-1f)/(m-1));
+            else {
+                int ideal=horizontal?(int)(((b.l+b.r)/2f-root.l)*beats/root.width()+.08f):i*beats/m;
+                int lower=Math.max(previous,beats-(m-i));
+                int upper=i==0?0:Math.min(beats-1,previous+1);
+                beat=Math.max(lower,Math.min(upper,ideal));
+            }
+            previous=beat;
+            parts.add(new Part(b,beat,false));
         }
         return new SourceLayout(root,parts);
     }
@@ -205,3 +220,4 @@ final class Sample4ArtworkSlots {
     }
     private Sample4ArtworkSlots(){}
 }
+

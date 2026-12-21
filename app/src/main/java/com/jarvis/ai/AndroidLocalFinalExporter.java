@@ -24,6 +24,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private final Context ctx;
     private List<Integer> fallbackScenes=Collections.emptyList();
     private Set<Integer> adaptiveScenes=Collections.emptySet();
+    private Map<Integer,String> ocrWarnings=Collections.emptyMap();
+    @Override public Map<Integer,String> artworkOcrWarnings(){return ocrWarnings;}
     @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
     AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();}
@@ -127,11 +129,13 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
-        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();
+        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();
         LocalFinalVideoService.check(cancel);
         progress.report("SAMPLE4_CHECKING_DETAILED_SCRIPT_ILLUSTRATIONS");
         Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,cancel);
         adaptiveScenes=prepared.accepted;
+        ocrWarnings=prepared.ocrWarnings;
+        if(!ocrWarnings.isEmpty())progress.report("SAMPLE4_OCR_ADVISORY_ORIGINAL_ARTWORK_RETAINED_SCENES_"+ocrWarnings.keySet());
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         exportInternal(clips,voice,info,plan,output,cancel,progress,

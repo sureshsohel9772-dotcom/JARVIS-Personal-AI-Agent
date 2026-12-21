@@ -357,10 +357,12 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
 
     private static boolean validSketchTextEvidence(JSONObject meta,JSONArray images){
         String check=meta.optString("artworkTextCheck");
+        String mode=meta.optString("renderMode");
+        boolean v11=Sample4PagePlan.MODE.equals(mode),v10="SAMPLE4_NATIVE_SKETCH_V10".equals(mode);
         if("NATIVE_VECTOR_NO_AI_LETTERING".equals(check))
-            return !Sample4PagePlan.MODE.equals(meta.optString("renderMode"))&&(meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0);
-        if(!("SAMPLE4_NATIVE_SKETCH_V8".equals(meta.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(meta.optString("renderMode"))||Sample4PagePlan.MODE.equals(meta.optString("renderMode")))
-            ||!"OCR_SCREENED_ARTWORK_NATIVE_LABELS".equals(check)||images==null)return false;
+            return !v11&&!v10&&(meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0);
+        if(!(v11||v10||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode))
+            ||!(v11?"ORIGINAL_ARTWORK_OCR_ADVISORY_NATIVE_LABELS":"OCR_SCREENED_ARTWORK_NATIVE_LABELS").equals(check)||images==null)return false;
         JSONArray a=meta.optJSONArray("adaptiveArtworkScenes");
         if(a==null||a.length()==0)return false;
         java.util.Set<Integer> seen=new java.util.HashSet<>();
@@ -368,10 +370,20 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             int n=a.optInt(i,-1);
             if(n<1||n>images.length()||!seen.add(n))return false;
         }
-        if(Sample4PagePlan.MODE.equals(meta.optString("renderMode"))){
+        if(v11||v10){
             JSONArray recovery=meta.optJSONArray("nativeRecoveryScenes");
             if(a.length()!=images.length()||recovery==null||recovery.length()!=0||
                 !"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL".equals(meta.optString("sourceArtworkPolicy")))return false;
+        }
+        if(v11){
+            JSONArray warnings=meta.optJSONArray("artworkOcrWarnings");
+            if(warnings==null)return false;
+            java.util.Set<Integer> warned=new java.util.HashSet<>();
+            for(int i=0;i<warnings.length();i++){
+                JSONObject row=warnings.optJSONObject(i);
+                if(row==null||!seen.contains(row.optInt("sceneNumber",-1))||
+                    !warned.add(row.optInt("sceneNumber",-1))||row.optString("message").isEmpty())return false;
+            }
         }
         return true;
     }
@@ -468,7 +480,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
                         &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode")))
+                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V10".equals(finalVid.optString("renderMode")))
                         ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";
                     if(!textVerified||!visualCheck.equals(finalVid.optString("encodedVisualCheck")))
                         throw new java.io.IOException("Sample 4 visual verification missing");

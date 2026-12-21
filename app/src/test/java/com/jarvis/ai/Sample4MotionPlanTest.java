@@ -301,4 +301,13 @@ public class Sample4MotionPlanTest {
         for(Sample4ArtworkSlots.Part part:p.parts)assertEquals(0,part.beat);
         Arrays.fill(a,0xffffffff);assertFalse(Sample4ArtworkSlots.sourceLayout(a,w,h,1).valid());
     }
+    @Test public void artworkOcrIsAdvisoryAndReportsPossibleSourceText(){
+        assertEquals("",Sample4RecoveryPlan.artworkOcrAdvisory("","",true));
+        assertEquals("",Sample4RecoveryPlan.artworkOcrAdvisory("…","+",true));
+        String one=Sample4RecoveryPlan.artworkOcrAdvisory("","1",true);
+        assertTrue(one.contains("OCR only"));assertTrue(one.contains("Latin=1"));
+        String word=Sample4RecoveryPlan.artworkOcrAdvisory("नमस्ते","CCTV",true);
+        assertTrue(word.contains("नमस्ते"));assertTrue(word.contains("CCTV"));
+        assertTrue(Sample4RecoveryPlan.artworkOcrAdvisory(null,null,false).contains("original artwork retained"));
+    }
 }

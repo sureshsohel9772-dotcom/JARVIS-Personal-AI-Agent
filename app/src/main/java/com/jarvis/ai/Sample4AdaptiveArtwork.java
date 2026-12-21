@@ -13,13 +13,15 @@ import java.util.concurrent.TimeUnit;
 
 /** Verified, text-free source illustrations, preferred over generic vector fallbacks.
  * Source pixels are not taken from Flow. Native labels are always rendered separately.
- * OCR guards the native text policy; unequal artwork geometry never triggers generic substitution. */
+ * OCR is advisory; unequal artwork geometry and OCR signals never trigger generic substitution. */
 final class Sample4AdaptiveArtwork {
     static final class Prepared {
         final Set<Integer> accepted,rejected;
-        Prepared(Set<Integer> a,Set<Integer> r){
+        final Map<Integer,String> ocrWarnings;
+        Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings){
             accepted=Collections.unmodifiableSet(new HashSet<>(a));
             rejected=Collections.unmodifiableSet(new HashSet<>(r));
+            ocrWarnings=Collections.unmodifiableMap(new TreeMap<>(warnings));
         }
     }
     private static Bitmap decode(File f)throws IOException{
@@ -39,6 +41,7 @@ final class Sample4AdaptiveArtwork {
     }
     static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException,IOException{
         Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
+        Map<Integer,String> warnings=new TreeMap<>();
         TextRecognizer hindi=null,latin=null;
         try{
             for(int i=0;i<scripts.size();i++){
@@ -52,14 +55,22 @@ final class Sample4AdaptiveArtwork {
                     Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(data,b.getWidth(),b.getHeight(),p.beats.size());
                     if(!Sample4ArtworkSlots.coversSource(data,b.getWidth(),b.getHeight(),layout))
                         throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained");
-                    if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
-                    if(latin==null)latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-                    InputImage input=InputImage.fromBitmap(b,0);
-                    String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
+                    String warning;
+                    try{
+                        if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
+                        if(latin==null)latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                        InputImage input=InputImage.fromBitmap(b,0);
+                        String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
+                        LocalFinalVideoService.check(cancel);
+                        String c=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
+                        warning=Sample4RecoveryPlan.artworkOcrAdvisory(a,c,true);
+                    }catch(InterruptedException interrupted){throw interrupted;}
+                    catch(Exception unavailable){
+                        LocalFinalVideoService.check(cancel);
+                        warning=Sample4RecoveryPlan.artworkOcrAdvisory(null,null,false);
+                    }
                     LocalFinalVideoService.check(cancel);
-                    String c=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
-                    if(Sample4RecoveryPlan.rejectsArtwork(a,c,true))
-                        throw new IOException("SAMPLE4_ARTWORK_TEXT_DETECTED: Scene "+(i+1)+" contains detected text; no generic substitution.");
+                    if(!warning.isEmpty())warnings.put(i+1,warning);
                     accepted.add(i+1);
                 }catch(InterruptedException e){throw e;}
                 catch(IOException e){throw e;}
@@ -68,7 +79,7 @@ final class Sample4AdaptiveArtwork {
             }
         }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
         LocalFinalVideoService.check(cancel);
-        return new Prepared(accepted,rejected);
+        return new Prepared(accepted,rejected,warnings);
     }
     static final class PageArtwork {
         final Sample4ArtworkSlots.SourceLayout layout;

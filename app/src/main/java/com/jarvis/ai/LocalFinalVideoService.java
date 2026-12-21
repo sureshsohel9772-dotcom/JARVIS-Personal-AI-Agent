@@ -20,6 +20,7 @@ final class LocalFinalVideoService {
         default Sample4NarrationClock narrationClock(File voice,AudioInfo info,Cancellation cancel)throws Exception{return null;}
         default List<Integer> artworkFallbackScenes(){return Collections.emptyList();}
         default Set<Integer> adaptiveArtworkScenes(){return Collections.emptySet();}
+        default Map<Integer,String> artworkOcrWarnings(){return Collections.emptyMap();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -255,6 +256,9 @@ final class LocalFinalVideoService {
             for(Integer number:recovery)recoveryJson.put(number);
             JSONArray adaptiveJson=new JSONArray();
             for(Integer number:new TreeSet<>(adaptive))adaptiveJson.put(number);
+            JSONArray ocrJson=new JSONArray();
+            if(pages)for(Map.Entry<Integer,String> entry:new TreeMap<>(exporter.artworkOcrWarnings()).entrySet())
+                ocrJson.put(new JSONObject().put("sceneNumber",entry.getKey()).put("message",entry.getValue()));
             JSONObject meta=result.toJson().put("source",SOURCE).put("fileName",name).put("relativePath","artifacts/final/"+name)
                 .put("inputSignature",sig).put("originalVoiceOverSha256",p.project.voiceOverSha256)
                 .put("originalScriptSha256",p.project.scriptSha256).put("narrationDurationMs",info.duration)
@@ -274,7 +278,8 @@ final class LocalFinalVideoService {
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
                 .put("nativeRecoveryScenes",recoveryJson)
                 .put("adaptiveArtworkScenes",adaptiveJson)
-                .put("artworkTextCheck",pages?(adaptive.isEmpty()?"NATIVE_VECTOR_NO_AI_LETTERING":"OCR_SCREENED_ARTWORK_NATIVE_LABELS"):"NOT_RUN")
+                .put("artworkTextCheck",pages?"ORIGINAL_ARTWORK_OCR_ADVISORY_NATIVE_LABELS":"NOT_RUN")
+                .put("artworkOcrWarnings",ocrJson)
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio","REMOVED").put("verifiedAtMs",System.currentTimeMillis());
             JSONArray timeline=new JSONArray();

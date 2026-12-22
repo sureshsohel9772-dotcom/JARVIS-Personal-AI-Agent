@@ -48,43 +48,62 @@ final class WhatsAppCloneVisualSaver {
 
     private static void execute(JarvisAccessibilityService service,String projectId,int scene) throws InterruptedException {
         long deadline=SystemClock.elapsedRealtime()+45000;
-        boolean sawViewer=false;
+        boolean sawWhatsApp=false,sawCandidate=false,sawScreen=false,sawGlyph=false,
+            sawHeader=false,sawArtwork=false,sawRepeat=false;
         while(canAct(service,projectId,scene)&&SystemClock.elapsedRealtime()<deadline){
-            int window=WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(service);
-            if(window<0){Thread.sleep(600);continue;}
-            sawViewer=true;
+            int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service);
+            if(window<0){
+                sawWhatsApp |= WhatsAppCloneAccessProbe.activeWhatsAppVisible(service);
+                Thread.sleep(600);continue;
+            }
+            sawWhatsApp=true;sawCandidate=true;
             Bitmap first=service.captureCloneViewerScreen(window);
             WhatsAppViewerDownloadDetector.Hit hit=null;
             Fingerprint preview=null;
-            int width=0;
+            int width=0,height=0;
+            boolean firstHeader=false;
             if(first!=null)try{
-                width=first.getWidth();
-                hit=WhatsAppViewerDownloadDetector.find(first::getPixel,width,first.getHeight());
-                if(hit!=null)preview=Fingerprint.fromViewer(first);
+                sawScreen=true;width=first.getWidth();height=first.getHeight();
+                hit=WhatsAppViewerDownloadDetector.find(first::getPixel,width,height);
+                if(hit!=null){
+                    sawGlyph=true;
+                    firstHeader=WhatsAppCloneAccessProbe.hasMetaViewerHeader(service,window)
+                        ||WhatsAppCloneHeaderOcr.matches(first);
+                    if(firstHeader){sawHeader=true;preview=Fingerprint.fromViewer(first);}
+                    if(preview!=null)sawArtwork=true;
+                }
             }finally{first.recycle();}
-            if(hit==null){Thread.sleep(600);continue;}
-            // Take the new-file baseline ONLY after a real viewer match. Never
-            // read old media or assume the newest photo belongs to this scene.
+            if(hit==null||!firstHeader||preview==null){Thread.sleep(600);continue;}
+            latest=report("VIEWER_MATCH_FOUND",scene,"Meta AI toolbar and visual Download arrow found. Verifying the same viewer.");
+            // Baseline is captured before the second, freshest visual match.
             boolean full=MediaPermissionHelper.checkMediaPermission(service)==MediaPermissionHelper.PermissionStatus.FULL_GRANTED;
             MediaStoreImageScanner.MediaScanner scanner=full?MediaStoreImageScanner.createAndroidScanner(service,500):null;
             MediaStoreImageScanner.MediaBaseline baseline=scanner==null?null:scanner.captureBaseline();
-            Thread.sleep(380);
+            Thread.sleep(450);
             if(!canAct(service,projectId,scene)){latest=report("STOPPED",scene,"No click performed.");return;}
             Bitmap second=service.captureCloneViewerScreen(window);
+            long secondCaptured=SystemClock.elapsedRealtime();
             WhatsAppViewerDownloadDetector.Hit confirmed=null;
             Fingerprint secondPreview=null;
+            boolean secondHeader=false;
             if(second!=null)try{
-                if(second.getWidth()==width) {
-                    confirmed=WhatsAppViewerDownloadDetector.find(second::getPixel,width,second.getHeight());
-                    if(confirmed!=null)secondPreview=Fingerprint.fromViewer(second);
+                if(second.getWidth()==width&&second.getHeight()==height) {
+                    confirmed=WhatsAppViewerDownloadDetector.find(second::getPixel,width,height);
+                    if(confirmed!=null){
+                        secondHeader=WhatsAppCloneAccessProbe.hasMetaViewerHeader(service,window)
+                            ||WhatsAppCloneHeaderOcr.matches(second);
+                        if(secondHeader)secondPreview=Fingerprint.fromViewer(second);
+                    }
                 }
             }finally{second.recycle();}
-            // Consecutive confirmed coordinate and same visible landscape.
-            if(!WhatsAppViewerDownloadDetector.same(hit,confirmed,width)
-                ||preview==null||secondPreview==null||!preview.matches(secondPreview,5.0)){Thread.sleep(550);continue;}
+            // Two independent toolbar-identity checks, same visible landscape
+            // and icon location; no blind coordinate or retry click.
+            if(!secondHeader||!WhatsAppViewerDownloadDetector.same(hit,confirmed,width)
+                ||secondPreview==null||!preview.matches(secondPreview,5.0)){Thread.sleep(550);continue;}
+            sawRepeat=true;
             if(!canAct(service,projectId,scene)){latest=report("STOPPED",scene,"No click performed.");return;}
             latest=report("DOWNLOAD_MATCHED",scene,"Two matching viewer checks; tapping only the Download arrow once.");
-            boolean clicked=service.tapCloneViewerDownload(window,confirmed.x,confirmed.y,projectId,scene);
+            boolean clicked=service.tapCloneViewerDownload(window,confirmed.x,confirmed.y,width,height,secondCaptured,projectId,scene);
             if(!clicked){latest=report("CLICK_NOT_CONFIRMED",scene,"No repeated click. Check whether image was saved; import manually if available.");return;}
             latest=report("DOWNLOAD_TAPPED",scene,"Download tapped once. Verifying fresh Gallery file.");
             if(scanner==null || baseline==null || !baseline.snapshotComplete){
@@ -129,8 +148,13 @@ final class WhatsAppCloneVisualSaver {
                 return;
             }finally{probe.cleanup();}
         }
-        latest=report(cancelled?"STOPPED":"VIEWER_OR_ICON_NOT_VERIFIED",scene,
-            sawViewer?"No unique, stable visual Download match. No click performed.":"Meta AI full-screen image viewer not verified. No click performed.");
+        boolean stopped=cancelled||!canAct(service,projectId,scene);
+        latest=report(stopped?"STOPPED":"VIEWER_OR_ICON_NOT_VERIFIED",scene,
+            "No click performed. WhatsApp active="+sawWhatsApp
+                +"; no-composer viewer candidate="+sawCandidate
+                +"; screenshot="+sawScreen+"; Download glyph="+sawGlyph
+                +"; Meta AI toolbar (node/OCR)="+sawHeader+"; artwork="+sawArtwork
+                +"; repeated match="+sawRepeat+".");
     }
 
     static boolean isWhatsAppOrigin(MediaStoreImageScanner.DiscoveredImage row){

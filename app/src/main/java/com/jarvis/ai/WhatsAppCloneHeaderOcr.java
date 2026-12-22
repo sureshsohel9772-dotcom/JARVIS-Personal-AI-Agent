@@ -1,0 +1,62 @@
+package com.jarvis.ai;
+
+import android.graphics.Bitmap;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+
+/** Crop-only on-device OCR of the already visually matched fullscreen toolbar.
+ * No screenshot or recognized text is saved, logged, or returned. */
+final class WhatsAppCloneHeaderOcr {
+    private WhatsAppCloneHeaderOcr() {}
+    static boolean isExactMetaTitle(String value) {
+        if(value==null)return false;
+        String v=value.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ");
+        return v.equals("meta ai")||v.equals("meta a i")||v.equals("meta ai today")
+            ||v.equals("meta ai, today");
+    }
+    static boolean isOcrTitleWithDate(String value,boolean hasToday){
+        if(isExactMetaTitle(value))return true;
+        // Latin OCR may confuse uppercase I and lowercase l. Only permit
+        // that variant when the separate viewer date line says Today.
+        return hasToday&&value!=null&&value.trim().toLowerCase(Locale.ROOT).equals("meta al");
+    }
+    static boolean matches(Bitmap screen) throws InterruptedException {
+        if(screen==null||screen.getWidth()<240)return false;
+        int w=screen.getWidth(),h=screen.getHeight();
+        // At 360 normalized width, title/date is around x40..160, y35..75.
+        // Ignore the artwork, message body, status bar, and right-side action icons.
+        int left=Math.round(w*.065f), top=Math.round(w*.075f);
+        int right=Math.min(w,Math.round(w*.59f)),bottom=Math.min(h,Math.round(w*.285f));
+        if(right<=left||bottom<=top)return false;
+        Bitmap crop=null;
+        TextRecognizer recognizer=null;
+        Task<Text> task=null;
+        try{
+            crop=Bitmap.createBitmap(screen,left,top,right-left,bottom-top);
+            recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            task=recognizer.process(InputImage.fromBitmap(crop,0));
+            Text result=Tasks.await(task,3500L,TimeUnit.MILLISECONDS);
+            boolean today=false;
+            for(Text.TextBlock block:result.getTextBlocks())for(Text.Line line:block.getLines())
+                if(line.getText().trim().equalsIgnoreCase("today"))today=true;
+            for(Text.TextBlock block:result.getTextBlocks())for(Text.Line line:block.getLines())
+                if(isOcrTitleWithDate(line.getText(),today))return true;
+            return false;
+        }catch(InterruptedException e){throw e;}
+        catch(Exception ignored){return false;}
+        finally{
+            final TextRecognizer client=recognizer;
+            final Bitmap img=crop;
+            if(task!=null&&!task.isComplete()){
+                task.addOnCompleteListener(Runnable::run,done->{if(client!=null)client.close();if(img!=null)img.recycle();});
+            }else{if(client!=null)client.close();if(img!=null)img.recycle();}
+        }
+    }
+}

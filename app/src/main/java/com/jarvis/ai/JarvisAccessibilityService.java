@@ -823,9 +823,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
     Bitmap captureCloneViewerScreen(int windowId) {
         if (Build.VERSION.SDK_INT < 30 || !isServiceRunning() || serviceInterrupted
             || !WhatsAppCloneVisualSaver.isRunning()
-            || WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) return null;
+            || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) return null;
         Bitmap bitmap = captureEphemeralScreen();
-        if (bitmap != null && WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) {
+        if (bitmap != null && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) {
             bitmap.recycle();
             return null;
         }
@@ -834,16 +834,26 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     // Dedicated one-shot user-authorized action, never routed through the
     // generic WhatsApp allowlist. Recheck the viewer on the dispatch thread.
-    boolean tapCloneViewerDownload(int windowId, int x, int y, String projectId, int scene) {
+    boolean tapCloneViewerDownload(int windowId, int x, int y, int screenWidth, int screenHeight,
+                                   long screenshotElapsedMs, String projectId, int scene) {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicBoolean completed = new AtomicBoolean(false);
         AtomicBoolean expired = new AtomicBoolean(false);
         getMainHandler().post(() -> {
-            if (expired.get() || !WhatsAppCloneVisualSaver.canAct(this, projectId, scene)
-                || WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) {
+            long age=android.os.SystemClock.elapsedRealtime()-screenshotElapsedMs;
+            if (expired.get() || age<0||age>4500L||!WhatsAppCloneVisualSaver.canAct(this, projectId, scene)
+                || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) {
                 latch.countDown(); return;
             }
             try {
+                // Refuse coordinate dispatch if display geometry no longer
+                // equals the verified ephemeral screenshot.
+                android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+                WindowManager manager=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
+                if(manager==null){latch.countDown();return;}
+                manager.getDefaultDisplay().getRealMetrics(metrics);
+                if(metrics.widthPixels!=screenWidth||metrics.heightPixels!=screenHeight
+                    ||x<=0||x>=screenWidth||y<=0||y>=screenHeight){latch.countDown();return;}
                 Path path = new Path();
                 path.moveTo(x,y);
                 GestureDescription gesture = new GestureDescription.Builder()

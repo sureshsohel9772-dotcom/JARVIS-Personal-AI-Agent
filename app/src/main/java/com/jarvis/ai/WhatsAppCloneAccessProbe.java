@@ -68,27 +68,94 @@ final class WhatsAppCloneAccessProbe {
         return true;
     }
 
-    // Re-resolve the live viewer before every screenshot and tap. Header-only
-    // identity is not profile proof; the caller requires the user's explicit
-    // selection of the official Meta AI image, and never opens any chat.
-    static int visibleMetaImageViewerWindow(AccessibilityService service) {
+    // An active application root is required, not stale package telemetry.
+    // Some OEM cloned fullscreen windows expose their active root only in
+    // getWindows(). Never select an inactive/background WhatsApp window.
+    private static AccessibilityNodeInfo activeWhatsAppRoot(AccessibilityService service) {
         AccessibilityNodeInfo root = null;
         try {
             root = service.getRootInActiveWindow();
-            if (root == null || root.getPackageName() == null || !PACKAGE.contentEquals(root.getPackageName())) return -1;
-            Rect bounds = new Rect();
-            root.getBoundsInScreen(bounds);
-            if (bounds.width() <= 0 || bounds.height() <= 0) return -1;
-            int topLimit = bounds.top + Math.round(bounds.height() * .12f);
-            int bottomStart = bounds.top + Math.round(bounds.height() * .65f);
-            Header header = inspectHeader(root, topLimit);
-            if (!header.meta) return -1;
-            Controls controls = inspectControls(root, topLimit, bottomStart);
-            if (controls.composer) return -1;
-            return root.getWindowId();
-        } catch (RuntimeException unavailable) {
-            return -1;
+            if (root != null && root.getPackageName() != null) {
+                if (PACKAGE.contentEquals(root.getPackageName())) {
+                    AccessibilityNodeInfo found = root;
+                    root = null;
+                    return found;
+                }
+                // A different live foreground package is a hard stop.
+                return null;
+            }
+        } catch (RuntimeException ignored) {
         } finally { JarvisAccessibilityService.safeRecycle(root); }
+        java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = null;
+        AccessibilityNodeInfo found = null;
+        try {
+            windows = service.getWindows();
+            if (windows == null) return null;
+            for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                if (w == null || !w.isActive() || !w.isFocused()
+                    || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo candidate = null;
+                try {
+                    candidate = w.getRoot();
+                    if (candidate != null && candidate.getPackageName() != null
+                        && PACKAGE.contentEquals(candidate.getPackageName())) {
+                        if (found != null) {
+                            // Multiple candidate roots are ambiguous.
+                            JarvisAccessibilityService.safeRecycle(found);
+                            found = null;
+                            return null;
+                        }
+                        found = candidate;
+                        candidate = null;
+                    }
+                } finally { JarvisAccessibilityService.safeRecycle(candidate); }
+            }
+            AccessibilityNodeInfo result=found;found=null;return result;
+        } catch (RuntimeException ignored) {
+            return null;
+        } finally {
+            JarvisAccessibilityService.safeRecycle(found);
+            if (windows != null) for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                if (w != null) try { w.recycle(); } catch (RuntimeException ignored) {}
+            }
+        }
+    }
+
+    static boolean activeWhatsAppVisible(AccessibilityService service) {
+        AccessibilityNodeInfo root=activeWhatsAppRoot(service);
+        try { return root != null; }
+        finally { JarvisAccessibilityService.safeRecycle(root); }
+    }
+
+    // Package + no composer gives permission to examine an in-memory viewer
+    // candidate only during the user's explicit one-shot save session.
+    // It does NOT on its own authorize tapping: the image-viewer geometry,
+    // Meta AI toolbar identity (node or cropped OCR), and repeated glyph match
+    // must all be checked by the saver first.
+    static int visibleWhatsAppViewerCandidateWindow(AccessibilityService service) {
+        AccessibilityNodeInfo root=activeWhatsAppRoot(service);
+        if (root == null) return -1;
+        try {
+            Rect bounds=new Rect();root.getBoundsInScreen(bounds);
+            if (bounds.width()<=0||bounds.height()<=0) return -1;
+            int topLimit=bounds.top+Math.round(bounds.height()*.12f);
+            int bottomStart=bounds.top+Math.round(bounds.height()*.65f);
+            if(inspectControls(root,topLimit,bottomStart).composer)return -1;
+            return root.getWindowId();
+        } catch(RuntimeException ignored){return -1;}
+        finally{JarvisAccessibilityService.safeRecycle(root);}
+    }
+
+    static boolean hasMetaViewerHeader(AccessibilityService service,int windowId) {
+        AccessibilityNodeInfo root=activeWhatsAppRoot(service);
+        if(root==null)return false;
+        try {
+            if(root.getWindowId()!=windowId)return false;
+            Rect bounds=new Rect();root.getBoundsInScreen(bounds);
+            if(bounds.width()<=0||bounds.height()<=0)return false;
+            return inspectHeader(root,bounds.top+Math.round(bounds.height()*.12f)).meta;
+        } catch(RuntimeException ignored){return false;}
+        finally{JarvisAccessibilityService.safeRecycle(root);}
     }
 
     private static Snapshot sample(AccessibilityService service) {

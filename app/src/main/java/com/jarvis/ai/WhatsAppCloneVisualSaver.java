@@ -34,7 +34,11 @@ final class WhatsAppCloneVisualSaver {
     }
 
     static boolean canAct(Context context,String projectId,int scene){
-        if (!running || cancelled || !JarvisAccessibilityService.isServiceRunning()) return false;
+        return running && !cancelled && isPendingCloneScene(context,projectId,scene);
+    }
+
+    static boolean isPendingCloneScene(Context context,String projectId,int scene){
+        if (!JarvisAccessibilityService.isServiceRunning()) return false;
         JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(context);
         TaskModels.TaskSnapshot snapshot=runtime.getTaskEngine().getSnapshot();
         TaskModels.TaskRecord task=snapshot.currentTask;

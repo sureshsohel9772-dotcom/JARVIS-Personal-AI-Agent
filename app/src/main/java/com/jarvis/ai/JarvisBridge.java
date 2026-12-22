@@ -100,6 +100,9 @@ public class JarvisBridge {
     public static final String ACTION_NATIVE_META_SOURCE = "nativeMetaSource";
     public static final String ACTION_START_CLONE_PROBE = "startCloneAccessProbe";
     public static final String ACTION_CLONE_PROBE_RESULT = "cloneAccessProbeResult";
+    public static final String ACTION_START_CLONE_SCENE_ASSIST = "startCloneSceneAssist";
+    public static final String ACTION_CLONE_SCENE_ASSIST_RESULT = "cloneSceneAssistResult";
+    public static final String ACTION_STOP_CLONE_SCENE_ASSIST = "stopCloneSceneAssist";
     public static final String ACTION_START_CLONE_VISUAL_SAVE = "startCloneVisualSave";
     public static final String ACTION_CLONE_VISUAL_SAVE_RESULT = "cloneVisualSaveResult";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
@@ -170,6 +173,9 @@ public class JarvisBridge {
         actions.add(ACTION_NATIVE_META_SOURCE);
         actions.add(ACTION_START_CLONE_PROBE);
         actions.add(ACTION_CLONE_PROBE_RESULT);
+        actions.add(ACTION_START_CLONE_SCENE_ASSIST);
+        actions.add(ACTION_CLONE_SCENE_ASSIST_RESULT);
+        actions.add(ACTION_STOP_CLONE_SCENE_ASSIST);
         actions.add(ACTION_START_CLONE_VISUAL_SAVE);
         actions.add(ACTION_CLONE_VISUAL_SAVE_RESULT);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
@@ -805,6 +811,12 @@ public class JarvisBridge {
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_START_CLONE_SCENE_ASSIST:
+                case ACTION_CLONE_SCENE_ASSIST_RESULT:
+                case ACTION_STOP_CLONE_SCENE_ASSIST: {
+                    handleCloneSceneAssist(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_START_CLONE_VISUAL_SAVE:
@@ -1803,6 +1815,45 @@ public class JarvisBridge {
             && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey);
     }
 
+    private void handleCloneSceneAssist(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String projectId=boundText(json.optString("projectId",""),64);
+        ioExecutor.execute(()->{
+            JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+            ProjectRepository repo=runtime.getProjectRepository();
+            boolean ok=true;
+            String detail="Scene Assist result";
+            if(ACTION_STOP_CLONE_SCENE_ASSIST.equals(action)){
+                WhatsAppCloneSceneAssist.cancel();
+                WhatsAppCloneVisualSaver.cancel();
+                detail="Stopping assistance. If Send or Download was already attempted, check the chat and Gallery before retrying.";
+            }else if(ACTION_START_CLONE_SCENE_ASSIST.equals(action)){
+                if(projectId.isEmpty()||!isWaitingImageStep(runtime.getTaskEngine().getSnapshot(),projectId)
+                    ||!MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId))
+                    ||!json.optBoolean("confirmedOfficialChat",false)){
+                    ok=false;detail="Active Step 6 Clone mode and explicit one-scene authorization required.";
+                }else if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()
+                    ||WhatsAppCloneAccessProbe.isRunning()){
+                    ok=false;detail="Another Clone session is running; check its result first.";
+                }else{
+                    MetaAiStepAutomation.ClonePrompt p=MetaAiStepAutomation.prepareClonePrompt(repo,new ArtifactVerifier(),projectId);
+                    if(!p.ok()){ok=false;detail=p.error;}
+                    else{
+                        ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
+                        detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। Draft review करें, जरूरत हो तो Send एक बार दबाएँ, और इसी नई image को fullscreen खोलें।"
+                            :"Accessibility unavailable or another session running.";
+                    }
+                }
+            }
+            JSONObject response=buildSimplePayload(requestId,action,ok,ok?"CLONE_SCENE_ASSIST":"CLONE_SCENE_ASSIST_UNAVAILABLE",detail);
+            try{
+                response.put("sceneAssist",WhatsAppCloneSceneAssist.result());
+                response.put("visualSave",WhatsAppCloneVisualSaver.result());
+                response.put("assistRunning",WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning());
+            }catch(JSONException ignored){}
+            deliverResponse(replyProxy,response);
+        });
+    }
+
     private void handleCloneVisualSave(JSONObject json, String requestId, String action,
                                        JavaScriptReplyProxy replyProxy) {
         final String projectId = boundText(json.optString("projectId", ""), 64);
@@ -1822,7 +1873,7 @@ public class JarvisBridge {
                     "CONFIRM_CURRENT_IMAGE", "Confirm current unsaved scene image in official Meta AI chat."));
                 return;
             }
-            if (start && WhatsAppCloneVisualSaver.isRunning()) {
+            if (start && (WhatsAppCloneVisualSaver.isRunning() || WhatsAppCloneSceneAssist.isRunning())) {
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
                     "VISUAL_SAVE_RUNNING", "Visual Save चल रहा है; result देखें।"));
                 return;
@@ -1882,11 +1933,16 @@ public class JarvisBridge {
             if (ACTION_NATIVE_META_SOURCE.equals(action)) {
                 WhatsAppCloneAccessProbe.cancel();
                 WhatsAppCloneVisualSaver.cancel();
+                WhatsAppCloneSceneAssist.cancel();
                 boolean saved = repo.updateWorkflowArtifacts(projectId,
                     artifacts -> artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY));
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
                     saved ? "NATIVE_META_SELECTED" : "SOURCE_SAVE_FAILED",
                     saved ? "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।" : "Source save failed."));
+                return;
+            }
+            if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()){
+                deliverResponse(replyProxy,buildSimplePayload(requestId,action,false,"CLONE_SESSION_RUNNING","Scene Assist / Visual Save चल रहा है; पहले result देखें।"));
                 return;
             }
             MetaAiStepAutomation.ClonePrompt next = MetaAiStepAutomation.prepareClonePrompt(
@@ -1954,7 +2010,7 @@ public class JarvisBridge {
             TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
 
             if ("images".equals(safeType)) {
-                if (WhatsAppCloneVisualSaver.isRunning()) {
+                if (WhatsAppCloneVisualSaver.isRunning() || WhatsAppCloneSceneAssist.isRunning()) {
                     emitWorkflowArtifactsEvent(projectId, repo.loadWorkflowArtifacts(projectId),
                         "Clone Visual Save चल रहा है। Result पूरा होने के बाद import करें।",false);
                     return;

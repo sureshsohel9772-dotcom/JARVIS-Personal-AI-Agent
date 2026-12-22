@@ -71,7 +71,7 @@ final class WhatsAppCloneAccessProbe {
     // An active application root is required, not stale package telemetry.
     // Some OEM cloned fullscreen windows expose their active root only in
     // getWindows(). Never select an inactive/background WhatsApp window.
-    private static AccessibilityNodeInfo activeWhatsAppRoot(AccessibilityService service) {
+    static AccessibilityNodeInfo activeWhatsAppRoot(AccessibilityService service) {
         AccessibilityNodeInfo root = null;
         try {
             root = service.getRootInActiveWindow();
@@ -188,7 +188,7 @@ final class WhatsAppCloneAccessProbe {
         }
     }
 
-    private static Header inspectHeader(AccessibilityNodeInfo root, int topLimit) {
+    static Header inspectHeader(AccessibilityNodeInfo root, int topLimit) {
         Header out = new Header();
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
         queue.add(AccessibilityNodeInfo.obtain(root));
@@ -278,7 +278,7 @@ final class WhatsAppCloneAccessProbe {
         return v == null ? "" : v.toString().trim().toLowerCase(Locale.ROOT);
     }
 
-    private static final class Header { boolean meta, badge; }
+    static final class Header { boolean meta, badge; }
     private static final class Controls { boolean composer, download; }
     private static final class Snapshot {
         final String status;

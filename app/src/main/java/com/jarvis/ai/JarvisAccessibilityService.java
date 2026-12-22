@@ -149,6 +149,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static void cancelPendingAutomationOperations() {
         AUTOMATION_EPOCH.incrementAndGet();
         WhatsAppCloneVisualSaver.cancel();
+        WhatsAppCloneSceneAssist.cancel();
         activeSessionTargetAlias = "";
         clearClickIndicator();
     }
@@ -813,10 +814,34 @@ public class JarvisAccessibilityService extends AccessibilityService {
     static boolean startCloneVisualSave(String projectId, int sceneNumber) {
         JarvisAccessibilityService service = instance;
         if (!isServiceRunning() || serviceInterrupted || service == null || Build.VERSION.SDK_INT < 30
-            || WhatsAppCloneAccessProbe.isRunning()) return false;
+            || WhatsAppCloneAccessProbe.isRunning() || WhatsAppCloneSceneAssist.isRunning()) return false;
         boolean started = WhatsAppCloneVisualSaver.start(service, projectId, sceneNumber,
             () -> getMainHandler().post(service::syncConfiguredPackageNames));
         if (started) getMainHandler().post(service::syncConfiguredPackageNames);
+        return started;
+    }
+
+    // User opens the official Meta AI chat; only this one scene may be acted on.
+    static boolean startCloneSceneAssist(String projectId,int scene,String prompt) {
+        JarvisAccessibilityService service=instance;
+        if(!isServiceRunning()||serviceInterrupted||service==null||Build.VERSION.SDK_INT<30
+            ||WhatsAppCloneAccessProbe.isRunning()||WhatsAppCloneVisualSaver.isRunning())return false;
+        boolean started=WhatsAppCloneSceneAssist.start(service,projectId,scene,prompt,
+            ()->getMainHandler().post(service::syncConfiguredPackageNames));
+        if(started)getMainHandler().post(service::syncConfiguredPackageNames);
+        return started;
+    }
+
+    // Called only after the assist session observed the new exact prompt and
+    // the user opened a fullscreen viewer. The existing saver independently
+    // verifies Meta AI identity, visual icon and new matching file.
+    boolean startCloneVisualSaveFromAssist(String projectId,int scene){
+        if(!isServiceRunning()||serviceInterrupted||!WhatsAppCloneSceneAssist.isRunning()
+            ||WhatsAppCloneAccessProbe.isRunning()
+            ||!WhatsAppCloneVisualSaver.isPendingCloneScene(this,projectId,scene))return false;
+        boolean started=WhatsAppCloneVisualSaver.start(this,projectId,scene,
+            ()->getMainHandler().post(this::syncConfiguredPackageNames));
+        if(started)getMainHandler().post(this::syncConfiguredPackageNames);
         return started;
     }
 
@@ -878,7 +903,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     static boolean startWhatsAppCloneProbe() {
         JarvisAccessibilityService service = instance;
-        if (!isServiceRunning() || serviceInterrupted || service == null || WhatsAppCloneVisualSaver.isRunning()) return false;
+        if (!isServiceRunning() || serviceInterrupted || service == null || WhatsAppCloneVisualSaver.isRunning() || WhatsAppCloneSceneAssist.isRunning()) return false;
         boolean started = WhatsAppCloneAccessProbe.start(service,
             () -> getMainHandler().post(service::syncConfiguredPackageNames));
         if (started) getMainHandler().post(service::syncConfiguredPackageNames);
@@ -1090,7 +1115,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (!isBlank(verifiedVn)) {
                 pkgs.add(verifiedVn.trim());
             }
-            if (WhatsAppCloneAccessProbe.isRunning() || WhatsAppCloneVisualSaver.isRunning()) pkgs.add(WhatsAppCloneAccessProbe.PACKAGE);
+            if (WhatsAppCloneAccessProbe.isRunning() || WhatsAppCloneVisualSaver.isRunning() || WhatsAppCloneSceneAssist.isRunning()) pkgs.add(WhatsAppCloneAccessProbe.PACKAGE);
             info.packageNames = pkgs.toArray(new String[0]);
             setServiceInfo(info);
         } catch (RuntimeException e) {

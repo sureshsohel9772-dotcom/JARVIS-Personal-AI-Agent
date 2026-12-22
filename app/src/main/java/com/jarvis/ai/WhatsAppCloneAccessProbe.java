@@ -68,6 +68,29 @@ final class WhatsAppCloneAccessProbe {
         return true;
     }
 
+    // Re-resolve the live viewer before every screenshot and tap. Header-only
+    // identity is not profile proof; the caller requires the user's explicit
+    // selection of the official Meta AI image, and never opens any chat.
+    static int visibleMetaImageViewerWindow(AccessibilityService service) {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = service.getRootInActiveWindow();
+            if (root == null || root.getPackageName() == null || !PACKAGE.contentEquals(root.getPackageName())) return -1;
+            Rect bounds = new Rect();
+            root.getBoundsInScreen(bounds);
+            if (bounds.width() <= 0 || bounds.height() <= 0) return -1;
+            int topLimit = bounds.top + Math.round(bounds.height() * .12f);
+            int bottomStart = bounds.top + Math.round(bounds.height() * .65f);
+            Header header = inspectHeader(root, topLimit);
+            if (!header.meta) return -1;
+            Controls controls = inspectControls(root, topLimit, bottomStart);
+            if (controls.composer) return -1;
+            return root.getWindowId();
+        } catch (RuntimeException unavailable) {
+            return -1;
+        } finally { JarvisAccessibilityService.safeRecycle(root); }
+    }
+
     private static Snapshot sample(AccessibilityService service) {
         AccessibilityNodeInfo root = null;
         try {
@@ -166,7 +189,8 @@ final class WhatsAppCloneAccessProbe {
 
     static boolean isMetaLabel(CharSequence value) {
         String v = normalize(value);
-        return v.equals("meta ai") || v.equals("meta ai, verified") || v.equals("meta ai, verified business");
+        return v.equals("meta ai") || v.equals("meta ai, verified") || v.equals("meta ai, verified business")
+            || v.equals("meta ai, today") || v.equals("meta ai\ntoday");
     }
 
     static boolean isVerifiedLabel(CharSequence value) {

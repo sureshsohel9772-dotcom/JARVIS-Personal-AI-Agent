@@ -148,6 +148,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     /** Invalidates queued workflow UI actions after Pause, Stop, or Cancel. */
     public static void cancelPendingAutomationOperations() {
         AUTOMATION_EPOCH.incrementAndGet();
+        WhatsAppCloneVisualSaver.cancel();
         activeSessionTargetAlias = "";
         clearClickIndicator();
     }
@@ -809,9 +810,65 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     // User-started, temporary probe only. WhatsApp is NOT added to the approved
     // targets; every generic click/type/inspect route remains blocked.
+    static boolean startCloneVisualSave(String projectId, int sceneNumber) {
+        JarvisAccessibilityService service = instance;
+        if (!isServiceRunning() || serviceInterrupted || service == null || Build.VERSION.SDK_INT < 30
+            || WhatsAppCloneAccessProbe.isRunning()) return false;
+        boolean started = WhatsAppCloneVisualSaver.start(service, projectId, sceneNumber,
+            () -> getMainHandler().post(service::syncConfiguredPackageNames));
+        if (started) getMainHandler().post(service::syncConfiguredPackageNames);
+        return started;
+    }
+
+    Bitmap captureCloneViewerScreen(int windowId) {
+        if (Build.VERSION.SDK_INT < 30 || !isServiceRunning() || serviceInterrupted
+            || !WhatsAppCloneVisualSaver.isRunning()
+            || WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) return null;
+        Bitmap bitmap = captureEphemeralScreen();
+        if (bitmap != null && WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) {
+            bitmap.recycle();
+            return null;
+        }
+        return bitmap;
+    }
+
+    // Dedicated one-shot user-authorized action, never routed through the
+    // generic WhatsApp allowlist. Recheck the viewer on the dispatch thread.
+    boolean tapCloneViewerDownload(int windowId, int x, int y, String projectId, int scene) {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean completed = new AtomicBoolean(false);
+        AtomicBoolean expired = new AtomicBoolean(false);
+        getMainHandler().post(() -> {
+            if (expired.get() || !WhatsAppCloneVisualSaver.canAct(this, projectId, scene)
+                || WhatsAppCloneAccessProbe.visibleMetaImageViewerWindow(this) != windowId) {
+                latch.countDown(); return;
+            }
+            try {
+                Path path = new Path();
+                path.moveTo(x,y);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path,0,60)).build();
+                boolean sent = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription gestureDescription) {
+                        completed.set(true); latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription gestureDescription) { latch.countDown(); }
+                }, getMainHandler());
+                if (!sent) latch.countDown();
+            } catch (RuntimeException denied) { latch.countDown(); }
+        });
+        try {
+            boolean result = latch.await(2000L,TimeUnit.MILLISECONDS) && completed.get();
+            expired.set(true);
+            return result;
+        } catch (InterruptedException e) {
+            expired.set(true); Thread.currentThread().interrupt(); return false;
+        }
+    }
+
     static boolean startWhatsAppCloneProbe() {
         JarvisAccessibilityService service = instance;
-        if (!isServiceRunning() || serviceInterrupted || service == null) return false;
+        if (!isServiceRunning() || serviceInterrupted || service == null || WhatsAppCloneVisualSaver.isRunning()) return false;
         boolean started = WhatsAppCloneAccessProbe.start(service,
             () -> getMainHandler().post(service::syncConfiguredPackageNames));
         if (started) getMainHandler().post(service::syncConfiguredPackageNames);
@@ -1023,7 +1080,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (!isBlank(verifiedVn)) {
                 pkgs.add(verifiedVn.trim());
             }
-            if (WhatsAppCloneAccessProbe.isRunning()) pkgs.add(WhatsAppCloneAccessProbe.PACKAGE);
+            if (WhatsAppCloneAccessProbe.isRunning() || WhatsAppCloneVisualSaver.isRunning()) pkgs.add(WhatsAppCloneAccessProbe.PACKAGE);
             info.packageNames = pkgs.toArray(new String[0]);
             setServiceInfo(info);
         } catch (RuntimeException e) {

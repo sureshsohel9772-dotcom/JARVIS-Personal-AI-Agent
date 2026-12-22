@@ -584,6 +584,12 @@ function openJarvisTarget(target, query, fallbackUrl) {
   cloneAccessProbeResult: function(projectId) {
    return callBridge("cloneAccessProbeResult", {projectId: projectId || getActiveProjectId()}, 20000);
   },
+  startCloneVisualSave: function(projectId) {
+   return callBridge("startCloneVisualSave", {projectId: projectId || getActiveProjectId(), confirmedCurrentScene:true}, 60000);
+  },
+  cloneVisualSaveResult: function(projectId) {
+   return callBridge("cloneVisualSaveResult", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
   pickWorkflowArtifacts: function(artifactType, projectId) {
    return callBridge("pickWorkflowArtifacts", {
     artifactType: artifactType || "images",
@@ -1306,6 +1312,12 @@ function getYoutubeMemory() {
         <button type="button" onclick="cloneAccessProbe(true)">🔍 Start Clone access test</button>
         <button type="button" onclick="cloneAccessProbe(false)">📊 Check Clone test result</button>
         <pre id="cloneAccessProbeStatus" aria-live="polite" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;font-family:inherit;margin:8px 0 0;"></pre>
+      </div>
+      <div style="margin-top:12px;border-top:1px solid #334155;padding-top:10px;">
+        <div style="font-size:12px;color:#cbd5e1;">Visual Save: खुद current scene की नई image खोलें। सुरक्षित visual match मिलने पर एक ही Download tap, फिर uniquely matched fresh image verification।</div>
+        <button type="button" onclick="cloneVisualSave(true)">⬇️ Auto Save current Clone image</button>
+        <button type="button" onclick="cloneVisualSave(false)">📊 Check Visual Save result</button>
+        <pre id="cloneVisualSaveStatus" aria-live="polite" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;font-family:inherit;margin:8px 0 0;"></pre>
       </div>
     </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
@@ -2127,6 +2139,20 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
   renderGoogleFlowReport(flowReport || null, artifacts || null);
 }
 window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function cloneVisualSave(start) {
+  const status = document.getElementById("cloneVisualSaveStatus");
+  if (start && !window.confirm("Current pending scene की नई image verified Clone Meta AI chat में बन चुकी है और अभी Save नहीं की है? JARVIS को एक Download tap और इस scene की matching नई file import करने की अनुमति दें।")) return;
+  status.textContent = start ? "Current scene verify हो रहा है..." : "Visual Save result पढ़ रहे हैं...";
+  try {
+    const result = start ? await window.jarvisTaskEngine.startCloneVisualSave(getActiveProjectId())
+      : await window.jarvisTaskEngine.cloneVisualSaveResult(getActiveProjectId());
+    const v = result && result.visualSave;
+    status.textContent = (result && result.detail || "Result unavailable.") +
+      (v ? "\nStatus: " + v.status + "\nScene: " + v.scene + "\n" + v.detail : "");
+    if (typeof window.refreshWorkflowArtifactsFromProject === "function") window.refreshWorkflowArtifactsFromProject();
+  } catch (error) { status.textContent = "Visual Save request failed; check Gallery before retrying."; }
+}
 
 async function cloneAccessProbe(start) {
   const status = document.getElementById("cloneAccessProbeStatus");

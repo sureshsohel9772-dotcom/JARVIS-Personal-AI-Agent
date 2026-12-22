@@ -100,6 +100,8 @@ public class JarvisBridge {
     public static final String ACTION_NATIVE_META_SOURCE = "nativeMetaSource";
     public static final String ACTION_START_CLONE_PROBE = "startCloneAccessProbe";
     public static final String ACTION_CLONE_PROBE_RESULT = "cloneAccessProbeResult";
+    public static final String ACTION_START_CLONE_VISUAL_SAVE = "startCloneVisualSave";
+    public static final String ACTION_CLONE_VISUAL_SAVE_RESULT = "cloneVisualSaveResult";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
@@ -168,6 +170,8 @@ public class JarvisBridge {
         actions.add(ACTION_NATIVE_META_SOURCE);
         actions.add(ACTION_START_CLONE_PROBE);
         actions.add(ACTION_CLONE_PROBE_RESULT);
+        actions.add(ACTION_START_CLONE_VISUAL_SAVE);
+        actions.add(ACTION_CLONE_VISUAL_SAVE_RESULT);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         actions.add(ACTION_RETRY_FLOW_SCENE);
@@ -801,6 +805,11 @@ public class JarvisBridge {
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_START_CLONE_VISUAL_SAVE:
+                case ACTION_CLONE_VISUAL_SAVE_RESULT: {
+                    handleCloneVisualSave(json, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_START_CLONE_PROBE:
@@ -1794,6 +1803,47 @@ public class JarvisBridge {
             && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey);
     }
 
+    private void handleCloneVisualSave(JSONObject json, String requestId, String action,
+                                       JavaScriptReplyProxy replyProxy) {
+        final String projectId = boundText(json.optString("projectId", ""), 64);
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            TaskEngine engine = runtime.getTaskEngine();
+            ProjectRepository repo = runtime.getProjectRepository();
+            boolean start = ACTION_START_CLONE_VISUAL_SAVE.equals(action);
+            if (start && (projectId.isEmpty() || !isWaitingImageStep(engine.getSnapshot(),projectId)
+                || !MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId)))) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "CLONE_SOURCE_NOT_WAITING", "Active Step 6 WAITING_USER with Clone mode required."));
+                return;
+            }
+            if (start && !json.optBoolean("confirmedCurrentScene",false)) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "CONFIRM_CURRENT_IMAGE", "Confirm current unsaved scene image in official Meta AI chat."));
+                return;
+            }
+            if (start && WhatsAppCloneVisualSaver.isRunning()) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "VISUAL_SAVE_RUNNING", "Visual Save चल रहा है; result देखें।"));
+                return;
+            }
+            boolean ok=true;
+            String detail="Visual Save result";
+            if(start) {
+                MetaAiStepAutomation.ClonePrompt p=MetaAiStepAutomation.prepareClonePrompt(repo,new ArtifactVerifier(),projectId);
+                if(!p.ok()) {ok=false;detail=p.error;}
+                else {
+                    ok=JarvisAccessibilityService.startCloneVisualSave(projectId,p.scene);
+                    detail=ok?"45 सेकंड के भीतर Clone WhatsApp में Scene "+p.scene+" की नई, अभी तक save न हुई image Full Screen खोलें। JARVIS सिर्फ verified Download icon पर एक बार tap करेगा।"
+                        :"Accessibility unavailable or another Clone test running.";
+                }
+            }
+            JSONObject response=buildSimplePayload(requestId,action,ok,ok?"CLONE_VISUAL_SAVE":"CLONE_VISUAL_SAVE_UNAVAILABLE",detail);
+            try {response.put("visualSave",WhatsAppCloneVisualSaver.result());}catch(JSONException ignored){}
+            deliverResponse(replyProxy,response);
+        });
+    }
+
     private void handleCloneAccessProbe(JSONObject json, String requestId, String action,
                                         JavaScriptReplyProxy replyProxy) {
         final String projectId = boundText(json.optString("projectId", ""), 64);
@@ -1831,6 +1881,7 @@ public class JarvisBridge {
             }
             if (ACTION_NATIVE_META_SOURCE.equals(action)) {
                 WhatsAppCloneAccessProbe.cancel();
+                WhatsAppCloneVisualSaver.cancel();
                 boolean saved = repo.updateWorkflowArtifacts(projectId,
                     artifacts -> artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY));
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
@@ -1903,6 +1954,11 @@ public class JarvisBridge {
             TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
 
             if ("images".equals(safeType)) {
+                if (WhatsAppCloneVisualSaver.isRunning()) {
+                    emitWorkflowArtifactsEvent(projectId, repo.loadWorkflowArtifacts(projectId),
+                        "Clone Visual Save चल रहा है। Result पूरा होने के बाद import करें।",false);
+                    return;
+                }
                 if (MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId))
                     && (!isWaitingImageStep(engine.getSnapshot(), projectId) || uris.size() != 1)) {
                     String detail = "Clone mode: active waiting Step 6 में सिर्फ वर्तमान scene की एक image चुनें।";

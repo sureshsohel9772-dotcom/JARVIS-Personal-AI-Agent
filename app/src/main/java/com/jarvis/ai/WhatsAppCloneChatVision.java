@@ -1,0 +1,116 @@
+package com.jarvis.ai;
+
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import java.util.ArrayList;
+import java.util.List;
+
+/** On-device, ephemeral visual guards for the user-selected Meta AI chat. */
+final class WhatsAppCloneChatVision {
+    private WhatsAppCloneChatVision(){}
+    static boolean badge(Bitmap b){
+        if(b==null)return false;
+        return badge(b::getPixel,b.getWidth(),b.getHeight());
+    }
+    static boolean badge(WhatsAppViewerDownloadDetector.Pixels pixels,int w,int h){
+        if(pixels==null||w<240||h<w*1.3)return false;
+        // Reference device normalized to 360 wide: purple Meta AI ring and
+        // adjacent blue verified check in the white chat header.
+        int purple=0;
+        for(int y=39;y<=69;y++)for(int x=43;x<=77;x++){
+            int c=pixel(pixels,w,h,x,y),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+            if(b>120&&r>90&&b>g+40&&r>g+30)purple++;
+        }
+        if(purple<35)return false;
+        int hits=0;
+        for(int cy=43;cy<=65;cy++)for(int cx=127;cx<=158;cx++){
+            int blue=0,white=0,around=0;
+            for(int dy=-6;dy<=6;dy++)for(int dx=-6;dx<=6;dx++){
+                int c=pixel(pixels,w,h,cx+dx,cy+dy),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+                if(r<110&&b>150&&g>r+25&&b>g+15)blue++;
+                if(Math.abs(dx)<=2&&Math.abs(dy)<=2&&r>180&&g>180&&b>180)white++;
+                if((Math.abs(dx)==6||Math.abs(dy)==6)&&r>218&&g>218&&b>218)around++;
+            }
+            if(blue>=53&&blue<=115&&white>=1&&around>=22)hits++;
+        }
+        return hits>=2;
+    }
+    private static int pixel(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int x,int y){
+        return p.color(Math.max(0,Math.min(w-1,Math.round(x*w/360f))),Math.max(0,Math.min(h-1,Math.round(y*w/360f))));
+    }
+    static final class Candidate{
+        final Rect bounds;final List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints;
+        Candidate(Rect bounds,List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints){this.bounds=bounds;this.fingerprints=fingerprints;}
+        boolean matches(WhatsAppCloneVisualSaver.Fingerprint other,double threshold){
+            for(WhatsAppCloneVisualSaver.Fingerprint f:fingerprints)if(f.matches(other,threshold))return true;
+            return false;
+        }
+        boolean stable(Candidate other){
+            if(other==null||Math.abs(bounds.centerX()-other.bounds.centerX())>8||Math.abs(bounds.centerY()-other.bounds.centerY())>8)return false;
+            for(WhatsAppCloneVisualSaver.Fingerprint f:other.fingerprints)if(matches(f,4.5))return true;
+            return false;
+        }
+    }
+    // A uniquely bounded landscape image after the confirmed outgoing prompt.
+    // If accessibility exposes no image bounds, a tightly constrained blue
+    // artwork band is located visually; crop candidates must later match the
+    // fullscreen artwork BEFORE download is allowed.
+    static Candidate find(Bitmap b,int promptBottom,int composerTop,List<Rect> nodes){
+        if(b==null)return null;
+        int w=b.getWidth(),h=b.getHeight(),minY=Math.max(promptBottom+3,w/4),maxY=Math.min(composerTop-3,h-w/15);
+        if(maxY-minY<w*.25)return null;
+        List<Rect> good=new ArrayList<>();
+        for(Rect r:nodes){
+            if(r.top<minY||r.bottom>maxY||r.left<0||r.right>w||r.width()<w*.43||r.left>w*.25)continue;
+            double ar=r.width()/(double)r.height();
+            if(ar<1.48||ar>2.08||!hasInk(b,r))continue;
+            boolean duplicate=false;
+            for(Rect old:good)if(Rect.intersects(old,r)){duplicate=true;break;}
+            if(!duplicate)good.add(new Rect(r));
+        }
+        if(good.size()>1)return null;
+        if(good.size()==1){
+            Rect r=good.get(0);
+            ArrayList<WhatsAppCloneVisualSaver.Fingerprint> fp=new ArrayList<>();
+            fp.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,r.left,r.top,r.right,r.bottom));
+            return new Candidate(r,fp);
+        }
+        int scale=Math.max(1,w/360),left=(int)(w*.055),right=(int)(w*.85);
+        int first=-1,last=-1,groups=0,total=0,spanMin=w,spanMax=0;
+        for(int y=minY;y<maxY;y+=scale){
+            int n=0,rowMin=w,rowMax=0;
+            for(int x=left;x<right;x+=scale)if(blueInk(b.getPixel(x,y))){n++;rowMin=Math.min(rowMin,x);rowMax=Math.max(rowMax,x);}
+            if(n<4)continue;
+            if(last<0||y-last>w*.045){if(first>=0&&last-first>=w*.055)groups++;first=y;total=0;spanMin=w;spanMax=0;}
+            last=y;total+=n;spanMin=Math.min(spanMin,rowMin);spanMax=Math.max(spanMax,rowMax);
+        }
+        if(first<0||last-first<w*.065||last-first>w*.50||groups!=0||total<75||spanMax-spanMin<w*.07)return null;
+        int center=(first+last)/2;
+        List<WhatsAppCloneVisualSaver.Fingerprint> fps=new ArrayList<>();
+        for(double xFrac:new double[]{.045,.055,.065})for(double widthFrac:new double[]{.76,.79,.82}){
+            int l=(int)(w*xFrac),rw=(int)(w*widthFrac),rh=(int)(rw*9.0/16);
+            for(double offset:new double[]{-.09,-.045,0,.045,.09}){
+                int t=(int)(center-rh/2+w*offset),bot=t+rh;
+                if(t<minY||bot>maxY||l+rw>w||t>first||bot<last)continue;
+                Rect rect=new Rect(l,t,l+rw,bot);
+                if(hasInk(b,rect))fps.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,l,t,l+rw,bot));
+            }
+        }
+        if(fps.isEmpty())return null;
+        return new Candidate(new Rect(left,first,right,last+1),fps);
+    }
+    private static boolean blueInk(int c){
+        int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+        return r<220&&b>r+18&&b>=g-4&&b>60;
+    }
+    private static boolean hasInk(Bitmap b,Rect r){
+        int n=0,white=0,ink=0;
+        for(int y=0;y<20;y++)for(int x=0;x<30;x++){
+            int c=b.getPixel(r.left+(int)((x+.5)*r.width()/30),r.top+(int)((y+.5)*r.height()/20));
+            int red=(c>>16)&255,green=(c>>8)&255,blue=c&255;n++;
+            if(red>218&&green>218&&blue>218)white++;
+            if(blueInk(c))ink++;
+        }
+        return white>n*.40&&ink>=8&&ink<n*.65;
+    }
+}

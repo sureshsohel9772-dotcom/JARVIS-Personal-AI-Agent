@@ -845,6 +845,74 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return started;
     }
 
+    // Scope screen capture to a live, user-selected Meta AI chat only.
+    Bitmap captureCloneChatScreen(int windowId){
+        if(!WhatsAppCloneSceneAssist.isRunning()||serviceInterrupted
+            ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return null;
+        Bitmap b=captureEphemeralScreen();
+        if(b!=null&&(!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))){b.recycle();return null;}
+        return b;
+    }
+
+    boolean startCloneAutomaticSave(String projectId,int scene,WhatsAppCloneChatVision.Candidate expected){
+        if(expected==null||serviceInterrupted||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene))return false;
+        boolean started=WhatsAppCloneVisualSaver.start(this,projectId,scene,expected,true,
+            ()->getMainHandler().post(this::syncConfiguredPackageNames));
+        if(started)getMainHandler().post(this::syncConfiguredPackageNames);
+        return started;
+    }
+
+    // Only the artwork located after the exact submitted prompt may be
+    // tapped, and only once after matching two live frames.
+    boolean tapCloneChatArtwork(int windowId,int x,int y,int width,int height,long captured,
+                                String projectId,int scene){
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicBoolean clicked=new AtomicBoolean(false),expired=new AtomicBoolean(false);
+        getMainHandler().post(()->{
+            long age=android.os.SystemClock.elapsedRealtime()-captured;
+            if(expired.get()||age<0||age>2500||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene)
+                ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+                ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)){latch.countDown();return;}
+            try{
+                android.util.DisplayMetrics m=new android.util.DisplayMetrics();
+                WindowManager wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
+                if(wm==null){latch.countDown();return;}wm.getDefaultDisplay().getRealMetrics(m);
+                if(m.widthPixels!=width||m.heightPixels!=height||x<=0||y<=0||x>=width||y>=height){latch.countDown();return;}
+                Path path=new Path();path.moveTo(x,y);
+                boolean sent=dispatchGesture(new GestureDescription.Builder().addStroke(
+                    new GestureDescription.StrokeDescription(path,0,60)).build(),new GestureResultCallback(){
+                        @Override public void onCompleted(GestureDescription g){clicked.set(true);latch.countDown();}
+                        @Override public void onCancelled(GestureDescription g){latch.countDown();}
+                    },getMainHandler());
+                if(!sent)latch.countDown();
+            }catch(RuntimeException e){latch.countDown();}
+        });
+        try{boolean ok=latch.await(2000,TimeUnit.MILLISECONDS)&&clicked.get();expired.set(true);return ok;}
+        catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
+    }
+
+    // Return only from the just-saved, visually matched Meta AI viewer;
+    // never navigate any chat list or open any other chat.
+    boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)
+        throws InterruptedException {
+        if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)||expected==null)return false;
+        int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
+        if(window<0)return false;
+        Bitmap b=captureEphemeralScreen();
+        if(b==null)return false;
+        boolean verified;
+        try{
+            verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
+                &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
+                &&expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0);
+        }finally{b.recycle();}
+        if(!verified||!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)
+            ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=window)return false;
+        return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
     Bitmap captureCloneViewerScreen(int windowId) {
         if (Build.VERSION.SDK_INT < 30 || !isServiceRunning() || serviceInterrupted
             || !WhatsAppCloneVisualSaver.isRunning()

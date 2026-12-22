@@ -1830,7 +1830,7 @@ public class JarvisBridge {
                 if(projectId.isEmpty()||!isWaitingImageStep(runtime.getTaskEngine().getSnapshot(),projectId)
                     ||!MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId))
                     ||!json.optBoolean("confirmedOfficialChat",false)){
-                    ok=false;detail="Active Step 6 Clone mode and explicit one-scene authorization required.";
+                    ok=false;detail="Active Step 6 Clone mode and explicit pending-scenes authorization required.";
                 }else if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()
                     ||WhatsAppCloneAccessProbe.isRunning()){
                     ok=false;detail="Another Clone session is running; check its result first.";
@@ -1839,7 +1839,7 @@ public class JarvisBridge {
                     if(!p.ok()){ok=false;detail=p.error;}
                     else{
                         ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
-                        detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। Draft review करें, जरूरत हो तो Send एक बार दबाएँ, और इसी नई image को fullscreen खोलें।"
+                        detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। JARVIS matching prompt, new image, Download और verification के बाद उसी chat में अगले scene पर बढ़ेगा। पहचान असफल हो या limit आए तो रुकेगा।"
                             :"Accessibility unavailable or another session running.";
                     }
                 }

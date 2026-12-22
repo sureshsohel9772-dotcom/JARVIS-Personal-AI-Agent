@@ -22,11 +22,15 @@ final class WhatsAppCloneVisualSaver {
     static JSONObject result(){return latest;}
 
     static synchronized boolean start(JarvisAccessibilityService service,String projectId,int scene,Runnable finished){
+        return start(service,projectId,scene,null,false,finished);
+    }
+    static synchronized boolean start(JarvisAccessibilityService service,String projectId,int scene,
+            WhatsAppCloneChatVision.Candidate expected,boolean deferRecheck,Runnable finished){
         if(running || service==null || scene<=0)return false;
         cancelled=false;running=true;
         latest=report("WAITING_VIEWER",scene,"Open only the current scene's Meta AI image in Clone WhatsApp, fullscreen. No other image will be selected by JARVIS.");
         Thread thread=new Thread(()->{
-            try { execute(service,projectId,scene); }
+            try { execute(service,projectId,scene,expected,deferRecheck); }
             catch(InterruptedException e){Thread.currentThread().interrupt();latest=report("STOPPED",scene,"Visual save stopped. Check Gallery before retrying.");}
             catch(RuntimeException ex){latest=report("VISUAL_SAVE_FAILED",scene,"Unable to verify the save. Check Gallery and import the correct image manually.");}
             finally{running=false;if(finished!=null)finished.run();}
@@ -50,7 +54,7 @@ final class WhatsAppCloneVisualSaver {
         return MetaAiSourcePolicy.isClone(a) && (images==null?0:images.length())==scene-1;
     }
 
-    private static void execute(JarvisAccessibilityService service,String projectId,int scene) throws InterruptedException {
+    private static void execute(JarvisAccessibilityService service,String projectId,int scene,WhatsAppCloneChatVision.Candidate expected,boolean deferRecheck) throws InterruptedException {
         long deadline=SystemClock.elapsedRealtime()+45000;
         boolean sawWhatsApp=false,sawCandidate=false,sawScreen=false,sawGlyph=false,
             sawHeader=false,sawArtwork=false,sawRepeat=false;
@@ -77,7 +81,7 @@ final class WhatsAppCloneVisualSaver {
                     if(preview!=null)sawArtwork=true;
                 }
             }finally{first.recycle();}
-            if(hit==null||!firstHeader||preview==null){Thread.sleep(600);continue;}
+            if(hit==null||!firstHeader||preview==null||(expected!=null&&!expected.matches(preview,12.0))){Thread.sleep(600);continue;}
             latest=report("VIEWER_MATCH_FOUND",scene,"Meta AI toolbar and visual Download arrow found. Verifying the same viewer.");
             // Baseline is captured before the second, freshest visual match.
             boolean full=MediaPermissionHelper.checkMediaPermission(service)==MediaPermissionHelper.PermissionStatus.FULL_GRANTED;
@@ -103,7 +107,7 @@ final class WhatsAppCloneVisualSaver {
             // Two independent toolbar-identity checks, same visible landscape
             // and icon location; no blind coordinate or retry click.
             if(!secondHeader||!WhatsAppViewerDownloadDetector.same(hit,confirmed,width)
-                ||secondPreview==null||!preview.matches(secondPreview,5.0)){Thread.sleep(550);continue;}
+                ||secondPreview==null||!preview.matches(secondPreview,5.0)||(expected!=null&&!expected.matches(secondPreview,12.0))){Thread.sleep(550);continue;}
             sawRepeat=true;
             if(!canAct(service,projectId,scene)){latest=report("STOPPED",scene,"No click performed.");return;}
             latest=report("DOWNLOAD_MATCHED",scene,"Two matching viewer checks; tapping only the Download arrow once.");
@@ -147,7 +151,7 @@ final class WhatsAppCloneVisualSaver {
                 ImageArtifactImporter.ImportBatchResult result=importer.importAndVerifyImages(projectId,Collections.singletonList(checked));
                 if(result.updated && result.importedCount==1 && result.totalVerifiedCount==scene){
                     latest=report("VERIFIED",scene,"Scene "+scene+" saved and SHA-256 verified. Next scene ready.");
-                    runtime.getTaskEngine().recheckWaitingStep("WhatsApp Clone scene "+scene+" verified.");
+                    if(!deferRecheck)runtime.getTaskEngine().recheckWaitingStep("WhatsApp Clone scene "+scene+" verified.");
                 }else latest=report("IMPORT_REQUIRED",scene,"No new scene committed. Check Gallery/import manually.");
                 return;
             }finally{probe.cleanup();}

@@ -98,6 +98,8 @@ public class JarvisBridge {
     public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
     public static final String ACTION_CLONE_META_PROMPT = "cloneMetaPrompt";
     public static final String ACTION_NATIVE_META_SOURCE = "nativeMetaSource";
+    public static final String ACTION_START_CLONE_PROBE = "startCloneAccessProbe";
+    public static final String ACTION_CLONE_PROBE_RESULT = "cloneAccessProbeResult";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
@@ -164,6 +166,8 @@ public class JarvisBridge {
         actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
         actions.add(ACTION_CLONE_META_PROMPT);
         actions.add(ACTION_NATIVE_META_SOURCE);
+        actions.add(ACTION_START_CLONE_PROBE);
+        actions.add(ACTION_CLONE_PROBE_RESULT);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         actions.add(ACTION_RETRY_FLOW_SCENE);
@@ -797,6 +801,11 @@ public class JarvisBridge {
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_START_CLONE_PROBE:
+                case ACTION_CLONE_PROBE_RESULT: {
+                    handleCloneAccessProbe(json, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_CLONE_META_PROMPT:
@@ -1785,6 +1794,29 @@ public class JarvisBridge {
             && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey);
     }
 
+    private void handleCloneAccessProbe(JSONObject json, String requestId, String action,
+                                        JavaScriptReplyProxy replyProxy) {
+        final String projectId = boundText(json.optString("projectId", ""), 64);
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            if (projectId.isEmpty() || !isWaitingImageStep(runtime.getTaskEngine().getSnapshot(), projectId)
+                || !MetaAiSourcePolicy.isClone(runtime.getProjectRepository().loadWorkflowArtifacts(projectId))) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "CLONE_SOURCE_NOT_WAITING", "WhatsApp Clone में active Step 6 WAITING_USER होना चाहिए।"));
+                return;
+            }
+            boolean start = ACTION_START_CLONE_PROBE.equals(action);
+            boolean ok = !start || JarvisAccessibilityService.startWhatsAppCloneProbe();
+            JSONObject payload = buildSimplePayload(requestId, action, ok,
+                ok ? (start ? "CLONE_PROBE_STARTED" : "CLONE_PROBE_RESULT") : "CLONE_PROBE_UNAVAILABLE",
+                ok ? (start ? "45 सेकंड की read-only जांच शुरू। अभी खुद Clone WhatsApp की verified Meta AI चैट खोलें; कुछ सेकंड बाद बनी image खोलकर download toolbar दिखाएँ; फिर JARVIS लौटें।"
+                    : "नीचे जांच के परिणाम हैं। किसी prompt को भेजा या डाउनलोड नहीं किया गया।")
+                    : "Accessibility service चालू करें या चल रही जांच खत्म होने दें।");
+            try { payload.put("cloneProbe", WhatsAppCloneAccessProbe.result()); } catch (JSONException ignored) {}
+            deliverResponse(replyProxy, payload);
+        });
+    }
+
     private void handleMetaImageSource(JSONObject json, String requestId, String action,
                                        JavaScriptReplyProxy replyProxy) {
         final String projectId = boundText(json.optString("projectId", ""), 64);
@@ -1798,6 +1830,7 @@ public class JarvisBridge {
                 return;
             }
             if (ACTION_NATIVE_META_SOURCE.equals(action)) {
+                WhatsAppCloneAccessProbe.cancel();
                 boolean saved = repo.updateWorkflowArtifacts(projectId,
                     artifacts -> artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY));
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,

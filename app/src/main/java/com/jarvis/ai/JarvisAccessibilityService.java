@@ -667,6 +667,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
+        WhatsAppCloneAccessProbe.cancel();
         serviceInterrupted = true;
         clearClickIndicator();
         cancelPendingAutomationOperations();
@@ -676,6 +677,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     @Override
     public boolean onUnbind(Intent intent) {
+        WhatsAppCloneAccessProbe.cancel();
         SERVICE_CONNECTED.set(false);
         serviceInterrupted = false;
         clearClickIndicator();
@@ -690,6 +692,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        WhatsAppCloneAccessProbe.cancel();
         SERVICE_CONNECTED.set(false);
         serviceInterrupted = false;
         clearClickIndicator();
@@ -802,6 +805,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     public static boolean isServiceRunning() {
         return SERVICE_CONNECTED.get() && instance != null;
+    }
+
+    // User-started, temporary probe only. WhatsApp is NOT added to the approved
+    // targets; every generic click/type/inspect route remains blocked.
+    static boolean startWhatsAppCloneProbe() {
+        JarvisAccessibilityService service = instance;
+        if (!isServiceRunning() || serviceInterrupted || service == null) return false;
+        boolean started = WhatsAppCloneAccessProbe.start(service,
+            () -> getMainHandler().post(service::syncConfiguredPackageNames));
+        if (started) getMainHandler().post(service::syncConfiguredPackageNames);
+        return started;
     }
 
     public static ServiceSnapshot getStatusSnapshot(Context context) {
@@ -1009,6 +1023,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (!isBlank(verifiedVn)) {
                 pkgs.add(verifiedVn.trim());
             }
+            if (WhatsAppCloneAccessProbe.isRunning()) pkgs.add(WhatsAppCloneAccessProbe.PACKAGE);
             info.packageNames = pkgs.toArray(new String[0]);
             setServiceInfo(info);
         } catch (RuntimeException e) {

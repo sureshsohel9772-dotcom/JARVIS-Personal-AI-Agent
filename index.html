@@ -578,6 +578,12 @@ function openJarvisTarget(target, query, fallbackUrl) {
   nativeMetaSource: function(projectId) {
    return callBridge("nativeMetaSource", {projectId: projectId || getActiveProjectId()}, 20000);
   },
+  startCloneAccessProbe: function(projectId) {
+   return callBridge("startCloneAccessProbe", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
+  cloneAccessProbeResult: function(projectId) {
+   return callBridge("cloneAccessProbeResult", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
   pickWorkflowArtifacts: function(artifactType, projectId) {
    return callBridge("pickWorkflowArtifacts", {
     artifactType: artifactType || "images",
@@ -1295,6 +1301,12 @@ function getYoutubeMemory() {
       <button id="nativeMetaSourceBtn" type="button" onclick="returnToNativeMetaSource()">Native Meta AI पर लौटें</button>
       <div id="cloneMetaStatus" aria-live="polite" style="font-size:12px;margin-top:6px;"></div>
       <textarea id="cloneMetaPromptText" readonly rows="5" style="display:none;width:100%;box-sizing:border-box;margin-top:6px;" aria-label="Current scene image prompt"></textarea>
+      <div style="margin-top:12px;border-top:1px solid #334155;padding-top:10px;">
+        <div style="font-size:12px;color:#cbd5e1;">Clone accessibility जांच (45 सेकंड, केवल दृश्य controls की पहचान; कोई click/send/download नहीं)</div>
+        <button type="button" onclick="cloneAccessProbe(true)">🔍 Start Clone access test</button>
+        <button type="button" onclick="cloneAccessProbe(false)">📊 Check Clone test result</button>
+        <pre id="cloneAccessProbeStatus" aria-live="polite" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;font-family:inherit;margin:8px 0 0;"></pre>
+      </div>
     </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
       <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
@@ -1417,6 +1429,8 @@ function renderTaskEngineSnapshot(snapshot) {
     if (!eligible) {
       const prompt = document.getElementById("cloneMetaPromptText");
       if (prompt) { prompt.value = ""; prompt.style.display = "none"; }
+      const oldStatus = document.getElementById("cloneMetaStatus");
+      if (oldStatus) oldStatus.textContent = "";
     }
   }
   const lastFinished = (!current && Array.isArray(snapshot.recentHistory) && snapshot.recentHistory.length > 0)
@@ -2113,6 +2127,32 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
   renderGoogleFlowReport(flowReport || null, artifacts || null);
 }
 window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function cloneAccessProbe(start) {
+  const status = document.getElementById("cloneAccessProbeStatus");
+  if (start && !window.confirm("Read-only जांच शुरू करें? स्वयं सिर्फ Clone WhatsApp की verified Meta AI chat खोलें। JARVIS कोई chat message, prompt या screenshot रिकॉर्ड नहीं करेगा।")) return;
+  status.textContent = start ? "Clone access test शुरू हो रहा है..." : "Clone test result पढ़ रहे हैं...";
+  try {
+    const result = start ? await window.jarvisTaskEngine.startCloneAccessProbe(getActiveProjectId())
+      : await window.jarvisTaskEngine.cloneAccessProbeResult(getActiveProjectId());
+    if (!result) { status.textContent = "Result unavailable."; return; }
+    const lines = [result.detail || ""];
+    if (result.cloneProbe) {
+      const r = result.cloneProbe;
+      lines.push("Status: " + r.status);
+      if (!start || r.status !== "RUNNING") {
+        const value = b => b ? "YES" : "NOT SEEN";
+        lines.push("WhatsApp window accessible: " + value(r.whatsAppWindow));
+        lines.push("Meta AI header: " + value(r.metaAiHeader));
+        lines.push("Verified badge accessible: " + value(r.verifiedBadge));
+        lines.push("Composer: " + value(r.composer));
+        lines.push("Image download toolbar: " + value(r.downloadToolbar));
+        lines.push("Android clone profile identity: NOT VERIFIED");
+      }
+    }
+    status.textContent = lines.join("\n");
+  } catch (err) { status.textContent = "Clone test request failed."; }
+}
 
 async function copyCloneMetaPrompt() {
   const button = document.getElementById("cloneMetaCopyBtn");

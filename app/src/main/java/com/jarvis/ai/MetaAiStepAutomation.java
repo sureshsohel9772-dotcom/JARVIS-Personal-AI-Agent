@@ -193,7 +193,7 @@ public class MetaAiStepAutomation {
         }
         diag.totalScenes = prompts.size();
 
-        ImageVerificationSummary existingSummary = verifyPersistedImages(projectId, artifacts);
+        ImageVerificationSummary existingSummary = verifyPersistedImages(projectRepository, artifactVerifier, projectId, artifacts);
         if (existingSummary.failureDetail != null && !existingSummary.failureDetail.isEmpty()) {
             emitDiag(diagnosticsListener, diag, Math.max(1, existingSummary.verifiedCount + 1),
                 CHECKPOINT_IMAGE_DOWNLOADED, "VERIFY_PERSISTED_IMAGES", "VERIFY_FAILED", "IDLE",
@@ -228,6 +228,23 @@ public class MetaAiStepAutomation {
         }
 
         final int currentSceneNumber = nextPromptIndex + 1;
+        // A cloned WhatsApp may be isolated in another Android user/profile. Do not
+        // launch main WhatsApp, inspect private chats, or return to native Meta AI.
+        // An explicit picker import is the authoritative source image handoff.
+        if (MetaAiSourcePolicy.isClone(artifacts)) {
+            diag.expectedTargetApp = "whatsapp_clone_manual";
+            diag.resolvedTargetPackage = "";
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "WHATSAPP_CLONE_HANDOFF", "WAITING_IMAGE", "MANUAL_IMPORT",
+                existingSummary.verifiedCount, MetaAiSourcePolicy.CLONE_WAIT_REASON,
+                "Copy next scene prompt; create/save in clone Meta AI; import one image");
+            return StepOutcome.waitingUser(
+                "WhatsApp Clone: Scene " + currentSceneNumber + "/" + prompts.size()
+                    + " की image बनाकर JARVIS में import करें।",
+                MetaAiSourcePolicy.CLONE_WAIT_REASON,
+                "WhatsApp Clone · Copy next prompt दबाएँ। केवल verified Meta AI chat में paste/send करें, image save करें और Import Images से इसी scene की एक image चुनें।"
+            );
+        }
         PermissionStatus permStatus = permissionController.checkStatus();
         if (permStatus == PermissionStatus.DENIED) {
             boolean dialogRequested = permissionController.requestPermission();
@@ -399,6 +416,17 @@ public class MetaAiStepAutomation {
                 "LOGIN_OR_CAPTCHA_REQUIRED",
                 "Meta AI में Login/CAPTCHA पूरा करें, images जनरेट कर Download या Import Images दबाएँ।"
             );
+        }
+
+        if (MetaAiSourcePolicy.isQuotaExhausted(fg.elements)) {
+            reconcileStaleCheckpointsForScene(projectId, currentSceneNumber);
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                "META_AI_LIMIT_REACHED", "LIMIT_REACHED", "NOT_GENERATED",
+                existingSummary.verifiedCount, MetaAiSourcePolicy.LIMIT_REASON,
+                MetaAiSourcePolicy.LIMIT_HINT);
+            return StepOutcome.waitingUser(
+                "Meta AI image generation limit reached; Scene " + currentSceneNumber + " सुरक्षित है।",
+                MetaAiSourcePolicy.LIMIT_REASON, MetaAiSourcePolicy.LIMIT_HINT);
         }
 
         String screenError = UiCheckHelper.detectBlockingErrorText(fg.elements);
@@ -777,10 +805,15 @@ public class MetaAiStepAutomation {
             }
 
             if (dlDiscovery.blockingReason != null) {
+                if (MetaAiSourcePolicy.LIMIT_REASON.equals(dlDiscovery.blockingReason)) {
+                    reconcileStaleCheckpointsForScene(projectId, currentSceneNumber);
+                }
                 return StepOutcome.waitingUser(
                     dlDiscovery.blockingDetail,
                     dlDiscovery.blockingReason,
-                    "Meta AI स्क्रीन जांचें, images डाउनलोड करें और Confirm Step या '🖼 Import Images' दबाएँ।"
+                    MetaAiSourcePolicy.LIMIT_REASON.equals(dlDiscovery.blockingReason)
+                        ? MetaAiSourcePolicy.LIMIT_HINT
+                        : "Meta AI स्क्रीन जांचें, images डाउनलोड करें और Confirm Step या '🖼 Import Images' दबाएँ।"
                 );
             }
 
@@ -1237,7 +1270,7 @@ public class MetaAiStepAutomation {
 
             ImportBatchResult importResult = imageImporter.importAndVerifyImages(projectId, candidates);
             JSONObject freshArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
-            ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectId, freshArtifacts);
+            ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectRepository, artifactVerifier, projectId, freshArtifacts);
 
             if (importResult.updated && importResult.importedCount > 0
                 && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
@@ -1735,6 +1768,13 @@ public class MetaAiStepAutomation {
                     "Meta AI पर Login / CAPTCHA सत्यापन दिखाई दिया।"
                 );
             }
+            if (MetaAiSourcePolicy.isQuotaExhausted(inspect.elements)) {
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                    "META_AI_LIMIT_REACHED", "LIMIT_REACHED", "NOT_GENERATED",
+                    verifiedCount, MetaAiSourcePolicy.LIMIT_REASON, MetaAiSourcePolicy.LIMIT_HINT);
+                return DownloadDiscoveryResult.blocked(
+                    MetaAiSourcePolicy.LIMIT_REASON, "Meta AI image generation limit reached.");
+            }
             String err = UiCheckHelper.detectBlockingErrorText(inspect.elements);
             if (!err.isEmpty()) {
                 return DownloadDiscoveryResult.blocked(
@@ -1886,7 +1926,7 @@ public class MetaAiStepAutomation {
         return best;
     }
 
-    private ImageVerificationSummary verifyPersistedImages(String projectId, JSONObject artifacts) {
+    private static ImageVerificationSummary verifyPersistedImages(ProjectRepository projectRepository, ArtifactVerifier artifactVerifier, String projectId, JSONObject artifacts) {
         if (artifacts == null) {
             return new ImageVerificationSummary(0, false, "");
         }
@@ -1914,6 +1954,53 @@ public class MetaAiStepAutomation {
             verifiedCount++;
         }
         return new ImageVerificationSummary(verifiedCount, verifiedCount > 0, "");
+    }
+
+    // Explicit dashboard action: only unverified scene progress is reset. Verify
+    // existing image hashes before deciding which saved prompt is next.
+    static final class ClonePrompt {
+        final int scene;
+        final int total;
+        final String prompt;
+        final String error;
+
+        ClonePrompt(int scene, int total, String prompt, String error) {
+            this.scene = scene;
+            this.total = total;
+            this.prompt = prompt;
+            this.error = error;
+        }
+
+        boolean ok() { return error.isEmpty() && scene > 0 && !prompt.isEmpty(); }
+    }
+
+    static ClonePrompt prepareClonePrompt(ProjectRepository repository, ArtifactVerifier verifier,
+                                          String projectId) {
+        final ClonePrompt[] result = {new ClonePrompt(0, 0, "", "Scene progress could not be saved.")};
+        boolean saved = repository.updateWorkflowArtifacts(projectId, artifacts -> {
+            List<String> prompts = readSavedImagePrompts(artifacts);
+            ImageVerificationSummary images = verifyPersistedImages(repository, verifier, projectId, artifacts);
+            if (!images.failureDetail.isEmpty() || prompts.isEmpty()) {
+                result[0] = new ClonePrompt(0, prompts.size(), "", prompts.isEmpty()
+                    ? "Verified image prompts are missing or invalid." : images.failureDetail);
+                throw new org.json.JSONException("Cannot hand off unverified source artifacts");
+            }
+            int completed = images.verifiedCount;
+            if (completed >= prompts.size()) {
+                result[0] = new ClonePrompt(0, prompts.size(), "", "All image scenes already imported. Press Resume.");
+                throw new org.json.JSONException("No pending image scene");
+            }
+            artifacts.put(MetaAiSourcePolicy.SOURCE_KEY, MetaAiSourcePolicy.WHATSAPP_CLONE);
+            artifacts.put("metaAiNextPromptIndex", completed);
+            artifacts.remove("metaAiPendingDownload");
+            artifacts.remove("metaAiPendingPromptIndex");
+            artifacts.remove("metaAiPendingPromptText");
+            clearAmbiguityRecoveryCountersLocked(artifacts);
+            upsertSceneCheckpointLocked(artifacts, completed + 1, CHECKPOINT_PROMPT_PENDING);
+            result[0] = new ClonePrompt(completed + 1, prompts.size(), prompts.get(completed), "");
+        });
+        if (!saved && result[0].ok()) return new ClonePrompt(0, 0, "", "Scene progress could not be saved.");
+        return result[0];
     }
 
     /**

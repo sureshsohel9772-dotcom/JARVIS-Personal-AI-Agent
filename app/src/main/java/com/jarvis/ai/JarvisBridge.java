@@ -3,6 +3,8 @@ package com.jarvis.ai;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -94,6 +96,8 @@ public class JarvisBridge {
     public static final String ACTION_CANCEL_TASK = "cancelTask";
     public static final String ACTION_CONFIRM_TASK_STEP = "confirmTaskStep";
     public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
+    public static final String ACTION_CLONE_META_PROMPT = "cloneMetaPrompt";
+    public static final String ACTION_NATIVE_META_SOURCE = "nativeMetaSource";
     public static final String ACTION_SAVE_STEP_ARTIFACTS = "saveStepArtifacts";
     public static final String ACTION_REQUEST_MEDIA_PERMISSION = "requestMediaPermission";
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
@@ -158,6 +162,8 @@ public class JarvisBridge {
         actions.add(ACTION_CANCEL_TASK);
         actions.add(ACTION_CONFIRM_TASK_STEP);
         actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
+        actions.add(ACTION_CLONE_META_PROMPT);
+        actions.add(ACTION_NATIVE_META_SOURCE);
         actions.add(ACTION_SAVE_STEP_ARTIFACTS);
         actions.add(ACTION_REQUEST_MEDIA_PERMISSION);
         actions.add(ACTION_RETRY_FLOW_SCENE);
@@ -791,6 +797,11 @@ public class JarvisBridge {
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_CLONE_META_PROMPT:
+                case ACTION_NATIVE_META_SOURCE: {
+                    handleMetaImageSource(json, requestId, action, replyProxy);
                     return;
                 }
                 case ACTION_PICK_WORKFLOW_ARTIFACTS: {
@@ -1763,6 +1774,74 @@ public class JarvisBridge {
         deliverResponse(replyProxy, payload);
     }
 
+    // Source changes are explicit and limited to the active project waiting at
+    // Step 6. Never register WhatsApp as a generic accessibility target: the
+    // cloned instance can share the main app package but contain private chats.
+    private static boolean isWaitingImageStep(TaskModels.TaskSnapshot snapshot, String projectId) {
+        TaskModels.TaskRecord task = snapshot.currentTask;
+        TaskModels.TaskStepRecord step = task != null ? task.getCurrentStep() : null;
+        return task != null && projectId.equals(task.projectId)
+            && task.state == TaskModels.TaskState.WAITING_USER && step != null
+            && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey);
+    }
+
+    private void handleMetaImageSource(JSONObject json, String requestId, String action,
+                                       JavaScriptReplyProxy replyProxy) {
+        final String projectId = boundText(json.optString("projectId", ""), 64);
+        ioExecutor.execute(() -> {
+            JarvisAgentRuntime runtime = JarvisAgentRuntime.getInstance(activity);
+            TaskEngine engine = runtime.getTaskEngine();
+            ProjectRepository repo = runtime.getProjectRepository();
+            if (projectId.isEmpty() || !isWaitingImageStep(engine.getSnapshot(), projectId)) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "NOT_WAITING_IMAGE_STEP", "Active project Step 6 WAITING_USER होना चाहिए।"));
+                return;
+            }
+            if (ACTION_NATIVE_META_SOURCE.equals(action)) {
+                boolean saved = repo.updateWorkflowArtifacts(projectId,
+                    artifacts -> artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY));
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
+                    saved ? "NATIVE_META_SELECTED" : "SOURCE_SAVE_FAILED",
+                    saved ? "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।" : "Source save failed."));
+                return;
+            }
+            MetaAiStepAutomation.ClonePrompt next = MetaAiStepAutomation.prepareClonePrompt(
+                repo, new ArtifactVerifier(), projectId);
+            if (!next.ok()) {
+                deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                    "CLONE_HANDOFF_NOT_READY", next.error));
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                if (!isWaitingImageStep(engine.getSnapshot(), projectId)) {
+                    deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,
+                        "NOT_WAITING_IMAGE_STEP", "Step बदल गया है। नया prompt फिर से चुनें।"));
+                    return;
+                }
+                boolean copied = false;
+                try {
+                    ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("JARVIS Scene " + next.scene, next.prompt));
+                        copied = true;
+                    }
+                } catch (RuntimeException ignored) {
+                    // The prompt is also shown in the dashboard for manual selection.
+                }
+                JSONObject payload = buildSimplePayload(requestId, action, true, "WHATSAPP_CLONE_SELECTED",
+                    "Scene " + next.scene + "/" + next.total + (copied ? " prompt copied." : " prompt ready to copy.")
+                        + " Clone WhatsApp में verified Meta AI chat खोलें, paste/send करें, image save करें, फिर केवल वही image Import Images से चुनें।");
+                try {
+                    payload.put("sceneNumber", next.scene);
+                    payload.put("totalScenes", next.total);
+                    payload.put("prompt", next.prompt);
+                    payload.put("copied", copied);
+                } catch (JSONException ignored) {}
+                deliverResponse(replyProxy, payload);
+            });
+        });
+    }
+
     public void handleImportedArtifactUris(
         String artifactType,
         String rawProjectId,
@@ -1791,6 +1870,12 @@ public class JarvisBridge {
             TaskEngine engine = JarvisAgentRuntime.getInstance(activity).getTaskEngine();
 
             if ("images".equals(safeType)) {
+                if (MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId))
+                    && (!isWaitingImageStep(engine.getSnapshot(), projectId) || uris.size() != 1)) {
+                    String detail = "Clone mode: active waiting Step 6 में सिर्फ वर्तमान scene की एक image चुनें।";
+                    emitWorkflowArtifactsEvent(projectId, repo.loadWorkflowArtifacts(projectId), detail, false);
+                    return;
+                }
                 List<ImageArtifactImporter.ImageImportCandidate> candidates = new ArrayList<>();
                 for (int i = 0; i < uris.size(); i++) {
                     Uri uri = uris.get(i);
@@ -1826,6 +1911,7 @@ public class JarvisBridge {
                         ? before.currentTask.getCurrentStep()
                         : null;
                     if (before.currentTask != null
+                        && projectId.equals(before.currentTask.projectId)
                         && before.currentTask.state == TaskModels.TaskState.WAITING_USER
                         && currentStep != null
                         && TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name()

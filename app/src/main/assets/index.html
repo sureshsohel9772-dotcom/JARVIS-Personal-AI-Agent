@@ -572,6 +572,12 @@ function openJarvisTarget(target, query, fallbackUrl) {
   stop: function() { return callBridge("stopTask"); },
   cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
   confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); },
+  cloneMetaPrompt: function(projectId) {
+   return callBridge("cloneMetaPrompt", {projectId: projectId || getActiveProjectId()}, 60000);
+  },
+  nativeMetaSource: function(projectId) {
+   return callBridge("nativeMetaSource", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
   pickWorkflowArtifacts: function(artifactType, projectId) {
    return callBridge("pickWorkflowArtifacts", {
     artifactType: artifactType || "images",
@@ -1282,6 +1288,14 @@ function getYoutubeMemory() {
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
       Meta AI images Scene 1 → Scene N क्रम में verified होते ही JARVIS अंदर ही animation और final MP4 तैयार करेगा। Google Flow clips की जरूरत नहीं है।
     </div>
+    <div id="cloneMetaPanel" style="display:none;margin-top:10px;padding:10px;border:1px solid #334155;border-radius:8px;">
+      <div style="font-weight:bold;color:#86efac;">WhatsApp Clone · सुरक्षित image handoff</div>
+      <div style="font-size:12px;color:#cbd5e1;margin:6px 0;">स्वयं Clone WhatsApp की verified Meta AI चैट खोलें। JARVIS कोई निजी चैट नहीं खोलेगा। हर बार एक सही image बनाकर Save और Import करें। Limit आने पर रुकें।</div>
+      <button id="cloneMetaCopyBtn" type="button" onclick="copyCloneMetaPrompt()">📋 WhatsApp Clone · Copy next prompt</button>
+      <button id="nativeMetaSourceBtn" type="button" onclick="returnToNativeMetaSource()">Native Meta AI पर लौटें</button>
+      <div id="cloneMetaStatus" aria-live="polite" style="font-size:12px;margin-top:6px;"></div>
+      <textarea id="cloneMetaPromptText" readonly rows="5" style="display:none;width:100%;box-sizing:border-box;margin-top:6px;" aria-label="Current scene image prompt"></textarea>
+    </div>
     <div id="manualPromptDrawer" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #334155;">
       <select id="manualPromptKind" style="padding:8px;border-radius:6px;border:0;margin-bottom:6px;">
         <option value="image">Image Prompts (Step 4)</option>
@@ -1394,6 +1408,17 @@ function renderTaskEngineSnapshot(snapshot) {
   const historyListEl = document.getElementById("taskHistoryList");
 
   const current = snapshot.currentTask;
+  const clonePanel = document.getElementById("cloneMetaPanel");
+  const currentStep = current && Array.isArray(current.steps) ? current.steps[current.currentStepIndex] : null;
+  if (clonePanel) {
+    const eligible = current && current.projectId === getActiveProjectId() &&
+      current.state === "WAITING_USER" && currentStep && currentStep.stepKey === "META_AI_IMAGE_GENERATION";
+    clonePanel.style.display = eligible ? "block" : "none";
+    if (!eligible) {
+      const prompt = document.getElementById("cloneMetaPromptText");
+      if (prompt) { prompt.value = ""; prompt.style.display = "none"; }
+    }
+  }
   const lastFinished = (!current && Array.isArray(snapshot.recentHistory) && snapshot.recentHistory.length > 0)
     ? snapshot.recentHistory[snapshot.recentHistory.length - 1]
     : null;
@@ -2062,6 +2087,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Internal Animation: " + prepared + "/" + (artifacts.sceneCount || 0) + " images prepared",
         (previousFinal ? "• Previous verified MP4 (new render pending): " : "• Final MP4: ") + finalLine
       ];
+      if (artifacts.metaAiImageSource === "WHATSAPP_CLONE_HANDOFF" && images < imgPrompts) lines.push("• Image source: WhatsApp Clone · manual save/import · next Scene " + (images + 1));
       if (finalVid && finalVid.inputRoute === "META_IMAGES_DIRECT_V1") lines.push("• Direct native render: original images + voice-over, no external video clips");
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
       if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (["ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES", "ESTIMATED_SCRIPT_WITH_GLOBAL_AUDIO_PAUSES"].includes(finalVid.subtitleTiming) ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
@@ -2087,6 +2113,35 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
   renderGoogleFlowReport(flowReport || null, artifacts || null);
 }
 window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function copyCloneMetaPrompt() {
+  const button = document.getElementById("cloneMetaCopyBtn");
+  const status = document.getElementById("cloneMetaStatus");
+  const prompt = document.getElementById("cloneMetaPromptText");
+  button.disabled = true;
+  prompt.value = ""; prompt.style.display = "none";
+  status.textContent = "Verified scenes और अगला prompt जांच रहे हैं...";
+  try {
+    const result = await window.jarvisTaskEngine.cloneMetaPrompt(getActiveProjectId());
+    status.textContent = result && result.detail ? result.detail : "Prompt नहीं मिला।";
+    if (result && result.ok && result.prompt) {
+      prompt.value = result.prompt;
+      prompt.style.display = "block";
+    }
+  } catch (err) {
+    status.textContent = "Prompt handoff failed; press again once.";
+  } finally { button.disabled = false; }
+}
+async function returnToNativeMetaSource() {
+  const status = document.getElementById("cloneMetaStatus");
+  const prompt = document.getElementById("cloneMetaPromptText");
+  if (!window.confirm("क्या Native Meta AI पर लौटना है? Limit reset होने पर ही Resume करें।")) return;
+  try {
+    const result = await window.jarvisTaskEngine.nativeMetaSource(getActiveProjectId());
+    status.textContent = result && result.detail ? result.detail : "Source switch failed.";
+    if (result && result.ok) { prompt.value = ""; prompt.style.display = "none"; }
+  } catch (err) { status.textContent = "Source switch failed."; }
+}
 
 async function pickWorkflowArtifactsFromDashboard(artifactType) {
   const statusEl = document.getElementById("workflowArtifactsSummary");

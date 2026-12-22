@@ -117,14 +117,14 @@ final class WhatsAppCloneSceneAssist {
                 // clicking, even if the process dies or the UI returns false.
                 JarvisAgentRuntime rt=JarvisAgentRuntime.getInstance(service);
                 final boolean[] reserved={false};
-                boolean saved=rt.getProjectRepository().updateWorkflowArtifacts(projectId,a->{
+                boolean reservationSaved=rt.getProjectRepository().updateWorkflowArtifacts(projectId,a->{
                     if(a.optInt(ATTEMPT_KEY,0)==scene)return;
                     if(!MetaAiSourcePolicy.isClone(a))return;
                     org.json.JSONArray images=a.optJSONArray("generatedImages");
                     if((images==null?0:images.length())!=scene-1)return;
                     a.put(ATTEMPT_KEY,scene);reserved[0]=true;
                 });
-                if(saved&&reserved[0]){
+                if(reservationSaved&&reserved[0]){
                     // Re-resolve the same verified chat after the disk write.
                     try(Chat fresh=inspect(service,prompt)){
                         if(fresh!=null&&fresh.window==window&&(fresh.badge||visualBadge(service,window))&&!fresh.ambiguous&&!fresh.limit

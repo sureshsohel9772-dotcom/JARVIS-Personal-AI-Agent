@@ -584,6 +584,15 @@ function openJarvisTarget(target, query, fallbackUrl) {
   cloneAccessProbeResult: function(projectId) {
    return callBridge("cloneAccessProbeResult", {projectId: projectId || getActiveProjectId()}, 20000);
   },
+  startCloneSceneAssist: function(projectId) {
+   return callBridge("startCloneSceneAssist", {projectId: projectId || getActiveProjectId(), confirmedOfficialChat:true}, 60000);
+  },
+  cloneSceneAssistResult: function(projectId) {
+   return callBridge("cloneSceneAssistResult", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
+  stopCloneSceneAssist: function(projectId) {
+   return callBridge("stopCloneSceneAssist", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
   startCloneVisualSave: function(projectId) {
    return callBridge("startCloneVisualSave", {projectId: projectId || getActiveProjectId(), confirmedCurrentScene:true}, 60000);
   },
@@ -1307,6 +1316,14 @@ function getYoutubeMemory() {
       <button id="nativeMetaSourceBtn" type="button" onclick="returnToNativeMetaSource()">Native Meta AI पर लौटें</button>
       <div id="cloneMetaStatus" aria-live="polite" style="font-size:12px;margin-top:6px;"></div>
       <textarea id="cloneMetaPromptText" readonly rows="5" style="display:none;width:100%;box-sizing:border-box;margin-top:6px;" aria-label="Current scene image prompt"></textarea>
+      <div style="margin-top:12px;border-top:1px solid #334155;padding-top:10px;">
+        <div style="font-weight:bold;color:#86efac;">Scene Assist · एक scene</div>
+        <div style="font-size:12px;color:#cbd5e1;margin:6px 0;">सही Meta AI chat खुद खोलें। JARVIS अगला verified prompt खाली composer में भरेगा। Badge और Send control verify हों तो एक बार Send; अन्यथा आप Send करें। इसी नए prompt की image fullscreen खोलें। Exact submission और Download verify हों तो Auto Save चलेगा। Limit पर रुकें।</div>
+        <button type="button" onclick="cloneSceneAssist('start')">▶ Scene Assist · next prompt</button>
+        <button type="button" onclick="cloneSceneAssist('result')">📊 Scene Assist result</button>
+        <button type="button" onclick="cloneSceneAssist('stop')">⏹ Stop Scene Assist</button>
+        <pre id="cloneSceneAssistStatus" aria-live="polite" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;font-family:inherit;margin:8px 0 0;"></pre>
+      </div>
       <div style="margin-top:12px;border-top:1px solid #334155;padding-top:10px;">
         <div style="font-size:12px;color:#cbd5e1;">Clone accessibility जांच (45 सेकंड, केवल दृश्य controls की पहचान; कोई click/send/download नहीं)</div>
         <button type="button" onclick="cloneAccessProbe(true)">🔍 Start Clone access test</button>
@@ -2113,7 +2130,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Internal Animation: " + prepared + "/" + (artifacts.sceneCount || 0) + " images prepared",
         (previousFinal ? "• Previous verified MP4 (new render pending): " : "• Final MP4: ") + finalLine
       ];
-      if (artifacts.metaAiImageSource === "WHATSAPP_CLONE_HANDOFF" && images < imgPrompts) lines.push("• Image source: WhatsApp Clone · manual save/import · next Scene " + (images + 1));
+      if (artifacts.metaAiImageSource === "WHATSAPP_CLONE_HANDOFF" && images < imgPrompts) lines.push("• Image source: WhatsApp Clone · Scene Assist / manual · next Scene " + (images + 1));
       if (finalVid && finalVid.inputRoute === "META_IMAGES_DIRECT_V1") lines.push("• Direct native render: original images + voice-over, no external video clips");
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
       if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (["ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES", "ESTIMATED_SCRIPT_WITH_GLOBAL_AUDIO_PAUSES"].includes(finalVid.subtitleTiming) ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
@@ -2139,6 +2156,24 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
   renderGoogleFlowReport(flowReport || null, artifacts || null);
 }
 window.renderWorkflowArtifactsSummary = renderWorkflowArtifactsSummary;
+
+async function cloneSceneAssist(action) {
+  const status = document.getElementById("cloneSceneAssistStatus");
+  if (action === "start" && !window.confirm("केवल अगले एक scene की अनुमति: स्वयं Clone WhatsApp की official verified Meta AI chat खोलें। JARVIS खाली composer में exact prompt भरेगा; badge और Send control verified हों तो एक ही Send tap, नहीं तो आप review करके Send करें। केवल इसी prompt की नई unsaved image fullscreen खोलें। Limit आने पर Stop करें।")) return;
+  status.textContent = action === "start" ? "अगला verified scene तैयार हो रहा है..." : "Scene Assist status पढ़ रहे हैं...";
+  try {
+    const id = getActiveProjectId();
+    const result = action === "start" ? await window.jarvisTaskEngine.startCloneSceneAssist(id)
+      : action === "stop" ? await window.jarvisTaskEngine.stopCloneSceneAssist(id)
+      : await window.jarvisTaskEngine.cloneSceneAssistResult(id);
+    const a = result && result.sceneAssist, v = result && result.visualSave;
+    const lines = [result && result.detail || "Result unavailable."];
+    if (a) lines.push("Status: " + a.status, "Scene: " + a.scene, a.detail);
+    if (a && v && a.scene === v.scene && a.status === "VISUAL_SAVE_STARTED") lines.push("Visual Save: " + v.status, v.detail);
+    status.textContent = lines.join("\n");
+    if (typeof window.refreshWorkflowArtifactsFromProject === "function") window.refreshWorkflowArtifactsFromProject();
+  } catch (err) { status.textContent = "Scene Assist request failed. Check chat/Gallery before retrying."; }
+}
 
 async function cloneVisualSave(start) {
   const status = document.getElementById("cloneVisualSaveStatus");

@@ -51,7 +51,10 @@ final class WhatsAppCloneChatVision {
         return b!=null&&composer!=null&&emptyMic(b::getPixel,b.getWidth(),b.getHeight(),composer.centerY());
     }
     static boolean emptyMic(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int composerY){
-        if(p==null||w<240||composerY<=0||composerY>=h)return false;
+        return micCenter(p,w,h,composerY)>=0;
+    }
+    private static int micCenter(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int composerY){
+        if(p==null||w<240||composerY<=0||composerY>=h)return -1;
         int cy=Math.round(composerY*360f/w),nh=Math.round(h*360f/w);
         for(int y=Math.max(20,cy-18);y<=Math.min(nh-15,cy+18);y++)
             for(int x=321;x<=344;x++){
@@ -68,9 +71,25 @@ final class WhatsAppCloneChatVision {
                     if(MIC[iy].charAt(ix)=='#'){white++;if(light)matched++;}
                     else{background++;if(!light)clean++;}
                 }
-                if(matched>=white*.73&&clean>=background*.84)return true;
+                if(matched>=white*.73&&clean>=background*.84)return Math.round(y*w/360f);
             }
-        return false;
+        return -1;
+    }
+    // The text crop is anchored to the independently matched voice icon,
+    // not to arbitrary chat text or the keyboard. It includes the entire
+    // single-line entry area but excludes emoji, attachment and camera.
+    static Rect emptyMicBounds(Bitmap b,Rect composer){
+        if(b==null||composer==null||composer.isEmpty())return null;
+        int w=b.getWidth(),h=b.getHeight();
+        int y=micCenter(b::getPixel,w,h,composer.centerY());
+        if(y<0)return null;
+        // Refuse multi-line / oversized or displaced accessibility bounds:
+        // the cropped single-line input must lie beside the live microphone.
+        if(composer.height()>w*.17||Math.abs(y-composer.centerY())>w*.055
+            ||composer.left>w*.22||composer.right<w*.50)return null;
+        int l=Math.max(0,Math.round(w*.12f)),r=Math.min(w,Math.round(w*.655f));
+        int t=Math.max(0,y-Math.round(w*.045f)),bot=Math.min(h,y+Math.round(w*.045f));
+        return l<r&&t<bot?new Rect(l,t,r,bot):null;
     }
     static final class Candidate{
         final Rect bounds;final List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints;

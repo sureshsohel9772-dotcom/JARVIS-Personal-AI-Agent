@@ -1,6 +1,7 @@
 package com.jarvis.ai;
 
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
@@ -35,14 +36,23 @@ final class WhatsAppCloneHeaderOcr {
         int left=Math.round(w*.065f), top=Math.round(w*.075f);
         int right=Math.min(w,Math.round(w*.59f)),bottom=Math.min(h,Math.round(w*.285f));
         if(right<=left||bottom<=top)return false;
+        return recognize(screen,new Rect(left,top,right,bottom),false);
+    }
+    // Only the already matched one-line message entry, never the chat body.
+    static boolean matchesEmptyComposer(Bitmap screen,Rect cropBounds)throws InterruptedException{
+        if(screen==null||cropBounds==null||cropBounds.isEmpty())return false;
+        return recognize(screen,cropBounds,true);
+    }
+    private static boolean recognize(Bitmap screen,Rect bounds,boolean composer)throws InterruptedException{
         Bitmap crop=null;
         TextRecognizer recognizer=null;
         Task<Text> task=null;
         try{
-            crop=Bitmap.createBitmap(screen,left,top,right-left,bottom-top);
+            crop=Bitmap.createBitmap(screen,bounds.left,bounds.top,bounds.width(),bounds.height());
             recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
             task=recognizer.process(InputImage.fromBitmap(crop,0));
             Text result=Tasks.await(task,3500L,TimeUnit.MILLISECONDS);
+            if(composer)return WhatsAppCloneSceneAssist.isKnownPlaceholder(result.getText());
             boolean today=false;
             for(Text.TextBlock block:result.getTextBlocks())for(Text.Line line:block.getLines())
                 if(line.getText().trim().equalsIgnoreCase("today"))today=true;

@@ -84,7 +84,7 @@ final class WhatsAppCloneSceneAssist {
                     if(c.composer!=null&&!c.ambiguous){
                         window=c.window;
                         if(!c.empty()){
-                            if(!c.exact(prompt)){latest=report("DRAFT_NOT_EMPTY",scene,"Existing text was not changed. Clear or review it yourself.");return;}
+                            if(!c.exact(prompt)){latest=report("DRAFT_NOT_EMPTY",scene,"Existing text was not changed. Clear or review it yourself. "+c.emptyDiagnostics());return;}
                             // Existing identical draft was not created by this
                             // session; never auto-send it.
                             break;
@@ -279,7 +279,7 @@ final class WhatsAppCloneSceneAssist {
     }
     // Inspect only the user-selected active WhatsApp window. Message contents
     // are never logged/stored. Scan the body only after exact Meta AI title.
-    private static Chat inspect(JarvisAccessibilityService service,String prompt){
+    private static Chat inspect(JarvisAccessibilityService service,String prompt)throws InterruptedException{
         AccessibilityNodeInfo root=WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
         if(root==null)return null;
         Chat out=null;
@@ -331,12 +331,29 @@ final class WhatsAppCloneSceneAssist {
             if(out.composer==null){out.close();return null;}
             Rect composerBounds=new Rect();out.composer.getBoundsInScreen(composerBounds);
             if(out.send!=null&&!out.safeSend()){JarvisAccessibilityService.safeRecycle(out.send);out.send=null;out.ambiguous=true;}
-            if(isKnownPlaceholder(out.composer.getText())&&out.send==null&&!out.ambiguous){
-                for(Rect mic:out.mics)if(mic.left>=composerBounds.right&&
+            if(out.send==null&&!out.ambiguous){
+                for(Rect mic:out.mics)if(mic.centerX()>composerBounds.right&&
                     Math.abs(mic.centerY()-composerBounds.centerY())<=Math.max(composerBounds.height(),mic.height()))out.mic=true;
-                if(!out.mic){
+                // Accessibility may expose the visible placeholder as stale
+                // or decorated text. For nonempty nodes, verify either exact
+                // placeholder + voice control or exact crop OCR + matched mic.
+                // A real draft, ambiguous field or Send control is untouched.
+                if(!out.empty()){
                     Bitmap screen=service.captureCloneChatScreen(out.window);
-                    if(screen!=null){out.screen=screen;out.mic=WhatsAppCloneChatVision.emptyMic(screen,composerBounds);}
+                    if(screen!=null){
+                        out.screen=screen;
+                        out.visualMic=WhatsAppCloneChatVision.emptyMic(screen,composerBounds);
+                        out.mic|=out.visualMic;
+                        if(!out.empty()&&out.visualMic&&(out.badge||WhatsAppCloneChatVision.badge(screen))){
+                            Rect crop=WhatsAppCloneChatVision.emptyMicBounds(screen,composerBounds);
+                            CharSequence before=out.composer.getText();
+                            if(crop!=null&&before!=null&&WhatsAppCloneHeaderOcr.matchesEmptyComposer(screen,crop)
+                                &&sameForeground(service,out.window)&&out.composer.refresh()
+                                &&out.composer.getText()!=null&&before.toString().contentEquals(out.composer.getText())){
+                                out.visualEmptySnapshot=before.toString();
+                            }
+                        }
+                    }
                 }
             }
             Chat found=out;out=null;return found;
@@ -349,11 +366,14 @@ final class WhatsAppCloneSceneAssist {
     }
     static boolean isKnownPlaceholder(CharSequence text){
         if(text==null)return false;
-        String t=text.toString().trim().toLowerCase(Locale.ROOT);
+        String t=text.toString().replaceAll("\\p{Cf}","").replaceAll("\\s+"," ").trim().toLowerCase(Locale.ROOT);
         return t.equals("message")||t.equals("type a message")||t.equals("मैसेज")||t.equals("संदेश");
     }
     static boolean emptyComposerText(CharSequence text,boolean showingHint,boolean mic,boolean send){
-        return text==null||text.length()==0||showingHint||(isKnownPlaceholder(text)&&mic&&!send);
+        return !send&&(text==null||text.length()==0||showingHint||(isKnownPlaceholder(text)&&mic));
+    }
+    static boolean visualEmptyStillValid(CharSequence current,String snapshot,boolean mic,boolean send){
+        return !send&&mic&&current!=null&&snapshot!=null&&snapshot.contentEquals(current);
     }
     static boolean isVoiceControl(String id,CharSequence desc){
         String d=desc==null?"":desc.toString().trim().toLowerCase(Locale.ROOT);
@@ -384,10 +404,19 @@ final class WhatsAppCloneSceneAssist {
     }
     private static final class Chat implements AutoCloseable{
         final int window;final boolean badge;AccessibilityNodeInfo composer,send;
-        boolean ambiguous,limit,mic;Bitmap screen;int count,promptBottom;final List<Rect> images=new ArrayList<>(),mics=new ArrayList<>();
+        boolean ambiguous,limit,mic,visualMic;String visualEmptySnapshot;Bitmap screen;int count,promptBottom;final List<Rect> images=new ArrayList<>(),mics=new ArrayList<>();
         Chat(int window,boolean badge){this.window=window;this.badge=badge;}
-        boolean empty(){return composer!=null&&emptyComposerText(composer.getText(),
-            android.os.Build.VERSION.SDK_INT>=26&&composer.isShowingHintText(),mic,send!=null);}
+        boolean empty(){return composer!=null&&!ambiguous&&(emptyComposerText(composer.getText(),
+            android.os.Build.VERSION.SDK_INT>=26&&composer.isShowingHintText(),mic,send!=null)
+            ||visualEmptyStillValid(composer.getText(),visualEmptySnapshot,visualMic,send!=null));}
+        String emptyDiagnostics(){
+            CharSequence value=composer==null?null:composer.getText();
+            Rect bounds=new Rect();if(composer!=null)composer.getBoundsInScreen(bounds);
+            return "Input diagnostics: length="+(value==null?0:value.length())
+                +", placeholder="+isKnownPlaceholder(value)+", hint="+(composer!=null&&android.os.Build.VERSION.SDK_INT>=26&&composer.isShowingHintText())
+                +", mic="+mic+", visualMic="+visualMic+", screen="+(screen!=null)
+                +", cropOCR="+(visualEmptySnapshot!=null)+", send="+(send!=null)+", bounds="+bounds.toShortString()+".";
+        }
         boolean safeSend(){
             if(send==null||composer==null||!send.isClickable()||!send.isEnabled())return false;
             Rect s=new Rect(),c=new Rect();send.getBoundsInScreen(s);composer.getBoundsInScreen(c);

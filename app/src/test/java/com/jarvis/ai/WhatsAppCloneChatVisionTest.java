@@ -24,6 +24,17 @@ public class WhatsAppCloneChatVisionTest{
         assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Message",false,false,false));
         assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Message",false,true,true));
         assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Actual older prompt",false,true,false));
+        assertTrue(WhatsAppCloneSceneAssist.emptyComposerText("\u200eMessage\u200f",false,true,false));
+        assertTrue(WhatsAppCloneSceneAssist.isKnownPlaceholder(" Type a   message "));
+        assertFalse(WhatsAppCloneSceneAssist.isKnownPlaceholder("Message\nreal draft"));
+        assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Message",true,true,true));
+    }
+    @Test public void visualEmptyRequiresUnchangedSnapshotAndMatchedVoiceControl(){
+        assertTrue(WhatsAppCloneSceneAssist.visualEmptyStillValid("stale node text","stale node text",true,false));
+        assertFalse(WhatsAppCloneSceneAssist.visualEmptyStillValid("new draft","stale node text",true,false));
+        assertFalse(WhatsAppCloneSceneAssist.visualEmptyStillValid("stale node text",null,true,false));
+        assertFalse(WhatsAppCloneSceneAssist.visualEmptyStillValid("stale node text","stale node text",false,false));
+        assertFalse(WhatsAppCloneSceneAssist.visualEmptyStillValid("stale node text","stale node text",true,true));
     }
     @Test public void microphoneShapeNotGenericCircleOrKeyboard(){
         String[] mask={"....####.....","....####.....","....####.....","....####.....",

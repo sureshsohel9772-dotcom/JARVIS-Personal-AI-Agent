@@ -17,6 +17,28 @@ public class WhatsAppCloneChatVisionTest{
         assertTrue(WhatsAppCloneChatVision.badge(fixture,360,800));
         assertFalse(WhatsAppCloneChatVision.badge((x,y)->x>=120&&x<=160?fixture.color(x,y):0xffffffff,360,800));
     }
+    @Test public void emptyPlaceholderMustHaveMicAndNoSend(){
+        assertTrue(WhatsAppCloneSceneAssist.emptyComposerText("Message",false,true,false));
+        assertTrue(WhatsAppCloneSceneAssist.emptyComposerText("Message",true,false,false));
+        assertTrue(WhatsAppCloneSceneAssist.emptyComposerText("",false,false,false));
+        assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Message",false,false,false));
+        assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Message",false,true,true));
+        assertFalse(WhatsAppCloneSceneAssist.emptyComposerText("Actual older prompt",false,true,false));
+    }
+    @Test public void microphoneShapeNotGenericCircleOrKeyboard(){
+        String[] mask={"....####.....","....####.....","....####.....","....####.....",
+            "....####.....","....####.....","....####.....",".#..####...#.",
+            ".#...###..##.","..#.......#..","..##.....#...","...#######...",
+            ".....###.....","......#......","......#......"};
+        WhatsAppViewerDownloadDetector.Pixels mic=(x,y)->{
+            int dx=x-332,dy=y-468;
+            if(dx>=-6&&dx<=6&&dy>=-7&&dy<=7&&mask[dy+7].charAt(dx+6)=='#')return 0xffffffff;
+            return dx*dx+dy*dy<=400?0xff1ca657:0xffffffff;
+        };
+        assertTrue(WhatsAppCloneChatVision.emptyMic(mic,360,800,468));
+        assertFalse(WhatsAppCloneChatVision.emptyMic(mic,360,800,350));
+        assertFalse(WhatsAppCloneChatVision.emptyMic((x,y)->0xff1ca657,360,800,468));
+    }
     @Test public void submissionMustMatchExactOrExplicitLongTruncation(){
         String p="Create professional artwork "+ "factual visual prompt ".repeat(18)+" unique end";
         assertTrue(WhatsAppCloneSceneAssist.isSubmittedPrompt(p,p));

@@ -90,9 +90,19 @@ final class WhatsAppCloneSceneAssist {
                             break;
                         }
                         if(!canAct(service,projectId,scene)){stop(scene);return;}
+                        // Re-check the real empty state (including the mic for
+                        // placeholder-only clones), not a stale composer flag.
+                        Thread.sleep(400);
                         Bundle args=new Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,prompt);
-                        if(!sameForeground(service,window)||!c.composer.refresh()||!c.empty()
-                            ||!c.composer.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)){
+                        boolean changed=false;
+                        try(Chat fresh=inspect(service,prompt)){
+                            if(fresh!=null&&fresh.window==window&&!fresh.ambiguous&&!fresh.limit&&fresh.count==0
+                                &&fresh.empty()&&canAct(service,projectId,scene)&&sameForeground(service,window)
+                                &&fresh.composer.refresh()&&fresh.empty()){
+                                changed=fresh.composer.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
+                            }
+                        }
+                        if(!changed){
                             latest=report("COMPOSER_FILL_FAILED",scene,"Input action not accepted. Use Copy next prompt; no send performed.");return;
                         }
                         filled=true;break;
@@ -132,7 +142,7 @@ final class WhatsAppCloneSceneAssist {
                             autoAttempt=true;
                             boolean tapped=sameForeground(service,window)&&fresh.send.refresh()
                                 &&fresh.composer.refresh()&&fresh.exact(prompt)
-                                &&isSendControl(fresh.send.getViewIdResourceName(),fresh.send.getContentDescription())
+                                &&fresh.safeSend()
                                 &&fresh.send.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                             latest=report(tapped?"SEND_ATTEMPTED":"SEND_NOT_CONFIRMED",scene,
                                 "At most one Send action attempted. Check the chat; never send twice. Open only the new current-scene image.");
@@ -216,7 +226,8 @@ final class WhatsAppCloneSceneAssist {
     }
     private static WhatsAppCloneChatVision.Candidate tryOpenArtwork(JarvisAccessibilityService service,String projectId,
             int scene,String prompt,Chat c)throws InterruptedException{
-        Bitmap b=service.captureCloneChatScreen(c.window);
+        Bitmap b=c.takeScreen();
+        if(b==null)b=service.captureCloneChatScreen(c.window);
         if(b==null)return null;
         WhatsAppCloneChatVision.Candidate first;
         try{
@@ -227,7 +238,8 @@ final class WhatsAppCloneSceneAssist {
         Thread.sleep(500);
         try(Chat fresh=inspect(service,prompt)){
             if(fresh==null||fresh.window!=c.window||fresh.count==0||!fresh.empty()||fresh.ambiguous||fresh.limit)return null;
-            Bitmap second=service.captureCloneChatScreen(c.window);
+            Bitmap second=fresh.takeScreen();
+            if(second==null)second=service.captureCloneChatScreen(c.window);
             if(second==null)return null;
             WhatsAppCloneChatVision.Candidate chosen;int w=second.getWidth(),h=second.getHeight();
             long captured=SystemClock.elapsedRealtime();
@@ -299,10 +311,13 @@ final class WhatsAppCloneSceneAssist {
                             if((cls.endsWith("ImageView")||desc.equals("image")||desc.equals("photo")||desc.equals("generated image"))
                                 &&b.width()>=r.width()*.43)out.images.add(new Rect(b));
                             if(isQuotaNotice(value)||isQuotaNotice(n.getContentDescription()))out.limit=true;
-                            if(b.bottom>=bottom&&n.isClickable()&&n.isEnabled()
-                                &&isSendControl(n.getViewIdResourceName(),n.getContentDescription())){
-                                if(out.send!=null)out.ambiguous=true;
-                                else out.send=AccessibilityNodeInfo.obtain(n);
+                            if(b.bottom>=bottom&&b.left>=r.left+r.width()*.80&&n.isClickable()&&n.isEnabled()){
+                                if(isSendControl(n.getViewIdResourceName(),n.getContentDescription())
+                                    ||isExactSendLabel(n.getContentDescription())&&(n.getViewIdResourceName()==null||n.getViewIdResourceName().isEmpty())){
+                                    if(out.send!=null)out.ambiguous=true;
+                                    else out.send=AccessibilityNodeInfo.obtain(n);
+                                }
+                                if(isVoiceControl(n.getViewIdResourceName(),n.getContentDescription()))out.mics.add(new Rect(b));
                             }
                         }
                     }
@@ -314,6 +329,16 @@ final class WhatsAppCloneSceneAssist {
             // Not a chat if it does not contain any editable composer. The
             // viewer is handled separately with the existing visual detector.
             if(out.composer==null){out.close();return null;}
+            Rect composerBounds=new Rect();out.composer.getBoundsInScreen(composerBounds);
+            if(out.send!=null&&!out.safeSend()){JarvisAccessibilityService.safeRecycle(out.send);out.send=null;out.ambiguous=true;}
+            if(isKnownPlaceholder(out.composer.getText())&&out.send==null&&!out.ambiguous){
+                for(Rect mic:out.mics)if(mic.left>=composerBounds.right&&
+                    Math.abs(mic.centerY()-composerBounds.centerY())<=Math.max(composerBounds.height(),mic.height()))out.mic=true;
+                if(!out.mic){
+                    Bitmap screen=service.captureCloneChatScreen(out.window);
+                    if(screen!=null){out.screen=screen;out.mic=WhatsAppCloneChatVision.emptyMic(screen,composerBounds);}
+                }
+            }
             Chat found=out;out=null;return found;
         }catch(RuntimeException ignored){return null;}
         finally{
@@ -321,6 +346,27 @@ final class WhatsAppCloneSceneAssist {
             while(!q.isEmpty())JarvisAccessibilityService.safeRecycle(q.removeFirst());
             JarvisAccessibilityService.safeRecycle(root);
         }
+    }
+    static boolean isKnownPlaceholder(CharSequence text){
+        if(text==null)return false;
+        String t=text.toString().trim().toLowerCase(Locale.ROOT);
+        return t.equals("message")||t.equals("type a message")||t.equals("मैसेज")||t.equals("संदेश");
+    }
+    static boolean emptyComposerText(CharSequence text,boolean showingHint,boolean mic,boolean send){
+        return text==null||text.length()==0||showingHint||(isKnownPlaceholder(text)&&mic&&!send);
+    }
+    static boolean isVoiceControl(String id,CharSequence desc){
+        String d=desc==null?"":desc.toString().trim().toLowerCase(Locale.ROOT);
+        boolean named=d.equals("voice message")||d.equals("record voice message")||d.equals("voice note")
+            ||d.equals("hold to record")||d.equals("microphone")||d.equals("वॉइस मैसेज");
+        if(named)return true;
+        return "com.whatsapp:id/voice_note_btn".equals(id)||"com.whatsapp:id/voice_note_button".equals(id)
+            ||"com.whatsapp:id/voice_message_button".equals(id)||"com.whatsapp:id/mic_button".equals(id);
+    }
+    static boolean isExactSendLabel(CharSequence desc){
+        if(desc==null)return false;
+        String d=desc.toString().trim().toLowerCase(Locale.ROOT);
+        return d.equals("send")||d.equals("send message")||d.equals("भेजें")||d.equals("मैसेज भेजें");
     }
     static boolean isSendControl(String id,CharSequence desc){
         if(!"com.whatsapp:id/send".equals(id)||desc==null)return false;
@@ -338,12 +384,22 @@ final class WhatsAppCloneSceneAssist {
     }
     private static final class Chat implements AutoCloseable{
         final int window;final boolean badge;AccessibilityNodeInfo composer,send;
-        boolean ambiguous,limit;int count,promptBottom;final List<Rect> images=new ArrayList<>();
+        boolean ambiguous,limit,mic;Bitmap screen;int count,promptBottom;final List<Rect> images=new ArrayList<>(),mics=new ArrayList<>();
         Chat(int window,boolean badge){this.window=window;this.badge=badge;}
-        boolean empty(){return composer!=null&&(composer.getText()==null||composer.getText().length()==0
-            ||(android.os.Build.VERSION.SDK_INT>=26&&composer.isShowingHintText()));}
+        boolean empty(){return composer!=null&&emptyComposerText(composer.getText(),
+            android.os.Build.VERSION.SDK_INT>=26&&composer.isShowingHintText(),mic,send!=null);}
+        boolean safeSend(){
+            if(send==null||composer==null||!send.isClickable()||!send.isEnabled())return false;
+            Rect s=new Rect(),c=new Rect();send.getBoundsInScreen(s);composer.getBoundsInScreen(c);
+            if(s.isEmpty()||c.isEmpty()||s.centerX()<=c.right
+                ||Math.abs(s.centerY()-c.centerY())>Math.max(c.height(),s.height()))return false;
+            String id=send.getViewIdResourceName();
+            return isSendControl(id,send.getContentDescription())
+                ||(id==null||id.isEmpty())&&isExactSendLabel(send.getContentDescription());
+        }
+        Bitmap takeScreen(){Bitmap b=screen;screen=null;return b;}
         int composerTop(){Rect r=new Rect();if(composer!=null)composer.getBoundsInScreen(r);return r.top;}
         boolean exact(String prompt){return composer!=null&&!empty()&&prompt.contentEquals(composer.getText());}
-        @Override public void close(){JarvisAccessibilityService.safeRecycle(composer);JarvisAccessibilityService.safeRecycle(send);composer=null;send=null;}
+        @Override public void close(){if(screen!=null){screen.recycle();screen=null;}JarvisAccessibilityService.safeRecycle(composer);JarvisAccessibilityService.safeRecycle(send);composer=null;send=null;}
     }
 }

@@ -38,6 +38,40 @@ final class WhatsAppCloneChatVision {
     private static int pixel(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int x,int y){
         return p.color(Math.max(0,Math.min(w-1,Math.round(x*w/360f))),Math.max(0,Math.min(h-1,Math.round(y*w/360f))));
     }
+    // WhatsApp's empty composer shows a green circular microphone action,
+    // never the Send arrow. Match the actual microphone geometry beside the
+    // composer, not a generic green circle or the keyboard microphone below.
+    private static final String[] MIC={
+        "....####.....","....####.....","....####.....","....####.....",
+        "....####.....","....####.....","....####.....",".#..####...#.",
+        ".#...###..##.","..#.......#..","..##.....#...",
+        "...#######...",".....###.....","......#......","......#......"
+    };
+    static boolean emptyMic(Bitmap b,Rect composer){
+        return b!=null&&composer!=null&&emptyMic(b::getPixel,b.getWidth(),b.getHeight(),composer.centerY());
+    }
+    static boolean emptyMic(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int composerY){
+        if(p==null||w<240||composerY<=0||composerY>=h)return false;
+        int cy=Math.round(composerY*360f/w),nh=Math.round(h*360f/w);
+        for(int y=Math.max(20,cy-18);y<=Math.min(nh-15,cy+18);y++)
+            for(int x=321;x<=344;x++){
+                int green=0;
+                for(int dx:new int[]{-11,11})for(int dy:new int[]{-9,0,9}){
+                    int c=pixel(p,w,h,x+dx,y+dy),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+                    if(g>105&&g>r+40&&g>b+10)green++;
+                }
+                if(green<5)continue;
+                int white=0,matched=0,background=0,clean=0;
+                for(int iy=0;iy<MIC.length;iy++)for(int ix=0;ix<13;ix++){
+                    int c=pixel(p,w,h,x-6+ix,y-7+iy),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+                    boolean light=Math.min(r,Math.min(g,b))>185;
+                    if(MIC[iy].charAt(ix)=='#'){white++;if(light)matched++;}
+                    else{background++;if(!light)clean++;}
+                }
+                if(matched>=white*.73&&clean>=background*.84)return true;
+            }
+        return false;
+    }
     static final class Candidate{
         final Rect bounds;final List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints;
         Candidate(Rect bounds,List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints){this.bounds=bounds;this.fingerprints=fingerprints;}

@@ -81,7 +81,17 @@ final class LocalFinalEditPlan {
             start=end;
         }return p;
     }
-    Cue cueAt(long ms){for(Cue c:cues)if(ms>=c.start&&ms<c.end)return c;return null;}
+    Cue cueAt(long ms){
+        int lo=0,hi=cues.size()-1;
+        while(lo<=hi){
+            int mid=(lo+hi)>>>1;
+            Cue c=cues.get(mid);
+            if(ms<c.start)hi=mid-1;
+            else if(ms>=c.end)lo=mid+1;
+            else return c;
+        }
+        return null;
+    }
 }
 
 

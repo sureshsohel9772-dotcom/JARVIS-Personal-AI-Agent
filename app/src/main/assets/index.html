@@ -1507,7 +1507,7 @@ function renderTaskEngineSnapshot(snapshot) {
   }
   if (liveDiagEl) {
     const d = shownTask.liveDiagnostics;
-    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.persistedCheckpoint || d.actualAttachmentPresence || d.checkpointReconciliation || d.lastSuccessfulAction || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || (d.downloadCandidateCount && d.downloadCandidateCount > 0) || (d.uniqueSha256Count && d.uniqueSha256Count > 0) || d.candidateRejectionReasons || d.ambiguityRecoveryStatus || d.freshBaselineStatus || (d.downloadRetryCount && d.downloadRetryCount > 0) || d.selectedCandidateEvidence || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
+    if (d && (d.currentAction || d.expectedTargetApp || d.resolvedTargetPackage || d.currentUiScreen || d.imageGenerationStatus || d.imageUploadStatus || d.promptSubmissionStatus || d.promptFieldDetectionStatus || d.promptFocusStatus || d.promptInsertionMethod || d.promptInsertionResult || d.promptVerificationStatus || d.generateButtonState || d.generationConfirmationStatus || (d.expectedPromptLength && d.expectedPromptLength > 0) || (d.insertedPromptLength && d.insertedPromptLength > 0) || (d.attachmentCandidateCount && d.attachmentCandidateCount > 0) || d.composerThumbnailBounds || d.attachmentVisualMatchScore || d.attachmentIdentityEvidence || d.pickerIdentityEvidence || d.verificationConfidence || d.screenshotDimensions || d.displayDimensions || d.coordinateTransform || d.uploadStabilizationStatus || d.attachmentVerificationMethod || d.attachmentVerificationFailureReason || d.resumeRecoveryDecision || d.persistedCheckpoint || d.actualAttachmentPresence || d.actualAttachmentConfirmation || d.checkpointReconciliation || d.lastSuccessfulAction || d.folderIdentity || d.expectedMediaStoreInventory || d.thumbnailBounds || d.visualMatchScore || d.selectionEvidence || d.clickResult || d.videoGenerationStatus || d.downloadDetectionStatus || d.sceneCheckpoint || d.clickedButtonLabel || d.downloadConfirmation || d.mediaStoreQuerySummary || (d.downloadCandidateCount && d.downloadCandidateCount > 0) || (d.uniqueSha256Count && d.uniqueSha256Count > 0) || d.candidateRejectionReasons || d.ambiguityRecoveryStatus || d.freshBaselineStatus || (d.downloadRetryCount && d.downloadRetryCount > 0) || d.selectedCandidateEvidence || d.originalSceneImageUri || d.publishedMediaStoreUri || d.publishedFilename || d.publishedFolder || d.mediaStorePublishStatus || d.uriReadable || d.decodedImageDimensions || d.originalMimeType || d.convertedMimeType || d.jpegFallbackUri || d.mediaStoreIndexingStatus || d.pickerCurrentTab || d.actualPickerScreen || d.pickerSearchStrategy || d.searchSubmissionStatus || d.keyboardState || d.collectionVisibility || d.collectionsRootDetected || d.fromThisDeviceDetected || d.folderNavigationStatus || d.visibleAlbumNames || d.duplicateCandidateCount || d.lastSuccessfulUiTransition || d.watchdogRecoveryStatus || d.directIntentStatus || d.imageMatchMethod || d.imageSelectionStatus || d.attachmentVerificationStatus || d.nextAutomaticAction || d.lastError || d.nextAction || (d.totalScenes && d.totalScenes > 0))) {
       const diagLines = [];
       if (d.totalScenes && d.totalScenes > 0) {
         diagLines.push("<strong>Current Scene:</strong> " + escapeHtmlSafe((d.currentScene || 0) + "/" + d.totalScenes));
@@ -1600,6 +1600,24 @@ function renderTaskEngineSnapshot(snapshot) {
       if (d.folderNavigationStatus) {
         diagLines.push("<strong>Folder Navigation:</strong> " + escapeHtmlSafe(d.folderNavigationStatus));
       }
+      if (d.folderIdentity) {
+        diagLines.push("<strong>Folder Identity:</strong> " + escapeHtmlSafe(d.folderIdentity));
+      }
+      if (d.expectedMediaStoreInventory) {
+        diagLines.push("<strong>Expected MediaStore Inventory:</strong> " + escapeHtmlSafe(d.expectedMediaStoreInventory));
+      }
+      if (d.thumbnailBounds) {
+        diagLines.push("<strong>Thumbnail Bounds:</strong> " + escapeHtmlSafe(d.thumbnailBounds));
+      }
+      if (d.visualMatchScore) {
+        diagLines.push("<strong>Visual Match Score:</strong> " + escapeHtmlSafe(d.visualMatchScore));
+      }
+      if (d.selectionEvidence) {
+        diagLines.push("<strong>Selection Evidence:</strong> " + escapeHtmlSafe(d.selectionEvidence));
+      }
+      if (d.clickResult) {
+        diagLines.push("<strong>Selection Click Result:</strong> " + escapeHtmlSafe(d.clickResult));
+      }
       if (d.visibleAlbumNames) {
         diagLines.push("<strong>Visible Album Names:</strong> " + escapeHtmlSafe(d.visibleAlbumNames));
       }
@@ -1659,6 +1677,9 @@ function renderTaskEngineSnapshot(snapshot) {
       }
       if (d.actualAttachmentPresence) {
         diagLines.push("<strong>Actual Attachment Presence:</strong> " + escapeHtmlSafe(d.actualAttachmentPresence));
+      }
+      if (d.actualAttachmentConfirmation) {
+        diagLines.push("<strong>Actual Attachment Confirmation:</strong> " + escapeHtmlSafe(d.actualAttachmentConfirmation));
       }
       if (d.checkpointReconciliation) {
         diagLines.push("<strong>Checkpoint Reconciliation:</strong> " + escapeHtmlSafe(d.checkpointReconciliation));

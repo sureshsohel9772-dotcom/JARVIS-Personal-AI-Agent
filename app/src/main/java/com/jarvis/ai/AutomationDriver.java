@@ -347,6 +347,21 @@ public interface AutomationDriver {
     }
 
     /**
+     * Compares visible Photo Picker thumbnails using both the verified source image and an optional
+     * published JPEG fallback reference (handles WebP-to-JPEG handoff, square cropping, and
+     * screenshot-based single-thumbnail detection when accessibility labels/bounds are absent).
+     */
+    default ActionOutcome findFlowPickerVisualThumbnail(
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
+        return findFlowPickerVisualThumbnail(expectedImagePath, expectedImageSha256, sceneNumber, expectedDisplayName);
+    }
+
+    /**
      * Verifies the currently attached media preview inside Google Flow composer visually matches
      * the expected scene image (returns MATCH, WRONG_IMAGE_MISMATCH, or UNVERIFIED).
      */

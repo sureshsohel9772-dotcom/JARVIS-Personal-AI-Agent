@@ -138,11 +138,22 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         int sceneNumber,
         String expectedDisplayName
     ) {
+        return findFlowPickerVisualThumbnail(expectedImagePath, expectedImageSha256, "", sceneNumber, expectedDisplayName);
+    }
+
+    @Override
+    public ActionOutcome findFlowPickerVisualThumbnail(
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("file_picker");
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
         JarvisAccessibilityService.findFlowPickerVisualThumbnail(
-            appContext, expectedImagePath, expectedImageSha256, sceneNumber, expectedDisplayName, res -> {
+            appContext, expectedImagePath, expectedImageSha256, fallbackJpegRef, sceneNumber, expectedDisplayName, res -> {
                 ref.set(res); latch.countDown();
             });
         if (!awaitLatch(latch)) return awaitFailure();

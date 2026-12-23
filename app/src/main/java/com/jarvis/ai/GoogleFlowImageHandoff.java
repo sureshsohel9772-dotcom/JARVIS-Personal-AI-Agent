@@ -1398,6 +1398,216 @@ public final class GoogleFlowImageHandoff {
         return new String(out);
     }
 
+    /** Independent MediaStore inventory snapshot of Pictures/JARVIS_Flow/&lt;projectFolder&gt;. */
+    public static final class FolderInventoryResult {
+        public final boolean verified;
+        public final String folderPath;
+        public final String folderName;
+        public final int totalImageCount;
+        public final int matchingCanonicalCount;
+        public final String matchedDisplayName;
+        public final String matchedUriString;
+        public final long matchedMediaStoreId;
+        public final int matchedWidth;
+        public final int matchedHeight;
+        public final String status;
+        public final String detail;
+
+        public FolderInventoryResult(
+            boolean verified,
+            String folderPath,
+            String folderName,
+            int totalImageCount,
+            int matchingCanonicalCount,
+            String matchedDisplayName,
+            String matchedUriString,
+            long matchedMediaStoreId,
+            int matchedWidth,
+            int matchedHeight,
+            String status,
+            String detail
+        ) {
+            this.verified = verified;
+            this.folderPath = folderPath != null ? folderPath : "";
+            this.folderName = folderName != null ? folderName : "";
+            this.totalImageCount = totalImageCount;
+            this.matchingCanonicalCount = matchingCanonicalCount;
+            this.matchedDisplayName = matchedDisplayName != null ? matchedDisplayName : "";
+            this.matchedUriString = matchedUriString != null ? matchedUriString : "";
+            this.matchedMediaStoreId = matchedMediaStoreId;
+            this.matchedWidth = matchedWidth;
+            this.matchedHeight = matchedHeight;
+            this.status = status != null ? status : "";
+            this.detail = detail != null ? detail : "";
+        }
+
+        public String toSummaryString() {
+            return status + " (folder=" + folderName
+                + ", total=" + totalImageCount
+                + ", matching=" + matchingCanonicalCount
+                + (matchedDisplayName.isEmpty() ? "" : ", file=" + matchedDisplayName)
+                + (matchedWidth > 0 && matchedHeight > 0 ? ", dims=" + matchedWidth + "x" + matchedHeight : "")
+                + ")";
+        }
+    }
+
+    /**
+     * Queries MediaStore strictly inside Pictures/JARVIS_Flow/&lt;projectFolder&gt; (excluding pending
+     * and trashed rows) and independently confirms whether the folder contains EXACTLY ONE canonical
+     * image matching the expected scene record. Never returns verified=true on ambiguous, empty,
+     * unreadable, or mismatched folder contents.
+     */
+    public FolderInventoryResult inspectProjectFolderInventory(
+        String projectId,
+        int sceneNumber,
+        PublishResult expectedRecord
+    ) {
+        String folderName = sanitizeProjectFolderSegment(projectId);
+        String relNoSlash = buildRelativeFolderPath(projectId);
+        String relSlash = relNoSlash + "/";
+        String expectedStem = buildSceneStem(sceneNumber);
+        String expectedName = (expectedRecord != null && expectedRecord.displayName != null)
+            ? expectedRecord.displayName.trim() : "";
+        String expectedSha = (expectedRecord != null)
+            ? (expectedRecord.isJpegFallback() && !expectedRecord.publishedSha256.isEmpty()
+                ? expectedRecord.publishedSha256 : expectedRecord.originalSourceSha256)
+            : "";
+        if (context == null) {
+            return new FolderInventoryResult(false, relNoSlash, folderName, 0, 0, "", "", 0L, 0, 0,
+                "INVENTORY_UNAVAILABLE", "Context unavailable.");
+        }
+        ContentResolver resolver = context.getContentResolver();
+        List<ExistingRow> allRows = new ArrayList<>();
+        String[] projection;
+        String selection;
+        String[] args;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.IS_TRASHED,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.SIZE
+            };
+            selection = "(" + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ?)";
+            args = new String[]{relNoSlash, relSlash};
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.SIZE
+            };
+            selection = "(" + MediaStore.Images.Media.RELATIVE_PATH + " = ? OR "
+                + MediaStore.Images.Media.RELATIVE_PATH + " = ?)";
+            args = new String[]{relNoSlash, relSlash};
+        } else {
+            projection = new String[]{
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.SIZE
+            };
+            selection = MediaStore.Images.Media.DATA + " LIKE ?";
+            args = new String[]{"%/" + ROOT_FOLDER_NAME + "/" + folderName + "/%"};
+        }
+
+        int totalValid = 0;
+        int matchingCount = 0;
+        String matchedName = "";
+        String matchedUriStr = "";
+        long matchedId = 0L;
+        int matchedW = 0;
+        int matchedH = 0;
+        String matchedDetail = "";
+
+        try (Cursor cursor = resolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, selection, args,
+            MediaStore.Images.Media._ID + " ASC")) {
+            if (cursor == null) {
+                return new FolderInventoryResult(false, relNoSlash, folderName, 0, 0, "", "", 0L, 0, 0,
+                    "INVENTORY_UNAVAILABLE", "MediaStore cursor returned null.");
+            }
+            while (cursor.moveToNext()) {
+                long id = cursor.getLong(0);
+                if (id <= 0L) continue;
+                String dispName = cursor.getString(1);
+                if (dispName == null) dispName = "";
+                boolean isPending = false;
+                boolean isTrashed = false;
+                String mime;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    isPending = cursor.getInt(2) != 0;
+                    isTrashed = cursor.getInt(3) != 0;
+                    mime = cursor.getString(5);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    isPending = cursor.getInt(2) != 0;
+                    mime = cursor.getString(4);
+                } else {
+                    mime = cursor.getString(3);
+                }
+                if (isPending || isTrashed) continue;
+                totalValid++;
+                allRows.add(new ExistingRow(id, false, false));
+
+                String lowerName = dispName.toLowerCase(Locale.ROOT);
+                String lowerExpected = expectedName.toLowerCase(Locale.ROOT);
+                String lowerStem = expectedStem.toLowerCase(Locale.ROOT);
+                boolean nameMatches = (!lowerExpected.isEmpty() && lowerName.equals(lowerExpected))
+                    || lowerName.startsWith(lowerStem + ".");
+                boolean idMatches = expectedRecord != null && expectedRecord.mediaStoreId > 0L
+                    && expectedRecord.mediaStoreId == id;
+                if (nameMatches || idMatches) {
+                    Uri rowUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
+                    long expectedSize = (expectedRecord != null && !expectedRecord.isJpegFallback())
+                        ? expectedRecord.sizeBytes : 0L;
+                    VerifiedStreamInfo info = verifyMediaStoreStream(resolver, rowUri, expectedSha, expectedSize, true);
+                    boolean dimsOk = expectedRecord == null || expectedRecord.width <= 0 || expectedRecord.height <= 0
+                        || (info.width == expectedRecord.width && info.height == expectedRecord.height);
+                    if (info.valid && dimsOk) {
+                        matchingCount++;
+                        matchedName = dispName;
+                        matchedUriStr = rowUri.toString();
+                        matchedId = id;
+                        matchedW = info.width;
+                        matchedH = info.height;
+                        matchedDetail = "sha256=" + (info.sha256.length() > 12 ? info.sha256.substring(0, 12) : info.sha256);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            return new FolderInventoryResult(false, relNoSlash, folderName, 0, 0, "", "", 0L, 0, 0,
+                "INVENTORY_UNAVAILABLE", "MediaStore query error: " + e.getMessage());
+        }
+
+        if (totalValid == 0) {
+            return new FolderInventoryResult(false, relNoSlash, folderName, 0, 0, "", "", 0L, 0, 0,
+                "EMPTY_FOLDER", "No non-pending images in " + relNoSlash);
+        }
+        if (totalValid == 1 && matchingCount == 1) {
+            return new FolderInventoryResult(true, relNoSlash, folderName, 1, 1,
+                matchedName, matchedUriStr, matchedId, matchedW, matchedH,
+                "VERIFIED_SINGLE_CANONICAL_IMAGE",
+                "Verified single canonical file in project folder (" + matchedDetail + ").");
+        }
+        if (totalValid > 1) {
+            return new FolderInventoryResult(false, relNoSlash, folderName, totalValid, matchingCount,
+                matchedName, matchedUriStr, matchedId, matchedW, matchedH,
+                "MULTIPLE_IMAGES_IN_FOLDER",
+                "Folder contains " + totalValid + " images; visual or exact metadata match required.");
+        }
+        return new FolderInventoryResult(false, relNoSlash, folderName, totalValid, matchingCount,
+            matchedName, matchedUriStr, matchedId, matchedW, matchedH,
+            "EXPECTED_FILE_NOT_VERIFIED",
+            "Single file in folder did not match expected canonical Scene " + sceneNumber + " record.");
+    }
+
     private static void sleepQuietly(long ms) {
         if (ms <= 0L) return;
         try {

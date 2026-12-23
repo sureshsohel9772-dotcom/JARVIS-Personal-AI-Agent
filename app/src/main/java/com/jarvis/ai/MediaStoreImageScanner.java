@@ -866,9 +866,10 @@ public final class MediaStoreImageScanner {
         if (row == null || isMetaAiOwnerPackageMatch(row, expectedOwnerPackage)) {
             return false;
         }
+        boolean expectWhatsApp = UiCheckHelper.isWhatsAppPackage(expectedOwnerPackage);
         String owner = row.ownerPackage.toLowerCase(Locale.ROOT).trim();
         if (!owner.isEmpty()) {
-            if (owner.startsWith("com.whatsapp")
+            if ((!expectWhatsApp && owner.startsWith("com.whatsapp"))
                 || owner.startsWith("org.telegram")
                 || owner.equals("com.instagram.android")
                 || owner.equals("com.snapchat.android")
@@ -886,16 +887,18 @@ public final class MediaStoreImageScanner {
         String rel = row.relativePath.toLowerCase(Locale.ROOT).trim();
         String bucket = row.bucketDisplayName.toLowerCase(Locale.ROOT).trim();
         String name = row.displayName.toLowerCase(Locale.ROOT).trim();
-        return rel.contains("whatsapp") || bucket.contains("whatsapp")
-            || rel.contains("telegram") || bucket.contains("telegram")
+        if (!expectWhatsApp && (rel.contains("whatsapp") || bucket.contains("whatsapp")
+            || (name.startsWith("img-20") && name.contains("-wa")))) {
+            return true;
+        }
+        return rel.contains("telegram") || bucket.contains("telegram")
             || rel.contains("instagram") || bucket.contains("instagram")
             || rel.contains("snapchat") || bucket.contains("snapchat")
             || rel.contains("dcim/camera") || bucket.equals("camera")
             || rel.contains("bluetooth") || bucket.equals("bluetooth")
             || rel.contains("pinterest") || bucket.equals("pinterest")
             || rel.contains("messenger") || bucket.equals("messenger")
-            || rel.contains("signal") || bucket.equals("signal")
-            || (name.startsWith("img-20") && name.contains("-wa"));
+            || rel.contains("signal") || bucket.equals("signal");
     }
 
     public static MediaScanner createAndroidScanner(Context context, long pollIntervalMs) {

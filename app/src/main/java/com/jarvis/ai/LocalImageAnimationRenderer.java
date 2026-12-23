@@ -35,7 +35,8 @@ final class LocalImageAnimationRenderer {
         if(bounds.outWidth<=0 || bounds.outHeight<=0) throw new IOException("Source image unreadable");
         BitmapFactory.Options opts=new BitmapFactory.Options();
         opts.inSampleSize=1;
-        while(Math.max(bounds.outWidth,bounds.outHeight)/opts.inSampleSize>4096) opts.inSampleSize*=2;
+        // Keep peak RAM bounded on 133+ scene runs (~16MB max instead of ~64MB) while preserving full HD quality.
+        while(Math.max(bounds.outWidth,bounds.outHeight)/opts.inSampleSize>2048) opts.inSampleSize*=2;
         opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
         Bitmap image=BitmapFactory.decodeFile(source.getAbsolutePath(),opts);
         if(image==null) throw new IOException("Source image decode failed");
@@ -49,8 +50,11 @@ final class LocalImageAnimationRenderer {
             final int sampleW=320, sampleH=180;
             Bitmap sample=Bitmap.createScaledBitmap(image,sampleW,sampleH,true);
             int[] pixels=new int[sampleW*sampleH];
-            sample.getPixels(pixels,0,sampleW,0,0,sampleW,sampleH);
-            if(sample!=image) sample.recycle();
+            try {
+                sample.getPixels(pixels,0,sampleW,0,0,sampleW,sampleH);
+            } finally {
+                if(sample!=image) sample.recycle();
+            }
             int[] cuts=LocalImageAnimationPlan.revealCuts(pixels,sampleW,sampleH);
             // A blank backdrop is sampled from the source corners. No artificial dot pattern.
             int color=sampleBackdrop(pixels,sampleW,sampleH);

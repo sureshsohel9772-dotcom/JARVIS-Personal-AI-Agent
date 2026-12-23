@@ -20,10 +20,49 @@ final class LocalImageClipService {
         this.repo=repo; this.verifier=verifier; this.scratch=scratch; this.encoder=encoder;
     }
 
+    static final long STALE_TEMP_AGE_MS = 30L * 60L * 1000L;
+
+    static int cleanupStaleTempFiles(File dir, String prefix, long maxAgeMs) {
+        if (dir == null || !dir.isDirectory()) return 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        long cutoff = System.currentTimeMillis() - Math.max(0L, maxAgeMs);
+        int deleted = 0;
+        for (File f : files) {
+            if (f != null && f.isFile() && f.getName().startsWith(prefix) && f.lastModified() <= cutoff) {
+                if (f.delete()) deleted++;
+            }
+        }
+        return deleted;
+    }
+
     ArtifactVerifier.ArtifactCheckResult renderAndSave(String projectId, int scene, File source, String sha, int seconds)
         throws IOException, InterruptedException {
         if (!verifier.verifyImageFile(source,sha).verified) throw new IOException("Source image verification failed");
         if (!scratch.isDirectory() && !scratch.mkdirs()) throw new IOException("Encoder cache unavailable");
+        cleanupStaleTempFiles(scratch, "jarvis-local-", STALE_TEMP_AGE_MS);
+        // Safe resume: reuse an already-verified clip for this exact scene and source image SHA-256.
+        JSONObject existingArtifacts = repo.loadWorkflowArtifacts(projectId);
+        if (existingArtifacts != null) {
+            JSONArray existingClips = existingArtifacts.optJSONArray("generatedClips");
+            if (existingClips != null) {
+                for (int i = 0; i < existingClips.length(); i++) {
+                    JSONObject prior = existingClips.optJSONObject(i);
+                    if (prior != null && prior.optInt("sceneNumber", i + 1) == scene
+                        && sha.equals(prior.optString("sourceImageSha256"))
+                        && prior.optString("sha256").length() == 64) {
+                        File existingFile = repo.resolveArtifactFile(projectId, prior.optString("relativePath"));
+                        if (existingFile != null && existingFile.isFile()) {
+                            try {
+                                return checkMedia(existingFile, prior.optString("sha256"), seconds);
+                            } catch (IOException ignored) {
+                                // Corrupted/incomplete clip — re-encode below.
+                            }
+                        }
+                    }
+                }
+            }
+        }
         File temp=File.createTempFile("jarvis-local-",".mp4",scratch);
         File saved=null;
         boolean committed=false;
@@ -53,7 +92,15 @@ final class LocalImageClipService {
                     JSONObject prior=clips.optJSONObject(i);
                     if(prior==null) throw new JSONException("Invalid existing clip");
                     int n=prior.optInt("sceneNumber",i+1);
-                    if(n==scene) throw new JSONException("Scene already verified");
+                    if(n==scene){
+                        if(sha.equals(prior.optString("sourceImageSha256"))
+                            && prior.optString("sha256").length()==64){
+                            throw new JSONException("Scene already verified");
+                        }
+                        ordered.put(entry);
+                        inserted=true;
+                        continue;
+                    }
                     if(!inserted&&n>scene){ordered.put(entry); inserted=true;}
                     ordered.put(prior);
                 }

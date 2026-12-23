@@ -51,6 +51,16 @@ final class FlowPhotoPickerNavigator {
             String watchdogRecoveryStatus
         ) {
         }
+
+        default void onPickerIdentityDiagnostics(
+            String folderIdentity,
+            String expectedMediaStoreInventory,
+            String thumbnailBounds,
+            String visualMatchScore,
+            String selectionEvidence,
+            String clickResult
+        ) {
+        }
     }
 
     static final class PickAttemptResult {
@@ -76,6 +86,12 @@ final class FlowPhotoPickerNavigator {
         final String lastSuccessfulUiTransition;
         final long idleTimeMs;
         final String watchdogRecoveryStatus;
+        final String folderIdentity;
+        final String expectedMediaStoreInventory;
+        final String thumbnailBounds;
+        final String visualMatchScore;
+        final String selectionEvidence;
+        final String clickResult;
 
         PickAttemptResult(
             boolean found,
@@ -92,7 +108,8 @@ final class FlowPhotoPickerNavigator {
             this(found, element, matchMethod, strategyUsed, pickerTab, matchedCount, dedupedCount,
                 distinctDuplicates, latestPickerScreen, detail,
                 "", "", "", "",
-                "", "", "", "", 0, "", 0L, "");
+                "", "", "", "", 0, "", 0L, "",
+                "", "", "", "", "", "");
         }
 
         PickAttemptResult(
@@ -119,6 +136,44 @@ final class FlowPhotoPickerNavigator {
             long idleTimeMs,
             String watchdogRecoveryStatus
         ) {
+            this(found, element, matchMethod, strategyUsed, pickerTab, matchedCount, dedupedCount,
+                distinctDuplicates, latestPickerScreen, detail,
+                actualPickerScreen, searchSubmissionStatus, keyboardState, collectionVisibility,
+                collectionsRootDetected, fromThisDeviceDetected, folderNavigationStatus, visibleAlbumNames,
+                duplicateCandidateCount, lastSuccessfulUiTransition, idleTimeMs, watchdogRecoveryStatus,
+                "", "", "", "", "", "");
+        }
+
+        PickAttemptResult(
+            boolean found,
+            UiElementInfo element,
+            String matchMethod,
+            String strategyUsed,
+            String pickerTab,
+            int matchedCount,
+            int dedupedCount,
+            boolean distinctDuplicates,
+            ActionOutcome latestPickerScreen,
+            String detail,
+            String actualPickerScreen,
+            String searchSubmissionStatus,
+            String keyboardState,
+            String collectionVisibility,
+            String collectionsRootDetected,
+            String fromThisDeviceDetected,
+            String folderNavigationStatus,
+            String visibleAlbumNames,
+            int duplicateCandidateCount,
+            String lastSuccessfulUiTransition,
+            long idleTimeMs,
+            String watchdogRecoveryStatus,
+            String folderIdentity,
+            String expectedMediaStoreInventory,
+            String thumbnailBounds,
+            String visualMatchScore,
+            String selectionEvidence,
+            String clickResult
+        ) {
             this.found = found;
             this.element = element;
             this.matchMethod = matchMethod != null ? matchMethod : "";
@@ -141,6 +196,12 @@ final class FlowPhotoPickerNavigator {
             this.lastSuccessfulUiTransition = lastSuccessfulUiTransition != null ? lastSuccessfulUiTransition : "";
             this.idleTimeMs = idleTimeMs;
             this.watchdogRecoveryStatus = watchdogRecoveryStatus != null ? watchdogRecoveryStatus : "";
+            this.folderIdentity = folderIdentity != null ? folderIdentity : "";
+            this.expectedMediaStoreInventory = expectedMediaStoreInventory != null ? expectedMediaStoreInventory : "";
+            this.thumbnailBounds = thumbnailBounds != null ? thumbnailBounds : "";
+            this.visualMatchScore = visualMatchScore != null ? visualMatchScore : "";
+            this.selectionEvidence = selectionEvidence != null ? selectionEvidence : "";
+            this.clickResult = clickResult != null ? clickResult : "";
         }
     }
 
@@ -173,6 +234,15 @@ final class FlowPhotoPickerNavigator {
     private long lastIdleTimeMs = 0L;
     private int watchdogRecoveryCount = 0;
     private String activeProjectFolderName = "";
+    private String activeFallbackJpegRef = "";
+    private GoogleFlowImageHandoff.FolderInventoryResult activeFolderInventory = null;
+    private boolean verifiedInsideProjectFolder = false;
+    private String lastFolderIdentity = "";
+    private String lastExpectedMediaStoreInventory = "";
+    private String lastThumbnailBounds = "";
+    private String lastVisualMatchScore = "";
+    private String lastSelectionEvidence = "";
+    private String lastClickResult = "";
 
     FlowPhotoPickerNavigator(
         AutomationDriver driver,
@@ -190,6 +260,10 @@ final class FlowPhotoPickerNavigator {
         this.transitionTimeoutMs = Math.max(200L, transitionTimeoutMs);
     }
 
+    String getLastClickResult() {
+        return lastClickResult;
+    }
+
     PickAttemptResult locateExactSceneImage(
         ActionOutcome initialPicker,
         int sceneNumber,
@@ -199,7 +273,33 @@ final class FlowPhotoPickerNavigator {
         String sourceSha256,
         StatusCallback callback
     ) {
+        return locateExactSceneImage(
+            initialPicker, sceneNumber, expectedDisplayName, projectFolderName,
+            sourceImagePath, sourceSha256, "", null, callback
+        );
+    }
+
+    PickAttemptResult locateExactSceneImage(
+        ActionOutcome initialPicker,
+        int sceneNumber,
+        String expectedDisplayName,
+        String projectFolderName,
+        String sourceImagePath,
+        String sourceSha256,
+        String fallbackJpegRef,
+        GoogleFlowImageHandoff.FolderInventoryResult folderInventory,
+        StatusCallback callback
+    ) {
         activeProjectFolderName = projectFolderName != null ? projectFolderName : "";
+        activeFallbackJpegRef = fallbackJpegRef != null ? fallbackJpegRef : "";
+        activeFolderInventory = folderInventory;
+        verifiedInsideProjectFolder = false;
+        lastFolderIdentity = "";
+        lastExpectedMediaStoreInventory = folderInventory != null ? folderInventory.toSummaryString() : "UNAVAILABLE";
+        lastThumbnailBounds = "";
+        lastVisualMatchScore = "";
+        lastSelectionEvidence = "";
+        lastClickResult = "";
         lastActualPickerScreen = "UNKNOWN";
         lastSearchSubmissionStatus = "";
         lastKeyboardState = driver.isKeyboardVisible() ? "OPEN" : "CLOSED";
@@ -215,6 +315,7 @@ final class FlowPhotoPickerNavigator {
         lastSuccessfulTransitionAtMs = System.currentTimeMillis();
         lastIdleTimeMs = 0L;
         watchdogRecoveryCount = 0;
+        emitIdentityDiag(callback);
 
         ActionOutcome picker = initialPicker;
         if (picker == null || !picker.ok) {
@@ -237,8 +338,13 @@ final class FlowPhotoPickerNavigator {
 
         // If already inside PROJECT_FOLDER on resume, inspect it directly first!
         if (currentTab == PickerTab.PROJECT_FOLDER) {
+            verifiedInsideProjectFolder = true;
+            lastFolderIdentity = formatFolderIdentity(activeProjectFolderName);
+            lastActualPickerScreen = driver.isKeyboardVisible() ? "PROJECT_FOLDER_KEYBOARD_OPEN" : "PROJECT_FOLDER";
             lastFolderNavigationStatus = "IN_PROJECT_FOLDER";
+            emitExtended(callback);
             emitCollectionsDiag(callback);
+            emitIdentityDiag(callback);
             PickAttemptResult directProj = searchInsideCurrentGrid(
                 picker, "STRATEGY_B_PROJECT_FOLDER", PickerTab.PROJECT_FOLDER,
                 sceneNumber, expectedDisplayName, sourceImagePath, sourceSha256, 2, callback
@@ -453,9 +559,13 @@ final class FlowPhotoPickerNavigator {
         }
 
         updateScreenDiagnostics(picker, callback);
-        String finalTab = UiCheckHelper.detectPickerCurrentTab(
+        PickerTab detectedFinalTab = UiCheckHelper.detectPickerCurrentTab(
             picker.elements, picker.targetPackage, activeProjectFolderName
-        ).name();
+        );
+        if (detectedFinalTab == PickerTab.UNKNOWN && verifiedInsideProjectFolder) {
+            detectedFinalTab = PickerTab.PROJECT_FOLDER;
+        }
+        String finalTab = detectedFinalTab.name();
         String reason;
         if (sawDistinctDuplicates || sawVisualAmbiguity) {
             reason = "Multiple identical/matching Scene " + sceneNumber
@@ -831,12 +941,28 @@ final class FlowPhotoPickerNavigator {
         PickerTab finalFolderTab = UiCheckHelper.detectPickerCurrentTab(
             picker.elements, picker.targetPackage, projectFolderName
         );
+        // Reject only clearly wrong root/search destinations; if we verified a folder click transition
+        // into a non-root grid, Android 16 Photo Picker may omit the header label so preserve PROJECT_FOLDER.
+        if (finalFolderTab == PickerTab.COLLECTIONS_ROOT
+            || finalFolderTab == PickerTab.SEARCH_EMPTY
+            || finalFolderTab == PickerTab.OVERFLOW_MENU) {
+            verifiedInsideProjectFolder = false;
+            lastFolderNavigationStatus = "FOLDER_TRANSITION_LANDED_" + finalFolderTab.name();
+            emitCollectionsDiag(callback);
+            return buildFail("STRATEGY_B_PROJECT_FOLDER", finalFolderTab.name(), 0, 0, false, picker,
+                "Folder tap landed on " + finalFolderTab.name() + " instead of project folder.");
+        }
         if (finalFolderTab != PickerTab.PROJECT_FOLDER) {
             finalFolderTab = PickerTab.PROJECT_FOLDER;
         }
+        verifiedInsideProjectFolder = true;
+        lastFolderIdentity = formatFolderIdentity(projectFolderName);
+        lastActualPickerScreen = driver.isKeyboardVisible() ? "PROJECT_FOLDER_KEYBOARD_OPEN" : "PROJECT_FOLDER";
         lastFolderNavigationStatus = "IN_PROJECT_FOLDER";
         lastVisibleAlbumNames = UiCheckHelper.extractVisibleAlbumNames(picker.elements);
+        emitExtended(callback);
         emitCollectionsDiag(callback);
+        emitIdentityDiag(callback);
 
         return searchInsideCurrentGrid(
             picker, "STRATEGY_B_PROJECT_FOLDER", finalFolderTab,
@@ -879,10 +1005,20 @@ final class FlowPhotoPickerNavigator {
                 lastDuplicateCandidateCount = Math.max(lastDuplicateCandidateCount, metaMatch.deduplicatedCount);
                 emitCollectionsDiag(callback);
             }
-            if (!metaMatch.hasDistinctDuplicates && sourceImagePath != null && !sourceImagePath.isEmpty()) {
+            if (!metaMatch.hasDistinctDuplicates) {
                 List<UiElementInfo> gridTiles = UiCheckHelper.extractPickerThumbnailCandidates(picker.elements);
+                boolean inVerifiedProjectFolder = tab == PickerTab.PROJECT_FOLDER
+                    && verifiedInsideProjectFolder
+                    && "IN_PROJECT_FOLDER".equals(lastFolderNavigationStatus);
                 if (!gridTiles.isEmpty()) {
-                    PickAttemptResult vis = tryVisualMatch(
+                    lastThumbnailBounds = UiCheckHelper.formatElementBounds(gridTiles.get(0));
+                    emitIdentityDiag(callback);
+                }
+                PickAttemptResult vis = null;
+                boolean canTryVisual = sourceImagePath != null && !sourceImagePath.isEmpty()
+                    && (!gridTiles.isEmpty() || inVerifiedProjectFolder);
+                if (canTryVisual) {
+                    vis = tryVisualMatch(
                         picker, tab, strategyLabel, sceneNumber, expectedDisplayName,
                         sourceImagePath, sourceSha256, callback
                     );
@@ -898,6 +1034,34 @@ final class FlowPhotoPickerNavigator {
                         }
                         dedupedCount = Math.max(dedupedCount, vis.dedupedCount);
                     }
+                }
+                // Safe verified single-thumbnail fallback: STRICTLY inside a verified project folder
+                // when EXACTLY ONE visible thumbnail exists AND independent MediaStore inventory
+                // confirms the folder contains exactly 1 canonical image matching this scene.
+                boolean visContradicts = vis != null && (vis.distinctDuplicates
+                    || (vis.detail != null && (vis.detail.contains("AMBIGUOUS") || vis.detail.contains("WRONG_IMAGE"))));
+                if (inVerifiedProjectFolder
+                    && !visContradicts
+                    && gridTiles.size() == 1
+                    && activeFolderInventory != null
+                    && activeFolderInventory.verified
+                    && activeFolderInventory.totalImageCount == 1
+                    && activeFolderInventory.matchingCanonicalCount == 1
+                    && isInventoryMatchingScene(activeFolderInventory, sceneNumber, expectedDisplayName)) {
+                    UiElementInfo singleTile = gridTiles.get(0);
+                    lastThumbnailBounds = UiCheckHelper.formatElementBounds(singleTile);
+                    lastSelectionEvidence = "FOLDER=" + lastFolderIdentity
+                        + ";INVENTORY=" + activeFolderInventory.toSummaryString()
+                        + ";BOUNDS=" + lastThumbnailBounds
+                        + ";VISIBLE_TILES=1"
+                        + (lastVisualMatchScore.isEmpty() ? "" : ";VISUAL=" + lastVisualMatchScore);
+                    recordTransition(picker, "VERIFIED_SINGLE_THUMBNAIL_IN_PROJECT_FOLDER", callback);
+                    emitIdentityDiag(callback);
+                    emit(callback, tab.name(), strategyLabel, 1, 1,
+                        "VERIFIED_SINGLE_THUMBNAIL_PROJECT_FOLDER_INVENTORY", "IMAGE_IDENTIFIED",
+                        "Select sole verified canonical thumbnail in project folder", picker.targetPackage);
+                    return buildSuccess(singleTile, "VERIFIED_SINGLE_THUMBNAIL_PROJECT_FOLDER_INVENTORY",
+                        strategyLabel, tab.name(), 1, 1, picker, lastSelectionEvidence);
                 }
             }
             // Some Android 16 album tiles have only a date description. A unique live MediaStore
@@ -1269,23 +1433,43 @@ final class FlowPhotoPickerNavigator {
     ) {
         List<UiElementInfo> gridTiles = UiCheckHelper.extractPickerThumbnailCandidates(picker.elements);
         int candidateCount = gridTiles.size();
-        if (candidateCount == 0) {
+        boolean allowScreenshotTileFallback = (tab == PickerTab.PROJECT_FOLDER && verifiedInsideProjectFolder);
+        if (candidateCount == 0 && !allowScreenshotTileFallback) {
             return buildFail(strategyLabel, tab.name(), 0, 0, false, picker, "No thumbnail candidates on screen.");
+        }
+        if (candidateCount == 1) {
+            lastThumbnailBounds = UiCheckHelper.formatElementBounds(gridTiles.get(0));
         }
         emit(callback, tab.name(), strategyLabel, 0, candidateCount, "",
             "VISUAL_MATCHING_PICKER_GRID", "Compare thumbnails against verified scene image", picker.targetPackage);
         ActionOutcome visual = driver.findFlowPickerVisualThumbnail(
-            sourceImagePath, sourceSha256, sceneNumber, expectedDisplayName
+            sourceImagePath, sourceSha256, activeFallbackJpegRef, sceneNumber, expectedDisplayName
         );
+        if (visual != null && visual.detail != null) {
+            String score = extractDiagValue(visual.detail, "score");
+            if (score.isEmpty()) score = extractDiagValue(visual.detail, "best");
+            if (!score.isEmpty()) lastVisualMatchScore = score;
+            String bounds = extractDiagValue(visual.detail, "bounds");
+            if (!bounds.isEmpty()) lastThumbnailBounds = bounds;
+            emitIdentityDiag(callback);
+        }
         if (visual != null && visual.ok && !visual.elements.isEmpty()) {
             UiElementInfo hit = visual.elements.get(0);
+            if (lastThumbnailBounds.isEmpty()) {
+                lastThumbnailBounds = UiCheckHelper.formatElementBounds(hit);
+            }
+            lastSelectionEvidence = "METHOD=VISUAL_PERCEPTUAL_HASH"
+                + (lastFolderIdentity.isEmpty() ? "" : ";FOLDER=" + lastFolderIdentity)
+                + ";BOUNDS=" + lastThumbnailBounds
+                + (lastVisualMatchScore.isEmpty() ? "" : ";SCORE=" + lastVisualMatchScore);
+            emitIdentityDiag(callback);
             emit(callback, tab.name(), strategyLabel, 1, Math.max(1, candidateCount),
                 "VISUAL_PERCEPTUAL_HASH", "IMAGE_IDENTIFIED", "Select visually verified scene thumbnail",
                 picker.targetPackage);
             return buildSuccess(hit, "VISUAL_PERCEPTUAL_HASH",
                 strategyLabel, tab.name(), 1, Math.max(1, candidateCount), picker, visual.detail);
         }
-        boolean ambiguous = visual != null && visual.detail.contains("AMBIGUOUS");
+        boolean ambiguous = visual != null && visual.detail != null && visual.detail.contains("AMBIGUOUS");
         return buildFail(strategyLabel, tab.name(), 0, candidateCount, ambiguous, picker,
             visual != null ? visual.detail : "Visual match unavailable.");
     }
@@ -1422,6 +1606,7 @@ final class FlowPhotoPickerNavigator {
 
     ActionOutcome clickPickerElement(UiElementInfo el, List<UiElementInfo> screenElements) {
         if (el == null) {
+            lastClickResult = "FAILED_NULL_ELEMENT";
             return ActionOutcome.error("ELEMENT_NOT_FOUND", "Null picker element.", "file_picker");
         }
         UiElementInfo resolved = (screenElements != null)
@@ -1430,16 +1615,29 @@ final class FlowPhotoPickerNavigator {
         boolean hasSelector = !el.viewId.isEmpty() || !el.contentDesc.isEmpty() || !el.text.isEmpty();
         if (hasSelector) {
             ActionOutcome clicked = driver.click(el.viewId, el.contentDesc, el.text, "file_picker");
-            if (clicked.ok) return clicked;
+            if (clicked.ok) {
+                lastClickResult = "A11Y_CLICK_OK";
+                return clicked;
+            }
         }
         if (resolved != el && (!resolved.viewId.isEmpty() || !resolved.contentDesc.isEmpty() || !resolved.text.isEmpty())) {
             ActionOutcome clickedParent = driver.click(resolved.viewId, resolved.contentDesc, resolved.text, "file_picker");
-            if (clickedParent.ok) return clickedParent;
+            if (clickedParent.ok) {
+                lastClickResult = "PARENT_A11Y_CLICK_OK";
+                return clickedParent;
+            }
         }
         UiElementInfo tapTarget = (resolved.right > resolved.left && resolved.bottom > resolved.top) ? resolved : el;
         if (tapTarget.right > tapTarget.left && tapTarget.bottom > tapTarget.top) {
-            return driver.tapAt((tapTarget.left + tapTarget.right) / 2f, (tapTarget.top + tapTarget.bottom) / 2f, "file_picker");
+            float cx = (tapTarget.left + tapTarget.right) / 2f;
+            float cy = (tapTarget.top + tapTarget.bottom) / 2f;
+            ActionOutcome tapped = driver.tapAt(cx, cy, "file_picker");
+            lastClickResult = tapped.ok
+                ? String.format(Locale.US, "COORDINATE_TAP_OK (%.0f,%.0f)", cx, cy)
+                : ("COORDINATE_TAP_FAILED_" + tapped.code);
+            return tapped;
         }
+        lastClickResult = "FAILED_NO_BOUNDS_OR_SELECTOR";
         return ActionOutcome.error("ELEMENT_NOT_FOUND", "Picker node not clickable.", "file_picker");
     }
 
@@ -1451,12 +1649,17 @@ final class FlowPhotoPickerNavigator {
         } else if ("OPEN".equals(lastKeyboardState)) {
             lastKeyboardState = "CLOSED";
         }
-        lastActualPickerScreen = UiCheckHelper.describePickerScreen(
+        String described = UiCheckHelper.describePickerScreen(
             picker.elements, picker.targetPackage, activeProjectFolderName, kb
         );
+        if (verifiedInsideProjectFolder && (described.equals("UNKNOWN") || described.equals("UNKNOWN_KEYBOARD_OPEN"))) {
+            described = kb ? "PROJECT_FOLDER_KEYBOARD_OPEN" : "PROJECT_FOLDER";
+        }
+        lastActualPickerScreen = described;
         lastIdleTimeMs = Math.max(0L, System.currentTimeMillis() - lastSuccessfulTransitionAtMs);
         emitExtended(callback);
         emitCollectionsDiag(callback);
+        emitIdentityDiag(callback);
     }
 
     private void emitExtended(StatusCallback callback) {
@@ -1482,6 +1685,56 @@ final class FlowPhotoPickerNavigator {
         }
     }
 
+    private void emitIdentityDiag(StatusCallback callback) {
+        if (callback != null) {
+            callback.onPickerIdentityDiagnostics(
+                lastFolderIdentity,
+                lastExpectedMediaStoreInventory,
+                lastThumbnailBounds,
+                lastVisualMatchScore,
+                lastSelectionEvidence,
+                lastClickResult
+            );
+        }
+    }
+
+    private static String formatFolderIdentity(String projectFolderName) {
+        if (projectFolderName == null || projectFolderName.trim().isEmpty()) {
+            return GoogleFlowImageHandoff.ROOT_FOLDER_NAME;
+        }
+        return GoogleFlowImageHandoff.ROOT_FOLDER_NAME + "/" + projectFolderName.trim();
+    }
+
+    private static boolean isInventoryMatchingScene(
+        GoogleFlowImageHandoff.FolderInventoryResult inv,
+        int sceneNumber,
+        String expectedDisplayName
+    ) {
+        if (inv == null || !inv.verified || inv.matchedDisplayName.isEmpty()) return false;
+        String lowerFile = inv.matchedDisplayName.toLowerCase(Locale.ROOT);
+        String expectedStem = GoogleFlowImageHandoff.buildSceneStem(sceneNumber).toLowerCase(Locale.ROOT);
+        if (lowerFile.startsWith(expectedStem + ".")) return true;
+        return expectedDisplayName != null && !expectedDisplayName.trim().isEmpty()
+            && lowerFile.equals(expectedDisplayName.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private static String extractDiagValue(String detail, String key) {
+        if (detail == null || key == null || key.isEmpty()) return "";
+        String token = key + "=";
+        int idx = detail.indexOf(token);
+        if (idx < 0) return "";
+        int start = idx + token.length();
+        int end = start;
+        while (end < detail.length()) {
+            char c = detail.charAt(end);
+            if (c == ' ' || c == ')' || c == ';') break;
+            if (c == ',' && (end + 1 >= detail.length() || detail.charAt(end + 1) == ' '
+                || Character.isLetter(detail.charAt(end + 1)))) break;
+            end++;
+        }
+        return detail.substring(start, end).trim();
+    }
+
     private PickAttemptResult buildSuccess(
         UiElementInfo element, String matchMethod, String strategyUsed, String pickerTab,
         int matchedCount, int dedupedCount, ActionOutcome picker, String detail
@@ -1491,7 +1744,9 @@ final class FlowPhotoPickerNavigator {
             lastActualPickerScreen, lastSearchSubmissionStatus, lastKeyboardState, lastCollectionVisibility,
             lastCollectionsRootDetected, lastFromThisDeviceDetected, lastFolderNavigationStatus,
             lastVisibleAlbumNames, lastDuplicateCandidateCount, lastSuccessfulUiTransition,
-            lastIdleTimeMs, lastWatchdogRecoveryStatus);
+            lastIdleTimeMs, lastWatchdogRecoveryStatus,
+            lastFolderIdentity, lastExpectedMediaStoreInventory, lastThumbnailBounds,
+            lastVisualMatchScore, lastSelectionEvidence, lastClickResult);
     }
 
     private PickAttemptResult buildFail(
@@ -1503,7 +1758,9 @@ final class FlowPhotoPickerNavigator {
             lastActualPickerScreen, lastSearchSubmissionStatus, lastKeyboardState, lastCollectionVisibility,
             lastCollectionsRootDetected, lastFromThisDeviceDetected, lastFolderNavigationStatus,
             lastVisibleAlbumNames, lastDuplicateCandidateCount, lastSuccessfulUiTransition,
-            lastIdleTimeMs, lastWatchdogRecoveryStatus);
+            lastIdleTimeMs, lastWatchdogRecoveryStatus,
+            lastFolderIdentity, lastExpectedMediaStoreInventory, lastThumbnailBounds,
+            lastVisualMatchScore, lastSelectionEvidence, lastClickResult);
     }
 
     private static UiElementInfo findAnyEditableSearchField(List<UiElementInfo> elements) {

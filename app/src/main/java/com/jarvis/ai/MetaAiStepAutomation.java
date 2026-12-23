@@ -397,13 +397,18 @@ public class MetaAiStepAutomation {
         }
         if (UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(fg.targetPackage, fg.elements)
             || !UiCheckHelper.isVerifiedMetaAiScreen(fg.targetPackage, fg.elements)) {
+            boolean isWa = UiCheckHelper.isWhatsAppPackage(fg.targetPackage);
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
                 "VERIFY_META_AI_PAGE", "BLOCKED", "IDLE", existingSummary.verifiedCount,
-                "META_AI_PAGE_NOT_VERIFIED", "Open Meta AI page");
+                "META_AI_PAGE_NOT_VERIFIED", isWa ? "Open Meta AI chat in WhatsApp" : "Open Meta AI page");
             return StepOutcome.waitingUser(
-                "Chrome में वास्तविक Meta AI पेज सत्यापित नहीं हुआ (" + fg.targetPackage + ")।",
+                isWa
+                    ? ("WhatsApp (" + fg.targetPackage + ") में सत्यापित Meta AI चैट खुली नहीं मिली।")
+                    : ("Chrome में वास्तविक Meta AI पेज सत्यापित नहीं हुआ (" + fg.targetPackage + ")।"),
                 "META_AI_PAGE_NOT_VERIFIED",
-                "Chrome में " + META_AI_URL + " खोलें (chatgpt.com या खाली टैब नहीं), फिर Resume दबाएँ।"
+                isWa
+                    ? "WhatsApp/WhatsApp Clone में Meta AI चैट खोलें (व्यक्तिगत चैट नहीं), फिर Resume दबाएँ।"
+                    : ("Chrome में " + META_AI_URL + " खोलें (chatgpt.com या खाली टैब नहीं), फिर Resume दबाएँ।")
             );
         }
 
@@ -669,27 +674,54 @@ public class MetaAiStepAutomation {
             // Wait for the actual Send/Generate control to become accessible.
             UiElementInfo submitBtn = recoveredSend != null && recoveredSend.ok && recoveredSend.elements.size() == 1
                 ? recoveredSend.elements.get(0) : null;
+            List<UiElementInfo> lastSendScreenElements = null;
             long sendDeadline = System.currentTimeMillis() + 12000L;
             while (submitBtn == null && System.currentTimeMillis() < sendDeadline
                 && !Thread.currentThread().isInterrupted()) {
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
                 if (postType.ok) {
+                    lastSendScreenElements = postType.elements;
                     diag.actualForegroundApp = postType.targetPackage;
                     if (UiCheckHelper.isWrongForegroundForMetaAi(postType.targetPackage)
-                        || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(postType.targetPackage, postType.elements)) {
+                        || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(postType.targetPackage, postType.elements)
+                        || !UiCheckHelper.isVerifiedMetaAiScreen(postType.targetPackage, postType.elements)) {
                         return StepOutcome.waitingUser(
                             "Send से पहले Meta AI foreground से हट गया (" + postType.targetPackage + ")।",
                             "WRONG_FOREGROUND_APP_ACTIVE",
-                            "Meta AI खोलकर Resume दबाएँ; गलत ऐप पर Send क्लिक नहीं किया गया।"
+                            "Meta AI चैट खोलकर Resume दबाएँ; गलत ऐप पर Send क्लिक नहीं किया गया।"
                         );
+                    }
+                    // Guard against duplicate send ONLY when there is positive proof of submission
+                    // (active generation or visible sent prompt bubble above the composer), never merely
+                    // because an async composer node hasn't echoed setText yet while Send is enabled.
+                    UiElementInfo preCheckSend = UiCheckHelper.findEnabledSendButton(postType.elements);
+                    if (preCheckSend == null
+                        && (UiCheckHelper.isGenerationStillInProgress(postType.elements)
+                            || hasVisiblePromptBubble(postType.elements, currentPrompt))) {
+                        if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
+                            return StepOutcome.waitingUser(
+                                "Meta AI prompt पहले ही भेजा जा चुका लगता है, लेकिन progress सेव नहीं हुआ।",
+                                "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
+                        }
+                        submittedPrompt = true;
+                        submittedNow = true;
+                        immediateDownloadBtn = null;
+                        emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
+                            "PROMPT_ALREADY_SUBMITTED_VERIFIED", "GENERATING", "WAITING_IMAGE", existingSummary.verifiedCount,
+                            "", "Wait for Meta AI image generation");
+                        break;
                     }
                     UiElementInfo liveComposer = UiCheckHelper.findPromptInputField(postType.elements);
                     if (driver.supportsAdaptiveUiActions()) {
-                        // Prefer the semantic Send label; never guess at an unlabeled mic or mode button.
+                        // Prefer semantic Send/Submit/Generate/Ask Meta AI/भेजें button (resolved to clickable parent),
+                        // then safe composer-adjacent control, then visual Send icon fallback.
                         UiElementInfo labelled = UiCheckHelper.findEnabledSendButton(postType.elements);
-                        if (labelled != null) {
-                            String id = MetaAiViewerControls.label(labelled);
-                            if (id.contains("send") || id.contains("submit")) submitBtn = labelled;
+                        if (labelled != null && UiCheckHelper.isMetaAiSendLabelMatch(labelled)) {
+                            submitBtn = labelled;
+                        }
+                        if (submitBtn == null) {
+                            submitBtn = UiCheckHelper.findEnabledSendButtonForComposer(
+                                postType.elements, liveComposer != null ? liveComposer : inputField);
                         }
                         if (submitBtn == null) {
                             ActionOutcome visual = driver.findMetaAiVisualSend(currentPrompt);
@@ -703,6 +735,7 @@ public class MetaAiStepAutomation {
                             postType.elements, liveComposer != null ? liveComposer : inputField);
                     }
                     if (submitBtn != null) {
+                        submitBtn = UiCheckHelper.resolveClickableParentBounds(postType.elements, submitBtn);
                         break;
                     }
                 }
@@ -718,68 +751,104 @@ public class MetaAiStepAutomation {
                 }
             }
 
-            if (submitBtn == null) {
-                return StepOutcome.waitingUser(
-                    "Meta AI में prompt भर गया, लेकिन composer का Send/Generate बटन नहीं मिला।",
-                    "META_AI_SEND_BUTTON_NOT_FOUND",
-                    "Meta AI स्क्रीन खुली रखें; JARVIS गलत जगह क्लिक नहीं करेगा और image download चरण पर आगे नहीं बढ़ेगा।"
-                );
-            }
+            if (!submittedNow) {
+                if (submitBtn == null) {
+                    return StepOutcome.waitingUser(
+                        "Meta AI में prompt भर गया, लेकिन composer का Send/Generate बटन नहीं मिला।",
+                        "META_AI_SEND_BUTTON_NOT_FOUND",
+                        "Meta AI स्क्रीन खुली रखें; JARVIS गलत जगह क्लिक नहीं करेगा और image download चरण पर आगे नहीं बढ़ेगा।"
+                    );
+                }
 
-            if (Thread.currentThread().isInterrupted()) {
-                return StepOutcome.waitingUser(
-                    "Meta AI prompt Send करने से पहले automation रोक दी गई।",
-                    "TASK_INTERRUPTED",
-                    "Resume करने पर JARVIS Send button को फिर से खोजेगा।"
-                );
-            }
+                if (Thread.currentThread().isInterrupted()) {
+                    return StepOutcome.waitingUser(
+                        "Meta AI prompt Send करने से पहले automation रोक दी गई।",
+                        "TASK_INTERRUPTED",
+                        "Resume करने पर JARVIS Send button को फिर से खोजेगा।"
+                    );
+                }
 
-            ActionOutcome clicked;
-            if (!submitBtn.viewId.isEmpty() || !submitBtn.contentDesc.isEmpty()
-                || !submitBtn.text.isEmpty()) {
-                clicked = driver.click(
-                    submitBtn.viewId,
-                    submitBtn.contentDesc,
-                    submitBtn.text,
-                    "meta_ai"
-                );
-            } else {
-                clicked = driver.tapAt(
-                    (submitBtn.left + submitBtn.right) / 2.0f,
-                    (submitBtn.top + submitBtn.bottom) / 2.0f,
-                    "meta_ai"
-                );
-            }
-            if (!clicked.ok && driver.supportsAdaptiveUiActions()
-                && !"MetaAiVisualSend".equals(submitBtn.className)) {
-                // Re-detect only if the full expected draft is still present: no duplicate send.
-                ActionOutcome visual = driver.findMetaAiVisualSend(currentPrompt);
-                if (visual.ok && visual.elements.size() == 1) {
-                    UiElementInfo hit = visual.elements.get(0);
-                    if (MetaAiViewerControls.hasBounds(hit)) {
-                        clicked = driver.tapAt((hit.left + hit.right) / 2f,
-                            (hit.top + hit.bottom) / 2f, "meta_ai");
+                // Ensure clickable parent is used even if a child icon/label was returned.
+                if (lastSendScreenElements != null) {
+                    submitBtn = UiCheckHelper.resolveClickableParentBounds(lastSendScreenElements, submitBtn);
+                }
+                ActionOutcome clicked = clickResolvedSendButton(submitBtn);
+                boolean adaptiveSendVerify = driver.supportsAdaptiveUiActions();
+                boolean verifiedSent = false;
+                if (clicked.ok) {
+                    verifiedSent = adaptiveSendVerify
+                        ? verifyPromptSentAfterClick(currentPrompt, pollIntervalMs)
+                        : true;
+                } else {
+                    // Duplicate-send prevention: check live screen FIRST before trying any fallback click.
+                    ActionOutcome afterFail = driver.inspectScreen("meta_ai");
+                    if (afterFail.ok && UiCheckHelper.hasPromptLeftComposerOrSubmitted(afterFail.elements, currentPrompt)) {
+                        verifiedSent = true;
                     }
                 }
+
+                // If click returned ok or failed while the full prompt is STILL sitting unchanged in the composer,
+                // allow at most ONE safe fallback attempt (bounds tap / visual arrow) and re-verify.
+                if (!verifiedSent && !Thread.currentThread().isInterrupted() && adaptiveSendVerify) {
+                    ActionOutcome recheck = driver.inspectScreen("meta_ai");
+                    boolean stillInComposer = recheck.ok && UiCheckHelper.isComposerShowingPrompt(recheck.elements, currentPrompt);
+                    if (recheck.ok && UiCheckHelper.hasPromptLeftComposerOrSubmitted(recheck.elements, currentPrompt)) {
+                        verifiedSent = true;
+                    } else if (stillInComposer) {
+                        ActionOutcome fallbackClick = ActionOutcome.error("NO_FALLBACK", "No fallback Send target", "");
+                        if (MetaAiViewerControls.hasBounds(submitBtn)
+                            && (!submitBtn.viewId.isEmpty() || !submitBtn.contentDesc.isEmpty() || !submitBtn.text.isEmpty())) {
+                            fallbackClick = driver.tapAt(
+                                (submitBtn.left + submitBtn.right) / 2.0f,
+                                (submitBtn.top + submitBtn.bottom) / 2.0f,
+                                "meta_ai"
+                            );
+                        }
+                        if (!fallbackClick.ok && !"MetaAiVisualSend".equals(submitBtn.className)) {
+                            ActionOutcome visual = driver.findMetaAiVisualSend(currentPrompt);
+                            if (visual.ok && visual.elements.size() == 1
+                                && MetaAiViewerControls.hasBounds(visual.elements.get(0))) {
+                                UiElementInfo hit = visual.elements.get(0);
+                                fallbackClick = driver.tapAt(
+                                    (hit.left + hit.right) / 2.0f,
+                                    (hit.top + hit.bottom) / 2.0f,
+                                    "meta_ai"
+                                );
+                            }
+                        }
+                        if (fallbackClick.ok) {
+                            clicked = fallbackClick;
+                            verifiedSent = verifyPromptSentAfterClick(currentPrompt, pollIntervalMs);
+                        }
+                    }
+                }
+
+                if (!verifiedSent && !clicked.ok) {
+                    return StepOutcome.waitingUser(
+                        "Meta AI का Send/Generate control मिला, लेकिन click सफल नहीं हुआ (" + clicked.detail + ")।",
+                        "META_AI_SEND_CLICK_FAILED",
+                        "Meta AI स्क्रीन खुली रखें; JARVIS केवल पहचाने गए Send control पर दोबारा प्रयास करेगा।"
+                    );
+                }
+                if (!verifiedSent) {
+                    return StepOutcome.waitingUser(
+                        "Meta AI Send बटन दबाया गया, लेकिन prompt अभी भी composer में दिख रहा है — duplicate भेजने से रोकने के लिए रोक दिया गया।",
+                        "META_AI_SEND_NOT_CONFIRMED",
+                        "Meta AI में जाँचें कि Scene " + currentSceneNumber + " का prompt चला गया है या नहीं, फिर Resume दबाएँ।"
+                    );
+                }
+                if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
+                    return StepOutcome.waitingUser(
+                        "Meta AI prompt भेजा गया, लेकिन उसका progress सुरक्षित नहीं हो पाया।",
+                        "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
+                }
+                submittedPrompt = true;
+                submittedNow = true;
+                immediateDownloadBtn = null;
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
+                    "PROMPT_SUBMITTED", "GENERATING", "WAITING_IMAGE", existingSummary.verifiedCount,
+                    "", "Wait for Meta AI image generation");
             }
-            if (!clicked.ok) {
-                return StepOutcome.waitingUser(
-                    "Meta AI का Send/Generate control मिला, लेकिन click सफल नहीं हुआ (" + clicked.detail + ")।",
-                    "META_AI_SEND_CLICK_FAILED",
-                    "Meta AI स्क्रीन खुली रखें; JARVIS केवल पहचाने गए Send control पर दोबारा प्रयास करेगा।"
-                );
-            }
-            if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
-                return StepOutcome.waitingUser(
-                    "Meta AI prompt भेजा गया, लेकिन उसका progress सुरक्षित नहीं हो पाया।",
-                    "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
-            }
-            submittedPrompt = true;
-            submittedNow = true;
-            immediateDownloadBtn = null;
-            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
-                "PROMPT_SUBMITTED", "GENERATING", "WAITING_IMAGE", existingSummary.verifiedCount,
-                "", "Wait for Meta AI image generation");
         } else if (!submittedPrompt && immediateDownloadBtn == null) {
             return StepOutcome.waitingUser(
                 "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
@@ -1637,6 +1706,69 @@ public class MetaAiStepAutomation {
             if (id > 0L) ids.add(id);
         }
         return ids;
+    }
+
+    private static boolean hasVisiblePromptBubble(List<UiElementInfo> elements, String expectedPrompt) {
+        if (elements == null || expectedPrompt == null) {
+            return false;
+        }
+        String normExpected = expectedPrompt.trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+        if (normExpected.length() < 18) {
+            return false;
+        }
+        String probe = normExpected.length() > 42 ? normExpected.substring(0, 42) : normExpected;
+        for (UiElementInfo el : elements) {
+            if (el == null || el.editable) {
+                continue;
+            }
+            String bubble = el.text.trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+            if (bubble.length() >= 18 && (bubble.contains(probe) || normExpected.startsWith(bubble))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private ActionOutcome clickResolvedSendButton(UiElementInfo submitBtn) {
+        if (!submitBtn.viewId.isEmpty() || !submitBtn.contentDesc.isEmpty()
+            || !submitBtn.text.isEmpty()) {
+            return driver.click(
+                submitBtn.viewId,
+                submitBtn.contentDesc,
+                submitBtn.text,
+                "meta_ai"
+            );
+        }
+        return driver.tapAt(
+            (submitBtn.left + submitBtn.right) / 2.0f,
+            (submitBtn.top + submitBtn.bottom) / 2.0f,
+            "meta_ai"
+        );
+    }
+
+    private boolean verifyPromptSentAfterClick(String expectedPrompt, long pollIntervalMs) {
+        int maxPolls = pollIntervalMs <= 0L ? 2 : 5;
+        for (int i = 0; i < maxPolls; i++) {
+            if (pollIntervalMs > 0L) {
+                try {
+                    Thread.sleep(Math.max(200L, Math.min(450L, pollIntervalMs)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            ActionOutcome post = driver.inspectScreen("meta_ai");
+            if (!post.ok) {
+                continue;
+            }
+            if (UiCheckHelper.hasPromptLeftComposerOrSubmitted(post.elements, expectedPrompt)) {
+                return true;
+            }
+            if (pollIntervalMs <= 0L && !UiCheckHelper.isComposerShowingPrompt(post.elements, expectedPrompt)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean savePendingPrompt(String projectId, int index, String prompt) {

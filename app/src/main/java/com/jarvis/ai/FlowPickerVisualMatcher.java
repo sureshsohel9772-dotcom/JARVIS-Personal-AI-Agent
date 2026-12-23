@@ -768,6 +768,185 @@ public final class FlowPickerVisualMatcher {
         );
     }
 
+    /** Confidence threshold for crop-aware multi-variant picker thumbnail matching inside Photo Picker. */
+    public static final double PICKER_CROP_MIN_CONFIDENCE = 0.74;
+
+    /**
+     * Multi-reference, crop-aware picker thumbnail matcher supporting full frame, center-square crop,
+     * mild aspect-ratio crops, fit-trimmed padding, rounded-corner insets, and JPEG-fallback refs.
+     * Rejects nearly-uniform/empty tiles and ambiguous multi-candidate ties.
+     */
+    public static MatchResult findUniquePickerThumbnailMatch(
+        List<CandidateThumbnail> candidates,
+        List<ImageSignature> referenceSignatures,
+        double minConfidence,
+        double minMargin
+    ) {
+        if (candidates == null || candidates.isEmpty()
+            || referenceSignatures == null || referenceSignatures.isEmpty()) {
+            return new MatchResult(false, null, 0.0, 0.0, 0, false, "NO_CANDIDATES");
+        }
+        List<CandidateThumbnail> valid = new ArrayList<>();
+        for (CandidateThumbnail c : candidates) {
+            if (c != null && c.element != null && c.signature != null) {
+                valid.add(c);
+            }
+        }
+        if (valid.isEmpty()) {
+            return new MatchResult(false, null, 0.0, 0.0, 0, false, "NO_VALID_SIGNATURES");
+        }
+        CandidateThumbnail best = null;
+        double bestScore = -1.0;
+        double secondBest = -1.0;
+        for (CandidateThumbnail c : valid) {
+            double score = 0.0;
+            for (ImageSignature ref : referenceSignatures) {
+                if (ref == null) continue;
+                double direct = compare(ref, c.signature);
+                if (direct > score) score = direct;
+                double dimmed = compareDimmedTolerant(ref, c.signature);
+                if (dimmed > score) score = dimmed;
+            }
+            if (score > bestScore) {
+                secondBest = bestScore;
+                bestScore = score;
+                best = c;
+            } else if (score > secondBest) {
+                secondBest = score;
+            }
+        }
+        if (secondBest < 0.0) secondBest = 0.0;
+        if (best == null || bestScore < minConfidence) {
+            return new MatchResult(
+                false, null, Math.max(0.0, bestScore), secondBest, valid.size(), false,
+                String.format(java.util.Locale.US, "LOW_CONFIDENCE (best=%.3f < %.3f)", Math.max(0.0, bestScore), minConfidence)
+            );
+        }
+        if (valid.size() > 1 && (bestScore - secondBest) < minMargin) {
+            return new MatchResult(
+                false, null, bestScore, secondBest, valid.size(), true,
+                String.format(java.util.Locale.US, "AMBIGUOUS_VISUAL_MATCH (best=%.3f, second=%.3f, margin=%.3f < %.3f)",
+                    bestScore, secondBest, bestScore - secondBest, minMargin)
+            );
+        }
+        return new MatchResult(
+            true, best.element, bestScore, secondBest, valid.size(), false,
+            String.format(java.util.Locale.US, "MATCH (score=%.3f, second=%.3f, candidates=%d)",
+                bestScore, secondBest, valid.size())
+        );
+    }
+
+    /**
+     * Evaluates a raw ARGB picker tile crop against multiple reference signatures (source + JPEG fallback)
+     * using full, fit-trimmed, rounded-corner inset, and aspect-ratio-safe crops.
+     */
+    public static double bestPickerThumbnailSimilarity(
+        List<ImageSignature> referenceSignatures,
+        int[] tileArgb,
+        int tileW,
+        int tileH,
+        StringBuilder matchedVariantOut
+    ) {
+        return bestComposerAttachmentSimilarity(referenceSignatures, tileArgb, tileW, tileH, matchedVariantOut);
+    }
+
+    /**
+     * Screenshot-based fallback that detects a single isolated visible thumbnail tile inside the
+     * Android 16 Photo Picker grid area (between header ~14% and footer ~84%) when accessibility
+     * nodes omit thumbnail bounds or labels. Returns [left, top, right, bottom] or null if empty,
+     * uniform, or multiple distinct tile regions exist.
+     */
+    public static int[] detectSingleThumbnailGridBounds(int[] screenArgb, int screenW, int screenH) {
+        if (screenArgb == null || screenW < 120 || screenH < 240
+            || screenArgb.length < (long) screenW * screenH) {
+            return null;
+        }
+        int scanTop = (int) (screenH * 0.14);
+        int scanBottom = (int) (screenH * 0.82);
+        // Sample dominant background color from bottom-right/mid-right safe area of the grid region.
+        int bgSample = screenArgb[(scanBottom - 4) * screenW + (screenW - 8)];
+        int bgR = (bgSample >>> 16) & 0xFF;
+        int bgG = (bgSample >>> 8) & 0xFF;
+        int bgB = bgSample & 0xFF;
+
+        // Coarse cell map (2px..8px step) to detect contiguous foreground blocks.
+        int step = Math.max(4, Math.min(screenW, screenH) / 60);
+        int cols = screenW / step;
+        int rows = (scanBottom - scanTop) / step;
+        if (cols < 6 || rows < 6) return null;
+
+        boolean[][] fg = new boolean[rows][cols];
+        int fgCount = 0;
+        for (int r = 0; r < rows; r++) {
+            int y = scanTop + r * step + step / 2;
+            int rowOff = y * screenW;
+            for (int c = 0; c < cols; c++) {
+                int x = c * step + step / 2;
+                int px = screenArgb[rowOff + x];
+                int diff = Math.abs(((px >>> 16) & 0xFF) - bgR)
+                    + Math.abs(((px >>> 8) & 0xFF) - bgG)
+                    + Math.abs((px & 0xFF) - bgB);
+                if (diff > 36) {
+                    fg[r][c] = true;
+                    fgCount++;
+                }
+            }
+        }
+        if (fgCount < 4) return null;
+
+        // Connected components (4-neighborhood) to verify EXACTLY ONE substantial tile exists.
+        boolean[][] visited = new boolean[rows][cols];
+        int[] bestBox = null;
+        int substantialComponents = 0;
+        int minCompCells = Math.max(6, (cols * rows) / 60);
+        int[] qR = new int[rows * cols];
+        int[] qC = new int[rows * cols];
+
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                if (!fg[r][c] || visited[r][c]) continue;
+                int head = 0, tail = 0;
+                qR[tail] = r; qC[tail] = c; tail++;
+                visited[r][c] = true;
+                int minR = r, maxR = r, minC = c, maxC = c;
+                while (head < tail) {
+                    int cr = qR[head], cc = qC[head]; head++;
+                    if (cr < minR) minR = cr;
+                    if (cr > maxR) maxR = cr;
+                    if (cc < minC) minC = cc;
+                    if (cc > maxC) maxC = cc;
+                    if (cr > 0 && fg[cr - 1][cc] && !visited[cr - 1][cc]) {
+                        visited[cr - 1][cc] = true; qR[tail] = cr - 1; qC[tail] = cc; tail++;
+                    }
+                    if (cr + 1 < rows && fg[cr + 1][cc] && !visited[cr + 1][cc]) {
+                        visited[cr + 1][cc] = true; qR[tail] = cr + 1; qC[tail] = cc; tail++;
+                    }
+                    if (cc > 0 && fg[cr][cc - 1] && !visited[cr][cc - 1]) {
+                        visited[cr][cc - 1] = true; qR[tail] = cr; qC[tail] = cc - 1; tail++;
+                    }
+                    if (cc + 1 < cols && fg[cr][cc + 1] && !visited[cr][cc + 1]) {
+                        visited[cr][cc + 1] = true; qR[tail] = cr; qC[tail] = cc + 1; tail++;
+                    }
+                }
+                if (tail < minCompCells) continue;
+                int l = minC * step;
+                int t = scanTop + minR * step;
+                int right = Math.min(screenW, (maxC + 1) * step);
+                int bottom = Math.min(scanBottom, scanTop + (maxR + 1) * step);
+                int bw = right - l;
+                int bh = bottom - t;
+                // Thumbnail tiles in 1/2/3-column grids are roughly square (0.55..1.90) and 16%..60% of width.
+                double ratio = bw / (double) Math.max(1, bh);
+                if (bw < screenW * 0.16 || bw > screenW * 0.60) continue;
+                if (bh < screenW * 0.16 || bh > screenW * 0.72) continue;
+                if (ratio < 0.55 || ratio > 1.90) continue;
+                substantialComponents++;
+                bestBox = new int[]{l, t, right, bottom};
+            }
+        }
+        return substantialComponents == 1 ? bestBox : null;
+    }
+
     private static boolean isNearlyUniform(float[] rgb) {
         if (rgb == null || rgb.length < 3) return true;
         float r0 = rgb[0], g0 = rgb[1], b0 = rgb[2];

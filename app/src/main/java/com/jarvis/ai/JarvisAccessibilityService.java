@@ -1540,12 +1540,22 @@ public class JarvisAccessibilityService extends AccessibilityService {
         ChatGptSendIconDetector.Bounds hit;
         try {
             int w = bitmap.getWidth(), h = bitmap.getHeight();
+            int searchL = Math.max(w*3/4, composer.right-w/4);
+            int searchT = Math.max(composer.top, composer.bottom-w/5);
+            int searchR = Math.min(w, composer.right+w/5);
+            int searchB = composer.bottom+w/4;
             hit = ChatGptSendIconDetector.findMeta(bitmap::getPixel, w, h,
-                Math.max(w*3/4, composer.right-w/4), Math.max(composer.top, composer.bottom-w/5),
-                Math.min(w, composer.right+w/5), composer.bottom+w/4);
+                searchL, searchT, searchR, searchB);
+            if (hit == null && UiCheckHelper.isWhatsAppPackage(pkg)) {
+                hit = ChatGptSendIconDetector.findWhatsAppMetaSend(bitmap::getPixel, w, h,
+                    Math.max(w*2/3, composer.right-w/6),
+                    Math.max(0, composer.top-w/10),
+                    searchR,
+                    Math.min(h, composer.bottom+w/6));
+            }
         } finally { bitmap.recycle(); }
         if (hit == null || isAutomationOperationCancelled())
-            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique blue upward Send arrow.", pkg);
+            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique Meta AI Send icon.", pkg);
         ActionResult after = performInspectVisibleElements(pkg);
         if (!after.ok) return after;
         AutomationDriver.UiElementInfo current = matchingMetaAiDraft(
@@ -1559,7 +1569,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             item.put("className","MetaAiVisualSend"); item.put("enabled",true); item.put("clickable",true);
             item.put("left",hit.left); item.put("top",hit.top); item.put("right",hit.right); item.put("bottom",hit.bottom);
             out.put(item);
-            return ActionResult.successWithElements("Verified blue Meta AI Send arrow.",pkg,out);
+            return ActionResult.successWithElements("Verified Meta AI Send icon.",pkg,out);
         } catch (JSONException e) {
             return ActionResult.error(ResultCode.ACTION_FAILED,"Send bounds unavailable.",pkg);
         }
@@ -2163,9 +2173,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String expectedDisplayName,
         ActionCallback callback
     ) {
+        findFlowPickerVisualThumbnail(
+            context, expectedImagePath, expectedImageSha256, "", sceneNumber, expectedDisplayName, callback
+        );
+    }
+
+    /** Compares visible Photo Picker thumbnails against the verified source image and optional published JPEG fallback. */
+    public static void findFlowPickerVisualThumbnail(
+        Context context,
+        String expectedImagePath,
+        String expectedImageSha256,
+        String fallbackJpegRef,
+        int sceneNumber,
+        String expectedDisplayName,
+        ActionCallback callback
+    ) {
         runWorkerTask(context, callback, service ->
             service.performFindFlowPickerVisualThumbnail(
-                expectedImagePath, expectedImageSha256, sceneNumber, expectedDisplayName
+                expectedImagePath, expectedImageSha256, fallbackJpegRef, sceneNumber, expectedDisplayName
             )
         );
     }
@@ -2452,6 +2477,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private ActionResult performFindFlowPickerVisualThumbnail(
         String expectedImagePath,
         String expectedImageSha256,
+        String fallbackJpegRef,
         int sceneNumber,
         String expectedDisplayName
     ) {
@@ -2498,18 +2524,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
             safeRecycle(window.root);
         }
         List<AutomationDriver.UiElementInfo> tiles = UiCheckHelper.extractPickerThumbnailCandidates(nodes);
-        if (tiles.isEmpty()) {
-            return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No Photo Picker thumbnail tiles found.", pkg);
-        }
 
         Bitmap sourceBmp = decodeDownsampledBitmap(sourceFile, 256);
-        if (sourceBmp == null) {
+        Bitmap fallbackBmp = decodeBitmapFromRef(fallbackJpegRef, sourceFile.getAbsolutePath(), 256);
+        if (sourceBmp == null && fallbackBmp == null) {
             return ActionResult.error(ResultCode.ACTION_FAILED, "Cannot decode source scene image.", pkg);
         }
         Bitmap screenBmp = null;
         try {
             List<FlowPickerVisualMatcher.ImageSignature> references = new ArrayList<>();
-            addComposerRefsFromBitmap(references, sourceBmp);
+            if (sourceBmp != null) addComposerRefsFromBitmap(references, sourceBmp);
+            if (fallbackBmp != null) addComposerRefsFromBitmap(references, fallbackBmp);
 
             screenBmp = captureEphemeralScreen();
             if (screenBmp == null || isAutomationOperationCancelled()) {
@@ -2531,6 +2556,27 @@ public class JarvisAccessibilityService extends AccessibilityService {
             } catch (RuntimeException ignored) {}
             FlowPickerVisualMatcher.CoordTransform transform =
                 new FlowPickerVisualMatcher.CoordTransform(displayW, displayH, sw, sh, 0, 0);
+
+            if (tiles.isEmpty()) {
+                // Screenshot-based fallback for Android 16 Photo Picker grids that hide thumbnail nodes.
+                int[] fullPixels = new int[sw * sh];
+                screenBmp.getPixels(fullPixels, 0, sw, 0, 0, sw, sh);
+                int[] box = FlowPickerVisualMatcher.detectSingleThumbnailGridBounds(fullPixels, sw, sh);
+                if (box != null) {
+                    int dl = (int) Math.round(box[0] / transform.scaleX);
+                    int dt = (int) Math.round(box[1] / transform.scaleY);
+                    int dr = (int) Math.round(box[2] / transform.scaleX);
+                    int db = (int) Math.round(box[3] / transform.scaleY);
+                    tiles = new ArrayList<>();
+                    tiles.add(new AutomationDriver.UiElementInfo(
+                        "", "android.widget.ImageView", "", "", "", true, false, false, true, dl, dt, dr, db
+                    ));
+                }
+            }
+            if (tiles.isEmpty()) {
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No Photo Picker thumbnail tiles found.", pkg);
+            }
+
             List<FlowPickerVisualMatcher.CandidateThumbnail> candidates = new ArrayList<>();
             for (AutomationDriver.UiElementInfo tile : tiles) {
                 int[] coords = transform.mapBounds(tile.left, tile.top, tile.right, tile.bottom);
@@ -2586,7 +2632,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return ActionResult.error(ResultCode.ACTION_FAILED, "Visual match failed: " + e.getMessage(), pkg);
         } finally {
             if (screenBmp != null) screenBmp.recycle();
-            sourceBmp.recycle();
+            if (sourceBmp != null) sourceBmp.recycle();
+            if (fallbackBmp != null) fallbackBmp.recycle();
         }
     }
 

@@ -106,6 +106,15 @@ public class GoogleFlowStepAutomation {
         ) throws IOException {
             return null;
         }
+
+        /** Verifies project folder inventory strictly via MediaStore for single-canonical-image confirmation. */
+        default GoogleFlowImageHandoff.FolderInventoryResult inspectProjectFolderInventory(
+            String projectId,
+            int sceneNumber,
+            GoogleFlowImageHandoff.PublishResult expectedRecord
+        ) {
+            return null;
+        }
     }
 
     public interface ClipImportBridge {
@@ -182,6 +191,7 @@ public class GoogleFlowStepAutomation {
         String lastSuccessfulUiTransition = "";
         long idleTimeMs;
         String watchdogRecoveryStatus = "";
+        String expectedMediaStoreInventory = "";
         String promptFieldDetectionStatus = "";
         String promptFocusStatus = "";
         int expectedPromptLength;
@@ -326,6 +336,15 @@ public class GoogleFlowStepAutomation {
                 GoogleFlowImageHandoff.PublishResult priorPersisted
             ) throws IOException {
                 return realHandoff.publishJpegCompatibilityFallback(source, projectId, sceneNumber, priorPersisted);
+            }
+
+            @Override
+            public GoogleFlowImageHandoff.FolderInventoryResult inspectProjectFolderInventory(
+                String projectId,
+                int sceneNumber,
+                GoogleFlowImageHandoff.PublishResult expectedRecord
+            ) {
+                return realHandoff.inspectProjectFolderInventory(projectId, sceneNumber, expectedRecord);
             }
         };
         this.clipImportService = new ClipImportBridge() {
@@ -2747,6 +2766,19 @@ public class GoogleFlowStepAutomation {
         }
 
         String sourceAbsPath = verifiedImageFile != null ? verifiedImageFile.getAbsolutePath() : "";
+        GoogleFlowImageHandoff.PublishResult persistedPublishRecord = loadPersistedPublishResult(artifacts, sceneNumber);
+        String fallbackJpegRef = (persistedPublishRecord != null && persistedPublishRecord.jpegFallbackUri != null)
+            ? persistedPublishRecord.jpegFallbackUri
+            : "";
+        GoogleFlowImageHandoff.FolderInventoryResult folderInventory = null;
+        if (imageHandoff instanceof RichImageHandoffBridge) {
+            folderInventory = ((RichImageHandoffBridge) imageHandoff).inspectProjectFolderInventory(
+                projectId, sceneNumber, persistedPublishRecord
+            );
+            if (folderInventory != null) {
+                telemetry.expectedMediaStoreInventory = folderInventory.toSummaryString();
+            }
+        }
         FlowPhotoPickerNavigator navigator = new FlowPhotoPickerNavigator(
             driver, pollIntervalMs, Math.min(foregroundTimeoutMs, TRANSITION_TIMEOUT_MS),
             (name, folder) -> {
@@ -2764,6 +2796,8 @@ public class GoogleFlowStepAutomation {
             projectFolderName,
             sourceAbsPath,
             sourceImageSha256,
+            fallbackJpegRef,
+            folderInventory,
             new FlowPhotoPickerNavigator.StatusCallback() {
                 @Override
                 public void onUpdate(
@@ -2831,6 +2865,7 @@ public class GoogleFlowStepAutomation {
         if (!located.lastSuccessfulUiTransition.isEmpty()) telemetry.lastSuccessfulUiTransition = located.lastSuccessfulUiTransition;
         telemetry.idleTimeMs = located.idleTimeMs;
         if (!located.watchdogRecoveryStatus.isEmpty()) telemetry.watchdogRecoveryStatus = located.watchdogRecoveryStatus;
+        if (!located.expectedMediaStoreInventory.isEmpty()) telemetry.expectedMediaStoreInventory = located.expectedMediaStoreInventory;
 
         if (!located.found || located.element == null) {
             telemetry.imageUploadStatus = "PICKER_IMAGE_NOT_FOUND";
@@ -5537,6 +5572,12 @@ public class GoogleFlowStepAutomation {
         d.imageMatchMethod = t.imageMatchMethod;
         d.imageSelectionStatus = t.imageSelectionStatus;
         d.attachmentVerificationStatus = t.attachmentVerificationStatus;
+        if ("VERIFIED_VISUAL_MATCH".equals(t.attachmentVerificationStatus)
+            || "VERIFIED_COMBINED_EVIDENCE".equals(t.attachmentVerificationStatus)
+            || "VERIFIED_ATTACHED_INDICATOR".equals(t.attachmentVerificationStatus)
+            || "VERIFIED_THUMBNAIL_WITH_PICKER_EVIDENCE".equals(t.attachmentVerificationStatus)) {
+            d.actualAttachmentConfirmation = "CONFIRMED_IN_COMPOSER";
+        }
         d.recoveryAttempt = t.recoveryAttempt;
         d.nextAutomaticAction = t.nextAutomaticAction;
         d.uriReadable = t.uriReadable;
@@ -5558,6 +5599,7 @@ public class GoogleFlowStepAutomation {
         d.lastSuccessfulUiTransition = t.lastSuccessfulUiTransition;
         d.idleTimeMs = t.idleTimeMs;
         d.watchdogRecoveryStatus = t.watchdogRecoveryStatus;
+        d.expectedMediaStoreInventory = t.expectedMediaStoreInventory;
         d.promptFieldDetectionStatus = t.promptFieldDetectionStatus;
         d.promptFocusStatus = t.promptFocusStatus;
         d.expectedPromptLength = t.expectedPromptLength;

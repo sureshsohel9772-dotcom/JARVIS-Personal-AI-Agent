@@ -256,6 +256,17 @@ public final class UiCheckHelper {
         return false;
     }
 
+    public static boolean isWhatsAppPackage(String targetPackage) {
+        if (targetPackage == null || targetPackage.trim().isEmpty()) {
+            return false;
+        }
+        String pkg = targetPackage.trim().toLowerCase(Locale.ROOT);
+        return "com.whatsapp".equals(pkg)
+            || "com.whatsapp.w4b".equals(pkg)
+            || pkg.startsWith("com.whatsapp.")
+            || pkg.endsWith(".whatsapp");
+    }
+
     public static boolean isWrongForegroundForMetaAi(String targetPackage) {
         if (targetPackage == null || targetPackage.trim().isEmpty()) {
             return true;
@@ -325,6 +336,26 @@ public final class UiCheckHelper {
         List<UiElementInfo> elements
     ) {
         if (isWrongForegroundForMetaAi(targetPackage)) {
+            return false;
+        }
+        if (isWhatsAppPackage(targetPackage)) {
+            if (elements == null || elements.isEmpty()) {
+                return false;
+            }
+            for (UiElementInfo el : elements) {
+                if (el == null) {
+                    continue;
+                }
+                String combined = combinedLower(el);
+                if (combined.contains("meta ai")
+                    || combined.contains("meta.ai")
+                    || combined.contains("ask meta ai")
+                    || combined.contains("imagine with meta")
+                    || combined.contains("message meta ai")
+                    || combined.contains("llama")) {
+                    return true;
+                }
+            }
             return false;
         }
         if (!JarvisAccessibilityService.PKG_CHROME.equals(targetPackage)) {
@@ -1013,7 +1044,7 @@ public final class UiCheckHelper {
         String desc = (el.contentDesc == null ? "" : el.contentDesc).trim().toLowerCase(Locale.ROOT);
         String vid = (el.viewId == null ? "" : el.viewId).trim().toLowerCase(Locale.ROOT);
         String txt = (el.text == null ? "" : el.text).trim().toLowerCase(Locale.ROOT);
-        return desc.contains("navigate up") || desc.equals("back") || desc.contains("go back")
+        return desc.contains("navigate up") || desc.contains("navigate back") || desc.equals("back") || desc.contains("go back")
             || txt.equals("back")
             || vid.contains("back_button") || vid.contains("nav_back") || vid.contains("navigate_up");
     }
@@ -1684,8 +1715,13 @@ public final class UiCheckHelper {
             }
             boolean inHeader = (el.bottom <= el.top) || el.top <= headerLimit;
             if (inHeader && !el.editable) {
+                String projNorm = projLower.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
+                String txtNorm = txt.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
+                String descNorm = desc.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
                 boolean matchesProj = !projLower.isEmpty() && (txt.equals(projLower) || txt.contains(projLower)
-                    || desc.equals(projLower) || desc.contains(projLower));
+                    || desc.equals(projLower) || desc.contains(projLower)
+                    || (!projNorm.isEmpty() && (txtNorm.equals(projNorm) || txtNorm.contains(projNorm)
+                        || descNorm.equals(projNorm) || descNorm.contains(projNorm))));
                 boolean matchesJarvis = txt.equals("jarvis_flow") || txt.equals("jarvis flow")
                     || desc.equals("jarvis_flow") || desc.equals("jarvis flow")
                     || (txt.contains("jarvis_flow") && !el.clickable)
@@ -1723,10 +1759,17 @@ public final class UiCheckHelper {
         return false;
     }
 
+    public static boolean isPhotoTakenAccessibilityLabel(String label) {
+        if (label == null) {
+            return false;
+        }
+        String norm = label.toLowerCase(Locale.ROOT).trim();
+        return norm.startsWith("photo taken on ") || norm.contains(" photo taken on ")
+            || norm.startsWith("image taken on ") || norm.contains(" image taken on ");
+    }
+
     private static boolean isPickerPhotoDateLabel(UiElementInfo el) {
-        String label = (el.text + " " + el.contentDesc).toLowerCase(Locale.ROOT).trim();
-        return label.startsWith("photo taken on ") || label.contains(" photo taken on ")
-            || label.startsWith("image taken on ") || label.contains(" image taken on ");
+        return el != null && isPhotoTakenAccessibilityLabel(el.text + " " + el.contentDesc);
     }
 
     /** Only for a separately verified singleton MediaStore inventory, never the general gallery. */
@@ -2711,46 +2754,98 @@ public final class UiCheckHelper {
         return new FlowGenerateButtonLookup(null, "NOT_FOUND");
     }
 
+    public static boolean isMetaAiSendLabelMatch(UiElementInfo el) {
+        if (el == null) {
+            return false;
+        }
+        String combined = combinedLower(el);
+        if (combined.contains("stop")
+            || combined.contains("voice")
+            || combined.contains("mic")
+            || combined.contains("record")
+            || combined.contains("attach")
+            || combined.contains("camera")
+            || combined.contains("emoji")
+            || combined.contains("sticker")
+            || combined.contains("gif")
+            || combined.contains("close")
+            || combined.contains("cancel")
+            || combined.contains("search")
+            || combined.contains("menu")) {
+            return false;
+        }
+        String viewIdLower = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+        return viewIdLower.contains(":id/send")
+            || viewIdLower.contains("send_button")
+            || viewIdLower.contains("btn_send")
+            || viewIdLower.contains("compose_send")
+            || viewIdLower.contains("action_send")
+            || viewIdLower.contains("input_send")
+            || viewIdLower.contains("msg_send")
+            || viewIdLower.contains("send_container")
+            || combined.contains("send")
+            || combined.contains("submit")
+            || combined.contains("भेजें")
+            || combined.contains("सेंड")
+            || combined.contains("ask meta ai")
+            || combined.contains("generate")
+            || combined.contains("create");
+    }
+
     public static UiElementInfo findEnabledSendButton(List<UiElementInfo> elements) {
         if (elements == null || elements.isEmpty()) {
             return null;
         }
-        UiElementInfo fallbackCreateBtn = null;
+        UiElementInfo best = null;
+        int bestPriority = Integer.MAX_VALUE;
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) {
                 continue;
             }
-            String combined = combinedLower(el);
-            if (combined.contains("stop")
-                || combined.contains("voice")
-                || combined.contains("mic")
-                || combined.contains("record")
-                || combined.contains("attach")
-                || combined.contains("camera")) {
+            if (!isMetaAiSendLabelMatch(el)) {
                 continue;
             }
             boolean hasButtonIdentity = el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty();
             if (!hasButtonIdentity) {
                 continue;
             }
-            if (combined.contains("send")
+            String viewIdLower = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+            String combined = combinedLower(el);
+            int priority;
+            if (viewIdLower.contains(":id/send")
+                || viewIdLower.contains("send_button")
+                || viewIdLower.contains("btn_send")
+                || viewIdLower.contains("compose_send")
+                || viewIdLower.contains("action_send")
+                || viewIdLower.contains("input_send")
+                || viewIdLower.contains("msg_send")
+                || viewIdLower.contains("send_container")) {
+                priority = 1;
+            } else if (combined.contains("send")
                 || combined.contains("submit")
-                || el.viewId.toLowerCase(Locale.ROOT).contains("send")) {
-                return el;
+                || combined.contains("भेजें")
+                || combined.contains("सेंड")
+                || combined.contains("ask meta ai")) {
+                priority = 2;
+            } else {
+                priority = 3;
             }
-            if (fallbackCreateBtn == null
-                && (combined.contains("generate") || combined.contains("create"))) {
-                fallbackCreateBtn = el;
+            if (el.clickable) {
+                priority -= 1;
+            }
+            if (priority < bestPriority) {
+                bestPriority = priority;
+                best = el;
             }
         }
-        return fallbackCreateBtn;
+        return best != null ? resolveClickableParentBounds(elements, best) : null;
     }
 
     /**
-     * Finds Meta AI's composer Send/Generate control. Some Meta AI builds expose the
-     * arrow icon as an unlabeled ImageButton/View, so text-only selectors are insufficient.
-     * The geometric fallback is deliberately constrained to a small clickable control
-     * beside the verified composer; it never taps an arbitrary screen coordinate.
+     * Finds Meta AI's composer Send/Generate control. Some Meta AI and WhatsApp Clone builds expose
+     * the arrow icon as an unlabeled ImageButton/View/FrameLayout, so text-only selectors are insufficient.
+     * The geometric fallback is deliberately constrained to a small clickable control beside the verified
+     * composer; it never taps an arbitrary screen coordinate.
      */
     public static UiElementInfo findEnabledSendButtonForComposer(
         List<UiElementInfo> elements,
@@ -2769,13 +2864,16 @@ public final class UiCheckHelper {
         double bestScore = Double.MAX_VALUE;
         double composerCenterY = (composer.top + composer.bottom) / 2.0;
         for (UiElementInfo el : elements) {
-            if (el == null || !el.enabled || !el.clickable || el.editable
+            if (el == null || !el.enabled || el.editable
                 || el.left < 0 || el.top < 0 || el.right <= el.left || el.bottom <= el.top) {
+                continue;
+            }
+            if (!el.clickable) {
                 continue;
             }
             int width = el.right - el.left;
             int height = el.bottom - el.top;
-            if (width < 20 || height < 20 || width > 160 || height > 160) {
+            if (width < 20 || height < 20 || width > 240 || height > 240) {
                 continue;
             }
             String identity = combinedLower(el);
@@ -2783,31 +2881,106 @@ public final class UiCheckHelper {
                 || identity.contains("photo") || identity.contains("image picker")
                 || identity.contains("microphone") || identity.contains("mic")
                 || identity.contains("voice") || identity.contains("record")
+                || identity.contains("emoji") || identity.contains("sticker")
+                || identity.contains("gif") || identity.contains("stop")
                 || identity.contains("close") || identity.contains("cancel")
                 || identity.contains("search") || identity.contains("menu")) {
                 continue;
             }
             String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
-            if (!(cls.contains("button") || cls.contains("imageview") || cls.endsWith(".view"))) {
+            if (!(cls.contains("button")
+                || cls.contains("imageview")
+                || cls.endsWith(".view")
+                || cls.contains("framelayout")
+                || cls.contains("relativelayout")
+                || cls.contains("linearlayout")
+                || cls.contains("viewgroup"))) {
                 continue;
             }
 
             double centerX = (el.left + el.right) / 2.0;
             double centerY = (el.top + el.bottom) / 2.0;
-            // Meta AI's submit icon sits at the lower/right edge of the prompt composer.
-            if (centerX < composer.right - 180
-                || centerY < composer.top - 45
-                || centerY > composer.bottom + 65) {
+            // Meta AI / WhatsApp submit icon sits beside the right edge of the prompt composer.
+            if (centerX < composer.right - 220
+                || centerX > composer.right + 320
+                || centerY < composer.top - 70
+                || centerY > composer.bottom + 85) {
                 continue;
             }
             double score = Math.abs(centerY - composerCenterY)
-                + Math.max(0.0, composer.right - centerX) * 0.25;
+                + Math.abs(centerX - (composer.right + width * 0.5)) * 0.25;
             if (score < bestScore) {
                 best = el;
                 bestScore = score;
             }
         }
-        return best;
+        return best != null ? resolveClickableParentBounds(elements, best) : null;
+    }
+
+    private static String normalizeComparableText(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
+    /** Returns true when the live composer input still contains the expected prompt draft. */
+    public static boolean isComposerShowingPrompt(List<UiElementInfo> elements, String expectedPrompt) {
+        String normExpected = normalizeComparableText(expectedPrompt);
+        if (elements == null || elements.isEmpty() || normExpected.isEmpty()) {
+            return false;
+        }
+        UiElementInfo input = findPromptInputField(elements);
+        if (input == null) {
+            return false;
+        }
+        String normActual = normalizeComparableText(input.text);
+        if (normActual.isEmpty()) {
+            return false;
+        }
+        String normHint = normalizeComparableText(input.hintText);
+        if (!normHint.isEmpty() && normActual.equals(normHint)) {
+            return false;
+        }
+        if (normActual.equals(normExpected)) {
+            return true;
+        }
+        if (normExpected.length() < 18) {
+            return normActual.contains(normExpected);
+        }
+        String probe = normExpected.length() > 42 ? normExpected.substring(0, 42) : normExpected;
+        return normActual.contains(probe) || (normActual.length() >= 18 && normExpected.startsWith(normActual));
+    }
+
+    /**
+     * Returns true when there is positive evidence that the expected prompt was submitted:
+     * it is no longer sitting in the composer AND either generation is actively running
+     * or the prompt is visible as a sent non-editable message bubble.
+     */
+    public static boolean hasPromptLeftComposerOrSubmitted(List<UiElementInfo> elements, String expectedPrompt) {
+        String normExpected = normalizeComparableText(expectedPrompt);
+        if (elements == null || elements.isEmpty() || normExpected.isEmpty()) {
+            return false;
+        }
+        if (isComposerShowingPrompt(elements, expectedPrompt)) {
+            return false;
+        }
+        if (isGenerationStillInProgress(elements)) {
+            return true;
+        }
+        if (normExpected.length() >= 18) {
+            String probe = normExpected.length() > 42 ? normExpected.substring(0, 42) : normExpected;
+            for (UiElementInfo el : elements) {
+                if (el == null || el.editable) {
+                    continue;
+                }
+                String bubble = normalizeComparableText(el.text);
+                if (bubble.length() >= 18 && (bubble.contains(probe) || normExpected.startsWith(bubble))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static String selectorDescription(UiElementInfo el) {

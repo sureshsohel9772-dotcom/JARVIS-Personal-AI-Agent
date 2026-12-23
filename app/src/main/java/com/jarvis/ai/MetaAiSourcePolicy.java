@@ -7,15 +7,27 @@ import org.json.JSONObject;
 /** Explicit user-selected source; never rotate accounts or retry a quota refusal. */
 final class MetaAiSourcePolicy {
     static final String SOURCE_KEY = "metaAiImageSource";
+    static final String MODE_KEY = "whatsappCloneMode";
+    static final String MODE_AUTO = "AUTO";
+    static final String MODE_MANUAL = "MANUAL";
     static final String WHATSAPP_CLONE = "WHATSAPP_CLONE_HANDOFF";
     static final String LIMIT_REASON = "META_AI_LIMIT_REACHED";
     static final String CLONE_WAIT_REASON = "WHATSAPP_CLONE_IMAGE_REQUIRED";
+    static final String CLONE_AUTO_WAIT_REASON = "WHATSAPP_CLONE_AUTO_ACTIVE";
     static final String LIMIT_HINT = "Meta AI की limit खत्म है। Limit reset होने तक रुकें, या अगर आपके WhatsApp Meta AI में image सुविधा उपलब्ध है तो Clone mode चुनें।";
 
     private MetaAiSourcePolicy() {}
 
     static boolean isClone(JSONObject artifacts) {
         return artifacts != null && WHATSAPP_CLONE.equals(artifacts.optString(SOURCE_KEY, ""));
+    }
+
+    static boolean isCloneAuto(JSONObject artifacts) {
+        return isClone(artifacts) && MODE_AUTO.equalsIgnoreCase(artifacts.optString(MODE_KEY, "").trim());
+    }
+
+    static boolean isCloneManual(JSONObject artifacts) {
+        return isClone(artifacts) && !isCloneAuto(artifacts);
     }
 
     static boolean isQuotaExhausted(List<AutomationDriver.UiElementInfo> elements) {

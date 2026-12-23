@@ -112,6 +112,50 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             MediaStoreImageScanner.createAndroidScanner(appContext, 600L),
             new ImageArtifactImporter(appContext, projectRepository, artifactVerifier)
         );
+        this.metaAiAutomation.setCloneAutoLauncher((projectId, sceneNumber, prompt) -> {
+            boolean active = WhatsAppCloneSceneAssist.isRunning();
+            String launchFailure = "";
+            String launchDetail = "";
+            if (!active) {
+                boolean started = JarvisAccessibilityService.startCloneSceneAssist(projectId, sceneNumber, prompt);
+                active = started;
+                if (!started) {
+                    launchFailure = "ACCESSIBILITY_SERVICE_UNAVAILABLE";
+                    launchDetail = "Accessibility Service unavailable or another Clone session is already running. Enable JARVIS Accessibility and press Resume.";
+                }
+            }
+            JSONObject res = WhatsAppCloneSceneAssist.result();
+            String stage = res != null ? res.optString("stage", WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE) : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
+            String status = res != null ? res.optString("status", "") : "";
+            String failureReason = !launchFailure.isEmpty()
+                ? launchFailure
+                : (res != null ? res.optString("failureReason", "") : "");
+            String detail = !launchDetail.isEmpty()
+                ? launchDetail
+                : (res != null ? res.optString("detail", "") : "");
+            String sendBounds = res != null ? res.optString("sendBounds", "") : "";
+            String sendMethod = res != null ? res.optString("sendMethod", "") : "";
+            String gestureResult = res != null ? res.optString("gestureResult", "") : "";
+            StringBuilder trace = new StringBuilder();
+            JSONArray stages = res != null ? res.optJSONArray("stages") : null;
+            if (stages != null) {
+                for (int i = 0; i < stages.length(); i++) {
+                    if (i > 0) trace.append(" > ");
+                    trace.append(stages.optString(i, ""));
+                }
+            }
+            return new MetaAiStepAutomation.CloneAutoLaunchResult(
+                active,
+                stage,
+                status,
+                failureReason,
+                detail,
+                sendBounds,
+                sendMethod,
+                gestureResult,
+                trace.toString()
+            );
+        });
         finalEditor=new LocalFinalVideoService(projectRepository,artifactVerifier,new AndroidLocalFinalExporter(appContext),appContext.getCacheDir());
         finalPublisher=new LocalFinalVideoPublisher(appContext);
     }

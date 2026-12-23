@@ -67,6 +67,49 @@ public class MetaAiStepAutomation {
     private final long generationWaitMs;
     private final long mediaStoreWaitMs;
     private final long pollIntervalMs;
+    private volatile CloneAutoLauncher cloneAutoLauncher;
+
+    public static final class CloneAutoLaunchResult {
+        public final boolean active;
+        public final String stage;
+        public final String status;
+        public final String failureReason;
+        public final String detail;
+        public final String sendBounds;
+        public final String sendMethod;
+        public final String gestureResult;
+        public final String stagesSummary;
+
+        public CloneAutoLaunchResult(
+            boolean active,
+            String stage,
+            String status,
+            String failureReason,
+            String detail,
+            String sendBounds,
+            String sendMethod,
+            String gestureResult,
+            String stagesSummary
+        ) {
+            this.active = active;
+            this.stage = stage != null ? stage : "";
+            this.status = status != null ? status : "";
+            this.failureReason = failureReason != null ? failureReason : "";
+            this.detail = detail != null ? detail : "";
+            this.sendBounds = sendBounds != null ? sendBounds : "";
+            this.sendMethod = sendMethod != null ? sendMethod : "";
+            this.gestureResult = gestureResult != null ? gestureResult : "";
+            this.stagesSummary = stagesSummary != null ? stagesSummary : "";
+        }
+    }
+
+    public interface CloneAutoLauncher {
+        CloneAutoLaunchResult ensureRunning(String projectId, int sceneNumber, String prompt);
+    }
+
+    public void setCloneAutoLauncher(CloneAutoLauncher launcher) {
+        this.cloneAutoLauncher = launcher;
+    }
 
     public MetaAiStepAutomation(
         ProjectRepository projectRepository,
@@ -232,6 +275,43 @@ public class MetaAiStepAutomation {
         // launch main WhatsApp, inspect private chats, or return to native Meta AI.
         // An explicit picker import is the authoritative source image handoff.
         if (MetaAiSourcePolicy.isClone(artifacts)) {
+            if (MetaAiSourcePolicy.isCloneAuto(artifacts) && cloneAutoLauncher != null) {
+                diag.expectedTargetApp = "whatsapp_clone_auto";
+                diag.resolvedTargetPackage = "";
+                CloneAutoLaunchResult r = cloneAutoLauncher.ensureRunning(
+                    projectId, currentSceneNumber, prompts.get(nextPromptIndex));
+                if (r == null) {
+                    r = new CloneAutoLaunchResult(false, WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE,
+                        "CLONE_AUTO_LAUNCH_FAILED", "CLONE_AUTO_LAUNCH_FAILED",
+                        "Unable to start WhatsApp Meta AI Auto session.", "", "", "", "");
+                }
+                String stage = !r.stage.isEmpty() ? r.stage : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
+                String reason = !r.failureReason.isEmpty()
+                    ? r.failureReason
+                    : MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON;
+                String detail = !r.detail.isEmpty()
+                    ? r.detail
+                    : "Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + currentSceneNumber + ".";
+                diag.promptSubmissionStatus = stage;
+                diag.clickResult = r.gestureResult.isEmpty() ? r.sendMethod : (r.sendMethod + "/" + r.gestureResult);
+                diag.lastSuccessfulUiTransition = r.stagesSummary;
+                diag.selectionEvidence = r.sendBounds;
+                String nextActionText = stage
+                    + (r.sendMethod.isEmpty() ? "" : " · method=" + r.sendMethod)
+                    + (r.sendBounds.isEmpty() ? "" : " · bounds=" + r.sendBounds)
+                    + (r.gestureResult.isEmpty() ? "" : " · gesture=" + r.gestureResult)
+                    + (r.stagesSummary.isEmpty() ? "" : " · trace=" + r.stagesSummary);
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                    stage, r.status.isEmpty() ? "WAITING_CHAT" : r.status,
+                    r.active ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
+                    existingSummary.verifiedCount, reason, nextActionText);
+                return StepOutcome.waitingUser(
+                    "WhatsApp Meta AI Auto · Scene " + currentSceneNumber + "/" + prompts.size()
+                        + " [" + stage + "]: " + detail,
+                    reason,
+                    nextActionText
+                );
+            }
             diag.expectedTargetApp = "whatsapp_clone_manual";
             diag.resolvedTargetPackage = "";
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,

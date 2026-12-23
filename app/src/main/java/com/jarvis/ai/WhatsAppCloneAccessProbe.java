@@ -76,7 +76,7 @@ final class WhatsAppCloneAccessProbe {
         try {
             root = service.getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
-                if (PACKAGE.contentEquals(root.getPackageName())) {
+                if (UiCheckHelper.isWhatsAppPackage(root.getPackageName().toString())) {
                     AccessibilityNodeInfo found = root;
                     root = null;
                     return found;
@@ -92,13 +92,13 @@ final class WhatsAppCloneAccessProbe {
             windows = service.getWindows();
             if (windows == null) return null;
             for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
-                if (w == null || !w.isActive() || !w.isFocused()
+                if (w == null || !w.isActive()
                     || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
                 AccessibilityNodeInfo candidate = null;
                 try {
                     candidate = w.getRoot();
                     if (candidate != null && candidate.getPackageName() != null
-                        && PACKAGE.contentEquals(candidate.getPackageName())) {
+                        && UiCheckHelper.isWhatsAppPackage(candidate.getPackageName().toString())) {
                         if (found != null) {
                             // Multiple candidate roots are ambiguous.
                             JarvisAccessibilityService.safeRecycle(found);
@@ -153,7 +153,7 @@ final class WhatsAppCloneAccessProbe {
             if(root.getWindowId()!=windowId)return false;
             Rect bounds=new Rect();root.getBoundsInScreen(bounds);
             if(bounds.width()<=0||bounds.height()<=0)return false;
-            return inspectHeader(root,bounds.top+Math.round(bounds.height()*.12f)).meta;
+            return inspectHeader(root,bounds.top+Math.round(bounds.height()*.15f)).meta;
         } catch(RuntimeException ignored){return false;}
         finally{JarvisAccessibilityService.safeRecycle(root);}
     }
@@ -163,7 +163,8 @@ final class WhatsAppCloneAccessProbe {
         try {
             root = service.getRootInActiveWindow();
             // Only look at package identity in any other foreground app.
-            if (root == null || !PACKAGE.contentEquals(root.getPackageName() == null ? "" : root.getPackageName())) {
+            if (root == null || root.getPackageName() == null
+                || !UiCheckHelper.isWhatsAppPackage(root.getPackageName().toString())) {
                 return new Snapshot("SAMPLE", false, false, false, false, false);
             }
             Rect bounds = new Rect();
@@ -171,7 +172,7 @@ final class WhatsAppCloneAccessProbe {
             if (bounds.width() <= 0 || bounds.height() <= 0) {
                 return new Snapshot("SAMPLE", true, false, false, false, false);
             }
-            int topLimit = bounds.top + Math.round(bounds.height() * 0.12f);
+            int topLimit = bounds.top + Math.round(bounds.height() * 0.15f);
             int bottomStart = bounds.top + Math.round(bounds.height() * 0.65f);
             Header header = inspectHeader(root, topLimit);
             if (!header.meta) {
@@ -255,16 +256,19 @@ final class WhatsAppCloneAccessProbe {
     }
 
     static boolean isMetaLabel(CharSequence value) {
-        String v = normalize(value);
+        String v = normalize(value).replaceAll("\\s+", " ");
         return v.equals("meta ai") || v.equals("meta ai, verified") || v.equals("meta ai, verified business")
-            || v.equals("meta ai, today") || v.equals("meta ai\ntoday");
+            || v.equals("meta ai, verified account") || v.equals("meta ai verified")
+            || v.equals("meta ai • verified") || v.equals("meta ai, today") || v.equals("meta ai today");
     }
 
     static boolean isVerifiedLabel(CharSequence value) {
-        String v = normalize(value);
-        return v.equals("verified") || v.equals("verified badge") || v.equals("verified business")
-            || v.equals("verified business account") || v.equals("official business account")
-            || v.equals("meta ai, verified") || v.equals("meta ai, verified business")
+        String v = normalize(value).replaceAll("\\s+", " ");
+        return v.equals("verified") || v.equals("verified account") || v.equals("verified badge")
+            || v.equals("verified business") || v.equals("verified business account")
+            || v.equals("official business account") || v.equals("meta ai, verified")
+            || v.equals("meta ai, verified business") || v.equals("meta ai, verified account")
+            || v.equals("meta ai verified") || v.equals("meta ai • verified")
             || v.equals("सत्यापित") || v.equals("सत्यापित बिज़नेस");
     }
 

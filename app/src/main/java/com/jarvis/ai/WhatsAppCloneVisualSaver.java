@@ -47,7 +47,8 @@ final class WhatsAppCloneVisualSaver {
         TaskModels.TaskSnapshot snapshot=runtime.getTaskEngine().getSnapshot();
         TaskModels.TaskRecord task=snapshot.currentTask;
         TaskModels.TaskStepRecord step=task==null?null:task.getCurrentStep();
-        if(task==null||!projectId.equals(task.projectId)||task.state!=TaskModels.TaskState.WAITING_USER
+        if(task==null||!projectId.equals(task.projectId)
+            ||(task.state!=TaskModels.TaskState.WAITING_USER&&task.state!=TaskModels.TaskState.RUNNING)
             ||step==null||!TaskModels.ProductionStepType.META_AI_IMAGE_GENERATION.name().equals(step.stepKey))return false;
         JSONObject a=runtime.getProjectRepository().loadWorkflowArtifacts(projectId);
         JSONArray images=a==null?null:a.optJSONArray("generatedImages");
@@ -169,7 +170,7 @@ final class WhatsAppCloneVisualSaver {
         if(row==null||row.isPending||row.sizeBytes<=0)return false;
         String path=row.relativePath.toLowerCase(Locale.ROOT);
         String bucket=row.bucketDisplayName.toLowerCase(Locale.ROOT);
-        return "com.whatsapp".equals(row.ownerPackage)||path.contains("/whatsapp/")||path.startsWith("whatsapp/")
+        return UiCheckHelper.isWhatsAppPackage(row.ownerPackage)||path.contains("/whatsapp/")||path.startsWith("whatsapp/")
             ||bucket.equals("whatsapp images");
     }
 

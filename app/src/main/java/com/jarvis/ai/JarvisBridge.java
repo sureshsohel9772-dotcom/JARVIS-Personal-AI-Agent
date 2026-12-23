@@ -1838,6 +1838,12 @@ public class JarvisBridge {
                     MetaAiStepAutomation.ClonePrompt p=MetaAiStepAutomation.prepareClonePrompt(repo,new ArtifactVerifier(),projectId);
                     if(!p.ok()){ok=false;detail=p.error;}
                     else{
+                        repo.updateWorkflowArtifacts(projectId, artifacts -> {
+                            try {
+                                artifacts.put(MetaAiSourcePolicy.MODE_KEY, MetaAiSourcePolicy.MODE_AUTO);
+                                artifacts.put("whatsappCloneAutoConfirmedOfficialChat", true);
+                            } catch (JSONException ignored) {}
+                        });
                         ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
                         detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। JARVIS matching prompt, new image, Download और verification के बाद उसी chat में अगले scene पर बढ़ेगा। पहचान असफल हो या limit आए तो रुकेगा।"
                             :"Accessibility unavailable or another session running.";
@@ -1934,8 +1940,11 @@ public class JarvisBridge {
                 WhatsAppCloneAccessProbe.cancel();
                 WhatsAppCloneVisualSaver.cancel();
                 WhatsAppCloneSceneAssist.cancel();
-                boolean saved = repo.updateWorkflowArtifacts(projectId,
-                    artifacts -> artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY));
+                boolean saved = repo.updateWorkflowArtifacts(projectId, artifacts -> {
+                    artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY);
+                    artifacts.remove(MetaAiSourcePolicy.MODE_KEY);
+                    artifacts.remove("whatsappCloneAutoConfirmedOfficialChat");
+                });
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
                     saved ? "NATIVE_META_SELECTED" : "SOURCE_SAVE_FAILED",
                     saved ? "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।" : "Source save failed."));
@@ -1952,6 +1961,12 @@ public class JarvisBridge {
                     "CLONE_HANDOFF_NOT_READY", next.error));
                 return;
             }
+            repo.updateWorkflowArtifacts(projectId, artifacts -> {
+                try {
+                    artifacts.put(MetaAiSourcePolicy.MODE_KEY, MetaAiSourcePolicy.MODE_MANUAL);
+                    artifacts.remove("whatsappCloneAutoConfirmedOfficialChat");
+                } catch (JSONException ignored) {}
+            });
             activity.runOnUiThread(() -> {
                 if (!isWaitingImageStep(engine.getSnapshot(), projectId)) {
                     deliverResponse(replyProxy, buildSimplePayload(requestId, action, false,

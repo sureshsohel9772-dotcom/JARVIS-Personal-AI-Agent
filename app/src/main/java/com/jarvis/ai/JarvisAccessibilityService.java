@@ -893,6 +893,92 @@ public class JarvisAccessibilityService extends AccessibilityService {
         catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
     }
 
+    /**
+     * Dispatches a single verified Accessibility gesture tap on the Send button inside the active
+     * official Meta AI WhatsApp/Clone chat window. Coordinates are computed dynamically from detected
+     * button bounds scaled to live display dimensions — zero hardcoded coordinates.
+     * Returns explicit outcome code: GESTURE_COMPLETED, GESTURE_CANCELLED, GESTURE_DISPATCH_FAILED,
+     * WINDOW_CHANGED, SESSION_STOPPED, STALE_CAPTURE, DISPLAY_UNAVAILABLE, OUT_OF_BOUNDS, or TIMEOUT.
+     */
+    String tapCloneChatSend(int windowId, int x, int y, int sourceWidth, int sourceHeight,
+                            long capturedElapsedMs, String projectId, int scene) {
+        if (Build.VERSION.SDK_INT < 24) return "GESTURE_API_UNSUPPORTED";
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> outcome = new AtomicReference<>("TIMEOUT");
+        AtomicBoolean expired = new AtomicBoolean(false);
+        getMainHandler().post(() -> {
+            long age = android.os.SystemClock.elapsedRealtime() - capturedElapsedMs;
+            if (expired.get()) { latch.countDown(); return; }
+            if (age < 0 || age > 4000L) { outcome.set("STALE_CAPTURE"); latch.countDown(); return; }
+            if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) { outcome.set("SESSION_STOPPED"); latch.countDown(); return; }
+            if (!WhatsAppCloneSceneAssist.sameForeground(this, windowId)
+                || !WhatsAppCloneAccessProbe.hasMetaViewerHeader(this, windowId)) {
+                outcome.set("WINDOW_CHANGED");
+                latch.countDown();
+                return;
+            }
+            try {
+                int dispW = 0, dispH = 0;
+                WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        Rect b = wm.getCurrentWindowMetrics().getBounds();
+                        dispW = b.width();
+                        dispH = b.height();
+                    } else {
+                        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+                        wm.getDefaultDisplay().getRealMetrics(m);
+                        dispW = m.widthPixels;
+                        dispH = m.heightPixels;
+                    }
+                }
+                if (dispW <= 0 || dispH <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
+                    outcome.set("DISPLAY_UNAVAILABLE");
+                    latch.countDown();
+                    return;
+                }
+                float tapX = (x / (float) sourceWidth) * dispW;
+                float tapY = (y / (float) sourceHeight) * dispH;
+                if (tapX <= 0f || tapY <= 0f || tapX >= dispW || tapY >= dispH) {
+                    outcome.set("OUT_OF_BOUNDS");
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(tapX, tapY);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 70))
+                    .build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        outcome.set("GESTURE_COMPLETED");
+                        latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) {
+                        outcome.set("GESTURE_CANCELLED");
+                        latch.countDown();
+                    }
+                }, getMainHandler());
+                if (!dispatched) {
+                    outcome.set("GESTURE_DISPATCH_FAILED");
+                    latch.countDown();
+                }
+            } catch (RuntimeException e) {
+                outcome.set("GESTURE_EXCEPTION_" + e.getClass().getSimpleName());
+                latch.countDown();
+            }
+        });
+        try {
+            boolean finished = latch.await(2500L, TimeUnit.MILLISECONDS);
+            expired.set(true);
+            return finished ? outcome.get() : "GESTURE_CALLBACK_TIMEOUT";
+        } catch (InterruptedException e) {
+            expired.set(true);
+            Thread.currentThread().interrupt();
+            return "GESTURE_INTERRUPTED";
+        }
+    }
+
     // Return only from the just-saved, visually matched Meta AI viewer;
     // never navigate any chat list or open any other chat.
     boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)

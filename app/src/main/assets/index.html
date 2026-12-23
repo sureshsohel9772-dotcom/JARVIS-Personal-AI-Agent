@@ -2151,7 +2151,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
           " | Internal Animation: " + prepared + "/" + (artifacts.sceneCount || 0) + " images prepared",
         (previousFinal ? "• Previous verified MP4 (new render pending): " : "• Final MP4: ") + finalLine
       ];
-      if (artifacts.metaAiImageSource === "WHATSAPP_CLONE_HANDOFF" && images < imgPrompts) lines.push("• Image source: WhatsApp Clone · Automatic / manual · next Scene " + (images + 1));
+      if (artifacts.metaAiImageSource === "WHATSAPP_CLONE_HANDOFF" && images < imgPrompts) lines.push("• Image source: WhatsApp Clone · " + (artifacts.whatsappCloneMode === "AUTO" ? "AUTO" : "MANUAL") + " · next Scene " + (images + 1));
       if (finalVid && finalVid.inputRoute === "META_IMAGES_DIRECT_V1") lines.push("• Direct native render: original images + voice-over, no external video clips");
       if (finalVid && finalVid.galleryVerified && finalVid.galleryFolder) lines.push("• Gallery: " + escapeHtmlSafe(finalVid.galleryFolder + finalVid.fileName));
       if (finalVid && finalVid.source === "jarvis_local_editor") lines.push(["SAMPLE4_NATIVE_SKETCH_V4", "SAMPLE4_NATIVE_SKETCH_V5", "SAMPLE4_NATIVE_SKETCH_V6", "SAMPLE4_NATIVE_SKETCH_V7", "SAMPLE4_NATIVE_SKETCH_V8", "SAMPLE4_NATIVE_SKETCH_V9", "SAMPLE4_NATIVE_SKETCH_V10", "SAMPLE4_NATIVE_SKETCH_V11", "SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) ? "• JARVIS edit: Sample 4 sketch + script key phrases · 15% SFX · " + (["ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES", "ESTIMATED_SCRIPT_WITH_GLOBAL_AUDIO_PAUSES"].includes(finalVid.subtitleTiming) ? "pause-assisted timing" : "estimated narration timing") : "• JARVIS edit: original narration · Hindi text · transition SFX");
@@ -2189,7 +2189,16 @@ async function cloneSceneAssist(action) {
       : await window.jarvisTaskEngine.cloneSceneAssistResult(id);
     const a = result && result.sceneAssist, v = result && result.visualSave;
     const lines = [result && result.detail || "Result unavailable."];
-    if (a) lines.push("Status: " + a.status, "Scene: " + a.scene, a.detail);
+    if (a) {
+      lines.push("Status: " + a.status, "Scene: " + a.scene);
+      if (a.stage) lines.push("Stage: " + a.stage);
+      if (a.failureReason) lines.push("Failure Reason: " + a.failureReason);
+      if (a.sendMethod) lines.push("Send Method: " + a.sendMethod);
+      if (a.sendBounds) lines.push("Send Bounds: " + a.sendBounds);
+      if (a.gestureResult) lines.push("Gesture Result: " + a.gestureResult);
+      if (Array.isArray(a.stages) && a.stages.length) lines.push("Trace: " + a.stages.join(" → "));
+      lines.push(a.detail);
+    }
     if (a && v && a.scene === v.scene && a.status === "VISUAL_SAVE_STARTED") lines.push("Visual Save: " + v.status, v.detail);
     status.textContent = lines.join("\n");
     if (typeof window.refreshWorkflowArtifactsFromProject === "function") window.refreshWorkflowArtifactsFromProject();

@@ -33,6 +33,14 @@ final class ChatGptSendIconDetector {
     static Bounds findMeta(Pixels p, int width, int height, int left, int top, int right, int bottom) {
         return find(p,width,height,left,top,right,bottom,true);
     }
+    private static boolean nearLight(Pixels pixels, int x, int y, int tolerance) {
+        for (int dx=-tolerance; dx<=tolerance; dx++)
+            for (int dy=-tolerance; dy<=tolerance; dy++) {
+                int c=pixels.color(x+dx,y+dy);
+                if (((c>>16)&255)>200 && ((c>>8)&255)>200 && (c&255)>200) return true;
+            }
+        return false;
+    }
     /** Visual fallback for WhatsApp / WhatsApp Clone green circular Send button with white paper-plane arrow. */
     static Bounds findWhatsAppMetaSend(Pixels p, int width, int height, int left, int top, int right, int bottom) {
         left=Math.max(0,left); top=Math.max(0,top); right=Math.min(width,right); bottom=Math.min(height,bottom);
@@ -62,17 +70,17 @@ final class ChatGptSendIconDetector {
                 }
             }
             int w=(maxX-minX+1)*step,h=(maxY-minY+1)*step;
-            if(w<Math.max(22,width/35)||w>width/5||h<w*0.75||h>w*1.25
-                ||tail<0.45*(w/step)*(h/step)||tail>0.92*(w/step)*(h/step)) continue;
+            if(w<Math.max(20,width/40)||w>width/4||h<w*0.72||h>w*1.30
+                ||tail<0.42*(w/step)*(h/step)||tail>0.93*(w/step)*(h/step)) continue;
             if(minX==0||minY==0||maxX==cols-1||maxY==rows-1) continue;
             int cx=left+(minX+maxX)*step/2,cy=top+(minY+maxY)*step/2;
             int tol=Math.max(2,w/14);
             // White right-pointing Send/paper-plane glyph requires bright pixels across center and left/right wing.
             int whiteHits=0;
-            if(nearWhite(p,cx,cy,tol)) whiteHits++;
-            if(nearWhite(p,cx-w/5,cy-h/6,tol)) whiteHits++;
-            if(nearWhite(p,cx-w/5,cy+h/6,tol)) whiteHits++;
-            if(nearWhite(p,cx+w/5,cy,tol)) whiteHits++;
+            if(nearLight(p,cx,cy,tol)) whiteHits++;
+            if(nearLight(p,cx-w/5,cy-h/6,tol)) whiteHits++;
+            if(nearLight(p,cx-w/5,cy+h/6,tol)) whiteHits++;
+            if(nearLight(p,cx+w/5,cy,tol)) whiteHits++;
             if(whiteHits<3) continue;
             Bounds b=new Bounds(left+minX*step,top+minY*step,left+(maxX+1)*step,top+(maxY+1)*step);
             if(found!=null) return null;
@@ -82,7 +90,7 @@ final class ChatGptSendIconDetector {
     }
     private static boolean whatsappGreen(int c) {
         int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
-        return g>135 && r<115 && b<150 && g>r+45 && g>b+25;
+        return g>120 && r<115 && b<155 && g>r+35 && g>b+15;
     }
     private static Bounds find(Pixels p, int width, int height, int left, int top, int right, int bottom, boolean meta) {
         left=Math.max(0,left); top=Math.max(0,top); right=Math.min(width,right); bottom=Math.min(height,bottom);

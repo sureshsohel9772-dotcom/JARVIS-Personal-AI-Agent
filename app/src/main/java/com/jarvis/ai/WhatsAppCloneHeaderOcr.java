@@ -43,6 +43,52 @@ final class WhatsAppCloneHeaderOcr {
         if(screen==null||cropBounds==null||cropBounds.isEmpty())return false;
         return recognize(screen,cropBounds,true);
     }
+    /**
+     * Bounded supplementary OCR for a verified composer crop (supports multiline & scaled rects).
+     * Never returns or logs raw prompt text — only privacy-safe metrics and overlap flags.
+     */
+    static WhatsAppComposerVerifier.OcrSupplement inspectComposerSupplementary(
+        Bitmap screen,
+        Rect cropBounds,
+        String expectedPrompt
+    ) throws InterruptedException {
+        if (screen == null || cropBounds == null || cropBounds.isEmpty()) {
+            return WhatsAppComposerVerifier.OcrSupplement.skipped("NO_BITMAP_OR_BOUNDS");
+        }
+        int l = Math.max(0, Math.min(screen.getWidth() - 1, cropBounds.left));
+        int t = Math.max(0, Math.min(screen.getHeight() - 1, cropBounds.top));
+        int r = Math.max(l + 1, Math.min(screen.getWidth(), cropBounds.right));
+        int b = Math.max(t + 1, Math.min(screen.getHeight(), cropBounds.bottom));
+        if (r - l < 16 || b - t < 12) {
+            return WhatsAppComposerVerifier.OcrSupplement.skipped("CROP_TOO_SMALL");
+        }
+        Bitmap crop = null;
+        TextRecognizer recognizer = null;
+        Task<Text> task = null;
+        try {
+            crop = Bitmap.createBitmap(screen, l, t, r - l, b - t);
+            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            task = recognizer.process(InputImage.fromBitmap(crop, 0));
+            Text result = Tasks.await(task, 3500L, TimeUnit.MILLISECONDS);
+            return WhatsAppComposerVerifier.evaluateOcrSupplement(expectedPrompt, result != null ? result.getText() : "");
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            return WhatsAppComposerVerifier.OcrSupplement.skipped("OCR_ERROR_" + e.getClass().getSimpleName());
+        } finally {
+            final TextRecognizer client = recognizer;
+            final Bitmap img = crop;
+            if (task != null && !task.isComplete()) {
+                task.addOnCompleteListener(Runnable::run, done -> {
+                    if (client != null) client.close();
+                    if (img != null) img.recycle();
+                });
+            } else {
+                if (client != null) client.close();
+                if (img != null) img.recycle();
+            }
+        }
+    }
     private static boolean recognize(Bitmap screen,Rect bounds,boolean composer)throws InterruptedException{
         Bitmap crop=null;
         TextRecognizer recognizer=null;

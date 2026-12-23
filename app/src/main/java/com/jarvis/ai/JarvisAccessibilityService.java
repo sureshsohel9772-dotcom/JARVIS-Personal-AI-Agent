@@ -893,6 +893,163 @@ public class JarvisAccessibilityService extends AccessibilityService {
         catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
     }
 
+    static final class CloneComposerReadbackResult {
+        final String status;
+        final String text;
+        final boolean clipboardRestored;
+
+        CloneComposerReadbackResult(String status, String text, boolean clipboardRestored) {
+            this.status = status != null ? status : "UNKNOWN";
+            this.text = text != null ? text : "";
+            this.clipboardRestored = clipboardRestored;
+        }
+    }
+
+    /**
+     * Safe, read-only fallback for WhatsApp Clone composers whose AccessibilityNodeInfo reports
+     * stale placeholder text (e.g. "Message", length=7, hint=false) or truncated text while the
+     * actual editable buffer holds the full prompt. Runs strictly inside the verified Meta AI
+     * window, never on password fields, and restores the prior clipboard contents in finally.
+     */
+    CloneComposerReadbackResult readCloneComposerViaCopy(
+        int windowId,
+        AccessibilityNodeInfo composer,
+        int expectedLength,
+        String projectId,
+        int scene
+    ) {
+        if (composer == null || composer.isPassword() || !composer.isEditable()) {
+            return new CloneComposerReadbackResult("NODE_NOT_READABLE", "", true);
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<CloneComposerReadbackResult> result = new AtomicReference<>(
+            new CloneComposerReadbackResult("READBACK_TIMEOUT", "", false));
+        final AccessibilityNodeInfo retained;
+        try {
+            retained = AccessibilityNodeInfo.obtain(composer);
+        } catch (RuntimeException e) {
+            return new CloneComposerReadbackResult("NODE_OBTAIN_FAILED", "", true);
+        }
+        getMainHandler().post(() -> {
+            android.content.ClipData previousClip = null;
+            boolean hadClip = false;
+            boolean clipboardModified = false;
+            boolean restored = true;
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            try {
+                if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+                    || !WhatsAppCloneSceneAssist.sameForeground(this, windowId)
+                    || !WhatsAppCloneAccessProbe.hasMetaViewerHeader(this, windowId)) {
+                    result.set(new CloneComposerReadbackResult("WINDOW_CHANGED_PRE_READBACK", "", true));
+                    return;
+                }
+                if (cm == null) {
+                    result.set(new CloneComposerReadbackResult("CLIPBOARD_SERVICE_UNAVAILABLE", "", true));
+                    return;
+                }
+                try {
+                    if (cm.hasPrimaryClip()) {
+                        previousClip = cm.getPrimaryClip();
+                        hadClip = previousClip != null;
+                    }
+                } catch (SecurityException ignored) {
+                    hadClip = false;
+                }
+                String sentinel = "__jarvis_rb_" + System.nanoTime();
+                try {
+                    retained.refresh();
+                    if (!retained.isFocused()) {
+                        retained.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    }
+                    int curLen = retained.getText() != null ? retained.getText().length() : 0;
+                    int selectEnd = Math.max(curLen, Math.max(expectedLength + 64, 512));
+                    Bundle selArgs = new Bundle();
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selectEnd);
+                    boolean selected = retained.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+                    if (!selected && curLen > 0) {
+                        Bundle fallbackSel = new Bundle();
+                        fallbackSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                        fallbackSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, curLen);
+                        selected = retained.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, fallbackSel);
+                    }
+                    if (!selected) {
+                        // Still attempt ACTION_COPY only if the app maintains its own full selection.
+                        result.set(new CloneComposerReadbackResult("SELECTION_UNSUPPORTED", "", true));
+                        return;
+                    }
+                    try {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("jarvis_rb", sentinel));
+                        clipboardModified = true;
+                    } catch (RuntimeException ignored) {}
+
+                    boolean copied = retained.performAction(AccessibilityNodeInfo.ACTION_COPY);
+                    if (!copied) {
+                        result.set(new CloneComposerReadbackResult("COPY_ACTION_REJECTED", "", true));
+                        return;
+                    }
+                    android.content.ClipData copiedClip = null;
+                    try {
+                        copiedClip = cm.getPrimaryClip();
+                    } catch (SecurityException se) {
+                        result.set(new CloneComposerReadbackResult("CLIPBOARD_READ_BLOCKED_OS", "", false));
+                        return;
+                    }
+                    if (copiedClip == null || copiedClip.getItemCount() == 0) {
+                        result.set(new CloneComposerReadbackResult("CLIPBOARD_EMPTY_AFTER_COPY", "", false));
+                        return;
+                    }
+                    CharSequence readText = copiedClip.getItemAt(0).coerceToText(this);
+                    String str = readText == null ? "" : readText.toString();
+                    if (str.isEmpty() || sentinel.equals(str)) {
+                        result.set(new CloneComposerReadbackResult("COPY_DID_NOT_UPDATE_CLIPBOARD", "", false));
+                        return;
+                    }
+                    result.set(new CloneComposerReadbackResult("READBACK_OK", str, false));
+                } finally {
+                    // Collapse selection back to end without leaving text highlighted.
+                    try {
+                        Bundle clearSel = new Bundle();
+                        int endPos = Math.max(0, expectedLength);
+                        clearSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, endPos);
+                        clearSel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, endPos);
+                        retained.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, clearSel);
+                    } catch (RuntimeException ignored) {}
+                    if (clipboardModified) {
+                        try {
+                            if (hadClip && previousClip != null) {
+                                cm.setPrimaryClip(previousClip);
+                            } else if (Build.VERSION.SDK_INT >= 28) {
+                                cm.clearPrimaryClip();
+                            } else {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""));
+                            }
+                            restored = true;
+                        } catch (RuntimeException ignored) {
+                            restored = false;
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                result.set(new CloneComposerReadbackResult("READBACK_EXCEPTION_" + e.getClass().getSimpleName(), "", restored));
+            } finally {
+                safeRecycle(retained);
+                CloneComposerReadbackResult current = result.get();
+                if (clipboardModified && current != null && current.clipboardRestored != restored) {
+                    result.set(new CloneComposerReadbackResult(current.status, current.text, restored));
+                }
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(2500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new CloneComposerReadbackResult("READBACK_INTERRUPTED", "", false);
+        }
+        return result.get();
+    }
+
     /**
      * Dispatches a single verified Accessibility gesture tap on the Send button inside the active
      * official Meta AI WhatsApp/Clone chat window. Coordinates are computed dynamically from detected

@@ -77,6 +77,7 @@ final class WhatsAppCloneAccessProbe {
             root = service.getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
                 if (UiCheckHelper.isWhatsAppPackage(root.getPackageName().toString())) {
+                    try { root.refresh(); } catch (RuntimeException ignored) {}
                     AccessibilityNodeInfo found = root;
                     root = null;
                     return found;
@@ -109,6 +110,9 @@ final class WhatsAppCloneAccessProbe {
                         candidate = null;
                     }
                 } finally { JarvisAccessibilityService.safeRecycle(candidate); }
+            }
+            if (found != null) {
+                try { found.refresh(); } catch (RuntimeException ignored) {}
             }
             AccessibilityNodeInfo result=found;found=null;return result;
         } catch (RuntimeException ignored) {

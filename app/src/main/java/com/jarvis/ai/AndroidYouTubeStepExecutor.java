@@ -136,6 +136,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             String sendBounds = res != null ? res.optString("sendBounds", "") : "";
             String sendMethod = res != null ? res.optString("sendMethod", "") : "";
             String gestureResult = res != null ? res.optString("gestureResult", "") : "";
+            JSONObject cd = res != null ? res.optJSONObject("composerDiagnostics") : null;
+            if (cd != null && cd.length() > 0 && launchDetail.isEmpty()) {
+                detail = detail + " [cand=" + cd.optInt("candidatesFound")
+                    + ",len=" + cd.optInt("composerTextLength") + "/" + cd.optInt("expectedPromptLength")
+                    + ",cls=" + cd.optString("placeholderClassification")
+                    + ",rb=" + cd.optString("readbackResult")
+                    + ",exact=" + cd.optBoolean("promptExactMatch")
+                    + ",sendNode=" + cd.optString("sendNodeStatus")
+                    + ",sendVis=" + cd.optString("sendVisualStatus") + "]";
+            }
             StringBuilder trace = new StringBuilder();
             JSONArray stages = res != null ? res.optJSONArray("stages") : null;
             if (stages != null) {

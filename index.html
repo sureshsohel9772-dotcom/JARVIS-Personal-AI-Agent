@@ -2196,6 +2196,19 @@ async function cloneSceneAssist(action) {
       if (a.sendMethod) lines.push("Send Method: " + a.sendMethod);
       if (a.sendBounds) lines.push("Send Bounds: " + a.sendBounds);
       if (a.gestureResult) lines.push("Gesture Result: " + a.gestureResult);
+      if (a.composerDiagnostics) {
+        const cd = a.composerDiagnostics;
+        lines.push("Composer Candidates: " + cd.candidatesFound + (cd.rejectionNotes ? " (rejected: " + cd.rejectionNotes + ")" : ""));
+        if (cd.selectedNode) lines.push("Selected Node: " + cd.selectedNode);
+        lines.push("Text Length: " + cd.composerTextLength + " / Expected: " + cd.expectedPromptLength + " | Exact: " + cd.promptExactMatch);
+        lines.push("Classification: " + cd.placeholderClassification + " | Truncated: " + cd.accessibilityTextTruncated);
+        if (cd.expectedHash || cd.actualHash || cd.readbackHash) {
+          lines.push("Hashes: expected=" + (cd.expectedHash || "-") + " actual=" + (cd.actualHash || "-") + (cd.readbackHash ? " readback=" + cd.readbackHash : ""));
+        }
+        if (cd.readbackStarted || cd.readbackResult) lines.push("Readback: " + cd.readbackResult);
+        if (cd.sendNodeStatus || cd.sendVisualStatus) lines.push("Send Scan: node=" + cd.sendNodeStatus + " | visual=" + cd.sendVisualStatus);
+        if (cd.cropBounds) lines.push("OCR Crop: " + cd.cropBounds + " | " + cd.ocrSupplement);
+      }
       if (Array.isArray(a.stages) && a.stages.length) lines.push("Trace: " + a.stages.join(" → "));
       lines.push(a.detail);
     }

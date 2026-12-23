@@ -21,14 +21,24 @@ import org.json.JSONObject;
  */
 final class WhatsAppCloneSceneAssist {
     private static volatile boolean running, cancelled;
-    private static volatile JSONObject latest = report("NOT_RUN", "IDLE", 0, "", "No scene assistance started.", "", "", "");
+    private static volatile JSONObject latest = report("NOT_RUN", "IDLE", 0, "", "No scene assistance started.", "", "", "", new JSONObject());
     private static final List<String> stageHistory = Collections.synchronizedList(new ArrayList<>());
+    private static volatile JSONObject latestComposerDiag = new JSONObject();
     private static final String ATTEMPT_KEY = "whatsappCloneAutoSendScene";
     private static final String ATTEMPT_METHOD_KEY = "whatsappCloneAutoSendMethod";
 
     // Explicit live diagnostic stages requested for physical-device troubleshooting.
     static final String STAGE_AUTO_MODE_ACTIVE = "AUTO_MODE_ACTIVE";
     static final String STAGE_META_CHAT_VERIFIED = "META_CHAT_VERIFIED";
+    static final String STAGE_COMPOSER_CANDIDATES_FOUND = "COMPOSER_CANDIDATES_FOUND";
+    static final String STAGE_COMPOSER_NODE_SELECTED = "COMPOSER_NODE_SELECTED";
+    static final String STAGE_COMPOSER_TEXT_LENGTH = "COMPOSER_TEXT_LENGTH";
+    static final String STAGE_EXPECTED_PROMPT_LENGTH = "EXPECTED_PROMPT_LENGTH";
+    static final String STAGE_PLACEHOLDER_CLASSIFICATION = "PLACEHOLDER_CLASSIFICATION";
+    static final String STAGE_ACCESSIBILITY_TEXT_TRUNCATED = "ACCESSIBILITY_TEXT_TRUNCATED";
+    static final String STAGE_COMPOSER_READBACK_STARTED = "COMPOSER_READBACK_STARTED";
+    static final String STAGE_COMPOSER_READBACK_RESULT = "COMPOSER_READBACK_RESULT";
+    static final String STAGE_PROMPT_EXACT_MATCH = "PROMPT_EXACT_MATCH";
     static final String STAGE_PROMPT_VERIFIED = "PROMPT_VERIFIED";
     static final String STAGE_SEND_DETECTION_STARTED = "SEND_DETECTION_STARTED";
     static final String STAGE_SEND_NODE_FOUND = "SEND_NODE_FOUND";
@@ -57,6 +67,7 @@ final class WhatsAppCloneSceneAssist {
         running = true;
         cancelled = false;
         stageHistory.clear();
+        latestComposerDiag = new JSONObject();
         recordStage(STAGE_AUTO_MODE_ACTIVE, "WAITING_CHAT", scene, "",
             "45 seconds: open only the official Meta AI chat in Clone WhatsApp. Automatic workflow stays inside that chat.", "", "", "");
         Thread t = new Thread(() -> {
@@ -139,11 +150,13 @@ final class WhatsAppCloneSceneAssist {
         long deadline = SystemClock.elapsedRealtime() + 45000L;
         int window = -1;
         boolean filled = false;
+        boolean verifiedViaReadback = false;
         boolean sawAnyWhatsApp = false;
         boolean sawHeaderMeta = false;
         boolean sawComposer = false;
 
-        // Stage 1: Verify official Meta AI chat + fill composer if empty (or accept exact existing pending draft).
+        // Stage 1: Verify official Meta AI chat + select real multiline composer + fill if truly empty
+        // (or accept exact existing pending draft via refreshed node OR safe clipboard read-back).
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
             if (WhatsAppCloneAccessProbe.activeWhatsAppVisible(service)) sawAnyWhatsApp = true;
             try (Chat c = inspect(service, prompt)) {
@@ -163,18 +176,41 @@ final class WhatsAppCloneSceneAssist {
                     if (c.composer != null && !c.ambiguous) {
                         sawComposer = true;
                         window = c.window;
+                        updateComposerDiag(c.composerDiag);
                         recordStage(STAGE_META_CHAT_VERIFIED, "META_CHAT_VERIFIED", scene, "",
-                            "Official Meta AI chat window verified (badgeNode=" + c.badge + ").", "", "", "");
-                        if (!c.empty()) {
-                            if (!c.exact(prompt)) {
-                                recordStage("DRAFT_NOT_EMPTY", "DRAFT_NOT_EMPTY", scene, "COMPOSER_DRAFT_MISMATCH",
-                                    "Existing composer text did not match Scene " + scene + " prompt; untouched. " + c.emptyDiagnostics(),
-                                    "", "", "");
-                                return;
-                            }
-                            // Exact pending scene prompt is already in the composer (e.g. filled in a prior run with keyboard dismissed).
-                            // Do NOT re-type it; proceed to verified Send detection with duplicate-attempt guard.
+                            "Official Meta AI chat window verified (badgeNode=" + c.badge
+                                + ", candidates=" + c.composerDiag.candidatesFound + ").", "", "", "");
+                        recordStage(STAGE_COMPOSER_CANDIDATES_FOUND, "COMPOSER_CANDIDATES_FOUND", scene, "",
+                            "Editable candidates=" + c.composerDiag.candidatesFound
+                                + (c.composerDiag.rejectionNotes.isEmpty() ? "" : ", rejected=" + c.composerDiag.rejectionNotes),
+                            "", "", "");
+                        recordStage(STAGE_COMPOSER_NODE_SELECTED, "COMPOSER_NODE_SELECTED", scene, "",
+                            c.composerDiag.selectedSummary, "", "", "");
+
+                        WhatsAppComposerVerifier.MatchResult directMatch = c.matchPrompt(prompt);
+                        if (directMatch.exact) {
                             break;
+                        }
+                        if (!c.empty()) {
+                            // If accessibility reports stale placeholder (e.g. "Message", length=7, hint=false)
+                            // or truncated text, run safe read-back BEFORE refusing or overwriting!
+                            if (WhatsAppComposerVerifier.CLASS_PLACEHOLDER_STALE_HINT_FALSE.equals(directMatch.placeholderClass)
+                                || WhatsAppComposerVerifier.CLASS_TRUNCATED_CANDIDATE.equals(directMatch.placeholderClass)) {
+                                break;
+                            }
+                            recordStage("DRAFT_NOT_EMPTY", "DRAFT_NOT_EMPTY", scene, "COMPOSER_DRAFT_MISMATCH",
+                                "Existing composer text did not match Scene " + scene + " prompt; untouched. "
+                                    + c.composerDiag.toCompactSummary(),
+                                "", "", "");
+                            return;
+                        }
+                        // Even when c.empty() is true because showingHint=true or mic=false, if a green Send
+                        // button or stale placeholder is present, verify in Stage 2 before overwriting!
+                        if (c.send != null || (!c.mic && WhatsAppComposerVerifier.isPlaceholderLiteral(c.composer.getText()))) {
+                            VisualSendHit peekVisual = findVisualSendHit(service, c.window, c.composerBounds(), c.screenBounds);
+                            if (c.send != null || peekVisual != null) {
+                                break;
+                            }
                         }
                         if (!canAct(service, projectId, scene)) { stop(scene); return; }
                         Thread.sleep(400);
@@ -213,9 +249,10 @@ final class WhatsAppCloneSceneAssist {
             return;
         }
 
-        Thread.sleep(450);
+        Thread.sleep(550);
 
-        // Stage 2: Verify exact prompt + official badge + locate Send (node/parent first, then green circle visual fallback).
+        // Stage 2: Refresh snapshot, run non-mutating Send detection FIRST (so diagnostics always show it),
+        // then verify exact prompt via refreshed accessibility node OR safe clipboard read-back.
         boolean alreadyOutgoing = false;
         boolean autoAttempt = false;
         String sendMethod = "";
@@ -239,28 +276,23 @@ final class WhatsAppCloneSceneAssist {
                 recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "PROMPT_ALREADY_VISIBLE", scene, "",
                     "Exact Scene " + scene + " prompt already submitted in chat. No duplicate send.", "", "", "");
             } else {
-                if (!c.exact(prompt)) {
-                    recordStage("DRAFT_NOT_VERIFIED", "DRAFT_NOT_VERIFIED", scene, "PROMPT_NOT_VERIFIED_IN_COMPOSER",
-                        "Exact Scene " + scene + " prompt not verified in composer. " + c.emptyDiagnostics(), "", "", "");
-                    return;
-                }
-                recordStage(STAGE_PROMPT_VERIFIED, "PROMPT_VERIFIED", scene, "",
-                    "Exact Scene " + scene + " prompt verified in composer (length=" + prompt.length()
-                        + ", multilineHeight=" + c.composerHeight() + "px).", "", "", "");
+                WhatsAppComposerVerifier.ComposerDiagnostics cd = c.composerDiag;
+                // Refresh once explicitly after keyboard dismiss / paste.
+                try { cd.refreshed = c.composer.refresh(); } catch (RuntimeException ignored) {}
+                WhatsAppComposerVerifier.MatchResult match = c.matchPrompt(prompt);
+                cd.composerTextLength = match.actualLength;
+                cd.expectedPromptLength = match.expectedLength;
+                cd.placeholderClassification = match.placeholderClass;
+                cd.accessibilityTextTruncated = match.truncated;
+                cd.expectedHash = match.expectedHash;
+                cd.actualHash = match.actualHash;
+                cd.promptExactMatch = match.exact;
 
-                boolean verifiedBadge = c.badge || visualBadge(service, window);
-                if (!verifiedBadge) {
-                    recordStage("BADGE_NOT_VERIFIED", "BADGE_NOT_VERIFIED", scene, "META_AI_BADGE_NOT_VERIFIED",
-                        "Official Meta AI verified badge could not be confirmed (node=" + c.badge
-                            + ", visualBadge=false). Refusing to send for personal-chat safety.", "", "", "");
-                    return;
-                }
-
-                // Begin Send button detection (accessibility node/clickable-parent first, then visual green Send icon).
+                // Non-mutating Send button detection runs BEFORE the prompt-verification gate so diagnostics
+                // always report whether the green Send button is visible alongside composer state.
                 recordStage(STAGE_SEND_DETECTION_STARTED, "SEND_DETECTION_STARTED", scene, "",
                     "Scanning accessibility nodes and green circular Send icon beside composer " + c.composerBoundsString() + ".",
                     "", "", "");
-
                 Rect nodeSendBounds = null;
                 boolean hasSendNode = c.send != null;
                 if (hasSendNode) {
@@ -270,22 +302,166 @@ final class WhatsAppCloneSceneAssist {
                         nodeSendBounds = sb;
                         sendMethod = "ACCESSIBILITY_NODE";
                         sendBoundsStr = sb.toShortString();
+                        cd.sendNodeStatus = "FOUND:" + sendBoundsStr;
+                        cd.sendDetectedBounds = sendBoundsStr;
                         recordStage(STAGE_SEND_NODE_FOUND, "SEND_NODE_FOUND", scene, "",
                             "Verified accessibility Send node found at " + sendBoundsStr + ".", sendBoundsStr, sendMethod, "");
                     }
+                } else {
+                    cd.sendNodeStatus = "NOT_FOUND";
                 }
 
                 VisualSendHit visualHit = null;
                 if (!hasSendNode) {
-                    visualHit = findVisualSendHit(service, window, c.composerBounds());
+                    visualHit = findVisualSendHit(service, window, c.composerBounds(), c.screenBounds);
                     if (visualHit != null) {
                         sendMethod = "VISUAL_GREEN_SEND";
                         sendBoundsStr = visualHit.bounds.toShortString();
+                        cd.sendVisualStatus = "FOUND:" + sendBoundsStr + " (bmp=" + visualHit.screenW + "x" + visualHit.screenH + ")";
+                        cd.sendDetectedBounds = sendBoundsStr;
                         recordStage(STAGE_SEND_VISUAL_FOUND, "SEND_VISUAL_FOUND", scene, "",
                             "Detected green circular Send button with white arrow at " + sendBoundsStr
                                 + " (screen=" + visualHit.screenW + "x" + visualHit.screenH + ").",
                             sendBoundsStr, sendMethod, "");
+                    } else {
+                        cd.sendVisualStatus = "NOT_FOUND";
                     }
+                } else {
+                    cd.sendVisualStatus = "SKIPPED_NODE_FOUND";
+                }
+
+                updateComposerDiag(cd);
+                recordStage(STAGE_COMPOSER_TEXT_LENGTH, "COMPOSER_TEXT_LENGTH", scene, "",
+                    "len=" + cd.composerTextLength + ", actualHash=" + cd.actualHash, sendBoundsStr, sendMethod, "");
+                recordStage(STAGE_EXPECTED_PROMPT_LENGTH, "EXPECTED_PROMPT_LENGTH", scene, "",
+                    "expectedLen=" + cd.expectedPromptLength + ", expectedHash=" + cd.expectedHash, sendBoundsStr, sendMethod, "");
+                recordStage(STAGE_PLACEHOLDER_CLASSIFICATION, "PLACEHOLDER_CLASSIFICATION", scene, "",
+                    cd.placeholderClassification + " (bounds=" + c.composerBoundsString() + ")", sendBoundsStr, sendMethod, "");
+                if (cd.accessibilityTextTruncated) {
+                    recordStage(STAGE_ACCESSIBILITY_TEXT_TRUNCATED, "ACCESSIBILITY_TEXT_TRUNCATED", scene, "",
+                        "Accessibility exposed only " + cd.composerTextLength + "/" + cd.expectedPromptLength
+                            + " chars (" + match.reason + ").", sendBoundsStr, sendMethod, "");
+                }
+
+                // If accessibility does not match directly, try a short refresh retry + safe clipboard read-back
+                // (preserving & restoring prior clipboard) + bounded supplementary OCR (NEVER sole proof!).
+                if (!match.exact) {
+                    boolean shouldReadback = WhatsAppComposerVerifier.CLASS_PLACEHOLDER_STALE_HINT_FALSE.equals(match.placeholderClass)
+                        || WhatsAppComposerVerifier.CLASS_EMPTY.equals(match.placeholderClass)
+                        || WhatsAppComposerVerifier.CLASS_HINT_ONLY.equals(match.placeholderClass)
+                        || WhatsAppComposerVerifier.CLASS_TRUNCATED_CANDIDATE.equals(match.placeholderClass);
+                    if (shouldReadback) {
+                        cd.readbackStarted = true;
+                        updateComposerDiag(cd);
+                        recordStage(STAGE_COMPOSER_READBACK_STARTED, "COMPOSER_READBACK_STARTED", scene, "",
+                            "Accessibility reported " + cd.placeholderClassification + " (len=" + cd.composerTextLength
+                                + "/" + cd.expectedPromptLength + "); attempting safe read-back.",
+                            sendBoundsStr, sendMethod, "");
+
+                        // Check child/descendant text nodes inside composer parent first (non-mutating).
+                        String descendantText = c.descendantTextCandidate(prompt);
+                        if (!descendantText.isEmpty()) {
+                            WhatsAppComposerVerifier.MatchResult descMatch = WhatsAppComposerVerifier.verifyExactMatch(
+                                prompt, descendantText, "", false);
+                            cd.readbackHash = descMatch.actualHash;
+                            if (descMatch.exact) {
+                                match = descMatch;
+                                cd.readbackResult = "DESCENDANT_NODE_EXACT_MATCH";
+                                verifiedViaReadback = true;
+                            }
+                        }
+
+                        // Safe selection/copy read-back with clipboard preserve & restore.
+                        if (!match.exact) {
+                            JarvisAccessibilityService.CloneComposerReadbackResult rb = service.readCloneComposerViaCopy(
+                                window, c.composer, prompt.length(), projectId, scene);
+                            String rbStatus = rb.status + (rb.clipboardRestored ? ",clipRestored=true" : ",clipRestored=false");
+                            if ("READBACK_OK".equals(rb.status)) {
+                                WhatsAppComposerVerifier.MatchResult rbMatch = WhatsAppComposerVerifier.verifyExactMatch(
+                                    prompt, rb.text, "", false);
+                                cd.readbackHash = rbMatch.actualHash;
+                                cd.composerTextLength = rbMatch.actualLength;
+                                cd.actualHash = rbMatch.actualHash;
+                                cd.readbackResult = rbMatch.exact
+                                    ? ("READBACK_EXACT_MATCH(len=" + rbMatch.actualLength + "," + rbStatus + ")")
+                                    : ("READBACK_" + rbMatch.reason + "(len=" + rbMatch.actualLength + "," + rbStatus + ")");
+                                if (rbMatch.exact) {
+                                    match = rbMatch;
+                                    verifiedViaReadback = true;
+                                }
+                            } else {
+                                cd.readbackResult = rbStatus;
+                            }
+                        }
+
+                        updateComposerDiag(cd);
+                        recordStage(STAGE_COMPOSER_READBACK_RESULT, "COMPOSER_READBACK_RESULT", scene,
+                            match.exact ? "" : "READBACK_DID_NOT_VERIFY_EXACT_PROMPT",
+                            cd.readbackResult + ", expHash=" + cd.expectedHash
+                                + (cd.readbackHash.isEmpty() ? "" : ", rbHash=" + cd.readbackHash),
+                            sendBoundsStr, sendMethod, "");
+                    }
+
+                    // Supplementary scaled composer crop OCR (diagnostic evidence ONLY — never authorizes Send alone).
+                    if (!match.exact) {
+                        Bitmap screenBmp = c.screen != null ? c.screen : service.captureCloneChatScreen(window);
+                        boolean ownedBmp = (screenBmp != null && screenBmp != c.screen);
+                        try {
+                            if (screenBmp != null) {
+                                Rect cb = c.composerBounds();
+                                WhatsAppComposerVerifier.IntRect scaledCrop = WhatsAppComposerVerifier.computeComposerCrop(
+                                    cb.left, cb.top, cb.right, cb.bottom,
+                                    c.screenBounds.left, c.screenBounds.top, c.screenBounds.right, c.screenBounds.bottom,
+                                    screenBmp.getWidth(), screenBmp.getHeight(),
+                                    WhatsAppComposerVerifier.CLASS_PLACEHOLDER_STALE_HINT_FALSE.equals(cd.placeholderClassification)
+                                );
+                                cd.cropBounds = scaledCrop.toShortString()
+                                    + " (win=" + c.screenBounds.width() + "x" + c.screenBounds.height()
+                                    + ",bmp=" + screenBmp.getWidth() + "x" + screenBmp.getHeight() + ")";
+                                WhatsAppComposerVerifier.OcrSupplement ocr = WhatsAppCloneHeaderOcr.inspectComposerSupplementary(
+                                    screenBmp,
+                                    new Rect(scaledCrop.left, scaledCrop.top, scaledCrop.right, scaledCrop.bottom),
+                                    prompt
+                                );
+                                cd.ocrSummary = ocr.summary();
+                            } else {
+                                cd.ocrSummary = "ran=false,note=SCREEN_CAPTURE_UNAVAILABLE";
+                            }
+                        } finally {
+                            if (ownedBmp && screenBmp != null) screenBmp.recycle();
+                        }
+                    }
+                }
+
+                cd.promptExactMatch = match.exact;
+                updateComposerDiag(cd);
+
+                if (!match.exact) {
+                    String failReason = cd.accessibilityTextTruncated
+                        ? "ACCESSIBILITY_TEXT_TRUNCATED"
+                        : "PROMPT_NOT_VERIFIED_IN_COMPOSER";
+                    recordStage("DRAFT_NOT_VERIFIED", "DRAFT_NOT_VERIFIED", scene, failReason,
+                        "Exact Scene " + scene + " prompt not verified in composer (OCR/Send icon alone never authorize send). "
+                            + cd.toCompactSummary() + " | " + c.emptyDiagnostics(),
+                        sendBoundsStr, sendMethod, "");
+                    return;
+                }
+
+                recordStage(STAGE_PROMPT_EXACT_MATCH, "PROMPT_EXACT_MATCH", scene, "",
+                    "Exact match confirmed via " + (verifiedViaReadback ? "SAFE_READBACK" : "ACCESSIBILITY_NODE")
+                        + " (len=" + match.actualLength + "/" + match.expectedLength
+                        + ", hash=" + match.expectedHash + ").",
+                    sendBoundsStr, sendMethod, "");
+                recordStage(STAGE_PROMPT_VERIFIED, "PROMPT_VERIFIED", scene, "",
+                    "Exact Scene " + scene + " prompt verified in composer (multilineHeight=" + c.composerHeight() + "px).",
+                    sendBoundsStr, sendMethod, "");
+
+                boolean verifiedBadge = c.badge || visualBadge(service, window);
+                if (!verifiedBadge) {
+                    recordStage("BADGE_NOT_VERIFIED", "BADGE_NOT_VERIFIED", scene, "META_AI_BADGE_NOT_VERIFIED",
+                        "Official Meta AI verified badge could not be confirmed (node=" + c.badge
+                            + ", visualBadge=false). Refusing to send for personal-chat safety.", sendBoundsStr, sendMethod, "");
+                    return;
                 }
 
                 if (!hasSendNode && visualHit == null) {
@@ -304,7 +480,7 @@ final class WhatsAppCloneSceneAssist {
                 boolean notPreviouslyAttempted = existingArtifacts == null
                     || existingArtifacts.optInt(ATTEMPT_KEY, 0) != scene;
 
-                if (!shouldAutoSendWithVerifiedTarget(filled, true, verifiedBadge, c.exact(prompt),
+                if (!shouldAutoSendWithVerifiedTarget(filled, true, verifiedBadge, match.exact,
                     (hasSendNode || visualHit != null), c.limit, c.count > 0, notPreviouslyAttempted)) {
                     recordStage("DUPLICATE_SEND_GUARDED", "DRAFT_READY_USER_SEND", scene, "SEND_ALREADY_ATTEMPTED_FOR_SCENE",
                         "A previous automated Send attempt was already recorded for Scene " + scene
@@ -347,8 +523,10 @@ final class WhatsAppCloneSceneAssist {
                 long gestureCaptureMs = 0L;
 
                 try (Chat fresh = inspect(service, prompt)) {
+                    boolean freshPromptOk = fresh != null && (fresh.exact(prompt)
+                        || (verifiedViaReadback && fresh.composer != null && fresh.composerBounds().equals(c.composerBounds())));
                     if (fresh == null || fresh.window != window || fresh.ambiguous || fresh.limit
-                        || fresh.count > 0 || !fresh.exact(prompt) || !canAct(service, projectId, scene)
+                        || fresh.count > 0 || !freshPromptOk || !canAct(service, projectId, scene)
                         || !(fresh.badge || visualBadge(service, window))) {
                         recordStage("SEND_ABORTED_PRE_CLICK", "SEND_ABORTED_PRE_CLICK", scene,
                             fresh == null ? "WINDOW_LOST_PRE_CLICK"
@@ -359,7 +537,7 @@ final class WhatsAppCloneSceneAssist {
                         else return;
                     } else if (fresh.send != null && sameForeground(service, window)
                         && fresh.send.refresh() && fresh.composer.refresh()
-                        && fresh.exact(prompt) && fresh.safeSend()) {
+                        && freshPromptOk && fresh.safeSend()) {
                         Rect freshSendRect = new Rect();
                         fresh.send.getBoundsInScreen(freshSendRect);
                         sendBoundsStr = freshSendRect.toShortString();
@@ -369,7 +547,7 @@ final class WhatsAppCloneSceneAssist {
                         gestureSrcH = fresh.screenBounds.height();
                         gestureCaptureMs = SystemClock.elapsedRealtime();
                     } else if (fresh.composer != null && sameForeground(service, window)) {
-                        VisualSendHit freshHit = findVisualSendHit(service, window, fresh.composerBounds());
+                        VisualSendHit freshHit = findVisualSendHit(service, window, fresh.composerBounds(), fresh.screenBounds);
                         if (freshHit != null) {
                             sendMethod = "VISUAL_GREEN_SEND";
                             sendBoundsStr = freshHit.bounds.toShortString();
@@ -382,6 +560,11 @@ final class WhatsAppCloneSceneAssist {
                             gestureSrcW = fresh.screenBounds.width();
                             gestureSrcH = fresh.screenBounds.height();
                             gestureCaptureMs = SystemClock.elapsedRealtime();
+                        } else if (visualHit != null) {
+                            gestureFallbackBounds = visualHit.bounds;
+                            gestureSrcW = visualHit.screenW;
+                            gestureSrcH = visualHit.screenH;
+                            gestureCaptureMs = visualHit.capturedElapsedMs;
                         }
                     }
                 }
@@ -402,16 +585,18 @@ final class WhatsAppCloneSceneAssist {
                 // execute AT MOST ONE verified dynamic dispatchGesture tap on the detected Send button bounds.
                 if (!alreadyOutgoing && !submittedAfterClick && canAct(service, projectId, scene)) {
                     try (Chat recheck = inspect(service, prompt)) {
+                        boolean recheckPromptOk = recheck != null && (recheck.exact(prompt)
+                            || (verifiedViaReadback && recheck.composer != null && recheck.count == 0));
                         if (recheck != null && recheck.window == window && recheck.count > 0 && recheck.empty()) {
                             alreadyOutgoing = true;
                             recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
                                 "Prompt submission verified before gesture fallback; no extra tap sent.",
                                 sendBoundsStr, sendMethod, "NODE_CLICK_DELAYED_OK");
                         } else if (recheck != null && recheck.window == window && !recheck.limit
-                            && !recheck.ambiguous && recheck.exact(prompt) && (recheck.badge || visualBadge(service, window))) {
+                            && !recheck.ambiguous && recheckPromptOk && (recheck.badge || visualBadge(service, window))) {
                             if (gestureFallbackBounds == null || gestureSrcW <= 0 || gestureSrcH <= 0
-                                || (SystemClock.elapsedRealtime() - gestureCaptureMs) > 3000L) {
-                                VisualSendHit freshHit = findVisualSendHit(service, window, recheck.composerBounds());
+                                || (SystemClock.elapsedRealtime() - gestureCaptureMs) > 3500L) {
+                                VisualSendHit freshHit = findVisualSendHit(service, window, recheck.composerBounds(), recheck.screenBounds);
                                 if (freshHit != null) {
                                     sendMethod = "VISUAL_GREEN_SEND";
                                     sendBoundsStr = freshHit.bounds.toShortString();
@@ -588,7 +773,8 @@ final class WhatsAppCloneSceneAssist {
         }
     }
 
-    private static VisualSendHit findVisualSendHit(JarvisAccessibilityService service, int window, Rect composerBounds) {
+    private static VisualSendHit findVisualSendHit(JarvisAccessibilityService service, int window,
+                                                   Rect composerBounds, Rect windowBounds) {
         if (composerBounds == null || composerBounds.isEmpty()) return null;
         Bitmap screen = service.captureCloneChatScreen(window);
         long capturedMs = SystemClock.elapsedRealtime();
@@ -596,17 +782,25 @@ final class WhatsAppCloneSceneAssist {
         try {
             int w = screen.getWidth();
             int h = screen.getHeight();
-            int searchL = Math.max(Math.round(w * 0.68f), composerBounds.right - w / 8);
-            int searchT = Math.max(0, composerBounds.top - w / 12);
+            Rect mappedComposer = composerBounds;
+            if (windowBounds != null && !windowBounds.isEmpty()
+                && (windowBounds.width() != w || windowBounds.height() != h || windowBounds.left != 0 || windowBounds.top != 0)) {
+                WhatsAppComposerVerifier.IntRect mc = WhatsAppComposerVerifier.mapBoundsToBitmap(
+                    composerBounds.left, composerBounds.top, composerBounds.right, composerBounds.bottom,
+                    windowBounds.left, windowBounds.top, windowBounds.right, windowBounds.bottom, w, h);
+                mappedComposer = new Rect(mc.left, mc.top, mc.right, mc.bottom);
+            }
+            int searchL = Math.max(Math.round(w * 0.60f), Math.min(mappedComposer.right - w / 10, Math.round(w * 0.72f)));
+            int searchT = Math.max(0, mappedComposer.top - w / 6);
             int searchR = w;
-            int searchB = Math.min(h, composerBounds.bottom + w / 6);
+            int searchB = Math.min(h, mappedComposer.bottom + w / 6);
             ChatGptSendIconDetector.Bounds hit = ChatGptSendIconDetector.findWhatsAppMetaSend(
                 screen::getPixel, w, h, searchL, searchT, searchR, searchB
             );
             if (hit == null) return null;
             Rect r = new Rect(hit.left, hit.top, hit.right, hit.bottom);
             if (!isSafeSendBounds(r.left, r.top, r.right, r.bottom,
-                composerBounds.left, composerBounds.top, composerBounds.right, composerBounds.bottom,
+                mappedComposer.left, mappedComposer.top, mappedComposer.right, mappedComposer.bottom,
                 0, 0, w, h)) {
                 return null;
             }
@@ -750,6 +944,10 @@ final class WhatsAppCloneSceneAssist {
         recordStage("STOPPED", "STOPPED", scene, "STOPPED", "Scene changed or assistance cancelled. No more actions.", "", "", "");
     }
 
+    private static void updateComposerDiag(WhatsAppComposerVerifier.ComposerDiagnostics cd) {
+        latestComposerDiag = cd != null ? cd.toJson() : new JSONObject();
+    }
+
     private static void recordStage(
         String stage,
         String status,
@@ -765,11 +963,11 @@ final class WhatsAppCloneSceneAssist {
             synchronized (stageHistory) {
                 if (stageHistory.isEmpty() || !stageHistory.get(stageHistory.size() - 1).equals(entry)) {
                     stageHistory.add(entry);
-                    if (stageHistory.size() > 32) stageHistory.remove(0);
+                    if (stageHistory.size() > 48) stageHistory.remove(0);
                 }
             }
         }
-        latest = report(status, stage, scene, failureReason, detail, sendBounds, sendMethod, gestureResult);
+        latest = report(status, stage, scene, failureReason, detail, sendBounds, sendMethod, gestureResult, latestComposerDiag);
     }
 
     private static JSONObject report(
@@ -780,7 +978,8 @@ final class WhatsAppCloneSceneAssist {
         String detail,
         String sendBounds,
         String sendMethod,
-        String gestureResult
+        String gestureResult,
+        JSONObject composerDiag
     ) {
         JSONObject j = new JSONObject();
         try {
@@ -792,6 +991,9 @@ final class WhatsAppCloneSceneAssist {
             j.put("sendBounds", sendBounds != null ? sendBounds : "");
             j.put("sendMethod", sendMethod != null ? sendMethod : "");
             j.put("gestureResult", gestureResult != null ? gestureResult : "");
+            if (composerDiag != null && composerDiag.length() > 0) {
+                j.put("composerDiagnostics", composerDiag);
+            }
             JSONArray arr = new JSONArray();
             synchronized (stageHistory) {
                 for (String s : stageHistory) arr.put(s);
@@ -807,34 +1009,67 @@ final class WhatsAppCloneSceneAssist {
 
     // Inspect only the user-selected active WhatsApp/Clone window.
     // Message contents are never logged/stored. Body is scanned only after exact Meta AI header match.
+    // Enumerates ALL editable candidates (up to 1200 nodes), refreshes snapshots, and selects the real
+    // expanded multiline composer via WhatsAppComposerVerifier instead of blindly grabbing the first node.
     private static Chat inspect(JarvisAccessibilityService service, String prompt) throws InterruptedException {
         AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
         if (root == null) return null;
         Chat out = null;
         ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+        List<AccessibilityNodeInfo> editableNodes = new ArrayList<>();
+        List<WhatsAppComposerVerifier.ComposerCandidate> editableCandidates = new ArrayList<>();
         try {
             Rect r = new Rect();
             root.getBoundsInScreen(r);
             if (r.isEmpty()) return null;
             int top = r.top + (int) (r.height() * 0.15f);
             // Allow expanded tall multiline composers when the keyboard is dismissed.
-            int composerMinBottom = r.top + (int) (r.height() * 0.40f);
-            int sendMinX = r.left + (int) (r.width() * 0.74f);
+            int composerMinBottom = r.top + (int) (r.height() * 0.35f);
+            int sendMinX = r.left + (int) (r.width() * 0.72f);
             WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, top);
             if (!header.meta) return null;
             out = new Chat(root.getWindowId(), header.badge, r);
             q.add(AccessibilityNodeInfo.obtain(root));
             int visited = 0;
-            while (!q.isEmpty() && visited++ < 360) {
+            final int maxNodes = 1200;
+            while (!q.isEmpty() && visited++ < maxNodes) {
                 AccessibilityNodeInfo n = q.removeFirst();
                 try {
                     Rect b = new Rect();
                     n.getBoundsInScreen(b);
                     if (n.isVisibleToUser() && !n.isPassword() && !b.isEmpty()) {
-                        if (n.isEditable() && b.bottom >= composerMinBottom && n.isEnabled()) {
-                            if (out.composer != null) out.ambiguous = true;
-                            else out.composer = AccessibilityNodeInfo.obtain(n);
-                        } else if (!n.isEditable() && b.top >= top) {
+                        if (n.isEditable()) {
+                            try { n.refresh(); n.getBoundsInScreen(b); } catch (RuntimeException ignored) {}
+                            String vid = n.getViewIdResourceName();
+                            String cls = n.getClassName() == null ? "" : n.getClassName().toString();
+                            CharSequence txt = n.getText();
+                            CharSequence hint = android.os.Build.VERSION.SDK_INT >= 26 ? n.getHintText() : null;
+                            boolean showingHint = android.os.Build.VERSION.SDK_INT >= 26 && n.isShowingHintText();
+                            String parentClass = "";
+                            String parentId = "";
+                            AccessibilityNodeInfo parent = null;
+                            try {
+                                parent = n.getParent();
+                                if (parent != null) {
+                                    parentClass = parent.getClassName() == null ? "" : parent.getClassName().toString();
+                                    parentId = parent.getViewIdResourceName() == null ? "" : parent.getViewIdResourceName();
+                                }
+                            } finally {
+                                JarvisAccessibilityService.safeRecycle(parent);
+                            }
+                            int idx = editableNodes.size();
+                            editableNodes.add(AccessibilityNodeInfo.obtain(n));
+                            editableCandidates.add(WhatsAppComposerVerifier.scoreCandidate(
+                                idx, cls, vid,
+                                txt == null ? "" : txt.toString(),
+                                hint == null ? "" : hint.toString(),
+                                showingHint,
+                                n.isEditable(), n.isEnabled(), n.isVisibleToUser(), n.isFocused(), n.isPassword(),
+                                b.left, b.top, b.right, b.bottom,
+                                out.window, parentClass, parentId, n.getChildCount(),
+                                r.left, r.top, r.right, r.bottom, prompt
+                            ));
+                        } else if (b.top >= top) {
                             CharSequence value = n.getText();
                             if (isSubmittedPrompt(prompt, value)) {
                                 out.count++;
@@ -871,7 +1106,7 @@ final class WhatsAppCloneSceneAssist {
                             }
                         }
                     }
-                    for (int i = 0; i < n.getChildCount() && q.size() < 360 - visited; i++) {
+                    for (int i = 0; i < n.getChildCount() && q.size() < maxNodes - visited; i++) {
                         AccessibilityNodeInfo child = n.getChild(i);
                         if (child != null) q.addLast(child);
                     }
@@ -879,10 +1114,31 @@ final class WhatsAppCloneSceneAssist {
                     JarvisAccessibilityService.safeRecycle(n);
                 }
             }
-            if (out.composer == null) {
+            WhatsAppComposerVerifier.ComposerCandidate selected = WhatsAppComposerVerifier.selectBestComposer(editableCandidates);
+            out.composerDiag.candidatesFound = editableCandidates.size();
+            StringBuilder rejectedSb = new StringBuilder();
+            for (WhatsAppComposerVerifier.ComposerCandidate cand : editableCandidates) {
+                if (cand.rejected) {
+                    if (rejectedSb.length() > 0) rejectedSb.append("; ");
+                    rejectedSb.append(cand.index).append(":").append(cand.rejectReason);
+                }
+            }
+            out.composerDiag.rejectionNotes = rejectedSb.toString();
+            if (selected == null) {
                 out.close();
                 return null;
             }
+            out.composer = AccessibilityNodeInfo.obtain(editableNodes.get(selected.index));
+            out.composerDiag.selectedSummary = selected.summaryLine();
+            out.composerDiag.composerTextLength = selected.text.length();
+            out.composerDiag.expectedPromptLength = WhatsAppComposerVerifier.normalizePromptText(prompt).length();
+            out.composerDiag.expectedHash = WhatsAppComposerVerifier.shortSha256(prompt);
+            out.composerDiag.actualHash = WhatsAppComposerVerifier.shortSha256(selected.text);
+            out.composerDiag.placeholderClassification = WhatsAppComposerVerifier.classifyText(
+                selected.text, selected.hintText, selected.showingHint, out.composerDiag.expectedPromptLength);
+            out.composerDiag.accessibilityTextTruncated = WhatsAppComposerVerifier.looksTruncatedForExpected(
+                selected.text, prompt);
+
             Rect composerBounds = new Rect();
             out.composer.getBoundsInScreen(composerBounds);
             if (out.send != null && !out.safeSend()) {
@@ -920,6 +1176,7 @@ final class WhatsAppCloneSceneAssist {
         } catch (RuntimeException ignored) {
             return null;
         } finally {
+            for (AccessibilityNodeInfo e : editableNodes) JarvisAccessibilityService.safeRecycle(e);
             if (out != null) out.close();
             while (!q.isEmpty()) JarvisAccessibilityService.safeRecycle(q.removeFirst());
             JarvisAccessibilityService.safeRecycle(root);
@@ -1016,6 +1273,7 @@ final class WhatsAppCloneSceneAssist {
         final int window;
         final boolean badge;
         final Rect screenBounds;
+        final WhatsAppComposerVerifier.ComposerDiagnostics composerDiag = new WhatsAppComposerVerifier.ComposerDiagnostics();
         AccessibilityNodeInfo composer, send;
         boolean ambiguous, limit, mic, visualMic;
         String visualEmptySnapshot;
@@ -1035,6 +1293,55 @@ final class WhatsAppCloneSceneAssist {
                 || visualEmptyStillValid(composer.getText(), visualEmptySnapshot, visualMic, send != null));
         }
 
+        WhatsAppComposerVerifier.MatchResult matchPrompt(String prompt) {
+            CharSequence txt = composer == null ? null : composer.getText();
+            CharSequence hint = (composer != null && android.os.Build.VERSION.SDK_INT >= 26)
+                ? composer.getHintText() : null;
+            boolean showingHint = composer != null && android.os.Build.VERSION.SDK_INT >= 26
+                && composer.isShowingHintText();
+            return WhatsAppComposerVerifier.verifyExactMatch(prompt, txt, hint, showingHint);
+        }
+
+        /** Non-mutating check for child/sibling text nodes inside the composer wrapper if EditText reports placeholder. */
+        String descendantTextCandidate(String expectedPrompt) {
+            if (composer == null) return "";
+            String best = "";
+            AccessibilityNodeInfo parent = null;
+            ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+            try {
+                q.add(AccessibilityNodeInfo.obtain(composer));
+                parent = composer.getParent();
+                if (parent != null) q.add(AccessibilityNodeInfo.obtain(parent));
+                int seen = 0;
+                while (!q.isEmpty() && seen++ < 24) {
+                    AccessibilityNodeInfo n = q.removeFirst();
+                    try {
+                        if (n.isVisibleToUser() && !n.isPassword()) {
+                            CharSequence t = n.getText();
+                            if (t != null && t.length() > best.length()
+                                && !WhatsAppComposerVerifier.isPlaceholderLiteral(t)) {
+                                if (WhatsAppComposerVerifier.verifyExactMatch(expectedPrompt, t, "", false).exact) {
+                                    return t.toString();
+                                }
+                                best = t.toString();
+                            }
+                        }
+                        for (int i = 0; i < n.getChildCount() && q.size() < 24; i++) {
+                            AccessibilityNodeInfo ch = n.getChild(i);
+                            if (ch != null) q.addLast(ch);
+                        }
+                    } finally {
+                        JarvisAccessibilityService.safeRecycle(n);
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            } finally {
+                while (!q.isEmpty()) JarvisAccessibilityService.safeRecycle(q.removeFirst());
+                JarvisAccessibilityService.safeRecycle(parent);
+            }
+            return best;
+        }
+
         Rect composerBounds() {
             Rect r = new Rect();
             if (composer != null) composer.getBoundsInScreen(r);
@@ -1051,13 +1358,17 @@ final class WhatsAppCloneSceneAssist {
 
         String emptyDiagnostics() {
             CharSequence value = composer == null ? null : composer.getText();
+            CharSequence hint = (composer != null && android.os.Build.VERSION.SDK_INT >= 26) ? composer.getHintText() : null;
             Rect bounds = composerBounds();
             return "Input diagnostics: length=" + (value == null ? 0 : value.length())
                 + ", placeholder=" + isKnownPlaceholder(value)
                 + ", hint=" + (composer != null && android.os.Build.VERSION.SDK_INT >= 26 && composer.isShowingHintText())
+                + ", hintLen=" + (hint == null ? 0 : hint.length())
                 + ", mic=" + mic + ", visualMic=" + visualMic + ", screen=" + (screen != null)
                 + ", cropOCR=" + (visualEmptySnapshot != null) + ", send=" + (send != null)
-                + ", bounds=" + bounds.toShortString() + ".";
+                + ", bounds=" + bounds.toShortString()
+                + ", candidates=" + composerDiag.candidatesFound
+                + ", class=" + composerDiag.placeholderClassification + ".";
         }
 
         boolean safeSend() {
@@ -1081,11 +1392,7 @@ final class WhatsAppCloneSceneAssist {
         }
 
         boolean exact(String prompt) {
-            if (composer == null || empty() || composer.getText() == null) return false;
-            if (prompt.contentEquals(composer.getText())) return true;
-            String p = prompt.trim().replaceAll("\\s+", " ");
-            String actual = composer.getText().toString().trim().replaceAll("\\s+", " ");
-            return p.equals(actual);
+            return matchPrompt(prompt).exact;
         }
 
         @Override

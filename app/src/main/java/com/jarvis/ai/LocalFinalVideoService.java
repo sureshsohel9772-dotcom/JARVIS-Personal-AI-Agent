@@ -79,6 +79,9 @@ final class LocalFinalVideoService {
         if(n<1||images==null||rows==null||images.length()!=n||rows.length()!=n)return "";
         StringBuilder combined=new StringBuilder(),key=new StringBuilder(NATIVE_ROUTE).append('|').append(mode)
             .append('|').append(p.scriptSha256).append('|').append(p.voiceOverSha256);
+        if(Sample4PagePlan.MODE.equals(mode)){
+            key.append('|').append(Sample4Typography.checkpointFingerprint());
+        }
         for(int i=0;i<n;i++){
             JSONObject image=images.optJSONObject(i),row=rows.optJSONObject(i);
             if(image==null||row==null||image.optInt("sceneNumber")!=i+1||row.optInt("sceneNumber")!=i+1)return "";
@@ -337,8 +340,11 @@ final class LocalFinalVideoService {
             JSONArray adaptiveJson=new JSONArray();
             for(Integer number:new TreeSet<>(adaptive))adaptiveJson.put(number);
             JSONArray ocrJson=new JSONArray();
-            if(pages)for(Map.Entry<Integer,String> entry:new TreeMap<>(exporter.artworkOcrWarnings()).entrySet())
+            JSONArray embeddedScenesJson=new JSONArray();
+            if(pages)for(Map.Entry<Integer,String> entry:new TreeMap<>(exporter.artworkOcrWarnings()).entrySet()){
                 ocrJson.put(new JSONObject().put("sceneNumber",entry.getKey()).put("message",entry.getValue()));
+                if(Sample4RecoveryPlan.hasConfirmedEmbeddedText(entry.getValue()))embeddedScenesJson.put(entry.getKey());
+            }
             JSONArray partsJson=new JSONArray();
             if(pages)for(Map.Entry<Integer,Sample4SourceTimeline> entry:new TreeMap<>(exporter.sourceTimelines()).entrySet()){
                 int originalParts=0,extraParts=0;
@@ -388,6 +394,11 @@ final class LocalFinalVideoService {
             meta.put("normalizedImageCount",normalizedCount)
                 .put("normalizedImages",normalizedJson)
                 .put("originalsPreserved",true)
+                .put("sample3dTypography",Sample4Typography.toMetadataJson())
+                .put("keywordPolicy","MAX_5_ESSENTIAL_HINDI_WORDS_EXACT_NUMBERS_PRESERVED")
+                .put("wordSyncAlignmentMode",plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)
+                .put("embeddedTextPolicy","PRESERVE_ORIGINAL_NO_DUPLICATE_NATIVE_LABEL")
+                .put("embeddedTextScenes",embeddedScenesJson)
                 .put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
                 .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();
@@ -395,12 +406,34 @@ final class LocalFinalVideoService {
             meta.put("sceneTimeline",timeline);
             boolean ok=repo.updateWorkflowArtifacts(id,data->{
                 if(cancel.cancelled()||!sig.equals(outputSignature(p.project,data,meta)))throw new JSONException("Inputs changed");
+                JSONObject prior=data.optJSONObject("finalExportedVideo");
+                if(prior!=null&&prior.optBoolean("verified",false)&&!name.equals(prior.optString("fileName"))){
+                    data.put("previousFinalExportedVideo",new JSONObject(prior.toString()));
+                    JSONArray history=data.optJSONArray("finalVideoHistory");
+                    if(history==null)history=new JSONArray();
+                    boolean alreadyTracked=false;
+                    for(int hi=0;hi<history.length();hi++){
+                        JSONObject h=history.optJSONObject(hi);
+                        if(h!=null&&prior.optString("fileName").equals(h.optString("fileName"))){alreadyTracked=true;break;}
+                    }
+                    if(!alreadyTracked){
+                        history.put(new JSONObject().put("fileName",prior.optString("fileName"))
+                            .put("relativePath",prior.optString("relativePath"))
+                            .put("sha256",prior.optString("sha256"))
+                            .put("renderMode",prior.optString("renderMode"))
+                            .put("durationMs",prior.optLong("durationMs"))
+                            .put("archivedAtMs",System.currentTimeMillis()));
+                        while(history.length()>5)history.remove(0);
+                    }
+                    data.put("finalVideoHistory",history);
+                }
                 if(direct){
                     data.put("videoProductionRoute",NATIVE_ROUTE);
                     data.put("nativePreparedScenes",n);
                     data.put("nativePreparedSignature",sig);
                 }
                 data.put("sample4ProductionProfile",Sample4StyleProfile.toMetadataJson());
+                data.put("sample3dTypography",Sample4Typography.toMetadataJson());
                 data.put("sample4SfxCues",sfxJson);
                 data.put("finalExportedVideo",meta);
             });

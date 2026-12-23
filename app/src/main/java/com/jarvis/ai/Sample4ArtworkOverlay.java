@@ -1,313 +1,558 @@
 package com.jarvis.ai;
 
-import android.graphics.*;
-import android.text.*;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathMeasure;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.text.TextPaint;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.BitmapOverlay;
 import java.io.File;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** Native Sample 4 layout: sparse canvas, multi-part sketches, contextual labels, cohesive page scroll. */
+/**
+ * Approved Sample 4 layout upgraded with Sample 3D Poppins Bold (700) Devanagari typography:
+ * - Authentic bundled Poppins Bold font (zero network dependency).
+ * - Colors: Navy Blue #15365B (primary) -> Cyan Blue #008EAF (highlight after spoken word finishes) on pure white #FFFFFF.
+ * - Zero unnecessary text boxes, ribbons, shadows, gradients, or decorative effects.
+ * - Smart semantic Hindi keyword selection (2–5 words max; exact numbers preserved; no full sentences).
+ * - Whole-word Unicode-shaped left-to-right scroll-in animation synchronized to voice-over timing.
+ * - Suppresses duplicate native labels on scenes with confirmed embedded artwork text.
+ */
 @UnstableApi
 final class Sample4ArtworkOverlay extends BitmapOverlay {
-    private static final int W=Sample4PagePlan.WIDTH,H=Sample4PagePlan.HEIGHT;
-    private static final int BG=0xfff9fbfb,NAVY=0xff143253,CYAN=0xff00a8cd,DOT=0xffeaf0f0,
-        HIGHLIGHT=0xffdceff5,MUTED=0xff365c73;
+    private static final int W = Sample4PagePlan.WIDTH, H = Sample4PagePlan.HEIGHT;
+    private static final int BG = Sample4Typography.COLOR_CANVAS_WHITE;
+    private static final int NAVY = Sample4Typography.COLOR_PRIMARY_NAVY;
+    private static final int CYAN = Sample4Typography.COLOR_HIGHLIGHT_CYAN;
+    private static final int QUALIFIER = Sample4Typography.COLOR_QUALIFIER;
+
     private final LocalFinalEditPlan plan;
     private final long timeOffsetUs;
     private final List<File> sources;
     private final Set<Integer> adaptiveScenes;
-    private final Map<Integer,Sample4SourceTimeline> timelines;
+    private final Map<Integer, Sample4SourceTimeline> timelines;
+    private final Map<Integer, String> ocrWarnings;
+    private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
-    private float artLeft,artTop,artScale;
-    private float[] sourceLabelCenters,sourceLabelWidths,sourceLabelTops,sourceLabelScales;
+    private float artLeft, artTop, artScale;
+    private float[] sourceLabelCenters, sourceLabelWidths, sourceLabelTops, sourceLabelScales;
     private Sample4AdaptiveArtwork.PageArtwork sourcePage;
-    private final List<Sample4NativeSketch> supplements=new ArrayList<>();
-    private final List<Sample4MotionPlan.Page> pages=new ArrayList<>();
-    private final Bitmap frame=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
-    private final Bitmap backdrop=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
-    private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-    private final List<Sample4NativeSketch> sketches=new ArrayList<>();
-    private final List<StaticLayout> labels=new ArrayList<>(),prefixes=new ArrayList<>();
-    private StaticLayout heading;
-    private int loaded=-1;
-    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,Set<Integer> approved){
-        this(p,images,scripts,approved,Collections.emptyMap());
-    }
-    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,Set<Integer> approved,Map<Integer,Sample4SourceTimeline> clocks){
-        this(p,images,scripts,approved,clocks,0L);
-    }
-    /** Chunk-local encoder timestamps are translated to the unchanged global clock. */
-    Sample4ArtworkOverlay(LocalFinalEditPlan p,List<File> images,List<String> scripts,Set<Integer> approved,Map<Integer,Sample4SourceTimeline> clocks,long offsetMs){
-        plan=p;sources=images;adaptiveScenes=approved;timelines=clocks;timeOffsetUs=offsetMs*1000L;
-        for(int i=0;i<scripts.size();i++)pages.add(Sample4MotionPlan.create(p.scenes.get(i),scripts.get(i)));
-        Canvas bg=new Canvas(backdrop);bg.drawColor(BG);paint.setColor(DOT);
-        // Fixed coordinates and very faint dots. No AI artwork or background regeneration.
-        for(int y=20;y<H;y+=Sample4PagePlan.DOT_SPACING)
-            for(int x=20;x<W;x+=Sample4PagePlan.DOT_SPACING)bg.drawCircle(x,y,1.25f,paint);
-    }
-    private float bodyTop(){return heading==null?58:Math.max(190,67+heading.getHeight()+65);}
-    private void clearSourceArt(){
-        if(sourcePage!=null)sourcePage.recycle();
-        sourcePage=null;sourceTimeline=null;supplements.clear();
-    }
-    private float aspect(int i){
-        Sample4NativeSketch sketch=sketches.get(i);
-        return sketch!=null?sketch.aspect():0;
-    }
-    private static StaticLayout layout(String s,int width,int desired,int maxHeight,boolean bold,boolean oneLine){
-        TextPaint p=new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));p.setColor(bold?NAVY:MUTED);
-        StaticLayout result=null;
-        for(int size=desired;size>=18;size-=2){
-            TextPaint tp=new TextPaint(p);tp.setTextSize(size);
-            result=StaticLayout.Builder.obtain(s,0,s.length(),tp,Math.max(40,width))
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(true).build();
-            if(result.getHeight()<=maxHeight&&(!oneLine||result.getLineCount()==1||size<=44))break;
+    private final List<Sample4NativeSketch> supplements = new ArrayList<>();
+    private final List<Sample4MotionPlan.Page> pages = new ArrayList<>();
+    private final List<String> scripts;
+    private final Bitmap frame = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+    private final Bitmap backdrop = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final List<Sample4NativeSketch> sketches = new ArrayList<>();
+
+    private final List<WordBlock> labelBlocks = new ArrayList<>();
+    private final List<WordBlock> prefixBlocks = new ArrayList<>();
+    private final List<Sample4WordSyncPlan> wordPlans = new ArrayList<>();
+    private WordBlock headingBlock;
+    private Sample4WordSyncPlan headingSync;
+    private int loaded = -1;
+
+    /** Measured layout for complete Unicode-shaped Hindi words arranged cleanly inside a column. */
+    private static final class WordLayout {
+        final String word;
+        final float x;      // Left edge relative to block origin
+        final float baselineY;
+        final float width;
+        final float top;
+        final float bottom;
+
+        WordLayout(String word, float x, float baselineY, float width, float top, float bottom) {
+            this.word = word;
+            this.x = x;
+            this.baselineY = baselineY;
+            this.width = width;
+            this.top = top;
+            this.bottom = bottom;
         }
-        return result;
     }
-    private void load(int index){
-        loaded=index;sketches.clear();labels.clear();prefixes.clear();clearSourceArt();
-        Sample4MotionPlan.Page page=pages.get(index);
-        if(adaptiveScenes.contains(index+1)){
-            try{sourceTimeline=timelines.get(index+1);
-                sourcePage=Sample4AdaptiveArtwork.load(sources.get(index),page,sourceTimeline);
-                if(sourceTimeline==null)sourceTimeline=Sample4SourceTimeline.create(plan.scenes.get(index),page,sourcePage.layout);
-                for(Sample4ArtworkSlots.Part p:sourcePage.layout.parts){
-                    Sample4MotionPlan.Beat b=page.beats.get(p.beat);
-                    supplements.add(p.supplement&&b.icon!=null?Sample4NativeSketch.create(b):null);
+
+    private static final class WordBlock {
+        final List<WordLayout> items;
+        final float width;
+        final float height;
+        final float textSize;
+
+        WordBlock(List<WordLayout> items, float width, float height, float textSize) {
+            this.items = items;
+            this.width = width;
+            this.height = height;
+            this.textSize = textSize;
+        }
+
+        boolean isEmpty() {
+            return items.isEmpty();
+        }
+    }
+
+    Sample4ArtworkOverlay(LocalFinalEditPlan p, List<File> images, List<String> scripts, Set<Integer> approved) {
+        this(null, p, images, scripts, approved, Collections.emptyMap(), Collections.emptyMap(), 0L);
+    }
+
+    Sample4ArtworkOverlay(LocalFinalEditPlan p, List<File> images, List<String> scripts, Set<Integer> approved,
+                          Map<Integer, Sample4SourceTimeline> clocks) {
+        this(null, p, images, scripts, approved, clocks, Collections.emptyMap(), 0L);
+    }
+
+    Sample4ArtworkOverlay(LocalFinalEditPlan p, List<File> images, List<String> scripts, Set<Integer> approved,
+                          Map<Integer, Sample4SourceTimeline> clocks, long offsetMs) {
+        this(null, p, images, scripts, approved, clocks, Collections.emptyMap(), offsetMs);
+    }
+
+    /** Full Sample 3D constructor with bundled Poppins Bold context and embedded-text OCR map. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings, long offsetMs) {
+        this.plan = p;
+        this.sources = images;
+        this.scripts = scripts;
+        this.adaptiveScenes = approved;
+        this.timelines = clocks != null ? clocks : Collections.emptyMap();
+        this.ocrWarnings = ocrWarnings != null ? ocrWarnings : Collections.emptyMap();
+        this.timeOffsetUs = offsetMs * 1000L;
+        this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
+        for (int i = 0; i < scripts.size(); i++) {
+            pages.add(Sample4MotionPlan.create(p.scenes.get(i), scripts.get(i)));
+        }
+        Canvas bg = new Canvas(backdrop);
+        bg.drawColor(BG);
+    }
+
+    private TextPaint makePaint(float sizePx, int color) {
+        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        tp.setTypeface(poppinsBold);
+        tp.setTextLocale(Sample4Typography.HINDI_LOCALE);
+        tp.setTextSize(sizePx);
+        tp.setColor(color);
+        return tp;
+    }
+
+    /** Measures complete Unicode-shaped words into balanced centered lines without clipping or overlap. */
+    private WordBlock layoutWords(List<String> words, int maxWidth, int desiredSize, int maxHeight, boolean oneLinePreferred) {
+        if (words == null || words.isEmpty()) {
+            return new WordBlock(Collections.emptyList(), 0f, 0f, desiredSize);
+        }
+        int safeWidth = Math.max(60, maxWidth);
+        WordBlock best = null;
+        for (int size = desiredSize; size >= 20; size -= 2) {
+            TextPaint tp = makePaint(size, NAVY);
+            Paint.FontMetrics fm = tp.getFontMetrics();
+            float lineHeight = (fm.descent - fm.ascent) * 1.18f;
+            float spaceW = Math.max(size * 0.28f, tp.measureText(" "));
+
+            List<List<String>> lines = new ArrayList<>();
+            List<Float> lineWidths = new ArrayList<>();
+            List<String> current = new ArrayList<>();
+            float curW = 0f;
+            boolean wordTooWide = false;
+
+            for (String w : words) {
+                float ww = tp.measureText(w);
+                if (ww > safeWidth) wordTooWide = true;
+                float addW = current.isEmpty() ? ww : spaceW + ww;
+                if (!current.isEmpty() && curW + addW > safeWidth) {
+                    lines.add(current);
+                    lineWidths.add(curW);
+                    current = new ArrayList<>();
+                    current.add(w);
+                    curW = ww;
+                } else {
+                    current.add(w);
+                    curW += addW;
                 }
             }
-            catch(java.io.IOException e){throw new IllegalStateException("Verified adaptive illustration changed",e);}
-        }
-        int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
-        int width=(W-88)/columns-24;
-        heading=page.heading.isEmpty()?null:layout(page.heading,W-240,98,150,true,true);
-        int rowH=(int)((H-bodyTop()-56)/rows);
-        for(Sample4MotionPlan.Beat b:page.beats){
-            // An approved source cell wins even when the keyword also has a native icon.
-            sketches.add(b.icon==null||sourcePage!=null?null:Sample4NativeSketch.create(b));
-            boolean illustrated=b.icon!=null||sourcePage!=null;
-            int font=n==1?(illustrated?82:114):n<=3?68:n<=5?60:48;
-            labels.add(layout(b.mainLabel(),width,font,Math.max(48,rowH/3),true,n<=3&&b.highlighted()));
-            prefixes.add(b.prefix().isEmpty()?null:layout(b.prefix(),width,n<=3?47:37,Math.max(32,rowH/7),false,true));
-        }
-        if(sourcePage!=null)layoutSourceLabels(page);
-    }
-    private void layoutSourceLabels(Sample4MotionPlan.Page page){
-        int n=page.beats.size();
-        float top=bodyTop();
-        List<Sample4SourceTimeline.LabelGroup> groups=sourceTimeline.labelGroups(page);
-        int maxStack=1;
-        for(Sample4SourceTimeline.LabelGroup group:groups)maxStack=Math.max(maxStack,group.beats.size());
-        // Reserve real space for all labels, then center the uncut art above them.
-        // When one illustration explains multiple spoken phrases, stack those
-        // complete phrases immediately beneath the same illustration.
-        float band=Math.min((H-top)*.60f,Math.max(205,75+135*maxStack));
-        float bottom=H-45-band,available=Math.max(80,bottom-top);
-        Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
-        artScale=Math.min((W-128f)/root.width(),available/root.height());
-        artLeft=(W-root.width()*artScale)/2f;
-        artTop=top+(available-root.height()*artScale)/2f;
-        sourceLabelCenters=new float[n];sourceLabelWidths=new float[n];
-        sourceLabelTops=new float[n];sourceLabelScales=new float[n];
-        float[] centers=new float[groups.size()];
-        for(int i=0;i<groups.size();i++)centers[i]=artLeft+(groups.get(i).center()-root.l)*artScale;
-        for(int g=0;g<groups.size();g++){
-            Sample4SourceTimeline.LabelGroup group=groups.get(g);
-            float cx=centers[g],left=g==0?40:(centers[g-1]+cx)/2f;
-            float right=g==groups.size()-1?W-40:(cx+centers[g+1])/2f;
-            // Use the entire non-overlapping label column rather than the symmetric
-            // width around an off-centre icon. The column centre stays near the artwork
-            // and avoids tiny labels on illustrations near the edge.
-            float cell=Math.max(40,right-left-24);
-            float labelCx=(left+right)/2f;
-            float labelTop=artTop+(group.bottom-root.t)*artScale+30;
-            float room=Math.max(40,H-45-labelTop);
-            int budget=Math.max(26,(int)(room/group.beats.size()-18));
-            float total=0;
-            for(int i:group.beats){
-                Sample4MotionPlan.Beat b=page.beats.get(i);
-                int font=n==1?82:groups.size()<=3?68:groups.size()<=5?60:48;
-                StaticLayout prefix=b.prefix().isEmpty()?null:layout(b.prefix(),(int)cell,43,Math.max(24,budget/3),false,true);
-                prefixes.set(i,prefix);
-                labels.set(i,layout(b.mainLabel(),(int)cell,font,Math.max(24,budget-(prefix==null?0:prefix.getHeight()+9)),true,false));
-                total+=labelHeight(i)+18;
+            if (!current.isEmpty()) {
+                lines.add(current);
+                lineWidths.add(curW);
             }
-            // Rare dense or unusually long clauses remain fully visible; scale
-            // the whole text group only if even the smallest measured layouts
-            // exceed available space. Never truncate a native Hindi glyph.
-            float fitted=Math.min(1f,room/Math.max(1,total+22));
-            float y=labelTop;
-            for(int i:group.beats){
-                sourceLabelCenters[i]=labelCx;sourceLabelWidths[i]=cell;
-                sourceLabelTops[i]=y;sourceLabelScales[i]=fitted;
-                y+=(labelHeight(i)+18)*fitted;
+
+            float totalH = lines.size() * lineHeight;
+            List<WordLayout> positioned = new ArrayList<>(words.size());
+            float maxLineW = 0f;
+            for (int r = 0; r < lines.size(); r++) {
+                float lw = lineWidths.get(r);
+                maxLineW = Math.max(maxLineW, lw);
+                float x = (safeWidth - lw) / 2f;
+                float top = r * lineHeight;
+                float baseline = top - fm.ascent + (lineHeight - (fm.descent - fm.ascent)) / 2f;
+                float bottom = top + lineHeight;
+                for (String w : lines.get(r)) {
+                    float ww = tp.measureText(w);
+                    positioned.add(new WordLayout(w, x, baseline, ww, top, bottom));
+                    x += ww + spaceW;
+                }
+            }
+            best = new WordBlock(positioned, safeWidth, totalH, size);
+            boolean fitsLine = !oneLinePreferred || lines.size() == 1 || size <= 42;
+            if (!wordTooWide && totalH <= maxHeight && fitsLine) {
+                return best;
             }
         }
+        return best;
     }
-    private float labelHeight(int i){
-        return labels.get(i).getHeight()+(prefixes.get(i)==null?0:prefixes.get(i).getHeight()+9);
+
+    private float bodyTop() {
+        return (headingBlock == null || headingBlock.isEmpty()) ? 58f : Math.max(172f, 64f + headingBlock.height + 52f);
     }
-    private static float textWidth(StaticLayout label){
-        float w=0;for(int i=0;i<label.getLineCount();i++)w=Math.max(w,label.getLineWidth(i));return w;
+
+    private void clearSourceArt() {
+        if (sourcePage != null) sourcePage.recycle();
+        sourcePage = null;
+        sourceTimeline = null;
+        supplements.clear();
     }
-    private void drawText(Canvas c,StaticLayout label,float cx,float top){
-        c.save();c.translate(cx-label.getWidth()/2f,top);label.draw(c);c.restore();
+
+    private float aspect(int i) {
+        Sample4NativeSketch sketch = sketches.get(i);
+        return sketch != null ? sketch.aspect() : 0f;
     }
-    private void drawHeading(Canvas c,StaticLayout label,float cx,float top,float alpha){
-        if(alpha<=0)return;
-        int layer=c.saveLayerAlpha(0,top-10,W,top+label.getHeight()+45,Math.round(alpha*255));
-        drawText(c,label,cx,top);
-        float w=Math.min(W*.52f,textWidth(label)*.76f)*alpha;
-        float y=top+label.getHeight()+19;
-        paint.setColor(CYAN);paint.setAlpha(255);c.drawRoundRect(cx-w/2,y,cx+w/2,y+6,3,3,paint);
-        c.restoreToCount(layer);
+
+    private boolean sceneHasEmbeddedText(int sceneNumber) {
+        return Sample4RecoveryPlan.hasConfirmedEmbeddedText(ocrWarnings.get(sceneNumber));
     }
-    private void drawLabel(Canvas c,StaticLayout label,StaticLayout prefix,float cx,float top,float alpha,
-                           boolean emphasis,boolean title,float cell){
-        if(alpha<=0)return;
-        float lift=18*(1-alpha),y=top+lift;
-        float prefixH=prefix==null?0:prefix.getHeight()+9;
-        float bottom=y+prefixH+label.getHeight()+30;
-        int layer=c.saveLayerAlpha(cx-cell/2,y-12,cx+cell/2,bottom,Math.round(alpha*255));
-        if(prefix!=null){drawText(c,prefix,cx,y);y+=prefixH;}
-        if(emphasis){
-            float w=Math.min(cell-24,Math.max(80,textWidth(label)+42));
-            float h=label.getHeight()+7;
-            // A short angled cyan ribbon around only the actual emphasized words.
-            Path ribbon=new Path();ribbon.moveTo(cx-w/2+12,y-3);ribbon.lineTo(cx+w/2,y-3);
-            ribbon.lineTo(cx+w/2-12,y+h);ribbon.lineTo(cx-w/2,y+h);ribbon.close();
-            paint.setColor(HIGHLIGHT);c.drawPath(ribbon,paint);
-        }
-        drawText(c,label,cx,y);
-        if(title){
-            float w=Math.min(cell*.65f,textWidth(label)*.76f)*alpha;
-            float yy=y+label.getHeight()+16;
-            paint.setColor(CYAN);c.drawRoundRect(cx-w/2,yy,cx+w/2,yy+6,3,3,paint);
-        }
-        c.restoreToCount(layer);
-    }
-    private void drawArrow(Canvas c,float x,float y,float width,float progress){
-        if(progress<=0||width<24)return;
-        Path curve=new Path();curve.moveTo(x-width/2,y+7);
-        float tip=Math.min(23,width*.40f);
-        curve.quadTo(x-width*.12f,y-17,x+width/2-tip*.6f,y-3);
-        PathMeasure measure=new PathMeasure(curve,false);Path reveal=new Path();
-        measure.getSegment(0,measure.getLength()*progress,reveal,true);
-        paint.setColor(CYAN);paint.setStrokeWidth(8);paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStyle(Paint.Style.STROKE);c.drawPath(reveal,paint);paint.setStyle(Paint.Style.FILL);
-        if(progress>.8f){
-            int alpha=Math.round(255*(progress-.8f)/.2f);
-            paint.setAlpha(Math.min(255,alpha));
-            Path head=new Path();head.moveTo(x+width/2,y-3);head.lineTo(x+width/2-tip,y-3-tip*.65f);
-            head.lineTo(x+width/2-tip,y-3+tip*.65f);head.close();c.drawPath(head,paint);paint.setAlpha(255);
-        }
-    }
-    /** Use all original source pieces in their original relative positions. Native
-     * labels occupy a separate band and supplements can use only proven empty cells. */
-    private void drawSourcePage(Canvas c,Sample4MotionPlan.Page page,LocalFinalEditPlan.Scene scene,long ms){
-        int n=page.beats.size();
-        Sample4ArtworkSlots.Bounds root=sourcePage.layout.canvas;
-        List<Sample4ArtworkSlots.Part> parts=sourcePage.layout.parts;
-        long scroll=Sample4PagePlan.scrollStart(scene);
-        for(int i=0;i<parts.size();i++){
-            Sample4ArtworkSlots.Part part=parts.get(i);
-            float progress=sourceTimeline.reveals.get(i).progress(ms);
-            if(progress<=0)continue;
-            Sample4ArtworkSlots.Bounds q=part.bounds;
-            RectF d=new RectF(artLeft+(q.l-root.l)*artScale,artTop+(q.t-root.t)*artScale,
-                artLeft+(q.r-root.l)*artScale,artTop+(q.b-root.t)*artScale);
-            Sample4AdaptiveArtwork.Illustration a=sourcePage.illustrations.get(i);
-            if(a!=null)a.draw(c,d,progress,paint);
-            else if(supplements.get(i)!=null){
-                Sample4NativeSketch extra=supplements.get(i);
-                float ew=Math.min(d.width()*.68f,d.height()*.68f*extra.aspect()),eh=ew/extra.aspect();
-                extra.draw(c,new RectF(d.centerX()-ew/2,d.centerY()-eh/2,d.centerX()+ew/2,d.centerY()+eh/2),progress);
+
+    private void load(int index) {
+        loaded = index;
+        sketches.clear();
+        labelBlocks.clear();
+        prefixBlocks.clear();
+        wordPlans.clear();
+        clearSourceArt();
+
+        Sample4MotionPlan.Page page = pages.get(index);
+        LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
+        String script = scripts.get(index);
+        long scroll = Sample4PagePlan.scrollStart(scene);
+        boolean embeddedText = sceneHasEmbeddedText(scene.number);
+
+        if (adaptiveScenes.contains(index + 1)) {
+            try {
+                sourceTimeline = timelines.get(index + 1);
+                sourcePage = Sample4AdaptiveArtwork.load(sources.get(index), page, sourceTimeline);
+                if (sourceTimeline == null) {
+                    sourceTimeline = Sample4SourceTimeline.create(scene, page, sourcePage.layout);
+                }
+                for (Sample4ArtworkSlots.Part p : sourcePage.layout.parts) {
+                    Sample4MotionPlan.Beat b = page.beats.get(p.beat);
+                    supplements.add(p.supplement && b.icon != null ? Sample4NativeSketch.create(b) : null);
+                }
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Verified adaptive illustration changed", e);
             }
         }
-        for(int i=0;i<n;i++){
-            Sample4MotionPlan.Beat b=page.beats.get(i);
-            long at=sourceTimeline.labelAt[i];
-            long fade=Sample4PagePlan.labelFadeMs(scroll,at);
-            float alpha=Sample4PagePlan.ease((ms-at)/(float)fade);
-            float cx=sourceLabelCenters[i],y=sourceLabelTops[i];
+
+        // Heading: max 5 essential words, Poppins Bold #15365B -> #008EAF, suppressed if embedded text.
+        Sample4KeywordSelector.Selection headingSel = Sample4KeywordSelector.selectHeading(page.heading, embeddedText);
+        if (!headingSel.suppressed && !headingSel.words.isEmpty()) {
+            headingBlock = layoutWords(headingSel.words, W - 240, 82, 130, true);
+            headingSync = Sample4WordSyncPlan.build(
+                headingSel.words, scene, page.headingAt,
+                Math.min(scroll - 45L, page.headingAt + Math.max(400L, headingSel.words.size() * 280L)),
+                scroll, script, 0, true
+            );
+        } else {
+            headingBlock = null;
+            headingSync = null;
+        }
+
+        Set<String> seenOnPage = new HashSet<>();
+        int n = page.beats.size();
+        int columns = Sample4PagePlan.layoutColumns(page.beats);
+        int rows = (n + columns - 1) / columns;
+        int width = (W - 88) / columns - 28;
+        int rowH = (int) ((H - bodyTop() - 56) / rows);
+
+        for (int i = 0; i < n; i++) {
+            Sample4MotionPlan.Beat b = page.beats.get(i);
+            boolean hasArt = b.icon != null || sourcePage != null;
+            sketches.add(b.icon == null || sourcePage != null ? null : Sample4NativeSketch.create(b));
+
+            Sample4KeywordSelector.Selection sel = Sample4KeywordSelector.select(b.label, hasArt, embeddedText, seenOnPage);
+            int font = n == 1 ? (hasArt ? 74 : 104) : n <= 3 ? 62 : n <= 5 ? 54 : 44;
+            if (sel.suppressed || sel.words.isEmpty()) {
+                labelBlocks.add(new WordBlock(Collections.emptyList(), 0f, 0f, font));
+                prefixBlocks.add(null);
+                wordPlans.add(Sample4WordSyncPlan.build(Collections.emptyList(), scene, b.labelAt, b.phraseEnd, scroll, script, b.offset, false));
+            } else {
+                long startAt = sourceTimeline != null ? sourceTimeline.labelAt[i] : b.labelAt;
+                prefixBlocks.add(null);
+                labelBlocks.add(layoutWords(sel.words, width, font, Math.max(48, rowH / 3), n <= 3 && b.highlighted()));
+                wordPlans.add(Sample4WordSyncPlan.build(
+                    sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted()
+                ));
+            }
+        }
+        if (sourcePage != null) layoutSourceLabels(page);
+    }
+
+    private void layoutSourceLabels(Sample4MotionPlan.Page page) {
+        int n = page.beats.size();
+        float top = bodyTop();
+        List<Sample4SourceTimeline.LabelGroup> groups = sourceTimeline.labelGroups(page);
+        int maxStack = 1;
+        for (Sample4SourceTimeline.LabelGroup group : groups) {
+            maxStack = Math.max(maxStack, group.beats.size());
+        }
+        float band = Math.min((H - top) * 0.50f, Math.max(175f, 64f + 115f * maxStack));
+        // If all labels on this page were intentionally suppressed (e.g., embedded text), give full canvas to artwork.
+        boolean anyVisibleText = false;
+        for (WordBlock wb : labelBlocks) if (!wb.isEmpty()) { anyVisibleText = true; break; }
+        if (!anyVisibleText) band = 40f;
+
+        float bottom = H - 45f - band;
+        float available = Math.max(80f, bottom - top);
+        Sample4ArtworkSlots.Bounds root = sourcePage.layout.canvas;
+        artScale = Math.min((W - 128f) / root.width(), available / root.height());
+        artLeft = (W - root.width() * artScale) / 2f;
+        artTop = top + (available - root.height() * artScale) / 2f;
+        sourceLabelCenters = new float[n];
+        sourceLabelWidths = new float[n];
+        sourceLabelTops = new float[n];
+        sourceLabelScales = new float[n];
+
+        float[] centers = new float[groups.size()];
+        for (int i = 0; i < groups.size(); i++) {
+            centers[i] = artLeft + (groups.get(i).center() - root.l) * artScale;
+        }
+        for (int g = 0; g < groups.size(); g++) {
+            Sample4SourceTimeline.LabelGroup group = groups.get(g);
+            float cx = centers[g];
+            float left = g == 0 ? 40f : (centers[g - 1] + cx) / 2f;
+            float right = g == groups.size() - 1 ? W - 40f : (cx + centers[g + 1]) / 2f;
+            float cell = Math.max(60f, right - left - 28f);
+            float labelCx = (left + right) / 2f;
+            float labelTop = artTop + (group.bottom - root.t) * artScale + 26f;
+            float room = Math.max(40f, H - 45f - labelTop);
+
+            int activeInGroup = 0;
+            for (int i : group.beats) if (!labelBlocks.get(i).isEmpty()) activeInGroup++;
+            int budget = Math.max(30, (int) (room / Math.max(1, activeInGroup) - 14f));
+            float total = 0f;
+            for (int i : group.beats) {
+                Sample4WordSyncPlan wp = wordPlans.get(i);
+                if (wp.isEmpty()) continue;
+                List<String> words = new ArrayList<>(wp.words.size());
+                for (Sample4WordSyncPlan.WordTiming wt : wp.words) words.add(wt.word);
+                int font = n == 1 ? 74 : groups.size() <= 3 ? 62 : groups.size() <= 5 ? 54 : 44;
+                WordBlock wb = layoutWords(words, (int) cell, font, Math.max(28, budget), false);
+                labelBlocks.set(i, wb);
+                total += wb.height + 16f;
+            }
+            float fitted = Math.min(1f, room / Math.max(1f, total + 16f));
+            float y = labelTop;
+            for (int i : group.beats) {
+                sourceLabelCenters[i] = labelCx;
+                sourceLabelWidths[i] = cell;
+                sourceLabelTops[i] = y;
+                sourceLabelScales[i] = fitted;
+                WordBlock wb = labelBlocks.get(i);
+                if (!wb.isEmpty()) y += (wb.height + 16f) * fitted;
+            }
+        }
+    }
+
+    /**
+     * Renders complete Unicode-shaped words with left-to-right scroll-in reveal and smooth
+     * post-spoken Navy (#15365B) -> Cyan (#008EAF) color highlight. No boxes, shadows, or ribbons.
+     */
+    private void drawWordBlock(Canvas c, WordBlock block, Sample4WordSyncPlan sync, float cx, float top, long ms) {
+        if (block == null || block.isEmpty() || sync == null || sync.isEmpty()) return;
+        float originX = cx - block.width / 2f;
+        int count = Math.min(block.items.size(), sync.words.size());
+        float slidePx = Math.max(28f, block.textSize * 0.85f);
+
+        for (int i = 0; i < count; i++) {
+            Sample4WordSyncPlan.WordTiming wt = sync.words.get(i);
+            if (!wt.isVisible(ms)) continue;
+            float reveal = wt.revealProgress(ms);
+            if (reveal <= 0f) continue;
+
+            WordLayout wl = block.items.get(i);
+            float offsetX = -slidePx * (1f - reveal);
+            int color = wt.colorAt(ms, NAVY, CYAN);
+            TextPaint tp = makePaint(block.textSize, color);
+            tp.setAlpha(Math.round(255f * reveal));
+
             c.save();
-            c.scale(sourceLabelScales[i],sourceLabelScales[i],cx,y);
-            drawLabel(c,labels.get(i),prefixes.get(i),cx,y,alpha,b.highlighted(),n==1&&!b.highlighted(),sourceLabelWidths[i]);
+            // Clip cleanly to the word slot during scroll-in so neighbors never overlap.
+            float pad = Math.max(6f, block.textSize * 0.25f);
+            float clipLeft = originX + wl.x - pad;
+            float clipTop = top + wl.top - pad;
+            float clipRight = originX + wl.x + wl.width + pad;
+            float clipBottom = top + wl.bottom + pad;
+            c.clipRect(clipLeft, clipTop, clipRight, clipBottom);
+            c.drawText(wl.word, originX + wl.x + offsetX, top + wl.baselineY, tp);
             c.restore();
         }
     }
-    @Override public Bitmap getBitmap(long timeUs){
-        long ms=(timeUs+timeOffsetUs)/1000L;
-        int index=loaded;
-        if(index<0||ms<plan.scenes.get(index).start||ms>=plan.scenes.get(index).end){
-            int lo=0,hi=plan.scenes.size()-1;
-            while(lo<hi){int mid=(lo+hi)/2;if(ms<plan.scenes.get(mid).end)hi=mid;else lo=mid+1;}
-            index=lo;
+
+    private void drawArrow(Canvas c, float x, float y, float width, float progress) {
+        if (progress <= 0 || width < 24) return;
+        Path curve = new Path();
+        curve.moveTo(x - width / 2, y + 7);
+        float tip = Math.min(23, width * 0.40f);
+        curve.quadTo(x - width * 0.12f, y - 17, x + width / 2 - tip * 0.6f, y - 3);
+        PathMeasure measure = new PathMeasure(curve, false);
+        Path reveal = new Path();
+        measure.getSegment(0, measure.getLength() * progress, reveal, true);
+        paint.setColor(CYAN);
+        paint.setStrokeWidth(8);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStyle(Paint.Style.STROKE);
+        c.drawPath(reveal, paint);
+        paint.setStyle(Paint.Style.FILL);
+        if (progress > 0.8f) {
+            int alpha = Math.round(255 * (progress - 0.8f) / 0.2f);
+            paint.setAlpha(Math.min(255, alpha));
+            Path head = new Path();
+            head.moveTo(x + width / 2, y - 3);
+            head.lineTo(x + width / 2 - tip, y - 3 - tip * 0.65f);
+            head.lineTo(x + width / 2 - tip, y - 3 + tip * 0.65f);
+            head.close();
+            c.drawPath(head, paint);
+            paint.setAlpha(255);
         }
-        if(index!=loaded)load(index);
-        Canvas c=new Canvas(frame);
-        paint.setAlpha(255);paint.setStyle(Paint.Style.FILL);c.drawBitmap(backdrop,0,0,paint);
-        LocalFinalEditPlan.Scene scene=plan.scenes.get(index);
-        float scroll=Sample4PagePlan.scroll(scene,ms);
-        if(scroll>=1f)return frame;
-        c.save();c.translate(-W*scroll,0);
-        Sample4MotionPlan.Page page=pages.get(index);
-        if(heading!=null)drawHeading(c,heading,W/2f,67,Sample4PagePlan.ease((ms-page.headingAt)/(float)Sample4PagePlan.labelFadeMs(Sample4PagePlan.scrollStart(scene),page.headingAt)));
-        if(sourcePage!=null){
-            drawSourcePage(c,page,scene,ms);c.restore();return frame;
-        }
-        int n=page.beats.size(),columns=Sample4PagePlan.layoutColumns(page.beats),rows=(n+columns-1)/columns;
-        float cell=(W-88f)/columns;
-        float bodyTop=bodyTop();
-        float rowH=(H-bodyTop-56)/rows;
-        float[] rowLabelHeights=new float[rows];
-        for(int i=0;i<n;i++){
-            StaticLayout prefix=prefixes.get(i);
-            rowLabelHeights[i/columns]=Math.max(rowLabelHeights[i/columns],
-                labels.get(i).getHeight()+(prefix==null?0:prefix.getHeight()+9));
-        }
-        for(int i=0;i<n;i++){
-            Sample4MotionPlan.Beat beat=page.beats.get(i);
-            if(ms<beat.start)continue;
-            int row=i/columns,col=i%columns,count=Math.min(columns,n-row*columns);
-            float cx=W/2f+(col-(count-1)/2f)*cell,y=bodyTop+rowH*row;
-            StaticLayout label=labels.get(i),prefix=prefixes.get(i);
-            Sample4NativeSketch sketch=sketches.get(i);
-            float aspect=aspect(i);
-            float baseline=Sample4PagePlan.rowBaseline(y,rowH,rowLabelHeights[row]);
-            float maxW=Sample4PagePlan.iconWidth(n,cell),maxH=Sample4PagePlan.iconHeight(rowH,y,baseline);
-            if(aspect>0){
-                float iconW=Math.min(maxW,maxH*aspect);
-                float iconH=iconW/aspect;
-                float progress=Math.max(0,Math.min(1,(ms-beat.start)/(float)Math.max(1,beat.fillEnd-beat.start)));
-                // The illustrations share a bottom alignment and use their real (trimmed) bounds.
-                if(col>0&&aspect(i-1)>0){
-                    // Use the real empty gap between the two artworks, never draw over either icon.
-                    float previousW=Math.min(maxW,maxH*aspect(i-1));
-                    float left=cx-cell+previousW/2+9,right=cx-iconW/2-9;
-                    drawArrow(c,(left+right)/2,baseline-Math.min(iconH,maxH)*.45f,
-                        Math.min(110,right-left),Sample4PagePlan.ease((ms-beat.start)/260f));
-                }
-                RectF dest=new RectF(cx-iconW/2,baseline-iconH,cx+iconW/2,baseline);
-                sketch.draw(c,dest,progress);
-            }
-            long labelFade=Sample4PagePlan.labelFadeMs(Sample4PagePlan.scrollStart(scene),beat.labelAt);
-            float alpha=Sample4PagePlan.ease((ms-beat.labelAt)/(float)labelFade);
-            float labelHeight=label.getHeight()+(prefix==null?0:prefix.getHeight()+9);
-            float top=aspect<=0?y+(rowH-labelHeight)/2f:baseline+Math.min(22,rowH*.035f);
-            // Preserve every complete native glyph and keep the labels inside their own cells.
-            top=Math.min(top,y+rowH-labelHeight-35);
-            drawLabel(c,label,prefix,cx,top,alpha,beat.highlighted(),n==1&&!beat.highlighted(),cell);
-        }
-        c.restore();return frame;
     }
-    @Override public void release()throws VideoFrameProcessingException{
-        try{super.release();}finally{clearSourceArt();if(!frame.isRecycled())frame.recycle();if(!backdrop.isRecycled())backdrop.recycle();}
+
+    private void drawSourcePage(Canvas c, Sample4MotionPlan.Page page, long ms) {
+        int n = page.beats.size();
+        Sample4ArtworkSlots.Bounds root = sourcePage.layout.canvas;
+        List<Sample4ArtworkSlots.Part> parts = sourcePage.layout.parts;
+        for (int i = 0; i < parts.size(); i++) {
+            Sample4ArtworkSlots.Part part = parts.get(i);
+            float progress = sourceTimeline.reveals.get(i).progress(ms);
+            if (progress <= 0) continue;
+            Sample4ArtworkSlots.Bounds q = part.bounds;
+            RectF d = new RectF(
+                artLeft + (q.l - root.l) * artScale,
+                artTop + (q.t - root.t) * artScale,
+                artLeft + (q.r - root.l) * artScale,
+                artTop + (q.b - root.t) * artScale
+            );
+            Sample4AdaptiveArtwork.Illustration a = sourcePage.illustrations.get(i);
+            if (a != null) {
+                a.draw(c, d, progress, paint);
+            } else if (supplements.get(i) != null) {
+                Sample4NativeSketch extra = supplements.get(i);
+                float ew = Math.min(d.width() * 0.68f, d.height() * 0.68f * extra.aspect());
+                float eh = ew / extra.aspect();
+                extra.draw(c, new RectF(d.centerX() - ew / 2, d.centerY() - eh / 2, d.centerX() + ew / 2, d.centerY() + eh / 2), progress);
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            WordBlock wb = labelBlocks.get(i);
+            if (wb.isEmpty()) continue;
+            float cx = sourceLabelCenters[i], y = sourceLabelTops[i];
+            c.save();
+            c.scale(sourceLabelScales[i], sourceLabelScales[i], cx, y);
+            drawWordBlock(c, wb, wordPlans.get(i), cx, y, ms);
+            c.restore();
+        }
+    }
+
+    @Override
+    public Bitmap getBitmap(long timeUs) {
+        long ms = (timeUs + timeOffsetUs) / 1000L;
+        int index = loaded;
+        if (index < 0 || ms < plan.scenes.get(index).start || ms >= plan.scenes.get(index).end) {
+            int lo = 0, hi = plan.scenes.size() - 1;
+            while (lo < hi) {
+                int mid = (lo + hi) / 2;
+                if (ms < plan.scenes.get(mid).end) hi = mid;
+                else lo = mid + 1;
+            }
+            index = lo;
+        }
+        if (index != loaded) load(index);
+        Canvas c = new Canvas(frame);
+        paint.setAlpha(255);
+        paint.setStyle(Paint.Style.FILL);
+        c.drawBitmap(backdrop, 0, 0, paint);
+        LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
+        float scroll = Sample4PagePlan.scroll(scene, ms);
+        if (scroll >= 1f) return frame;
+
+        c.save();
+        c.translate(-W * scroll, 0);
+        if (headingBlock != null && !headingBlock.isEmpty()) {
+            drawWordBlock(c, headingBlock, headingSync, W / 2f, 64f, ms);
+        }
+        Sample4MotionPlan.Page page = pages.get(index);
+        if (sourcePage != null) {
+            drawSourcePage(c, page, ms);
+            c.restore();
+            return frame;
+        }
+        int n = page.beats.size();
+        int columns = Sample4PagePlan.layoutColumns(page.beats);
+        int rows = (n + columns - 1) / columns;
+        float cell = (W - 88f) / columns;
+        float bodyTop = bodyTop();
+        float rowH = (H - bodyTop - 56f) / rows;
+        float[] rowLabelHeights = new float[rows];
+        for (int i = 0; i < n; i++) {
+            rowLabelHeights[i / columns] = Math.max(rowLabelHeights[i / columns], labelBlocks.get(i).height);
+        }
+        for (int i = 0; i < n; i++) {
+            Sample4MotionPlan.Beat beat = page.beats.get(i);
+            if (ms < beat.start) continue;
+            int row = i / columns, col = i % columns;
+            int count = Math.min(columns, n - row * columns);
+            float cx = W / 2f + (col - (count - 1) / 2f) * cell;
+            float y = bodyTop + rowH * row;
+            WordBlock wb = labelBlocks.get(i);
+            Sample4NativeSketch sketch = sketches.get(i);
+            float aspect = aspect(i);
+            float baseline = Sample4PagePlan.rowBaseline(y, rowH, rowLabelHeights[row]);
+            float maxW = Sample4PagePlan.iconWidth(n, cell);
+            float maxH = Sample4PagePlan.iconHeight(rowH, y, baseline);
+            if (aspect > 0) {
+                float iconW = Math.min(maxW, maxH * aspect);
+                float iconH = iconW / aspect;
+                float progress = Math.max(0, Math.min(1, (ms - beat.start) / (float) Math.max(1, beat.fillEnd - beat.start)));
+                if (col > 0 && aspect(i - 1) > 0) {
+                    float previousW = Math.min(maxW, maxH * aspect(i - 1));
+                    float left = cx - cell + previousW / 2 + 9;
+                    float right = cx - iconW / 2 - 9;
+                    drawArrow(c, (left + right) / 2, baseline - Math.min(iconH, maxH) * 0.45f,
+                        Math.min(110, right - left), Sample4PagePlan.ease((ms - beat.start) / 260f));
+                }
+                RectF dest = new RectF(cx - iconW / 2, baseline - iconH, cx + iconW / 2, baseline);
+                sketch.draw(c, dest, progress);
+            }
+            if (!wb.isEmpty()) {
+                float top = aspect <= 0 ? y + (rowH - wb.height) / 2f : baseline + Math.min(22f, rowH * 0.035f);
+                top = Math.min(top, y + rowH - wb.height - 35f);
+                drawWordBlock(c, wb, wordPlans.get(i), cx, top, ms);
+            }
+        }
+        c.restore();
+        return frame;
+    }
+
+    @Override
+    public void release() throws VideoFrameProcessingException {
+        try {
+            super.release();
+        } finally {
+            clearSourceArt();
+            if (!frame.isRecycled()) frame.recycle();
+            if (!backdrop.isRecycled()) backdrop.recycle();
+        }
     }
 }
-
-

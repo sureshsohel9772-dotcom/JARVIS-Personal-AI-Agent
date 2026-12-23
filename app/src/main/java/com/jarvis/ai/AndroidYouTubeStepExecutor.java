@@ -398,10 +398,22 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         final int[] lastScene={0};
         final int[] lastTotal={0};
         final int[] lastParts={0};
+        final int[] totalParts={0};
+        final int[] verifiedImages={0};
         final String[] lastDims={""};
         final String[] lastAction={""};
         try{
-            finalEditor.prepareNativeInputs(id,()->editorEpoch.get()!=epoch);
+            JSONObject existingArt=projectRepository.loadWorkflowArtifacts(id);
+            if(existingArt!=null){
+                JSONArray imgs=existingArt.optJSONArray("generatedImages");
+                verifiedImages[0]=imgs!=null?imgs.length():0;
+                lastTotal[0]=Math.max(existingArt.optInt("sceneCount",0),verifiedImages[0]);
+            }
+            int preparedCount=finalEditor.prepareNativeInputs(id,()->editorEpoch.get()!=epoch);
+            if(preparedCount>0){
+                verifiedImages[0]=preparedCount;
+                lastTotal[0]=Math.max(lastTotal[0],preparedCount);
+            }
             ArtifactCheckResult a=finalEditor.render(id,()->editorEpoch.get()!=epoch,action->{
                 if(action!=null){
                     lastAction[0]=action;
@@ -411,24 +423,36 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         lastTotal[0]=Integer.parseInt(sm.group(2));
                         lastDims[0]=sm.group(3)+" -> "+sm.group(4)+" ("+sm.group(5)+")";
                     }
-                    java.util.regex.Matcher pm=java.util.regex.Pattern.compile("VERIFIED_PARTS_(\\d+)_OF_(\\d+)").matcher(action);
+                    java.util.regex.Matcher pm=java.util.regex.Pattern.compile("PART_(\\d+)_OF_(\\d+)").matcher(action);
                     if(pm.find()){
-                        lastParts[0]=Integer.parseInt(pm.group(1));
+                        totalParts[0]=Integer.parseInt(pm.group(2));
+                    }
+                    java.util.regex.Matcher vpm=java.util.regex.Pattern.compile("VERIFIED_PARTS_(\\d+)_OF_(\\d+)").matcher(action);
+                    if(vpm.find()){
+                        lastParts[0]=Integer.parseInt(vpm.group(1));
+                        totalParts[0]=Integer.parseInt(vpm.group(2));
                     }
                 }
                 if(sink!=null&&editorEpoch.get()==epoch){
                     TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
                     d.currentAction=action!=null?action:"";
                     d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                    d.expectedTargetApp="jarvis_local_editor";
                     d.currentScene=lastScene[0];
                     d.totalScenes=lastTotal[0];
+                    d.verifiedImageCount=verifiedImages[0];
                     d.decodedImageDimensions=lastDims[0];
                     d.verifiedClipCount=lastParts[0];
+                    d.lastError="";
                     d.actualForegroundApp=automationDriver.getObservedForegroundPackage();
                     if(action!=null&&action.contains("PERCENT")){
-                        d.nextAction="Exporting 1080p MP4 ("+action+")";
+                        String partSuffix=totalParts[0]>0?(" · Part "+Math.min(totalParts[0],lastParts[0]+1)+"/"+totalParts[0]):"";
+                        d.nextAction="Exporting 1080p MP4"+partSuffix+" ("+action+")";
+                    }else if(action!=null&&action.startsWith("SAMPLE3D_KEYWORDS_")){
+                        d.nextAction="Sample 3D Poppins Bold keywords & voice-sync ready";
                     }else if(action!=null&&action.startsWith("LONG_VIDEO_")){
-                        d.nextAction="Long-video checkpointed export & A/V verify";
+                        String partSuffix=totalParts[0]>0?(" ("+lastParts[0]+"/"+totalParts[0]+" parts verified)"):"";
+                        d.nextAction="Long-video checkpointed export"+partSuffix;
                     }else if(action!=null&&(action.startsWith("SAMPLE4_NORMALIZING_")||action.startsWith("SAMPLE4_CHECKING_SCENE_"))){
                         d.nextAction="Normalizing source images to 1920x1080 (originals preserved)";
                     }else{
@@ -438,7 +462,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     sink.onDiagnosticsUpdated(id,d);
                 }
             });
-            return StepOutcome.completed("JARVIS Automatic Video Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, original narration + native Hindi infographic + 15% SFX.");
+            return StepOutcome.completed("JARVIS Sample 3D Automatic Editing: "+a.width+"x"+a.height+", "+a.durationMs+"ms, Poppins Bold (700), original narration + 15% SFX.");
         }catch(InterruptedException e){
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){
@@ -446,8 +470,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
                 d.currentAction=lastAction[0];
                 d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                d.expectedTargetApp="jarvis_local_editor";
                 d.currentScene=lastScene[0];
                 d.totalScenes=lastTotal[0];
+                d.verifiedImageCount=verifiedImages[0];
                 d.decodedImageDimensions=lastDims[0];
                 d.verifiedClipCount=lastParts[0];
                 d.lastError=e.getMessage()!=null?e.getMessage():"LOCAL_FINAL_EDIT_FAILED";
@@ -465,7 +491,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     private static boolean validSketchTextEvidence(JSONObject meta,JSONArray images){
         String check=meta.optString("artworkTextCheck");
         String mode=meta.optString("renderMode");
-        boolean v11=Sample4PagePlan.MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V14".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode),v10="SAMPLE4_NATIVE_SKETCH_V10".equals(mode);
+        boolean v11=Sample4PagePlan.MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V15".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V14".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode),v10="SAMPLE4_NATIVE_SKETCH_V10".equals(mode);
         if("NATIVE_VECTOR_NO_AI_LETTERING".equals(check))
             return !v11&&!v10&&(meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0);
         if(!(v11||v10||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode))
@@ -588,7 +614,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
                         &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V14".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V13".equals(finalVid.optString("renderMode")))
+                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V15".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V14".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V13".equals(finalVid.optString("renderMode")))
                         ?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES"
                         :("SAMPLE4_NATIVE_SKETCH_V12".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V10".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V11".equals(finalVid.optString("renderMode")))
                         ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";

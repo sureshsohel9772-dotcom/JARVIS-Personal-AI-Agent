@@ -18,6 +18,23 @@ final class Sample4RecoveryPlan {
         if(!hasText(hindi)&&!hasText(latin))return "";
         return "Possible source text (OCR only; inspect artwork): Hindi="+ocrSnippet(hindi)+"; Latin="+ocrSnippet(latin);
     }
+    /**
+     * Conservative check: returns true only when OCR advisory reported substantial embedded
+     * text (not an OCR-unavailable note or stray 1-2 character line-art false positive).
+     */
+    static boolean hasConfirmedEmbeddedText(String warning) {
+        if (warning == null || warning.isEmpty()) return false;
+        if (!warning.startsWith("Possible source text")) return false;
+        int alphaNum = 0;
+        String payload = warning.replace("Possible source text (OCR only; inspect artwork):", "")
+            .replace("Hindi=", "").replace("Latin=", "").replace("none", "").replace(";", " ");
+        for (int i = 0; i < payload.length(); ) {
+            int cp = payload.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) alphaNum++;
+            i += Character.charCount(cp);
+        }
+        return alphaNum >= 12;
+    }
     private static String ocrSnippet(String text){
         if(text==null||!hasText(text))return "none";
         String clean=text.replaceAll("[\\p{Cntrl}\\s]+"," ").trim();

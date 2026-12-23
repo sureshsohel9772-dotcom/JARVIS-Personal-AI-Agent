@@ -742,12 +742,77 @@ public class TaskEngine {
                 updated.updatedAtMs = System.currentTimeMillis();
             }
             activeTask.liveDiagnostics = updated;
+            // Clear stale previous errors once the running step emits healthy progress,
+            // preserving the historical error inside the task history log.
+            if (activeTask.state == TaskState.RUNNING
+                && (updated.lastError == null || updated.lastError.isEmpty())
+                && updated.currentAction != null && !updated.currentAction.isEmpty()
+                && !activeTask.lastError.isEmpty()) {
+                activeTask.addHistory(formatTimestamp(updated.updatedAtMs) + " Cleared recovered error: " + activeTask.lastError);
+                activeTask.lastError = "";
+                activeTask.waitingReason = "";
+                activeTask.waitingActionHint = "";
+            }
+            int livePct = computeLiveProgressPercentLocked(activeTask, updated);
+            if (livePct > activeTask.progressPercent && activeTask.state == TaskState.RUNNING) {
+                activeTask.progressPercent = livePct;
+            }
             activeTask.updatedAtMs = Math.max(activeTask.updatedAtMs, updated.updatedAtMs);
             snapshotToEmit = createSnapshotLocked();
         }
         if (snapshotToEmit != null) {
             emitSnapshot(snapshotToEmit);
         }
+    }
+
+    /**
+     * Computes truthful in-step progress strictly below the next completed step boundary.
+     * Never reports 100% or COMPLETED before actual final MP4 verification finishes.
+     */
+    static int computeLiveProgressPercentLocked(TaskRecord task, TaskModels.LiveDiagnostics d) {
+        if (task == null || task.steps.isEmpty()) return 0;
+        int totalSteps = task.steps.size();
+        int completed = 0;
+        for (TaskStepRecord step : task.steps) {
+            if (step.status == StepStatus.COMPLETED) completed++;
+        }
+        int basePct = (completed * 100) / totalSteps;
+        int maxStepPct = Math.min(99, ((completed + 1) * 100) / totalSteps - 1);
+        if (maxStepPct <= basePct || d == null || d.currentAction == null) return basePct;
+
+        double fraction = -1.0;
+        String action = d.currentAction;
+        java.util.regex.Matcher partPct = java.util.regex.Pattern.compile("PART_(\\d+)_OF_(\\d+).*?_(\\d+)_PERCENT").matcher(action);
+        java.util.regex.Matcher verifiedParts = java.util.regex.Pattern.compile("VERIFIED_PARTS_(\\d+)_OF_(\\d+)").matcher(action);
+        java.util.regex.Matcher editPct = java.util.regex.Pattern.compile("EDITING_1080P_(\\d+)_PERCENT").matcher(action);
+        java.util.regex.Matcher sceneCheck = java.util.regex.Pattern.compile("SCENE_(\\d+)_OF_(\\d+)_").matcher(action);
+
+        if (partPct.find()) {
+            int p = Integer.parseInt(partPct.group(1));
+            int total = Math.max(1, Integer.parseInt(partPct.group(2)));
+            int inner = Math.max(0, Math.min(100, Integer.parseInt(partPct.group(3))));
+            fraction = 0.20 + 0.65 * (((p - 1) + inner / 100.0) / total);
+        } else if (verifiedParts.find()) {
+            int p = Integer.parseInt(verifiedParts.group(1));
+            int total = Math.max(1, Integer.parseInt(verifiedParts.group(2)));
+            fraction = 0.20 + 0.65 * (p / (double) total);
+        } else if (action.startsWith("LONG_VIDEO_JOIN_")) {
+            java.util.regex.Matcher jm = java.util.regex.Pattern.compile("(\\d+)_PERCENT").matcher(action);
+            int inner = jm.find() ? Math.max(0, Math.min(100, Integer.parseInt(jm.group(1)))) : 50;
+            fraction = 0.85 + 0.10 * (inner / 100.0);
+        } else if (action.startsWith("LONG_VIDEO_VERIFYING_")) {
+            fraction = 0.95;
+        } else if (editPct.find()) {
+            int inner = Math.max(0, Math.min(100, Integer.parseInt(editPct.group(1))));
+            fraction = 0.20 + 0.72 * (inner / 100.0);
+        } else if (sceneCheck.find()) {
+            int s = Integer.parseInt(sceneCheck.group(1));
+            int total = Math.max(1, Integer.parseInt(sceneCheck.group(2)));
+            fraction = 0.18 * (s / (double) total);
+        }
+        if (fraction < 0.0) return basePct;
+        fraction = Math.max(0.0, Math.min(1.0, fraction));
+        return Math.max(basePct, Math.min(maxStepPct, basePct + (int) Math.floor(fraction * (maxStepPct - basePct))));
     }
 
     public TaskSnapshot getSnapshot() {

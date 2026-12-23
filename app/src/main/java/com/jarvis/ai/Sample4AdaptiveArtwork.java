@@ -19,45 +19,64 @@ final class Sample4AdaptiveArtwork {
         final Set<Integer> accepted,rejected;
         final Map<Integer,String> ocrWarnings;
         final Map<Integer,Sample4SourceTimeline> timelines;
+        final List<File> effectiveImages;
+        final List<Sample4ImageNormalizer.NormalizationMeta> normalizations;
         Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks){
+            this(a,r,warnings,clocks,Collections.emptyList(),Collections.emptyList());
+        }
+        Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks,
+                 List<File> effective,List<Sample4ImageNormalizer.NormalizationMeta> metas){
             accepted=Collections.unmodifiableSet(new HashSet<>(a));
             rejected=Collections.unmodifiableSet(new HashSet<>(r));
             ocrWarnings=Collections.unmodifiableMap(new TreeMap<>(warnings));
             timelines=Collections.unmodifiableMap(new TreeMap<>(clocks));
+            effectiveImages=Collections.unmodifiableList(new ArrayList<>(effective));
+            normalizations=Collections.unmodifiableList(new ArrayList<>(metas));
         }
     }
     private static Bitmap decode(File f)throws IOException{
-        BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
-        BitmapFactory.decodeFile(f.getAbsolutePath(),o);
-        if(!Sample4StyleProfile.isAspectRatio16By9(o.outWidth,o.outHeight))throw new IOException("Source not landscape");
-        o.inSampleSize=1;
-        while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;
-        o.inJustDecodeBounds=false;o.inPreferredConfig=Bitmap.Config.ARGB_8888;
-        Bitmap b=BitmapFactory.decodeFile(f.getAbsolutePath(),o);
-        if(b==null)throw new IOException("Cannot decode source illustration");
-        return b;
+        return Sample4ImageNormalizer.decodeNormalizedInMemory(f,1800);
     }
     private static int[] pixels(Bitmap b){
         int[] p=new int[b.getWidth()*b.getHeight()];
         b.getPixels(p,0,b.getWidth(),0,0,b.getWidth(),b.getHeight());return p;
     }
     static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,LocalFinalVideoService.Cancellation cancel)throws InterruptedException,IOException{
+        return prepare(images,scripts,plan,null,cancel,null);
+    }
+    static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,File derivativeDir,
+                            LocalFinalVideoService.Cancellation cancel,LocalFinalVideoService.Progress progress)throws InterruptedException,IOException{
         Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
         Map<Integer,String> warnings=new TreeMap<>();
         Map<Integer,Sample4SourceTimeline> clocks=new TreeMap<>();
+        List<File> effective=new ArrayList<>(scripts.size());
+        List<Sample4ImageNormalizer.NormalizationMeta> metas=new ArrayList<>(scripts.size());
         TextRecognizer hindi=null,latin=null;
         try{
-            for(int i=0;i<scripts.size();i++){
+            int total=scripts.size();
+            for(int i=0;i<total;i++){
                 LocalFinalVideoService.check(cancel);
+                File original=images.get(i);
                 Sample4MotionPlan.Page p=Sample4MotionPlan.create(plan.scenes.get(i),scripts.get(i));
-                if(!Sample4ArtworkSlots.needsArtwork(p))continue;
+                if(!Sample4ArtworkSlots.needsArtwork(p)){
+                    effective.add(original);
+                    continue;
+                }
+                Sample4ImageNormalizer.NormalizationMeta meta=null;
                 Bitmap b=null;
                 try{
-                    b=decode(images.get(i));
+                    meta=Sample4ImageNormalizer.normalizeIfNeeded(original,i+1,derivativeDir);
+                    metas.add(meta);
+                    effective.add(meta.effectiveFile);
+                    if(progress!=null){
+                        String verb=meta.wasNormalized()?"SAMPLE4_NORMALIZING_SCENE_":"SAMPLE4_CHECKING_SCENE_";
+                        progress.report(verb+(i+1)+"_OF_"+total+"_"+meta.origDims()+"_TO_"+meta.normDims()+"_"+meta.status);
+                    }
+                    b=decode(meta.effectiveFile);
                     int[] data=pixels(b);
                     Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(data,b.getWidth(),b.getHeight(),p.beats.size());
                     if(!Sample4ArtworkSlots.coversSource(data,b.getWidth(),b.getHeight(),layout))
-                        throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained");
+                        throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained ("+meta.origDims()+" -> "+meta.normDims()+", "+meta.status+")");
                     String warning;
                     try{
                         if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
@@ -77,13 +96,21 @@ final class Sample4AdaptiveArtwork {
                     clocks.put(i+1,Sample4SourceTimeline.create(plan.scenes.get(i),p,layout));
                     accepted.add(i+1);
                 }catch(InterruptedException e){throw e;}
-                catch(IOException e){throw e;}
-                catch(Exception e){throw new IOException("Scene "+(i+1)+" source verification failed; retry without replacing artwork",e);}
+                catch(IOException e){
+                    if(meta!=null&&(e.getMessage()==null||!e.getMessage().contains("Scene "+(i+1)))){
+                        throw new IOException("Scene "+(i+1)+" ("+meta.origDims()+", exif="+meta.exifOrientation+", fmt="+meta.format+", "+meta.status+"): "+e.getMessage(),e);
+                    }
+                    throw e;
+                }
+                catch(Exception e){
+                    String info=meta!=null?" ("+meta.origDims()+", exif="+meta.exifOrientation+", fmt="+meta.format+", "+meta.status+")":"";
+                    throw new IOException("Scene "+(i+1)+info+" source verification failed; retry without replacing artwork",e);
+                }
                 finally{if(b!=null)b.recycle();}
             }
         }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
         LocalFinalVideoService.check(cancel);
-        return new Prepared(accepted,rejected,warnings,clocks);
+        return new Prepared(accepted,rejected,warnings,clocks,effective,metas);
     }
     static final class PageArtwork {
         final Sample4ArtworkSlots.SourceLayout layout;

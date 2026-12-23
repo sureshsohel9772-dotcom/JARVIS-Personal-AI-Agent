@@ -28,7 +28,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private Set<Integer> adaptiveScenes=Collections.emptySet();
     private Map<Integer,String> ocrWarnings=Collections.emptyMap();
     private Map<Integer,Sample4SourceTimeline> timelines=Collections.emptyMap();
+    private List<Sample4ImageNormalizer.NormalizationMeta> normalizations=Collections.emptyList();
     @Override public Map<Integer,Sample4SourceTimeline> sourceTimelines(){return timelines;}
+    @Override public List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return normalizations;}
     @Override public Map<Integer,String> artworkOcrWarnings(){return ocrWarnings;}
     @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
@@ -137,14 +139,24 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     }
     @Override public void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,File checkpoints,Cancellation cancel,Progress progress)throws Exception{
+        exportArtworkCheckpointed(clips,artwork,scripts,voice,info,plan,output,checkpoints,null,cancel,progress);
+    }
+    @Override public void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+                                      LocalFinalEditPlan plan,File output,File checkpoints,File normalizedDir,Cancellation cancel,Progress progress)throws Exception{
         verifiedParts=0;
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
-        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();timelines=Collections.emptyMap();
+        fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();timelines=Collections.emptyMap();normalizations=Collections.emptyList();
         LocalFinalVideoService.check(cancel);
+        File normDir=normalizedDir!=null?normalizedDir
+            :(checkpoints!=null&&checkpoints.getParentFile()!=null?new File(checkpoints.getParentFile(),"native_normalized")
+            :new File(output.getParentFile(),"native_normalized"));
         progress.report("SAMPLE4_CHECKING_DETAILED_SCRIPT_ILLUSTRATIONS");
-        Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,cancel);
+        Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(artwork,scripts,plan,normDir,cancel,progress);
         adaptiveScenes=prepared.accepted;
-        ocrWarnings=prepared.ocrWarnings;timelines=prepared.timelines;
+        ocrWarnings=prepared.ocrWarnings;timelines=prepared.timelines;normalizations=prepared.normalizations;
+        int normalizedCount=0;
+        for(Sample4ImageNormalizer.NormalizationMeta nm:normalizations)if(nm.wasNormalized())normalizedCount++;
+        if(normalizedCount>0)progress.report("SAMPLE4_NORMALIZED_"+normalizedCount+"_OF_"+scripts.size()+"_IMAGES_TO_1920x1080_ORIGINALS_PRESERVED");
         if(!ocrWarnings.isEmpty())progress.report("SAMPLE4_OCR_ADVISORY_ORIGINAL_ARTWORK_RETAINED_SCENES_"+ocrWarnings.keySet());
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
@@ -152,11 +164,12 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
             Sample4PagePlan.visibleCheckTimes(scene,Sample4MotionPlan.create(scene,scripts.get(i)),timelines.get(scene.number));
         }
+        List<File> effectiveArtwork=prepared.effectiveImages.size()==artwork.size()?prepared.effectiveImages:artwork;
         List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
         if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
-            exportLongArtwork(artwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
+            exportLongArtwork(effectiveArtwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
         }else exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
-            new Sample4ArtworkOverlay(plan,artwork,scripts,adaptiveScenes,timelines),cues);
+            new Sample4ArtworkOverlay(plan,effectiveArtwork,scripts,adaptiveScenes,timelines),cues);
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));

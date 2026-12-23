@@ -395,14 +395,46 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     }
 
     private StepOutcome executeLocalEditor(String id,long epoch,DiagnosticsSink sink){
+        final int[] lastScene={0};
+        final int[] lastTotal={0};
+        final int[] lastParts={0};
+        final String[] lastDims={""};
+        final String[] lastAction={""};
         try{
             finalEditor.prepareNativeInputs(id,()->editorEpoch.get()!=epoch);
             ArtifactCheckResult a=finalEditor.render(id,()->editorEpoch.get()!=epoch,action->{
+                if(action!=null){
+                    lastAction[0]=action;
+                    java.util.regex.Matcher sm=java.util.regex.Pattern.compile("SCENE_(\\d+)_OF_(\\d+)_(\\d+x\\d+)_TO_(\\d+x\\d+)_(.+)").matcher(action);
+                    if(sm.find()){
+                        lastScene[0]=Integer.parseInt(sm.group(1));
+                        lastTotal[0]=Integer.parseInt(sm.group(2));
+                        lastDims[0]=sm.group(3)+" -> "+sm.group(4)+" ("+sm.group(5)+")";
+                    }
+                    java.util.regex.Matcher pm=java.util.regex.Pattern.compile("VERIFIED_PARTS_(\\d+)_OF_(\\d+)").matcher(action);
+                    if(pm.find()){
+                        lastParts[0]=Integer.parseInt(pm.group(1));
+                    }
+                }
                 if(sink!=null&&editorEpoch.get()==epoch){
                     TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
-                    d.currentAction=action;d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                    d.currentAction=action!=null?action:"";
+                    d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                    d.currentScene=lastScene[0];
+                    d.totalScenes=lastTotal[0];
+                    d.decodedImageDimensions=lastDims[0];
+                    d.verifiedClipCount=lastParts[0];
                     d.actualForegroundApp=automationDriver.getObservedForegroundPackage();
-                    d.nextAction="Verify and publish 1080p MP4";d.updatedAtMs=System.currentTimeMillis();
+                    if(action!=null&&action.contains("PERCENT")){
+                        d.nextAction="Exporting 1080p MP4 ("+action+")";
+                    }else if(action!=null&&action.startsWith("LONG_VIDEO_")){
+                        d.nextAction="Long-video checkpointed export & A/V verify";
+                    }else if(action!=null&&(action.startsWith("SAMPLE4_NORMALIZING_")||action.startsWith("SAMPLE4_CHECKING_SCENE_"))){
+                        d.nextAction="Normalizing source images to 1920x1080 (originals preserved)";
+                    }else{
+                        d.nextAction="Verify and publish 1080p MP4";
+                    }
+                    d.updatedAtMs=System.currentTimeMillis();
                     sink.onDiagnosticsUpdated(id,d);
                 }
             });
@@ -410,6 +442,20 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         }catch(InterruptedException e){
             return StepOutcome.waitingUser("Editing paused; original files safe.","LOCAL_FINAL_EDIT_INTERRUPTED","Resume दबाएँ।");
         }catch(Exception e){
+            if(sink!=null&&editorEpoch.get()==epoch){
+                TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
+                d.currentAction=lastAction[0];
+                d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                d.currentScene=lastScene[0];
+                d.totalScenes=lastTotal[0];
+                d.decodedImageDimensions=lastDims[0];
+                d.verifiedClipCount=lastParts[0];
+                d.lastError=e.getMessage()!=null?e.getMessage():"LOCAL_FINAL_EDIT_FAILED";
+                d.actualForegroundApp=automationDriver.getObservedForegroundPackage();
+                d.nextAction="Fix/inspect reported scene and tap Resume";
+                d.updatedAtMs=System.currentTimeMillis();
+                sink.onDiagnosticsUpdated(id,d);
+            }
             if(e.getMessage()!=null&&(e.getMessage().contains("SAMPLE4_ARTWORK_TEXT_DETECTED")||e.getMessage().contains("SAMPLE4_ARTWORK_EMPTY_GROUP")))
                 return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","बताए गए Scene की text-free original image जाँचें; पुरानी files सुरक्षित हैं।");
             return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");

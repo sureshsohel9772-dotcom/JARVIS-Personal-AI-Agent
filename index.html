@@ -2165,6 +2165,10 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V15") lines.push("• V15: narration-aligned icons · verification after completed reveals · all scenes checked before publish");
       if (finalVid && finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V14") lines.push("• V14: global voice-over pause alignment · phrase-timed icon reveals · narration-aware page scroll · estimated, not word recognition");
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V12", "SAMPLE4_NATIVE_SKETCH_V13", "SAMPLE4_NATIVE_SKETCH_V14", "SAMPLE4_NATIVE_SKETCH_V15"].includes(finalVid.renderMode) && Array.isArray(finalVid.sourcePartCounts) && finalVid.sourcePartCounts.length) lines.push("• Original artwork parts: " + finalVid.sourcePartCounts.map(v => "S" + escapeHtmlSafe(String(v.sceneNumber)) + ": " + escapeHtmlSafe(String(v.originalParts))).join(" · "));
+      if (finalVid && finalVid.normalizedImageCount > 0) {
+        const normScenes = Array.isArray(finalVid.normalizedImages) ? finalVid.normalizedImages.map(n => "S" + escapeHtmlSafe(String(n.sceneNumber)) + " (" + escapeHtmlSafe(String(n.origWidth)) + "x" + escapeHtmlSafe(String(n.origHeight)) + "→1920x1080)").slice(0, 8).join(", ") : "";
+        lines.push("• Normalized to 1920×1080: " + escapeHtmlSafe(String(finalVid.normalizedImageCount)) + " scenes (originals preserved)" + (normScenes ? " · " + normScenes + (finalVid.normalizedImages.length > 8 ? "…" : "") : ""));
+      }
       if (finalVid && Array.isArray(finalVid.artworkOcrWarnings) && finalVid.artworkOcrWarnings.length) {
         lines.push("⚠ Original artwork OCR advisory (not a failed scene): " + finalVid.artworkOcrWarnings.map(w => "S" + escapeHtmlSafe(String(w.sceneNumber)) + ": " + escapeHtmlSafe(String(w.message))).join(" · "));
       }

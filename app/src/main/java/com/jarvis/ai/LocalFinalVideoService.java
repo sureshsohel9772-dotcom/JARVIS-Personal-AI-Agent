@@ -23,6 +23,7 @@ final class LocalFinalVideoService {
         default Set<Integer> adaptiveArtworkScenes(){return Collections.emptySet();}
         default Map<Integer,String> artworkOcrWarnings(){return Collections.emptyMap();}
         default Map<Integer,Sample4SourceTimeline> sourceTimelines(){return Collections.emptyMap();}
+        default List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return Collections.emptyList();}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -30,6 +31,10 @@ final class LocalFinalVideoService {
         default void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,File checkpoints,Cancellation cancel,Progress progress)throws Exception {
             exportArtwork(clips,artwork,scripts,audio,info,plan,output,cancel,progress);
+        }
+        default void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
+                                   LocalFinalEditPlan plan,File output,File checkpoints,File normalizedDir,Cancellation cancel,Progress progress)throws Exception {
+            exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
         default int verifiedRenderParts(){return 0;}
         void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
@@ -308,10 +313,11 @@ final class LocalFinalVideoService {
             ?repo.resolveArtifactFile(id,"artifacts/native_render/"+sig):null;
         if(pages&&LongVideoExportPlan.segmented(info.duration)&&checkpoints==null)
             throw new IOException("Long-video render checkpoint path unavailable");
+        File normalizedDir=pages?repo.resolveArtifactFile(id,"artifacts/native_normalized"):null;
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
         try{
             progress.report("EDITING_1080P_0_PERCENT");
-            if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,cancel,progress);
+            if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,normalizedDir,cancel,progress);
             else exporter.export(files,voice,info,plan,temp,cancel,progress);
             check(cancel);
             String sha=ProjectRepository.computeSha256Hex(temp);verify(verifier,temp,sha,info.duration);
@@ -370,7 +376,19 @@ final class LocalFinalVideoService {
                 .put("scrollTiming",pages?"HOLD_THROUGH_NARRATION_PAUSE_WHEN_AVAILABLE":"NOT_RUN")
                 .put("subtitleTiming",plan.pauseAssisted?"ESTIMATED_SCRIPT_WITH_AUDIO_PAUSES":"ESTIMATED_FROM_ORIGINAL_SCRIPT").put("subtitleText",pages?"EXACT_SCRIPT_KEY_PHRASES":"EXACT_SCRIPT")
                 .put("soundEffects","SAMPLE_4_15_PERCENT").put("generatedClipAudio",direct?"NOT_REQUIRED":"REMOVED").put("verifiedAtMs",System.currentTimeMillis());
-            meta.put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
+            List<Sample4ImageNormalizer.NormalizationMeta> normList=pages?exporter.imageNormalizations():Collections.emptyList();
+            JSONArray normalizedJson=new JSONArray();
+            int normalizedCount=0;
+            for(Sample4ImageNormalizer.NormalizationMeta nm:normList){
+                if(nm.wasNormalized()){
+                    normalizedCount++;
+                    normalizedJson.put(nm.toJson());
+                }
+            }
+            meta.put("normalizedImageCount",normalizedCount)
+                .put("normalizedImages",normalizedJson)
+                .put("originalsPreserved",true)
+                .put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
                 .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));

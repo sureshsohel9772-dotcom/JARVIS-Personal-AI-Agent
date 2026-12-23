@@ -3,29 +3,47 @@ package com.jarvis.ai;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Word-level voice-over synchronized animation clock for Sample 3D Hindi typography.
+ * Voice-over synchronized animation clock for Sample 3D Hindi typography (Version 1012).
  *
- * Behavior for every selected Hindi word:
- * 1. Text stays blank prior to word.startMs.
- * 2. Complete Unicode-shaped word smoothly scrolls in left-to-right during revealMs (no letter/matra split).
- * 3. Word remains completely stable in its final position once revealed.
- * 4. Important words smoothly shift from Navy Blue #15365B to Cyan Blue #008EAF ONLY after word.endMs.
- * 5. Highlighted state holds naturally until the whole-page scroll-off transition.
+ * Strict synchronization priority order:
+ * 1. EXACT_WORD_TIMING (when genuine external/ASR word timestamps are provided).
+ * 2. PHRASE_LEVEL_ALIGNMENT (when real phrase timestamps are provided or label is non-verbatim).
+ * 3. ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING (measured 20ms RMS active-speech/pause envelope).
+ * 4. SCRIPT_WEIGHTED_PHRASE_FALLBACK (conservative script-weight estimate).
  *
- * Reports synchronization mode honestly:
- * - ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING when measured 20ms RMS voice-over envelope is available.
- * - SCRIPT_WEIGHTED_PHRASE_FALLBACK when acoustic envelope is unavailable.
+ * Never claims exact word synchronization when using estimated/acoustic timing.
+ * For non-verbatim summarized labels, reveals the complete phrase together aligned to the
+ * source narration segment instead of fabricating word-level timestamps.
  */
 final class Sample4WordSyncPlan {
 
+    static final String MODE_EXACT_WORD_TIMING = "EXACT_WORD_TIMING";
+    static final String MODE_PHRASE_LEVEL_ALIGNMENT = "PHRASE_LEVEL_ALIGNMENT";
     static final String MODE_ACOUSTIC_PAUSE_ASSISTED = "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING";
     static final String MODE_PHRASE_FALLBACK = "SCRIPT_WEIGHTED_PHRASE_FALLBACK";
 
-    static final long MIN_REVEAL_MS = 100L;
-    static final long MAX_REVEAL_MS = 260L;
-    static final long HIGHLIGHT_FADE_MS = 200L;
+    static final String CONFIDENCE_HIGH = "HIGH";
+    static final String CONFIDENCE_MEDIUM = "MEDIUM";
+    static final String CONFIDENCE_LOW = "LOW";
+
+    static final long MIN_REVEAL_MS = 110L;
+    static final long MAX_REVEAL_MS = 280L;
+    static final long HIGHLIGHT_FADE_MS = 220L;
+
+    /** Genuine external/forced-aligned timestamp span for a spoken word or phrase. */
+    static final class AlignedSpan {
+        final long startMs;
+        final long endMs;
+        final boolean exactWord;
+        AlignedSpan(long startMs, long endMs, boolean exactWord) {
+            this.startMs = Math.max(0L, startMs);
+            this.endMs = Math.max(this.startMs + 40L, endMs);
+            this.exactWord = exactWord;
+        }
+    }
 
     static final class WordTiming {
         final String word;
@@ -64,7 +82,7 @@ final class Sample4WordSyncPlan {
             return -slideDistancePx * (1f - p);
         }
 
-        /** Smooth 0 -> 1 highlight progress from Navy #15365B to Cyan #008EAF, strictly AFTER word finishes. */
+        /** Smooth 0 -> 1 highlight progress from Navy #15365B to Cyan #008EAF, strictly AFTER speech ends. */
         float highlightProgress(long ms) {
             if (!highlightable || ms < highlightStartMs) return 0f;
             if (ms >= highlightEndMs) return 1f;
@@ -78,12 +96,20 @@ final class Sample4WordSyncPlan {
 
     final List<WordTiming> words;
     final String alignmentMode;
+    final String confidence;
+    final boolean exactWordAligned;
+    final boolean verbatimLabel;
     final long labelStartMs;
     final long settledMs;
 
-    private Sample4WordSyncPlan(List<WordTiming> words, String alignmentMode, long labelStartMs, long settledMs) {
+    private Sample4WordSyncPlan(List<WordTiming> words, String alignmentMode, String confidence,
+                                boolean exactWordAligned, boolean verbatimLabel,
+                                long labelStartMs, long settledMs) {
         this.words = Collections.unmodifiableList(words);
         this.alignmentMode = alignmentMode;
+        this.confidence = confidence;
+        this.exactWordAligned = exactWordAligned;
+        this.verbatimLabel = verbatimLabel;
         this.labelStartMs = labelStartMs;
         this.settledMs = settledMs;
     }
@@ -92,9 +118,7 @@ final class Sample4WordSyncPlan {
         return words.isEmpty();
     }
 
-    /**
-     * Builds voice-over-aligned word timings for a selected keyword label inside a scene beat.
-     */
+    /** Standard overload preserving verbatim-spoken behavior. */
     static Sample4WordSyncPlan build(
         List<String> selectedWords,
         LocalFinalEditPlan.Scene scene,
@@ -105,34 +129,99 @@ final class Sample4WordSyncPlan {
         int beatOffset,
         boolean beatHighlighted
     ) {
-        String mode = (scene != null && scene.clock != null && scene.clock.usable())
-            ? MODE_ACOUSTIC_PAUSE_ASSISTED
-            : MODE_PHRASE_FALLBACK;
+        return buildForPhrase(selectedWords, scene, beatStartMs, beatPhraseEndMs, scrollStartMs,
+            originalScript, beatOffset, beatHighlighted, true, null);
+    }
+
+    /**
+     * Full Version 1012 alignment builder honoring priority:
+     * exact word timestamps -> phrase-level alignment (incl. non-verbatim labels) ->
+     * acoustic pause-assisted -> script-weighted fallback.
+     */
+    static Sample4WordSyncPlan buildForPhrase(
+        List<String> selectedWords,
+        LocalFinalEditPlan.Scene scene,
+        long beatStartMs,
+        long beatPhraseEndMs,
+        long scrollStartMs,
+        String originalScript,
+        int beatOffset,
+        boolean beatHighlighted,
+        boolean isVerbatimSpoken,
+        Map<String, AlignedSpan> externalTimestamps
+    ) {
+        boolean acoustic = scene != null && scene.clock != null && scene.clock.usable();
+        String baseMode = acoustic ? MODE_ACOUSTIC_PAUSE_ASSISTED : MODE_PHRASE_FALLBACK;
+        String baseConf = acoustic ? CONFIDENCE_MEDIUM : CONFIDENCE_LOW;
+
         if (selectedWords == null || selectedWords.isEmpty()) {
-            return new Sample4WordSyncPlan(Collections.emptyList(), mode, beatStartMs, beatStartMs);
+            return new Sample4WordSyncPlan(Collections.emptyList(), baseMode, baseConf, false, isVerbatimSpoken, beatStartMs, beatStartMs);
         }
+
+        long safeStart = Math.max(scene != null ? scene.start : 0L, Math.min(beatStartMs, Math.max(0L, scrollStartMs - 80L)));
+        long usableEnd = Math.max(safeStart + 80L, Math.min(scrollStartMs - 40L, Math.max(beatPhraseEndMs, safeStart + 260L * selectedWords.size())));
+        if (usableEnd > scrollStartMs - 20L) {
+            usableEnd = Math.max(safeStart + 40L, scrollStartMs - 20L);
+        }
+
+        // Non-verbatim summarized labels: synchronize the complete phrase with the source segment.
+        // Never fabricate individual word timestamps for words that were never spoken verbatim.
+        if (!isVerbatimSpoken) {
+            long revealMs = Math.max(MIN_REVEAL_MS, Math.min(MAX_REVEAL_MS, Math.round((usableEnd - safeStart) * 0.35)));
+            if (safeStart + revealMs > scrollStartMs - 20L) {
+                revealMs = Math.max(40L, scrollStartMs - 20L - safeStart);
+            }
+            long hlStart = Math.max(usableEnd, safeStart + revealMs);
+            long hlFade = Math.max(60L, Math.min(HIGHLIGHT_FADE_MS, Math.max(60L, scrollStartMs - 15L - hlStart)));
+            long hlEnd = Math.min(scrollStartMs - 10L, hlStart + hlFade);
+            if (hlEnd <= hlStart) hlEnd = hlStart + 40L;
+            List<WordTiming> phraseWords = new ArrayList<>(selectedWords.size());
+            for (String w : selectedWords) {
+                boolean hl = Sample4KeywordSelector.isImportantWord(w, beatHighlighted);
+                phraseWords.add(new WordTiming(w, safeStart, usableEnd, revealMs, hlStart, hlEnd, hl));
+            }
+            return new Sample4WordSyncPlan(phraseWords, MODE_PHRASE_LEVEL_ALIGNMENT,
+                acoustic ? CONFIDENCE_MEDIUM : CONFIDENCE_LOW, false, false, safeStart, safeStart + revealMs);
+        }
+
         int n = selectedWords.size();
+        long[] starts = new long[n];
+        long[] ends = new long[n];
+        int exactMatches = 0;
+
+        // Priority 1: Check genuine external/forced-aligned word timestamps first.
+        if (externalTimestamps != null && !externalTimestamps.isEmpty()) {
+            boolean allExact = true;
+            for (int i = 0; i < n; i++) {
+                AlignedSpan span = externalTimestamps.get(selectedWords.get(i));
+                if (span == null || !span.exactWord) {
+                    allExact = false;
+                    break;
+                }
+                long ws = Math.max(safeStart, Math.min(span.startMs, scrollStartMs - 60L));
+                long we = Math.max(ws + 40L, Math.min(span.endMs, scrollStartMs - 45L));
+                if (i > 0 && ws < starts[i - 1] + 20L) ws = starts[i - 1] + 20L;
+                starts[i] = ws;
+                ends[i] = Math.max(ws + 40L, we);
+                exactMatches++;
+            }
+            if (allExact && exactMatches == n) {
+                return finalizePlan(selectedWords, starts, ends, scrollStartMs, beatHighlighted,
+                    MODE_EXACT_WORD_TIMING, CONFIDENCE_HIGH, true, true);
+            }
+        }
+
+        // Priority 3/4: Acoustic pause-assisted envelope or conservative script-weighted fallback.
         double[] weights = new double[n];
         double totalWeight = 0.0;
         for (int i = 0; i < n; i++) {
             weights[i] = Math.max(1.0, Sample4MotionPlan.speechWeight(selectedWords.get(i)));
             totalWeight += weights[i];
         }
-
-        long safeStart = Math.max(scene != null ? scene.start : 0L, Math.min(beatStartMs, Math.max(0L, scrollStartMs - 80L)));
-        long usableEnd = Math.max(safeStart + n * 60L, Math.min(scrollStartMs - 40L, Math.max(beatPhraseEndMs, safeStart + 260L * n)));
-        if (usableEnd > scrollStartMs - 20L) {
-            usableEnd = Math.max(safeStart + 40L, scrollStartMs - 20L);
-        }
-
-        // Map words onto actual script positions when present so onset matches spoken sequence.
-        long[] starts = new long[n];
-        long[] ends = new long[n];
         double scriptTotalWeight = (originalScript != null && !originalScript.isEmpty())
             ? Math.max(1.0, Sample4MotionPlan.speechWeight(originalScript)) : 0.0;
         int searchFrom = Math.max(0, beatOffset);
         double cumulative = 0.0;
-        boolean acoustic = scene != null && scene.clock != null && scene.clock.usable();
 
         for (int i = 0; i < n; i++) {
             String w = selectedWords.get(i);
@@ -165,9 +254,17 @@ final class Sample4WordSyncPlan {
             starts[i] = ws;
             ends[i] = we;
         }
+        return finalizePlan(selectedWords, starts, ends, scrollStartMs, beatHighlighted,
+            baseMode, baseConf, false, true);
+    }
 
+    private static Sample4WordSyncPlan finalizePlan(
+        List<String> selectedWords, long[] starts, long[] ends, long scrollStartMs,
+        boolean beatHighlighted, String mode, String confidence, boolean exact, boolean verbatim
+    ) {
+        int n = selectedWords.size();
         List<WordTiming> result = new ArrayList<>(n);
-        long maxSettled = safeStart;
+        long maxSettled = starts[0];
         for (int i = 0; i < n; i++) {
             String w = selectedWords.get(i);
             long ws = starts[i];
@@ -186,6 +283,20 @@ final class Sample4WordSyncPlan {
             result.add(new WordTiming(w, ws, we, revealMs, hlStart, hlEnd, highlightable));
             maxSettled = Math.max(maxSettled, ws + revealMs);
         }
-        return new Sample4WordSyncPlan(result, mode, starts[0], maxSettled);
+        return new Sample4WordSyncPlan(result, mode, confidence, exact, verbatim, starts[0], maxSettled);
+    }
+
+    /** Returns an honest human-readable description of the active alignment mode. */
+    static String describeMode(String mode) {
+        if (MODE_EXACT_WORD_TIMING.equals(mode)) {
+            return "Actual word-level speech alignment";
+        }
+        if (MODE_PHRASE_LEVEL_ALIGNMENT.equals(mode)) {
+            return "Phrase-level segment alignment (estimated, not exact word timing)";
+        }
+        if (MODE_ACOUSTIC_PAUSE_ASSISTED.equals(mode)) {
+            return "Acoustic 20ms RMS pause-assisted timing (estimated, not exact word recognition)";
+        }
+        return "Conservative script-weighted fallback (estimated, not exact word recognition)";
     }
 }

@@ -21,17 +21,24 @@ final class Sample4AdaptiveArtwork {
         final Map<Integer,Sample4SourceTimeline> timelines;
         final List<File> effectiveImages;
         final List<Sample4ImageNormalizer.NormalizationMeta> normalizations;
+        final Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedResults;
         Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks){
-            this(a,r,warnings,clocks,Collections.emptyList(),Collections.emptyList());
+            this(a,r,warnings,clocks,Collections.emptyList(),Collections.emptyList(),Collections.emptyMap());
         }
         Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks,
                  List<File> effective,List<Sample4ImageNormalizer.NormalizationMeta> metas){
+            this(a,r,warnings,clocks,effective,metas,Collections.emptyMap());
+        }
+        Prepared(Set<Integer> a,Set<Integer> r,Map<Integer,String> warnings,Map<Integer,Sample4SourceTimeline> clocks,
+                 List<File> effective,List<Sample4ImageNormalizer.NormalizationMeta> metas,
+                 Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embedded){
             accepted=Collections.unmodifiableSet(new HashSet<>(a));
             rejected=Collections.unmodifiableSet(new HashSet<>(r));
             ocrWarnings=Collections.unmodifiableMap(new TreeMap<>(warnings));
             timelines=Collections.unmodifiableMap(new TreeMap<>(clocks));
             effectiveImages=Collections.unmodifiableList(new ArrayList<>(effective));
             normalizations=Collections.unmodifiableList(new ArrayList<>(metas));
+            embeddedResults=Collections.unmodifiableMap(new TreeMap<>(embedded));
         }
     }
     private static Bitmap decode(File f)throws IOException{
@@ -51,6 +58,7 @@ final class Sample4AdaptiveArtwork {
         Map<Integer,Sample4SourceTimeline> clocks=new TreeMap<>();
         List<File> effective=new ArrayList<>(scripts.size());
         List<Sample4ImageNormalizer.NormalizationMeta> metas=new ArrayList<>(scripts.size());
+        Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedMap=new TreeMap<>();
         TextRecognizer hindi=null,latin=null;
         try{
             int total=scripts.size();
@@ -67,7 +75,7 @@ final class Sample4AdaptiveArtwork {
                 try{
                     meta=Sample4ImageNormalizer.normalizeIfNeeded(original,i+1,derivativeDir);
                     metas.add(meta);
-                    effective.add(meta.effectiveFile);
+                    File sceneEffective=meta.effectiveFile;
                     if(progress!=null){
                         String verb=meta.wasNormalized()?"SAMPLE4_NORMALIZING_SCENE_":"SAMPLE4_CHECKING_SCENE_";
                         progress.report(verb+(i+1)+"_OF_"+total+"_"+meta.origDims()+"_TO_"+meta.normDims()+"_"+meta.status);
@@ -78,20 +86,42 @@ final class Sample4AdaptiveArtwork {
                     if(!Sample4ArtworkSlots.coversSource(data,b.getWidth(),b.getHeight(),layout))
                         throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained ("+meta.origDims()+" -> "+meta.normDims()+", "+meta.status+")");
                     String warning;
+                    List<Sample4EmbeddedTextHandler.TextRegion> regions=Collections.emptyList();
                     try{
                         if(hindi==null)hindi=TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build());
                         if(latin==null)latin=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
                         InputImage input=InputImage.fromBitmap(b,0);
-                        String a=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS).getText();
+                        com.google.mlkit.vision.text.Text ht=Tasks.await(hindi.process(input),15,TimeUnit.SECONDS);
                         LocalFinalVideoService.check(cancel);
-                        String c=Tasks.await(latin.process(input),15,TimeUnit.SECONDS).getText();
+                        com.google.mlkit.vision.text.Text lt=Tasks.await(latin.process(input),15,TimeUnit.SECONDS);
+                        String a=ht.getText(),c=lt.getText();
                         warning=Sample4RecoveryPlan.artworkOcrAdvisory(a,c,true);
+                        regions=Sample4EmbeddedTextHandler.fromMlKit(ht,lt);
                     }catch(InterruptedException interrupted){throw interrupted;}
                     catch(Exception unavailable){
                         LocalFinalVideoService.check(cancel);
                         warning=Sample4RecoveryPlan.artworkOcrAdvisory(null,null,false);
                     }
                     LocalFinalVideoService.check(cancel);
+                    Sample4EmbeddedTextHandler.HandlingResult handled=Sample4EmbeddedTextHandler.analyzeAndClean(
+                        i+1,sceneEffective,b,data,regions,warning,derivativeDir
+                    );
+                    embeddedMap.put(i+1,handled);
+                    if(Sample4EmbeddedTextHandler.ACTION_SAFE_MARGIN_CLEANED.equals(handled.action)
+                        &&handled.effectiveFile!=null&&handled.effectiveFile.isFile()){
+                        // Recompute layout on the cleaned derivative so artwork centers cleanly.
+                        Bitmap cb=null;
+                        try{
+                            cb=decode(handled.effectiveFile);
+                            int[] cpx=pixels(cb);
+                            Sample4ArtworkSlots.SourceLayout clayout=Sample4ArtworkSlots.sourceLayout(cpx,cb.getWidth(),cb.getHeight(),p.beats.size());
+                            if(Sample4ArtworkSlots.coversSource(cpx,cb.getWidth(),cb.getHeight(),clayout)){
+                                sceneEffective=handled.effectiveFile;
+                                layout=clayout;
+                            }
+                        }catch(IOException ignored){}finally{if(cb!=null)cb.recycle();}
+                    }
+                    effective.add(sceneEffective);
                     if(!warning.isEmpty())warnings.put(i+1,warning);
                     clocks.put(i+1,Sample4SourceTimeline.create(plan.scenes.get(i),p,layout));
                     accepted.add(i+1);
@@ -110,7 +140,7 @@ final class Sample4AdaptiveArtwork {
             }
         }finally{if(hindi!=null)hindi.close();if(latin!=null)latin.close();}
         LocalFinalVideoService.check(cancel);
-        return new Prepared(accepted,rejected,warnings,clocks,effective,metas);
+        return new Prepared(accepted,rejected,warnings,clocks,effective,metas,embeddedMap);
     }
     static final class PageArtwork {
         final Sample4ArtworkSlots.SourceLayout layout;

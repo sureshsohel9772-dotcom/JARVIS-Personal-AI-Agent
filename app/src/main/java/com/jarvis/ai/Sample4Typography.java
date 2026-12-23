@@ -1,7 +1,6 @@
 package com.jarvis.ai;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.graphics.Typeface;
 import android.os.Build;
 import androidx.core.content.res.ResourcesCompat;
@@ -12,12 +11,17 @@ import org.json.JSONObject;
 /**
  * Approved Sample 3D typography specification and offline bundled Poppins Bold (700) loader.
  *
- * Strictly zero network font loading and zero reliance on device-installed fonts.
- * Bundled authentic Devanagari + Latin TTF: res/font/poppins_bold.ttf (SIL OFL 1.1).
+ * Version 1012 (V2):
+ * - Same authentic bundled Poppins Bold (weight 700) Devanagari + Latin font (SIL OFL 1.1).
+ * - Colors: Navy Blue #15365B (primary) -> Cyan Blue #008EAF (highlight) on clean white #FFFFFF.
+ * - Zero text boxes, shadows, gradients, outlines, or decorative ribbons.
+ * - Improved readability (~15-20% larger default scale where space permits) with safe 16:9 mobile
+ *   margins and subtle prominence for important numerical facts.
  */
 final class Sample4Typography {
 
-    static final String SPEC_ID = "SAMPLE_3D_POPPINS_BOLD_V1";
+    static final String SPEC_ID = "SAMPLE_3D_POPPINS_BOLD_V2";
+    static final String LEGACY_SPEC_ID_V1 = "SAMPLE_3D_POPPINS_BOLD_V1";
     static final String FONT_FAMILY = "Poppins";
     static final String FONT_RESOURCE_NAME = "poppins_bold";
     static final int FONT_WEIGHT = 700;
@@ -33,6 +37,17 @@ final class Sample4Typography {
     /** Approved muted secondary qualifier color (navy-slate, no decorative boxes). */
     static final int COLOR_QUALIFIER = 0xFF335473;
 
+    /** Safe 16:9 YouTube mobile playback margins (1920x1080 canvas). */
+    static final int SAFE_MARGIN_X = 72;
+    static final int SAFE_MARGIN_TOP = 46;
+    static final int SAFE_MARGIN_BOTTOM = 48;
+
+    /** Minimum readable font size floor (px on 1920x1080) to prevent tiny mobile text. */
+    static final int MIN_READABLE_FONT_PX = 24;
+
+    /** Subtle prominence factor applied to numeric/currency/percentage labels when space permits. */
+    static final float NUMERIC_PROMINENCE_SCALE = 1.10f;
+
     /** No unnecessary boxes, ribbons, shadows, gradients, or decorative text effects. */
     static final boolean ALLOW_TEXT_BOXES = false;
     static final boolean ALLOW_TEXT_SHADOWS = false;
@@ -44,6 +59,30 @@ final class Sample4Typography {
     private static volatile Typeface cachedPoppinsBold;
 
     private Sample4Typography() {}
+
+    /** Computes the Version 1012 (+15-20%) adaptive desired font size for a scene slot. */
+    static int desiredLabelFontSize(int itemCount, boolean hasArt, boolean hasNumericFact) {
+        int base;
+        if (itemCount <= 1) {
+            base = hasArt ? 88 : 120; // V1: 74 / 104 (+15-19%)
+        } else if (itemCount <= 3) {
+            base = 72; // V1: 62 (+16%)
+        } else if (itemCount <= 5) {
+            base = 62; // V1: 54 (+15%)
+        } else {
+            base = 52; // V1: 44 (+18%)
+        }
+        if (hasNumericFact) {
+            base = Math.round(base * NUMERIC_PROMINENCE_SCALE);
+        }
+        return Math.min(132, base);
+    }
+
+    /** Computes the Version 1012 heading desired font size (+17% over V1 82px). */
+    static int desiredHeadingFontSize(boolean hasNumericFact) {
+        int base = 96;
+        return hasNumericFact ? Math.min(108, Math.round(base * 1.06f)) : base;
+    }
 
     /** Loads the authentic bundled Poppins Bold (weight 700) typeface offline. */
     static Typeface loadPoppinsBold(Context context) {
@@ -95,7 +134,9 @@ final class Sample4Typography {
             + "|primary=" + String.format(Locale.ROOT, "%06X", COLOR_PRIMARY_NAVY & 0xFFFFFF)
             + "|highlight=" + String.format(Locale.ROOT, "%06X", COLOR_HIGHLIGHT_CYAN & 0xFFFFFF)
             + "|maxWords=" + Sample4KeywordSelector.MAX_WORDS
-            + "|boxes=0|shadows=0|gradients=0|wordScroll=L2R_V1";
+            + "|scale=V2_PLUS16|layout=CONTENT_AWARE_V2|semantic=PHRASE_V2"
+            + "|safeMargin=" + SAFE_MARGIN_X + "x" + SAFE_MARGIN_TOP
+            + "|boxes=0|shadows=0|gradients=0|wordScroll=L2R_V2";
     }
 
     static JSONObject toMetadataJson() {
@@ -113,6 +154,12 @@ final class Sample4Typography {
             o.put("highlightColorHex", "#008EAF");
             o.put("canvasBackgroundHex", "#FFFFFF");
             o.put("maxWordsPerIllustration", Sample4KeywordSelector.MAX_WORDS);
+            o.put("fontScalePolicy", "ADAPTIVE_PLUS_15_TO_20_PERCENT_SAFE_MARGINS");
+            o.put("minReadableFontPx", MIN_READABLE_FONT_PX);
+            o.put("numericProminenceScale", NUMERIC_PROMINENCE_SCALE);
+            o.put("safeMarginX", SAFE_MARGIN_X);
+            o.put("safeMarginTop", SAFE_MARGIN_TOP);
+            o.put("safeMarginBottom", SAFE_MARGIN_BOTTOM);
             o.put("allowTextBoxes", ALLOW_TEXT_BOXES);
             o.put("allowTextShadows", ALLOW_TEXT_SHADOWS);
             o.put("allowTextGradients", ALLOW_TEXT_GRADIENTS);

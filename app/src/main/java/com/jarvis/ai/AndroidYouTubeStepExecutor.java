@@ -491,7 +491,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
     private static boolean validSketchTextEvidence(JSONObject meta,JSONArray images){
         String check=meta.optString("artworkTextCheck");
         String mode=meta.optString("renderMode");
-        boolean v11=Sample4PagePlan.MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V15".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V14".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode),v10="SAMPLE4_NATIVE_SKETCH_V10".equals(mode);
+        boolean v11=Sample4PagePlan.MODE.equals(mode)||"SAMPLE4_NATIVE_SKETCH_V16".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V15".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V14".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V13".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V12".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V11".equals(mode),v10="SAMPLE4_NATIVE_SKETCH_V10".equals(mode);
         if("NATIVE_VECTOR_NO_AI_LETTERING".equals(check))
             return !v11&&!v10&&(meta.optJSONArray("adaptiveArtworkScenes")==null||meta.optJSONArray("adaptiveArtworkScenes").length()==0);
         if(!(v11||v10||"SAMPLE4_NATIVE_SKETCH_V8".equals(mode)||"SAMPLE4_NATIVE_SKETCH_V9".equals(mode))
@@ -614,7 +614,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
                         :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
                         &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V15".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V14".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V13".equals(finalVid.optString("renderMode")))
+                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V16".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V15".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V14".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V13".equals(finalVid.optString("renderMode")))
                         ?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES"
                         :("SAMPLE4_NATIVE_SKETCH_V12".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V10".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V11".equals(finalVid.optString("renderMode")))
                         ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";

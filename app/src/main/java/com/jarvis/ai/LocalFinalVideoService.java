@@ -24,6 +24,8 @@ final class LocalFinalVideoService {
         default Map<Integer,String> artworkOcrWarnings(){return Collections.emptyMap();}
         default Map<Integer,Sample4SourceTimeline> sourceTimelines(){return Collections.emptyMap();}
         default List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return Collections.emptyList();}
+        default Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedTextResults(){return Collections.emptyMap();}
+        default Sample4QualityReport qualityReport(){return null;}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -81,6 +83,8 @@ final class LocalFinalVideoService {
             .append('|').append(p.scriptSha256).append('|').append(p.voiceOverSha256);
         if(Sample4PagePlan.MODE.equals(mode)){
             key.append('|').append(Sample4Typography.checkpointFingerprint());
+        }else if("SAMPLE4_NATIVE_SKETCH_V16".equals(mode)){
+            key.append('|').append("SAMPLE_3D_POPPINS_BOLD_V1|font=poppins_bold:700|primary=15365B|highlight=008EAF|maxWords=5|boxes=0|shadows=0|gradients=0|wordScroll=L2R_V1");
         }
         for(int i=0;i<n;i++){
             JSONObject image=images.optJSONObject(i),row=rows.optJSONObject(i);
@@ -391,14 +395,27 @@ final class LocalFinalVideoService {
                     normalizedJson.put(nm.toJson());
                 }
             }
+            Sample4QualityReport qReport=pages?exporter.qualityReport():null;
+            if(pages&&qReport==null){
+                qReport=Sample4QualityReport.evaluate(plan,scripts,exporter.artworkOcrWarnings(),exporter.embeddedTextResults(),exporter.sourceTimelines());
+            }
+            JSONArray embeddedHandlingJson=new JSONArray();
+            if(pages)for(Sample4EmbeddedTextHandler.HandlingResult hr:new TreeMap<>(exporter.embeddedTextResults()).values()){
+                if(!Sample4EmbeddedTextHandler.ACTION_NONE.equals(hr.action))embeddedHandlingJson.put(hr.toJson());
+            }
             meta.put("normalizedImageCount",normalizedCount)
                 .put("normalizedImages",normalizedJson)
                 .put("originalsPreserved",true)
                 .put("sample3dTypography",Sample4Typography.toMetadataJson())
-                .put("keywordPolicy","MAX_5_ESSENTIAL_HINDI_WORDS_EXACT_NUMBERS_PRESERVED")
+                .put("keywordPolicy","MEANING_BASED_CONTIGUOUS_HINDI_PHRASE_MAX_5_WORDS")
                 .put("wordSyncAlignmentMode",plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)
-                .put("embeddedTextPolicy","PRESERVE_ORIGINAL_NO_DUPLICATE_NATIVE_LABEL")
+                .put("wordSyncDescription",Sample4WordSyncPlan.describeMode(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK))
+                .put("exactWordSyncClaimed",false)
+                .put("embeddedTextPolicy","PRESERVE_ORIGINAL_SAFE_MARGIN_CLEAN_OR_SUPPRESS_DUPLICATE")
                 .put("embeddedTextScenes",embeddedScenesJson)
+                .put("embeddedTextHandling",embeddedHandlingJson)
+                .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
+                .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
                 .put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
                 .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();

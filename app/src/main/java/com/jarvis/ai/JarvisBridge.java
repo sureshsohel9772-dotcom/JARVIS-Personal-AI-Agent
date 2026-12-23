@@ -110,6 +110,7 @@ public class JarvisBridge {
     public static final String ACTION_RETRY_FLOW_SCENE = "retryFlowScene";
     public static final String ACTION_SWITCH_VIDEO_MODE = "switchVideoMode";
     public static final String ACTION_REEDIT_FINAL_VIDEO = "reeditFinalVideo";
+    public static final String ACTION_PREVIEW_SAMPLE3D = "previewSample3D";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -183,6 +184,7 @@ public class JarvisBridge {
         actions.add(ACTION_RETRY_FLOW_SCENE);
         actions.add(ACTION_SWITCH_VIDEO_MODE);
         actions.add(ACTION_REEDIT_FINAL_VIDEO);
+        actions.add(ACTION_PREVIEW_SAMPLE3D);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -848,6 +850,10 @@ public class JarvisBridge {
                 }
                 case ACTION_REEDIT_FINAL_VIDEO: {
                     handleReeditFinalVideo(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_PREVIEW_SAMPLE3D: {
+                    handlePreviewSample3D(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_SWITCH_VIDEO_MODE: {
@@ -2339,6 +2345,34 @@ public class JarvisBridge {
                 :"Re-edit is available only for the selected completed project when no other workflow is running. If Step 8 is waiting, use Resume.";
             deliverResponse(replyProxy,buildTaskControlPayload(requestId,action,started,
                 started?"RUNNING":"REEDIT_NOT_READY",detail,engine.getSnapshot()));
+        });
+    }
+
+    private void handlePreviewSample3D(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final List<Integer> requestedScenes=new ArrayList<>();
+        JSONArray arr=json.optJSONArray("sceneNumbers");
+        if(arr!=null){
+            for(int i=0;i<arr.length()&&requestedScenes.size()<Sample4QualityPreviewService.MAX_PREVIEW_SCENES;i++){
+                int s=arr.optInt(i,0);
+                if(s>0)requestedScenes.add(s);
+            }
+        }
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                File cacheDir=new File(activity.getCacheDir(),"sample3d_preview");
+                Sample4QualityPreviewService.PreviewResult result=Sample4QualityPreviewService.renderPreview(
+                    activity,repo,new ArtifactVerifier(),id,requestedScenes,cacheDir
+                );
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,"PREVIEW_READY",result.detail,runtime.getTaskEngine().getSnapshot());
+                try{resp.put("preview",result.toJson());}catch(JSONException ignored){}
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_FAILED","Quality Preview failed: "+e.getMessage()));
+            }
         });
     }
 

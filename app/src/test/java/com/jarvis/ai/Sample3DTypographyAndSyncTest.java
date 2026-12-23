@@ -37,7 +37,7 @@ public class Sample3DTypographyAndSyncTest {
         assertFalse(sel.suppressed);
         assertTrue("Expected <= 5 words, got " + sel.wordCount() + ": " + sel.text, sel.wordCount() <= 5);
         assertTrue("Expected >= 2 words, got " + sel.wordCount(), sel.wordCount() >= 2);
-        assertEquals(Sample4KeywordSelector.REASON_COMPACTED, sel.reason);
+        assertEquals(Sample4KeywordSelector.REASON_NUMERIC_FACT_PHRASE, sel.reason);
         // Exact numerical values preserved.
         assertTrue("Must retain 50: " + sel.text, sel.text.contains("50"));
         assertTrue("Must retain 1: " + sel.text, sel.text.contains("1"));
@@ -226,9 +226,10 @@ public class Sample3DTypographyAndSyncTest {
 
     @Test
     public void checkpointSignatureInvalidatesV15WhilePreservingLegacyCompatibility() throws Exception {
-        assertEquals("SAMPLE4_NATIVE_SKETCH_V16", Sample4PagePlan.MODE);
+        assertEquals("SAMPLE4_NATIVE_SKETCH_V17", Sample4PagePlan.MODE);
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V15"));
         assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V16"));
+        assertTrue(Sample4PagePlan.isSketchMode("SAMPLE4_NATIVE_SKETCH_V17"));
 
         String script = "पहले चरण में 1 से 3 लाख निवेश।";
         String sha = ProjectRepository.computeSha256Hex("a".getBytes(StandardCharsets.UTF_8));
@@ -240,15 +241,20 @@ public class Sample3DTypographyAndSyncTest {
         JSONObject art = new JSONObject().put("sceneCount", 1).put("generatedImages", images).put("scenes", rows);
 
         String sigV15 = LocalFinalVideoService.nativeSignature(p, art, "SAMPLE4_NATIVE_SKETCH_V15");
-        String sigV16 = LocalFinalVideoService.nativeSignature(p, art, Sample4PagePlan.MODE);
+        String sigV16 = LocalFinalVideoService.nativeSignature(p, art, "SAMPLE4_NATIVE_SKETCH_V16");
+        String sigV17 = LocalFinalVideoService.nativeSignature(p, art, Sample4PagePlan.MODE);
         assertFalse(sigV15.isEmpty());
         assertFalse(sigV16.isEmpty());
+        assertFalse(sigV17.isEmpty());
         assertNotEquals("V16 typography upgrade must invalidate V15 render checkpoints", sigV15, sigV16);
+        assertNotEquals("V17 upgrade must invalidate V16 render checkpoints", sigV16, sigV17);
 
-        // Legacy V15 outputSignature remains 100% compatible.
+        // Legacy V15 and V16 outputSignature remain 100% compatible.
         assertEquals(sigV15, LocalFinalVideoService.outputSignature(p, art,
             new JSONObject().put("inputRoute", LocalFinalVideoService.NATIVE_ROUTE).put("renderMode", "SAMPLE4_NATIVE_SKETCH_V15")));
-        assertTrue(Sample4Typography.checkpointFingerprint().contains("SAMPLE_3D_POPPINS_BOLD_V1"));
+        assertEquals(sigV16, LocalFinalVideoService.outputSignature(p, art,
+            new JSONObject().put("inputRoute", LocalFinalVideoService.NATIVE_ROUTE).put("renderMode", "SAMPLE4_NATIVE_SKETCH_V16")));
+        assertTrue(Sample4Typography.checkpointFingerprint().contains("SAMPLE_3D_POPPINS_BOLD_V2"));
         assertTrue(Sample4Typography.checkpointFingerprint().contains("font=poppins_bold:700"));
         assertTrue(Sample4Typography.checkpointFingerprint().contains("15365B"));
         assertTrue(Sample4Typography.checkpointFingerprint().contains("008EAF"));

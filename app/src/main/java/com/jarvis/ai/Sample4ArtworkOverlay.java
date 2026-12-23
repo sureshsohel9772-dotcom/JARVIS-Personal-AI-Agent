@@ -43,6 +43,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Set<Integer> adaptiveScenes;
     private final Map<Integer, Sample4SourceTimeline> timelines;
     private final Map<Integer, String> ocrWarnings;
+    private final Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults;
     private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
     private float artLeft, artTop, artScale;
@@ -118,12 +119,21 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
                           Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
                           Map<Integer, String> ocrWarnings, long offsetMs) {
+        this(context, p, images, scripts, approved, clocks, ocrWarnings, Collections.emptyMap(), offsetMs);
+    }
+
+    /** Version 1012 Sample 3D constructor with embedded-text region handling results. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings,
+                          Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults, long offsetMs) {
         this.plan = p;
         this.sources = images;
         this.scripts = scripts;
         this.adaptiveScenes = approved;
         this.timelines = clocks != null ? clocks : Collections.emptyMap();
         this.ocrWarnings = ocrWarnings != null ? ocrWarnings : Collections.emptyMap();
+        this.embeddedResults = embeddedResults != null ? embeddedResults : Collections.emptyMap();
         this.timeOffsetUs = offsetMs * 1000L;
         this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
         for (int i = 0; i < scripts.size(); i++) {
@@ -149,7 +159,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
         int safeWidth = Math.max(60, maxWidth);
         WordBlock best = null;
-        for (int size = desiredSize; size >= 20; size -= 2) {
+        int minSize = Sample4Typography.MIN_READABLE_FONT_PX;
+        for (int size = desiredSize; size >= minSize; size -= 2) {
             TextPaint tp = makePaint(size, NAVY);
             Paint.FontMetrics fm = tp.getFontMetrics();
             float lineHeight = (fm.descent - fm.ascent) * 1.18f;
@@ -207,7 +218,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     }
 
     private float bodyTop() {
-        return (headingBlock == null || headingBlock.isEmpty()) ? 58f : Math.max(172f, 64f + headingBlock.height + 52f);
+        return (headingBlock == null || headingBlock.isEmpty())
+            ? Sample4Typography.SAFE_MARGIN_TOP
+            : Math.max(166f, Sample4Typography.SAFE_MARGIN_TOP + 8f + headingBlock.height + 34f);
     }
 
     private void clearSourceArt() {
@@ -223,6 +236,10 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     }
 
     private boolean sceneHasEmbeddedText(int sceneNumber) {
+        Sample4EmbeddedTextHandler.HandlingResult hr = embeddedResults.get(sceneNumber);
+        if (hr != null) {
+            return hr.suppressDuplicateNativeLabel;
+        }
         return Sample4RecoveryPlan.hasConfirmedEmbeddedText(ocrWarnings.get(sceneNumber));
     }
 
@@ -256,44 +273,65 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             }
         }
 
-        // Heading: max 5 essential words, Poppins Bold #15365B -> #008EAF, suppressed if embedded text.
+        // Heading: max 5 essential words, Poppins Bold V2 (+17% readability), #15365B -> #008EAF.
         Sample4KeywordSelector.Selection headingSel = Sample4KeywordSelector.selectHeading(page.heading, embeddedText);
         if (!headingSel.suppressed && !headingSel.words.isEmpty()) {
-            headingBlock = layoutWords(headingSel.words, W - 240, 82, 130, true);
-            headingSync = Sample4WordSyncPlan.build(
+            int hFont = Sample4Typography.desiredHeadingFontSize(headingSel.hasNumericFact());
+            headingBlock = layoutWords(headingSel.words, W - Sample4Typography.SAFE_MARGIN_X * 2 - 48, hFont, 148, true);
+            headingSync = Sample4WordSyncPlan.buildForPhrase(
                 headingSel.words, scene, page.headingAt,
                 Math.min(scroll - 45L, page.headingAt + Math.max(400L, headingSel.words.size() * 280L)),
-                scroll, script, 0, true
+                scroll, script, 0, true, headingSel.verbatimSpoken, null
             );
         } else {
             headingBlock = null;
             headingSync = null;
         }
 
+        // Cross-scene deduplication against the immediately preceding scene (non-numeric phrases only).
+        Set<String> prevSceneLabels = new HashSet<>();
+        if (index > 0) {
+            Sample4MotionPlan.Page prevPage = pages.get(index - 1);
+            String prevScript = scripts.get(index - 1);
+            for (Sample4MotionPlan.Beat pb : prevPage.beats) {
+                Sample4KeywordSelector.Selection ps = Sample4KeywordSelector.selectSemantic(
+                    pb.label, prevScript, true, false, null, null
+                );
+                if (!ps.suppressed && !ps.text.isEmpty()) {
+                    prevSceneLabels.add(ps.text.replaceAll("[?!.,;।…—–\\s]+", " ").trim().toLowerCase(java.util.Locale.ROOT));
+                }
+            }
+        }
+
         Set<String> seenOnPage = new HashSet<>();
         int n = page.beats.size();
         int columns = Sample4PagePlan.layoutColumns(page.beats);
         int rows = (n + columns - 1) / columns;
-        int width = (W - 88) / columns - 28;
-        int rowH = (int) ((H - bodyTop() - 56) / rows);
+        int width = (W - Sample4Typography.SAFE_MARGIN_X * 2) / columns - 28;
+        int rowH = (int) ((H - bodyTop() - Sample4Typography.SAFE_MARGIN_BOTTOM) / rows);
 
         for (int i = 0; i < n; i++) {
             Sample4MotionPlan.Beat b = page.beats.get(i);
             boolean hasArt = b.icon != null || sourcePage != null;
             sketches.add(b.icon == null || sourcePage != null ? null : Sample4NativeSketch.create(b));
 
-            Sample4KeywordSelector.Selection sel = Sample4KeywordSelector.select(b.label, hasArt, embeddedText, seenOnPage);
-            int font = n == 1 ? (hasArt ? 74 : 104) : n <= 3 ? 62 : n <= 5 ? 54 : 44;
+            Sample4KeywordSelector.Selection sel = Sample4KeywordSelector.selectSemantic(
+                b.label, script, hasArt, embeddedText, seenOnPage, prevSceneLabels
+            );
+            int font = Sample4Typography.desiredLabelFontSize(n, hasArt, sel.hasNumericFact());
             if (sel.suppressed || sel.words.isEmpty()) {
                 labelBlocks.add(new WordBlock(Collections.emptyList(), 0f, 0f, font));
                 prefixBlocks.add(null);
-                wordPlans.add(Sample4WordSyncPlan.build(Collections.emptyList(), scene, b.labelAt, b.phraseEnd, scroll, script, b.offset, false));
+                wordPlans.add(Sample4WordSyncPlan.buildForPhrase(
+                    Collections.emptyList(), scene, b.labelAt, b.phraseEnd, scroll, script, b.offset, false, false, null
+                ));
             } else {
                 long startAt = sourceTimeline != null ? sourceTimeline.labelAt[i] : b.labelAt;
                 prefixBlocks.add(null);
-                labelBlocks.add(layoutWords(sel.words, width, font, Math.max(48, rowH / 3), n <= 3 && b.highlighted()));
-                wordPlans.add(Sample4WordSyncPlan.build(
-                    sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted()
+                labelBlocks.add(layoutWords(sel.words, width, font, Math.max(54, Math.round(rowH * 0.36f)), n <= 3 && b.highlighted()));
+                wordPlans.add(Sample4WordSyncPlan.buildForPhrase(
+                    sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted(),
+                    sel.verbatimSpoken, null
                 ));
             }
         }
@@ -308,16 +346,29 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for (Sample4SourceTimeline.LabelGroup group : groups) {
             maxStack = Math.max(maxStack, group.beats.size());
         }
-        float band = Math.min((H - top) * 0.50f, Math.max(175f, 64f + 115f * maxStack));
-        // If all labels on this page were intentionally suppressed (e.g., embedded text), give full canvas to artwork.
         boolean anyVisibleText = false;
-        for (WordBlock wb : labelBlocks) if (!wb.isEmpty()) { anyVisibleText = true; break; }
-        if (!anyVisibleText) band = 40f;
+        int maxActiveLines = 0;
+        for (WordBlock wb : labelBlocks) {
+            if (!wb.isEmpty()) {
+                anyVisibleText = true;
+                maxActiveLines = Math.max(maxActiveLines, Math.max(1, Math.round(wb.height / Math.max(24f, wb.textSize * 1.15f))));
+            }
+        }
+        // Adaptive content-aware text band: allocate more canvas height to illustrations
+        // when labels are compact (1 line) or suppressed, eliminating excess empty space.
+        float band;
+        if (!anyVisibleText) {
+            band = 24f;
+        } else {
+            float idealBand = 48f + (maxActiveLines == 1 ? 92f : 122f) * maxStack;
+            band = Math.min((H - top) * 0.42f, Math.max(118f, idealBand));
+        }
 
-        float bottom = H - 45f - band;
-        float available = Math.max(80f, bottom - top);
+        float bottom = H - Sample4Typography.SAFE_MARGIN_BOTTOM - band;
+        float available = Math.max(120f, bottom - top);
         Sample4ArtworkSlots.Bounds root = sourcePage.layout.canvas;
-        artScale = Math.min((W - 128f) / root.width(), available / root.height());
+        float usableW = W - Sample4Typography.SAFE_MARGIN_X * 2f;
+        artScale = Math.min(usableW / Math.max(1f, root.width()), available / Math.max(1f, root.height()));
         artLeft = (W - root.width() * artScale) / 2f;
         artTop = top + (available - root.height() * artScale) / 2f;
         sourceLabelCenters = new float[n];
@@ -332,28 +383,32 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for (int g = 0; g < groups.size(); g++) {
             Sample4SourceTimeline.LabelGroup group = groups.get(g);
             float cx = centers[g];
-            float left = g == 0 ? 40f : (centers[g - 1] + cx) / 2f;
-            float right = g == groups.size() - 1 ? W - 40f : (cx + centers[g + 1]) / 2f;
-            float cell = Math.max(60f, right - left - 28f);
+            float left = g == 0 ? Sample4Typography.SAFE_MARGIN_X : (centers[g - 1] + cx) / 2f;
+            float right = g == groups.size() - 1 ? W - Sample4Typography.SAFE_MARGIN_X : (cx + centers[g + 1]) / 2f;
+            float cell = Math.max(80f, right - left - 24f);
             float labelCx = (left + right) / 2f;
-            float labelTop = artTop + (group.bottom - root.t) * artScale + 26f;
-            float room = Math.max(40f, H - 45f - labelTop);
+            float labelTop = artTop + (group.bottom - root.t) * artScale + 24f;
+            float room = Math.max(44f, H - Sample4Typography.SAFE_MARGIN_BOTTOM - labelTop);
 
             int activeInGroup = 0;
             for (int i : group.beats) if (!labelBlocks.get(i).isEmpty()) activeInGroup++;
-            int budget = Math.max(30, (int) (room / Math.max(1, activeInGroup) - 14f));
+            int budget = Math.max(36, (int) (room / Math.max(1, activeInGroup) - 12f));
             float total = 0f;
             for (int i : group.beats) {
                 Sample4WordSyncPlan wp = wordPlans.get(i);
                 if (wp.isEmpty()) continue;
                 List<String> words = new ArrayList<>(wp.words.size());
-                for (Sample4WordSyncPlan.WordTiming wt : wp.words) words.add(wt.word);
-                int font = n == 1 ? 74 : groups.size() <= 3 ? 62 : groups.size() <= 5 ? 54 : 44;
-                WordBlock wb = layoutWords(words, (int) cell, font, Math.max(28, budget), false);
+                boolean hasNum = false;
+                for (Sample4WordSyncPlan.WordTiming wt : wp.words) {
+                    words.add(wt.word);
+                    if (wt.word.codePoints().anyMatch(cp -> Character.isDigit(cp) || cp == '₹' || cp == '%')) hasNum = true;
+                }
+                int font = Sample4Typography.desiredLabelFontSize(n == 1 ? 1 : groups.size(), true, hasNum);
+                WordBlock wb = layoutWords(words, (int) cell, font, Math.max(34, budget), false);
                 labelBlocks.set(i, wb);
-                total += wb.height + 16f;
+                total += wb.height + 14f;
             }
-            float fitted = Math.min(1f, room / Math.max(1f, total + 16f));
+            float fitted = Math.min(1f, room / Math.max(1f, total + 12f));
             float y = labelTop;
             for (int i : group.beats) {
                 sourceLabelCenters[i] = labelCx;
@@ -361,7 +416,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 sourceLabelTops[i] = y;
                 sourceLabelScales[i] = fitted;
                 WordBlock wb = labelBlocks.get(i);
-                if (!wb.isEmpty()) y += (wb.height + 16f) * fitted;
+                if (!wb.isEmpty()) y += (wb.height + 14f) * fitted;
             }
         }
     }
@@ -490,7 +545,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         c.save();
         c.translate(-W * scroll, 0);
         if (headingBlock != null && !headingBlock.isEmpty()) {
-            drawWordBlock(c, headingBlock, headingSync, W / 2f, 64f, ms);
+            drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);
         }
         Sample4MotionPlan.Page page = pages.get(index);
         if (sourcePage != null) {
@@ -501,9 +556,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         int n = page.beats.size();
         int columns = Sample4PagePlan.layoutColumns(page.beats);
         int rows = (n + columns - 1) / columns;
-        float cell = (W - 88f) / columns;
+        float cell = (W - Sample4Typography.SAFE_MARGIN_X * 2f) / columns;
         float bodyTop = bodyTop();
-        float rowH = (H - bodyTop - 56f) / rows;
+        float rowH = (H - bodyTop - Sample4Typography.SAFE_MARGIN_BOTTOM) / rows;
         float[] rowLabelHeights = new float[rows];
         for (int i = 0; i < n; i++) {
             rowLabelHeights[i / columns] = Math.max(rowLabelHeights[i / columns], labelBlocks.get(i).height);

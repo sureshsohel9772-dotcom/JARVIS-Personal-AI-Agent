@@ -147,6 +147,16 @@ final class Sample4QualityReport {
     final long audioDurationMs;
     final long videoDurationMs;
     final int shortSceneCount;
+    final String alignmentModel;
+    final boolean alignmentCacheHit;
+    final double avgAlignmentConfidence;
+    final double exactWordRatio;
+    final long finalHoldMs;
+    final long rawPreTrimDriftMs;
+    final int aacTrimmedPackets;
+    final int encoderDelaySamples;
+    final int encoderPaddingSamples;
+    final String thermalStatus;
 
     private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
                                  String primaryAlignmentMode, int totalScenes, int passedScenes,
@@ -154,6 +164,23 @@ final class Sample4QualityReport {
                                  int marginCleanedScenes, List<SceneCheck> scenes,
                                  long peakHeapMb, long freeStorageMb, long measuredAvDriftMs, long renderDurationMs,
                                  long audioDurationMs, long videoDurationMs, int shortSceneCount) {
+        this(renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
+            totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
+            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
+            audioDurationMs, videoDurationMs, shortSceneCount,
+            "", false, 0.0, 0.0, 0L, -1L, 0, 0, 0, "UNKNOWN");
+    }
+
+    private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
+                                 String primaryAlignmentMode, int totalScenes, int passedScenes,
+                                 int scenesWithWarnings, int suppressedDuplicateScenes,
+                                 int marginCleanedScenes, List<SceneCheck> scenes,
+                                 long peakHeapMb, long freeStorageMb, long measuredAvDriftMs, long renderDurationMs,
+                                 long audioDurationMs, long videoDurationMs, int shortSceneCount,
+                                 String alignmentModel, boolean alignmentCacheHit, double avgAlignmentConfidence,
+                                 double exactWordRatio, long finalHoldMs, long rawPreTrimDriftMs,
+                                 int aacTrimmedPackets, int encoderDelaySamples, int encoderPaddingSamples,
+                                 String thermalStatus) {
         this.renderMode = renderMode;
         this.typographySpecId = typographySpecId;
         this.checkpointFingerprint = checkpointFingerprint;
@@ -171,6 +198,16 @@ final class Sample4QualityReport {
         this.audioDurationMs = audioDurationMs;
         this.videoDurationMs = videoDurationMs;
         this.shortSceneCount = shortSceneCount;
+        this.alignmentModel = alignmentModel == null ? "" : alignmentModel;
+        this.alignmentCacheHit = alignmentCacheHit;
+        this.avgAlignmentConfidence = avgAlignmentConfidence;
+        this.exactWordRatio = exactWordRatio;
+        this.finalHoldMs = Math.max(0L, finalHoldMs);
+        this.rawPreTrimDriftMs = rawPreTrimDriftMs;
+        this.aacTrimmedPackets = Math.max(0, aacTrimmedPackets);
+        this.encoderDelaySamples = Math.max(0, encoderDelaySamples);
+        this.encoderPaddingSamples = Math.max(0, encoderPaddingSamples);
+        this.thermalStatus = thermalStatus == null || thermalStatus.isEmpty() ? "UNKNOWN" : thermalStatus;
     }
 
     Sample4QualityReport withRuntimeMetrics(long peakHeapMb, long freeStorageMb,
@@ -185,7 +222,32 @@ final class Sample4QualityReport {
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
-            audioDurationMs, videoDurationMs, shortSceneCount
+            audioDurationMs, videoDurationMs, shortSceneCount,
+            alignmentModel, alignmentCacheHit, avgAlignmentConfidence, exactWordRatio,
+            finalHoldMs, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples,
+            encoderPaddingSamples, thermalStatus
+        );
+    }
+
+    Sample4QualityReport withSyncAndAlignmentMetrics(long peakHeapMb, long freeStorageMb,
+                                                     long renderDurationMs, MasterAudioVideoSync.SyncReport sync,
+                                                     String alignmentModel, boolean alignmentCacheHit,
+                                                     double avgAlignmentConfidence, double exactWordRatio,
+                                                     long finalHoldMs, String thermalStatus) {
+        long audioMs = sync != null ? sync.audioDurationMs : audioDurationMs;
+        long videoMs = sync != null ? sync.videoDurationMs : videoDurationMs;
+        long driftMs = sync != null ? sync.driftMs : measuredAvDriftMs;
+        long rawDrift = sync != null ? sync.rawPreTrimDriftMs : rawPreTrimDriftMs;
+        int trimmed = sync != null ? sync.trimmedTrailingAacPackets : aacTrimmedPackets;
+        int delay = sync != null ? sync.encoderDelaySamples : encoderDelaySamples;
+        int pad = sync != null ? sync.encoderPaddingSamples : encoderPaddingSamples;
+        return new Sample4QualityReport(
+            renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
+            totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
+            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, driftMs, renderDurationMs,
+            audioMs, videoMs, shortSceneCount,
+            alignmentModel, alignmentCacheHit, avgAlignmentConfidence, exactWordRatio,
+            finalHoldMs, rawDrift, trimmed, delay, pad, thermalStatus
         );
     }
 
@@ -408,14 +470,26 @@ final class Sample4QualityReport {
             o.put("suppressedDuplicateEmbeddedScenes", suppressedDuplicateScenes);
             o.put("marginCleanedEmbeddedScenes", marginCleanedScenes);
             o.put("originalsPreserved", true);
-            o.put("exactWordSyncClaimed", Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(primaryAlignmentMode));
+            o.put("exactWordSyncClaimed",
+                Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(primaryAlignmentMode)
+                || HindiScriptForcedAligner.METHOD_VOSK_EXACT.equals(primaryAlignmentMode));
+            o.put("alignmentModel", alignmentModel);
+            o.put("alignmentCacheHit", alignmentCacheHit);
+            o.put("avgAlignmentConfidence", avgAlignmentConfidence);
+            o.put("exactWordRatio", exactWordRatio);
+            o.put("finalHoldMs", finalHoldMs);
             o.put("peakHeapMb", peakHeapMb);
             o.put("freeStorageMb", freeStorageMb);
             o.put("measuredAvDriftMs", measuredAvDriftMs);
+            o.put("rawPreTrimDriftMs", rawPreTrimDriftMs);
+            o.put("aacTrimmedPackets", aacTrimmedPackets);
+            o.put("encoderDelaySamples", encoderDelaySamples);
+            o.put("encoderPaddingSamples", encoderPaddingSamples);
             o.put("audioDurationMs", audioDurationMs);
             o.put("videoDurationMs", videoDurationMs);
             o.put("withinOneFrameSync", measuredAvDriftMs >= 0L && measuredAvDriftMs <= 34L);
             o.put("targetAvDriftMs", 33L);
+            o.put("thermalStatus", thermalStatus);
             o.put("renderDurationMs", renderDurationMs);
             JSONArray arr = new JSONArray();
             for (SceneCheck sc : scenes) arr.put(sc.toJson());

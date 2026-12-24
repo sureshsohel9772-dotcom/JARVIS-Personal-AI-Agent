@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-def jarvisVersionCode = providers.gradleProperty('JARVIS_VERSION_CODE').getOrElse('1015')
+def jarvisVersionCode = providers.gradleProperty('JARVIS_VERSION_CODE').getOrElse('1016')
 
 android {
     namespace 'com.jarvis.ai'
@@ -88,6 +88,9 @@ dependencies {
     // Bundled offline Latin OCR for timestamp/menu recovery, no cloud API or separate model download.
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
+    // Offline on-device Hindi speech recognition & word-level timestamps (Apache 2.0, 16 KB page-size aligned for Android 15/16).
+    implementation 'net.java.dev.jna:jna:5.18.1@aar'
+    implementation 'com.alphacephei:vosk-android:0.3.75@aar'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

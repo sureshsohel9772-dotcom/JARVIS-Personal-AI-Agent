@@ -629,6 +629,12 @@ function openJarvisTarget(target, query, fallbackUrl) {
   savePreviewToGallery: function(projectId, fileName) {
    return callBridge("savePreviewToGallery", {projectId: projectId || getActiveProjectId(), fileName: fileName || ""}, 60000);
   },
+  getAlignmentStatus: function(projectId) {
+   return callBridge("getAlignmentStatus", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
+  prepareHindiAlignment: function(projectId, allowModelDownload) {
+   return callBridge("prepareHindiAlignment", {projectId: projectId || getActiveProjectId(), allowModelDownload: allowModelDownload !== false}, 300000);
+  },
   switchVideoMode: function(projectId, local, redoAll) {
    return callBridge("switchVideoMode", {projectId: projectId || getActiveProjectId(), local: local, redoAll: redoAll, confirmed: true}, 20000);
   },
@@ -1327,6 +1333,10 @@ function getYoutubeMemory() {
       <button id="playPreviewBtn" type="button" onclick="playSample3DPreviewFromDashboard()" style="background:#16a34a;color:white;min-height:44px;padding:8px 12px;">▶ Play Preview</button>
       <button id="sharePreviewBtn" type="button" onclick="shareSample3DPreviewFromDashboard()" style="background:#0284c7;color:white;min-height:44px;padding:8px 12px;">📤 Share Preview</button>
       <button id="savePreviewGalleryBtn" type="button" onclick="saveSample3DPreviewToGalleryFromDashboard()" style="background:#7c3aed;color:white;min-height:44px;padding:8px 12px;">💾 Save to Gallery</button>
+    </div>
+    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <button id="prepareHindiAlignBtn" type="button" onclick="prepareHindiAlignmentFromDashboard()" style="background:#0f766e;color:white;min-height:44px;padding:6px 10px;font-size:12px;">🎙 Prepare Hindi Alignment (~42 MB offline)</button>
+      <span id="hindiAlignmentStatusLine" aria-live="polite" style="font-size:11px;color:#94a3b8;">Offline Vosk Hindi aligner: not checked yet</span>
     </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
       Meta AI images Scene 1 → Scene N क्रम में verified होते ही JARVIS अंदर ही animation और final MP4 तैयार करेगा। Google Flow clips की जरूरत नहीं है।
@@ -2140,17 +2150,29 @@ function renderSample3DPreviewCard(preview, note, isError) {
       if (qr) {
         const alignDesc = qr.alignmentDescription || qr.primaryAlignmentMode || "—";
         const exactTag = qr.exactWordSyncClaimed ? "Exact word alignment" : "Estimated / pause-assisted (honest fallback)";
+        const modelStr = qr.alignmentModel ? ("Model=" + qr.alignmentModel) : "Model=None (acoustic fallback)";
+        const cacheTag = qr.alignmentCacheHit ? "CACHE HIT" : (qr.alignmentModel ? "NEW" : "FALLBACK");
+        const exactPct = (typeof qr.exactWordRatio === "number" && qr.exactWordRatio > 0) ? (Math.round(qr.exactWordRatio * 100) + "% exact") : "";
+        const confPct = (typeof qr.avgAlignmentConfidence === "number" && qr.avgAlignmentConfidence > 0) ? (Math.round(qr.avgAlignmentConfidence * 100) + "% conf") : "";
+        const qualMeta = [modelStr, cacheTag, exactPct, confPct].filter(Boolean).join(" · ");
         const driftVal = (typeof qr.measuredAvDriftMs === "number" && qr.measuredAvDriftMs >= 0) ? qr.measuredAvDriftMs : -1;
-        const driftBadge = driftVal >= 0 ? (driftVal <= 34 ? " (1-frame PASS)" : " (target ≤33ms WARN)") : "";
+        const driftBadge = driftVal >= 0 ? (driftVal <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
         const driftStr = driftVal >= 0 ? (driftVal + "ms" + driftBadge) : "—";
+        const preTrimStr = (typeof qr.rawPreTrimDriftMs === "number" && qr.rawPreTrimDriftMs >= 0 && qr.aacTrimmedPackets > 0)
+          ? (" [pre-trim " + qr.rawPreTrimDriftMs + "ms, trimmed " + qr.aacTrimmedPackets + " AAC pad pkts]") : "";
+        const encStr = ((qr.encoderDelaySamples > 0) || (qr.encoderPaddingSamples > 0))
+          ? (" | enc delay/pad=" + (qr.encoderDelaySamples || 0) + "/" + (qr.encoderPaddingSamples || 0)) : "";
         const trackStr = (typeof qr.audioDurationMs === "number" && qr.audioDurationMs >= 0 && typeof qr.videoDurationMs === "number" && qr.videoDurationMs >= 0)
           ? (" | A=" + qr.audioDurationMs + "ms V=" + qr.videoDurationMs + "ms") : "";
+        const holdStr = (typeof qr.finalHoldMs === "number" && qr.finalHoldMs > 0) ? (" | Final hold=" + qr.finalHoldMs + "ms") : "";
+        const thermStr = (qr.thermalStatus && qr.thermalStatus !== "UNKNOWN") ? (" | Thermal=" + qr.thermalStatus) : "";
         const memStr = (typeof qr.peakHeapMb === "number" && qr.peakHeapMb > 0) ? (qr.peakHeapMb + " MB") : "—";
         const timeStr = (typeof qr.renderDurationMs === "number" && qr.renderDurationMs > 0) ? ((qr.renderDurationMs / 1000).toFixed(1) + "s") : "—";
         const freeStr = (typeof qr.freeStorageMb === "number" && qr.freeStorageMb > 0) ? (qr.freeStorageMb + " MB free") : "";
         const shortStr = (typeof qr.shortSceneCount === "number" && qr.shortSceneCount > 0) ? (" | Short=" + qr.shortSceneCount) : "";
         lines.push("Alignment: " + alignDesc + " · " + exactTag);
-        lines.push("Diagnostics: A/V drift=" + driftStr + trackStr + " | Peak mem=" + memStr + " | Render=" + timeStr + shortStr + (freeStr ? " | " + freeStr : ""));
+        lines.push("Align Engine: " + qualMeta);
+        lines.push("Diagnostics: A/V drift=" + driftStr + preTrimStr + trackStr + encStr + holdStr + " | Peak mem=" + memStr + " | Render=" + timeStr + shortStr + thermStr + (freeStr ? " | " + freeStr : ""));
         if (Array.isArray(qr.scenes) && qr.scenes.length) {
           lines.push("Scene Timings (Original IDs):");
           qr.scenes.slice(0, 5).forEach(function(sc) {
@@ -2191,6 +2213,64 @@ async function loadLatestPreviewFromDashboard(projectId) {
     }
   } catch (e) {
     // Keep UI clean if lookup fails silently during init.
+  }
+  refreshHindiAlignmentStatusFromDashboard(targetProjectId);
+}
+
+async function refreshHindiAlignmentStatusFromDashboard(projectId) {
+  const el = document.getElementById("hindiAlignmentStatusLine");
+  if (!el || !window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getAlignmentStatus !== "function") return;
+  try {
+    const res = await window.jarvisTaskEngine.getAlignmentStatus(projectId || getActiveProjectId());
+    if (res && res.ok && res.alignment) {
+      const a = res.alignment;
+      const m = a.model || {};
+      if (a.cacheValid) {
+        el.style.color = "#86efac";
+        el.textContent = "✅ Cache ready: " + (a.cachedMethod || "—") + " · " + Math.round((a.cachedExactWordRatio || 0) * 100) + "% exact · " + (a.cachedModelId || m.modelId || "") + " · Thermal=" + (a.thermalStatus || "—");
+      } else if (m.ready) {
+        el.style.color = "#7dd3fc";
+        el.textContent = "Model ready (" + (m.modelId || "vosk-model-small-hi-0.22") + ", " + (m.source || "LOCAL") + ") · Tap to align";
+      } else {
+        el.style.color = "#cbd5e1";
+        el.textContent = "Offline model not downloaded (~42 MB Apache-2.0) · Acoustic fallback active";
+      }
+    }
+  } catch (e) {}
+}
+
+async function prepareHindiAlignmentFromDashboard() {
+  const el = document.getElementById("hindiAlignmentStatusLine");
+  const btn = document.getElementById("prepareHindiAlignBtn");
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.prepareHindiAlignment !== "function") return;
+  if (btn) btn.disabled = true;
+  if (el) {
+    el.style.color = "#7dd3fc";
+    el.textContent = "⏳ Preparing offline Hindi alignment (downloads ~42 MB model once if missing)...";
+  }
+  try {
+    const res = await window.jarvisTaskEngine.prepareHindiAlignment(getActiveProjectId(), true);
+    if (res && res.alignment) {
+      const a = res.alignment;
+      const pct = Math.round((a.exactWordRatio || 0) * 100);
+      const conf = Math.round((a.avgConfidence || 0) * 100);
+      if (el) {
+        el.style.color = a.ok ? "#86efac" : "#fca5a5";
+        el.textContent = (a.ok ? "✅ " : "⚠ ") + (a.alignmentMethod || "FALLBACK") +
+          (a.cacheHit ? " (CACHE HIT)" : "") + " · " + pct + "% exact · " + conf + "% conf · " +
+          (a.modelId || "") + " · " + (a.thermalStatus || "");
+      }
+    } else if (el) {
+      el.style.color = "#fca5a5";
+      el.textContent = "⚠ Alignment failed: " + ((res && res.detail) || "Unknown error");
+    }
+  } catch (err) {
+    if (el) {
+      el.style.color = "#fca5a5";
+      el.textContent = "⚠ Alignment error: " + String(err && err.message ? err.message : err);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2420,10 +2500,12 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       }
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1015" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING"));
-        if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0)) {
-          const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS)" : " (target ≤33ms WARN)") : "";
-          lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms" + expDriftTag) : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—"));
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1016" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING"));
+        if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
+          const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
+          const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";
+          const expAlign = finalVid.alignmentModel ? (" · Align=" + escapeHtmlSafe(finalVid.alignmentModel) + (finalVid.alignmentCacheHit ? " (CACHE HIT)" : "")) : "";
+          lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms" + expDriftTag + expPreTrim) : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—") + expAlign);
         }
         if (isV17 && finalVid.qualitySummary) {
           lines.push("• Quality Report: " + escapeHtmlSafe(finalVid.qualitySummary));

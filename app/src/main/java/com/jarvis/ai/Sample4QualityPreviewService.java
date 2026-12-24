@@ -306,7 +306,21 @@ final class Sample4QualityPreviewService {
             fullClock = exporter.narrationClock(voice, audioInfo, neverCancel);
         } catch (Exception ignored) {}
 
-        LocalFinalEditPlan fullPlan = LocalFinalEditPlan.createNative(allScripts, audioInfo.duration, fullClock);
+        List<Integer> fullSceneNumbers = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) fullSceneNumbers.add(i + 1);
+        String voiceSha = pr.project.voiceOverSha256 != null && !pr.project.voiceOverSha256.isEmpty()
+            ? pr.project.voiceOverSha256 : ProjectRepository.computeSha256Hex(voice);
+        String scriptSha = pr.project.scriptSha256 != null && !pr.project.scriptSha256.isEmpty()
+            ? pr.project.scriptSha256 : "";
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign =
+            Sample4WordAlignmentStore.loadFullForProject(repo, projectId);
+        boolean alignCacheHit = loadedAlign != null && loadedAlign.isCacheValid(voiceSha, scriptSha);
+        List<Long> alignedSceneDurations = (alignCacheHit
+            && !HindiScriptForcedAligner.METHOD_ACOUSTIC_FALLBACK.equals(loadedAlign.alignmentMethod))
+            ? loadedAlign.orderedDurationsFor(fullSceneNumbers) : null;
+        LocalFinalEditPlan fullPlan = alignedSceneDurations != null
+            ? LocalFinalEditPlan.createWithExactSegments(fullSceneNumbers, allScripts, alignedSceneDurations, fullClock)
+            : LocalFinalEditPlan.createNative(allScripts, audioInfo.duration, fullClock);
 
         // Extract any recorded OCR warnings from previous metadata to help pick representative scenes.
         Map<Integer, String> prevOcr = new LinkedHashMap<>();
@@ -340,7 +354,11 @@ final class Sample4QualityPreviewService {
             totalPreviewMs += dur;
         }
         Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> fullWordAlignments =
-            Sample4WordAlignmentStore.loadForProject(repo, projectId);
+            alignCacheHit ? loadedAlign.wordSpans : Collections.emptyMap();
+        String alignModelUsed = alignCacheHit ? loadedAlign.modelId : "";
+        double alignAvgConf = alignCacheHit ? loadedAlign.avgConfidence : 0.0;
+        double alignExactRatio = alignCacheHit ? loadedAlign.exactWordRatio : 0.0;
+        String thermalStatus = HindiAlignmentModelManager.readThermalStatus(context);
 
         if (!cacheDir.isDirectory() && !cacheDir.mkdirs()) {
             throw new IOException("Preview cache unavailable");
@@ -349,6 +367,7 @@ final class Sample4QualityPreviewService {
         if (!tempDir.mkdirs()) throw new IOException("Cannot create preview temp directory");
         File previewAudio = new File(tempDir, "preview_vo.wav");
         File previewSfx = new File(tempDir, "preview_sfx.wav");
+        File previewMasterAudio = new File(tempDir, "preview_master.wav");
         File previewOut = new File(tempDir, "preview.mp4");
         File clockPng = new File(tempDir, "clock.png");
         File saved = null;
@@ -365,18 +384,27 @@ final class Sample4QualityPreviewService {
                 for (long d : actualSegDurations) segDurations.add(Math.max(1L, d));
                 totalPreviewMs = actualTotalMs;
             }
+            // Configurable final-scene readable hold extending BOTH video and trailing silence consistently.
+            long finalHoldMs = MasterAudioVideoSync.DEFAULT_FINAL_HOLD_MS;
+            MasterAudioVideoSync.MasterTimeline master =
+                new MasterAudioVideoSync.MasterTimeline(totalPreviewMs, finalHoldMs);
+            List<Long> pacedSegDurations = new ArrayList<>(segDurations);
+            int lastIdx = pacedSegDurations.size() - 1;
+            pacedSegDurations.set(lastIdx, Math.max(250L, pacedSegDurations.get(lastIdx) + finalHoldMs));
+
             // Use the EXACT same acoustic pause-assisted narration clock as the final render.
             Sample4NarrationClock previewClock = null;
+            LocalFinalVideoService.AudioInfo measuredVo = null;
             try {
-                LocalFinalVideoService.AudioInfo previewInfo = exporter.inspect(previewAudio);
-                previewClock = exporter.narrationClock(previewAudio, previewInfo, neverCancel);
+                measuredVo = exporter.inspect(previewAudio);
+                previewClock = exporter.narrationClock(previewAudio, measuredVo, neverCancel);
             } catch (Exception ignored) {}
             if (previewClock == null && fullClock != null) {
                 previewClock = fullClock.slice(audioSegmentsMs);
             }
             // Preserve exact original scene numbers (e.g., 1, 30, 65, 100, 133) and exact audio boundaries!
             LocalFinalEditPlan previewPlan = LocalFinalEditPlan.createWithExactSegments(
-                originalSceneNumbers, previewScripts, segDurations, previewClock
+                originalSceneNumbers, previewScripts, pacedSegDurations, previewClock
             );
             Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> previewWordAlignments =
                 Sample4WordAlignmentStore.rebaseForPreview(fullWordAlignments, fullPlan, previewPlan);
@@ -392,23 +420,19 @@ final class Sample4QualityPreviewService {
             List<File> effectiveArt = prepared.effectiveImages.size() == previewImages.size()
                 ? prepared.effectiveImages : previewImages;
 
-            // Mix the exact same 15% Sample 4 SFX track (zero BGM) used by the final render.
-            // Use ceil 30 FPS frame count so ZERO ms of genuine narration is ever clipped while targeting <=33ms A/V drift.
-            long frameCount = Math.max(1L, (totalPreviewMs * 30L + 999L) / 1000L);
-            long alignedDurationUs = LocalFinalEditPlan.frameGridDurationUs(frameCount);
-            long alignedDurationMs = LocalFinalEditPlan.frameGridDurationMs(frameCount);
-
+            // Pre-mix original narration (100%) + Sample 4 SFX (15%, zero BGM) into ONE sample-accurate master WAV.
             List<SoundEffectSynthesizer.SfxCue> sfxCues = LocalFinalVideoService.nativePageSfxCues(
                 previewPlan, previewScripts, prepared.accepted, prepared.timelines
             );
-            LocalFinalVideoService.AudioInfo pAudioInfo = new LocalFinalVideoService.AudioInfo(alignedDurationMs, audioInfo.rate, audioInfo.channels);
-            try {
-                LocalFinalVideoService.AudioInfo measuredVo = exporter.inspect(previewAudio);
-                pAudioInfo = new LocalFinalVideoService.AudioInfo(
-                    Math.max(measuredVo.duration, alignedDurationMs), measuredVo.rate, measuredVo.channels
-                );
-            } catch (Exception ignored) {}
-            AndroidLocalFinalExporter.writeSfxWav(previewSfx, previewPlan, pAudioInfo, neverCancel, sfxCues);
+            int mixRate = measuredVo != null ? measuredVo.rate : audioInfo.rate;
+            int mixChannels = measuredVo != null ? measuredVo.channels : audioInfo.channels;
+            LocalFinalVideoService.AudioInfo masterInfo = new LocalFinalVideoService.AudioInfo(
+                master.masterDurationMs, mixRate, mixChannels
+            );
+            AndroidLocalFinalExporter.writeSfxWav(previewSfx, previewPlan, masterInfo, neverCancel, sfxCues);
+            MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(
+                previewAudio, previewSfx, previewMasterAudio, masterInfo, master, neverCancel
+            );
 
             Bitmap blank = Bitmap.createBitmap(Sample4PagePlan.WIDTH, Sample4PagePlan.HEIGHT, Bitmap.Config.ARGB_8888);
             try (FileOutputStream out = new FileOutputStream(clockPng)) {
@@ -422,29 +446,42 @@ final class Sample4QualityPreviewService {
                 context, previewPlan, effectiveArt, previewScripts, prepared.accepted,
                 prepared.timelines, prepared.ocrWarnings, prepared.embeddedResults, previewWordAlignments, 0L
             );
-            MediaItem imageItem = new MediaItem.Builder().setUri(Uri.fromFile(clockPng)).setImageDurationMs(alignedDurationMs).build();
+            MediaItem imageItem = new MediaItem.Builder()
+                .setUri(Uri.fromFile(clockPng))
+                .setImageDurationMs(master.masterDurationMs)
+                .build();
             EditedMediaItem videoItem = new EditedMediaItem.Builder(imageItem).setFrameRate(30).build();
-            EditedMediaItem voItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewAudio)))
-                .setRemoveVideo(true).setDurationUs(alignedDurationUs).build();
-            EditedMediaItem sfxItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewSfx)))
-                .setRemoveVideo(true).setDurationUs(alignedDurationUs).build();
+            MediaItem masterAudioMedia = new MediaItem.Builder()
+                .setUri(Uri.fromFile(previewMasterAudio))
+                .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                    .setEndPositionMs(master.masterDurationMs)
+                    .build())
+                .build();
+            EditedMediaItem masterAudioItem = new EditedMediaItem.Builder(masterAudioMedia)
+                .setRemoveVideo(true)
+                .setDurationUs(master.masterDurationUs)
+                .build();
             Composition comp = new Composition.Builder(
                 new EditedMediaItemSequence.Builder(videoItem).build(),
-                new EditedMediaItemSequence.Builder(voItem).build(),
-                new EditedMediaItemSequence.Builder(sfxItem).build()
+                new EditedMediaItemSequence.Builder(masterAudioItem).build()
             ).setEffects(new Effects(Collections.emptyList(),
                 Collections.singletonList(new OverlayEffect(Collections.<TextureOverlay>singletonList(overlay))))).build();
 
-            encodePreview(context, comp, previewOut, alignedDurationMs);
-            AndroidLocalFinalExporter.TrackTiming timing = AndroidLocalFinalExporter.measureTrackTiming(previewOut);
-            long avDriftMs = timing.driftMs;
+            encodePreview(context, comp, previewOut, master.masterDurationMs);
+            // Losslessly trim any trailing AAC encoder-padding silence past the master frame grid (fixes V1015 86ms drift).
+            MasterAudioVideoSync.SyncReport syncReport =
+                MasterAudioVideoSync.inspectAndAlignMp4Sync(previewOut, master, tempDir);
             long heapNowMb = Math.max(0L, (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L));
             peakHeapMb = Math.max(peakHeapMb, Math.max(heapNowMb, overlay.getPeakBitmapBytes() / (1024L * 1024L)));
             long freeStorageMb = cacheDir.getUsableSpace() / (1024L * 1024L);
             long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
-            qReport = qReport.withRuntimeMetrics(peakHeapMb, freeStorageMb, avDriftMs, elapsedMs, timing.audioMs, timing.videoMs);
+            qReport = qReport.withSyncAndAlignmentMetrics(
+                peakHeapMb, freeStorageMb, elapsedMs, syncReport,
+                alignModelUsed, alignCacheHit, alignAvgConf, alignExactRatio,
+                finalHoldMs, thermalStatus
+            );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1015_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1016_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }
@@ -465,11 +502,12 @@ final class Sample4QualityPreviewService {
             } catch (Exception pubEx) {
                 galleryErr = pubEx.getMessage() != null ? pubEx.getMessage() : "Gallery publish failed";
             }
+            long reportedDurationMs = master.masterDurationMs;
             String detail = String.format(Locale.ROOT,
                 "Non-destructive Sample 3D Quality Preview ready: %d scenes (%.1fs, 1920×1080, 30 FPS)%s. Main project & previous MP4 untouched.",
-                chosen.size(), totalPreviewMs / 1000.0,
+                chosen.size(), reportedDurationMs / 1000.0,
                 galleryVerified ? (" · Saved to " + galleryPath) : "");
-            PreviewResult res = new PreviewResult(true, name, relPath, sha, totalPreviewMs, chosen, qReport, detail,
+            PreviewResult res = new PreviewResult(true, name, relPath, sha, reportedDurationMs, chosen, qReport, detail,
                 projectId, sizeBytes, galleryUri, galleryPath, galleryVerified, galleryErr);
             Sample4PreviewAccessService.persistPreviewMetadata(repo, projectId, res.toJson());
             return res;

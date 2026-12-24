@@ -35,9 +35,23 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private long lastMeasuredAvDriftMs = -1L;
     private long lastAudioDurationMs = -1L;
     private long lastVideoDurationMs = -1L;
+    private long lastRawPreTrimDriftMs = -1L;
+    private int lastAacTrimmedPackets = 0;
+    private int lastEncoderDelaySamples = 0;
+    private int lastEncoderPaddingSamples = 0;
+    private String lastAlignmentModel = "";
+    private boolean lastAlignmentCacheHit = false;
+    private double lastAvgAlignmentConfidence = 0.0;
+    private double lastExactWordRatio = 0.0;
     private Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments=Collections.emptyMap();
     @Override public void setWordAlignments(Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> alignments){
         wordAlignments=alignments!=null?alignments:Collections.emptyMap();
+    }
+    @Override public void setAlignmentMetadata(String modelId,boolean cacheHit,double avgConfidence,double exactRatio){
+        lastAlignmentModel=modelId!=null?modelId:"";
+        lastAlignmentCacheHit=cacheHit;
+        lastAvgAlignmentConfidence=avgConfidence;
+        lastExactWordRatio=exactRatio;
     }
     @Override public Map<Integer,Sample4SourceTimeline> sourceTimelines(){return timelines;}
     @Override public List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return normalizations;}
@@ -47,6 +61,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     @Override public long measuredAvDriftMs(){return lastMeasuredAvDriftMs;}
     @Override public long audioDurationMs(){return lastAudioDurationMs;}
     @Override public long videoDurationMs(){return lastVideoDurationMs;}
+    @Override public long rawPreTrimDriftMs(){return lastRawPreTrimDriftMs;}
+    @Override public int aacTrimmedPackets(){return lastAacTrimmedPackets;}
+    @Override public int encoderDelaySamples(){return lastEncoderDelaySamples;}
+    @Override public int encoderPaddingSamples(){return lastEncoderPaddingSamples;}
     @Override public Map<Integer,String> artworkOcrWarnings(){return ocrWarnings;}
     @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
@@ -201,19 +219,34 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         lastMeasuredAvDriftMs=-1L;
         lastAudioDurationMs=-1L;
         lastVideoDurationMs=-1L;
+        lastRawPreTrimDriftMs=-1L;
+        lastAacTrimmedPackets=0;
+        lastEncoderDelaySamples=0;
+        lastEncoderPaddingSamples=0;
+        MasterAudioVideoSync.MasterTimeline master=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
         if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
             exportLongArtwork(effectiveArtwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
         }else exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
             new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,0L),cues);
         lastPeakHeapMb=Math.max(lastPeakHeapMb,currentHeapUsedMb());
-        TrackTiming timing=measureTrackTiming(output);
-        lastMeasuredAvDriftMs=timing.driftMs;
-        lastAudioDurationMs=timing.audioMs;
-        lastVideoDurationMs=timing.videoMs;
+        MasterAudioVideoSync.SyncReport syncReport=MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,output.getParentFile());
+        lastMeasuredAvDriftMs=syncReport.driftMs;
+        lastAudioDurationMs=syncReport.audioDurationMs;
+        lastVideoDurationMs=syncReport.videoDurationMs;
+        lastRawPreTrimDriftMs=syncReport.rawPreTrimDriftMs;
+        lastAacTrimmedPackets=syncReport.trimmedTrailingAacPackets;
+        lastEncoderDelaySamples=syncReport.encoderDelaySamples;
+        lastEncoderPaddingSamples=syncReport.encoderPaddingSamples;
         long freeMb=output.getParentFile()!=null?output.getParentFile().getUsableSpace()/(1024L*1024L):0L;
         long elapsedMs=Math.max(0L,SystemClock.elapsedRealtime()-exportStartedMs);
+        String thermal=HindiAlignmentModelManager.readThermalStatus(ctx);
+        long finalHoldMs=Math.max(0L,plan.duration-info.duration);
         if(qualityReport!=null){
-            qualityReport=qualityReport.withRuntimeMetrics(lastPeakHeapMb,freeMb,lastMeasuredAvDriftMs,elapsedMs,timing.audioMs,timing.videoMs);
+            qualityReport=qualityReport.withSyncAndAlignmentMetrics(
+                lastPeakHeapMb,freeMb,elapsedMs,syncReport,
+                lastAlignmentModel,lastAlignmentCacheHit,lastAvgAlignmentConfidence,lastExactWordRatio,
+                finalHoldMs,thermal
+            );
         }
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
@@ -370,24 +403,29 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             LocalFinalVideoService.check(cancel);
             progress.report("LONG_VIDEO_PREPARING_CONTINUOUS_ORIGINAL_AUDIO_AND_SFX");
             sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
-            long longAlignedFrames=Math.max(1L,(info.duration*30L+999L)/1000L);
-            long longAlignedUs=LocalFinalEditPlan.frameGridDurationUs(longAlignedFrames);
-            long longAlignedMs=LocalFinalEditPlan.frameGridDurationMs(longAlignedFrames);
-            AudioInfo sfxInfo=new AudioInfo(Math.max(info.duration,longAlignedMs),info.rate,info.channels);
-            sfx(sound,plan,sfxInfo,cancel,cues);
-            EditedMediaItem narration=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voice)))
-                .setRemoveVideo(true).setDurationUs(longAlignedUs)
-                .setEffects(new Effects(Collections.singletonList(new ToInt16PcmAudioProcessor()),Collections.emptyList())).build();
-            EditedMediaItem effectsTrack=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(sound)))
-                .setRemoveVideo(true).setDurationUs(longAlignedUs).build();
-            // The original audio is mixed once across the ENTIRE duration. Video
-            // chunks are copied in order without re-encoding or artificial gaps.
-            Composition merge=new Composition.Builder(new EditedMediaItemSequence.Builder(video).build(),
-                new EditedMediaItemSequence.Builder(narration).build(),new EditedMediaItemSequence.Builder(effectsTrack).build())
-                .setTransmuxVideo(true).build();
-            if(output.exists()&&!output.delete())throw new IOException("Cannot prepare final long-video output");
-            progress.report("LONG_VIDEO_JOINING_VERIFIED_PARTS");
-            run(merge,output,plan.duration,cancel,value->progress.report("LONG_VIDEO_JOIN_"+value),LongVideoExportPlan.VIDEO_BITRATE,true);
+            File masterAudio=File.createTempFile("jarvis-master-",".wav",output.getParentFile());
+            MasterAudioVideoSync.MasterTimeline longMaster=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
+            AudioInfo sfxInfo=new AudioInfo(Math.max(info.duration,longMaster.masterDurationMs),info.rate,info.channels);
+            try{
+                sfx(sound,plan,sfxInfo,cancel,cues);
+                MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,sfxInfo,longMaster,cancel);
+                MediaItem masterMedia=new MediaItem.Builder()
+                    .setUri(Uri.fromFile(masterAudio))
+                    .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                        .setEndPositionMs(longMaster.masterDurationMs).build())
+                    .build();
+                EditedMediaItem masterItem=new EditedMediaItem.Builder(masterMedia)
+                    .setRemoveVideo(true).setDurationUs(longMaster.masterDurationUs).build();
+                // Single sample-accurate pre-mixed master audio (VO 100% + SFX 15%, zero BGM).
+                // Video chunks are copied in order without re-encoding or artificial gaps.
+                Composition merge=new Composition.Builder(new EditedMediaItemSequence.Builder(video).build(),
+                    new EditedMediaItemSequence.Builder(masterItem).build())
+                    .setTransmuxVideo(true).build();
+                if(output.exists()&&!output.delete())throw new IOException("Cannot prepare final long-video output");
+                progress.report("LONG_VIDEO_JOINING_VERIFIED_PARTS");
+                run(merge,output,plan.duration,cancel,value->progress.report("LONG_VIDEO_JOIN_"+value),LongVideoExportPlan.VIDEO_BITRATE,true);
+            }finally{masterAudio.delete();}
+            MasterAudioVideoSync.inspectAndAlignMp4Sync(output,longMaster,output.getParentFile());
             checkTracks(output,plan.duration);
             checkJoinedFrameClock(output,plan.duration,cancel);
             progress.report("LONG_VIDEO_VERIFYING_EVERY_ENCODED_SCENE");
@@ -435,12 +473,13 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             }
         }
         File sound=File.createTempFile("jarvis-sfx-",".wav",parent);
+        File masterAudio=File.createTempFile("jarvis-master-",".wav",parent);
         File clock=null;
         try{
-            sfx(sound,plan,info,cancel,cues);
-            long alignedFrames=Math.max(1L,(info.duration*30L+999L)/1000L);
-            long alignedUs=LocalFinalEditPlan.frameGridDurationUs(alignedFrames);
-            long alignedMs=LocalFinalEditPlan.frameGridDurationMs(alignedFrames);
+            MasterAudioVideoSync.MasterTimeline master=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
+            AudioInfo mixInfo=new AudioInfo(Math.max(info.duration,master.masterDurationMs),info.rate,info.channels);
+            sfx(sound,plan,mixInfo,cancel,cues);
+            MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,mixInfo,master,cancel);
             List<EditedMediaItem> items=new ArrayList<>();
             if(overlay instanceof Sample4ArtworkOverlay){
                 // A single image clock yields a stable 30 fps timeline, independent of Flow cadence.
@@ -451,7 +490,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     if(!blank.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Cannot create frame clock");
                 }finally{blank.recycle();}
                 MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock))
-                    .setImageDurationMs(alignedMs).build();
+                    .setImageDurationMs(master.masterDurationMs).build();
                 items.add(new EditedMediaItem.Builder(image).setFrameRate(30).build());
             }else for(int i=0;i<clips.size();i++){
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
@@ -462,21 +501,23 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     .setRemoveAudio(true).setDurationUs(scene.source*1000L)
                     .setEffects(new Effects(Collections.emptyList(),effects)).build());
             }
-            EditedMediaItem narration=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(voice)))
-                .setRemoveVideo(true).setDurationUs(alignedUs)
-                .setEffects(new Effects(Collections.singletonList(new ToInt16PcmAudioProcessor()),Collections.emptyList())).build();
-            EditedMediaItem effectsTrack=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(sound)))
-                .setRemoveVideo(true).setDurationUs(alignedUs).build();
+            MediaItem masterMedia=new MediaItem.Builder()
+                .setUri(Uri.fromFile(masterAudio))
+                .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                    .setEndPositionMs(master.masterDurationMs).build())
+                .build();
+            EditedMediaItem masterAudioItem=new EditedMediaItem.Builder(masterMedia)
+                .setRemoveVideo(true).setDurationUs(master.masterDurationUs).build();
             Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(items).build(),
-                new EditedMediaItemSequence.Builder(narration).build(),
-                new EditedMediaItemSequence.Builder(effectsTrack).build())
+                new EditedMediaItemSequence.Builder(masterAudioItem).build())
                 .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
                     Collections.<TextureOverlay>singletonList(overlay))))).build();
             if(output.exists()&&!output.delete())throw new IOException("Cannot prepare export file");
             run(composition,output,plan.duration,cancel,progress);
+            MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,parent);
             checkTracks(output,plan.duration);
             if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,scripts,timelines,cancel);
-        }finally{sound.delete();if(clock!=null)clock.delete();}
+        }finally{sound.delete();masterAudio.delete();if(clock!=null)clock.delete();}
     }
     /** Spot-check the encoded result rather than trusting a style metadata flag alone. */
     private static void checkNativeVisuals(File output,LocalFinalEditPlan plan,List<String> scripts,Map<Integer,Sample4SourceTimeline> clocks,Cancellation cancel)throws Exception{

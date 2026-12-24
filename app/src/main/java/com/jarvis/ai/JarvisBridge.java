@@ -115,6 +115,8 @@ public class JarvisBridge {
     public static final String ACTION_PLAY_PREVIEW = "playPreview";
     public static final String ACTION_SHARE_PREVIEW = "sharePreview";
     public static final String ACTION_SAVE_PREVIEW_TO_GALLERY = "savePreviewToGallery";
+    public static final String ACTION_GET_ALIGNMENT_STATUS = "getAlignmentStatus";
+    public static final String ACTION_PREPARE_HINDI_ALIGNMENT = "prepareHindiAlignment";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -193,6 +195,8 @@ public class JarvisBridge {
         actions.add(ACTION_PLAY_PREVIEW);
         actions.add(ACTION_SHARE_PREVIEW);
         actions.add(ACTION_SAVE_PREVIEW_TO_GALLERY);
+        actions.add(ACTION_GET_ALIGNMENT_STATUS);
+        actions.add(ACTION_PREPARE_HINDI_ALIGNMENT);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -878,6 +882,14 @@ public class JarvisBridge {
                 }
                 case ACTION_SAVE_PREVIEW_TO_GALLERY: {
                     handleSavePreviewToGallery(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_GET_ALIGNMENT_STATUS: {
+                    handleGetAlignmentStatus(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_PREPARE_HINDI_ALIGNMENT: {
+                    handlePrepareHindiAlignment(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_SWITCH_VIDEO_MODE: {
@@ -2420,6 +2432,69 @@ public class JarvisBridge {
                 deliverResponse(replyProxy,resp);
             }catch(Exception e){
                 deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_LOOKUP_FAILED","Could not check preview videos: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handleGetAlignmentStatus(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                HindiAlignmentModelManager.ModelStatus modelStatus=HindiAlignmentModelManager.inspect(activity);
+                String thermal=HindiAlignmentModelManager.readThermalStatus(activity);
+                Sample4WordAlignmentStore.LoadedAlignment loaded=Sample4WordAlignmentStore.loadFullForProject(repo,id);
+                boolean cacheValid=false;
+                if(loaded!=null&&id!=null&&!id.isEmpty()){
+                    ProjectRepository.ProjectResult pr=repo.loadProject(id);
+                    if(pr.ok&&pr.project!=null){
+                        cacheValid=loaded.isCacheValid(pr.project.voiceOverSha256,pr.project.scriptSha256);
+                    }
+                }
+                JSONObject statusJson=new JSONObject();
+                statusJson.put("model",modelStatus.toJson());
+                statusJson.put("thermalStatus",thermal);
+                statusJson.put("cachePresent",loaded!=null);
+                statusJson.put("cacheValid",cacheValid);
+                if(loaded!=null){
+                    statusJson.put("cachedMethod",loaded.alignmentMethod);
+                    statusJson.put("cachedModelId",loaded.modelId);
+                    statusJson.put("cachedExactWordRatio",Math.round(loaded.exactWordRatio*1000.0)/1000.0);
+                    statusJson.put("cachedAvgConfidence",Math.round(loaded.avgConfidence*1000.0)/1000.0);
+                    statusJson.put("cachedSceneCount",loaded.sceneBoundaries.size());
+                }
+                String detail=cacheValid
+                    ?("Cached alignment ready ("+loaded.alignmentMethod+", "+Math.round(loaded.exactWordRatio*100)+"% exact)")
+                    :modelStatus.detail;
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,modelStatus.status,detail,runtime.getTaskEngine().getSnapshot());
+                resp.put("projectId",id);
+                resp.put("alignment",statusJson);
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"ALIGNMENT_STATUS_FAILED","Could not read alignment status: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handlePrepareHindiAlignment(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final boolean allowDownload=json.optBoolean("allowModelDownload",true);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                HindiVoskAlignmentService.CachedAlignment res=HindiVoskAlignmentService.alignProject(
+                    activity,repo,id,allowDownload,()->Thread.currentThread().isInterrupted(),(phase,pct,msg)->{}
+                );
+                JSONObject resp=buildTaskControlPayload(requestId,action,res.ok,res.alignmentMethod,res.detail,runtime.getTaskEngine().getSnapshot());
+                resp.put("projectId",id);
+                resp.put("alignment",res.toJson());
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"ALIGNMENT_FAILED","Hindi forced alignment failed: "+e.getMessage()));
             }
         });
     }

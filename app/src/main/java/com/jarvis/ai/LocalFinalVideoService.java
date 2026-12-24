@@ -30,7 +30,12 @@ final class LocalFinalVideoService {
         default long measuredAvDriftMs(){return -1L;}
         default long audioDurationMs(){return -1L;}
         default long videoDurationMs(){return -1L;}
+        default long rawPreTrimDriftMs(){return -1L;}
+        default int aacTrimmedPackets(){return 0;}
+        default int encoderDelaySamples(){return 0;}
+        default int encoderPaddingSamples(){return 0;}
         default void setWordAlignments(Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> alignments){}
+        default void setAlignmentMetadata(String modelId,boolean cacheHit,double avgConfidence,double exactRatio){}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -305,9 +310,18 @@ final class LocalFinalVideoService {
             catch(InterruptedException interrupted){throw interrupted;}
             catch(Exception unsupported){progress.report("SAMPLE4_SCRIPT_TIMING_FALLBACK");}
         }
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign=pages?Sample4WordAlignmentStore.loadFullForProject(repo,id):null;
+        boolean alignCacheHit=loadedAlign!=null&&loadedAlign.isCacheValid(p.project.voiceOverSha256,p.project.scriptSha256);
+        List<Integer> orderedSceneNums=new ArrayList<>(n);
+        for(int i=0;i<n;i++)orderedSceneNums.add(i+1);
+        List<Long> alignedDurations=(direct&&alignCacheHit
+            &&!HindiScriptForcedAligner.METHOD_ACOUSTIC_FALLBACK.equals(loadedAlign.alignmentMethod))
+            ?loadedAlign.orderedDurationsFor(orderedSceneNums):null;
         LocalFinalEditPlan prepared;
-        try{prepared=direct?LocalFinalEditPlan.createNative(scripts,info.duration,clock):LocalFinalEditPlan.create(scripts,durations,info.duration,clock);}
-        catch(IllegalArgumentException timingError){
+        try{
+            if(alignedDurations!=null)prepared=LocalFinalEditPlan.createWithExactSegments(orderedSceneNums,scripts,alignedDurations,clock);
+            else prepared=direct?LocalFinalEditPlan.createNative(scripts,info.duration,clock):LocalFinalEditPlan.create(scripts,durations,info.duration,clock);
+        }catch(IllegalArgumentException timingError){
             if(clock==null)throw timingError;
             prepared=direct?LocalFinalEditPlan.createNative(scripts,info.duration,null):LocalFinalEditPlan.create(scripts,durations,info.duration);
         }
@@ -328,8 +342,16 @@ final class LocalFinalVideoService {
             throw new IOException("Long-video render checkpoint path unavailable");
         File normalizedDir=pages?repo.resolveArtifactFile(id,"artifacts/native_normalized"):null;
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
-        Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments=pages?Sample4WordAlignmentStore.loadForProject(repo,id):Collections.emptyMap();
-        if(pages)exporter.setWordAlignments(wordAlignments);
+        Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments=(pages&&alignCacheHit)?loadedAlign.wordSpans:Collections.emptyMap();
+        if(pages){
+            exporter.setWordAlignments(wordAlignments);
+            exporter.setAlignmentMetadata(
+                alignCacheHit?loadedAlign.modelId:"",
+                alignCacheHit,
+                alignCacheHit?loadedAlign.avgConfidence:0.0,
+                alignCacheHit?loadedAlign.exactWordRatio:0.0
+            );
+        }
         try{
             progress.report("EDITING_1080P_0_PERCENT");
             if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,normalizedDir,cancel,progress);
@@ -418,7 +440,11 @@ final class LocalFinalVideoService {
                 .put("keywordPolicy","MEANING_BASED_CONTIGUOUS_HINDI_PHRASE_MAX_5_WORDS")
                 .put("wordSyncAlignmentMode",qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK))
                 .put("wordSyncDescription",Sample4WordSyncPlan.describeMode(qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)))
-                .put("exactWordSyncClaimed",qReport!=null&&Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(qReport.primaryAlignmentMode))
+                .put("exactWordSyncClaimed",qReport!=null&&(Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(qReport.primaryAlignmentMode)||HindiScriptForcedAligner.METHOD_VOSK_EXACT.equals(qReport.primaryAlignmentMode)))
+                .put("alignmentModel",alignCacheHit?loadedAlign.modelId:"")
+                .put("alignmentCacheHit",alignCacheHit)
+                .put("avgAlignmentConfidence",alignCacheHit?loadedAlign.avgConfidence:0.0)
+                .put("exactWordRatio",alignCacheHit?loadedAlign.exactWordRatio:0.0)
                 .put("embeddedTextPolicy","PRESERVE_ORIGINAL_SAFE_MARGIN_CLEAN_OR_SUPPRESS_DUPLICATE")
                 .put("embeddedTextScenes",embeddedScenesJson)
                 .put("embeddedTextHandling",embeddedHandlingJson)
@@ -426,6 +452,10 @@ final class LocalFinalVideoService {
                 .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
                 .put("peakHeapMb",pages?exporter.peakHeapMb():0L)
                 .put("measuredAvDriftMs",pages?exporter.measuredAvDriftMs():-1L)
+                .put("rawPreTrimDriftMs",pages?exporter.rawPreTrimDriftMs():-1L)
+                .put("aacTrimmedPackets",pages?exporter.aacTrimmedPackets():0)
+                .put("encoderDelaySamples",pages?exporter.encoderDelaySamples():0)
+                .put("encoderPaddingSamples",pages?exporter.encoderPaddingSamples():0)
                 .put("audioDurationMs",pages?exporter.audioDurationMs():-1L)
                 .put("videoDurationMs",pages?exporter.videoDurationMs():-1L)
                 .put("withinOneFrameSync",pages&&exporter.measuredAvDriftMs()>=0L&&exporter.measuredAvDriftMs()<=34L)

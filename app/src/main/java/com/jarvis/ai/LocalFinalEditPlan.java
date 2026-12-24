@@ -81,6 +81,67 @@ final class LocalFinalEditPlan {
             start=end;
         }return p;
     }
+
+    /**
+     * Builds a timeline for a subset or ordered list of scenes while strictly preserving:
+     * 1. Each scene's original sceneNumber (e.g., 1, 30, 65, 100, 133 — never re-indexed to 1..5).
+     * 2. Each scene's exact measured audio duration (cumulative start/end — never re-weighted).
+     * The acoustic clock, when usable, is used strictly for intra-scene phrase/pause timing.
+     */
+    static LocalFinalEditPlan createWithExactSegments(
+        List<Integer> sceneNumbers,
+        List<String> scripts,
+        List<Long> exactDurationsMs,
+        Sample4NarrationClock clock
+    ){
+        if(sceneNumbers==null||scripts==null||exactDurationsMs==null
+            ||scripts.isEmpty()||sceneNumbers.size()!=scripts.size()||exactDurationsMs.size()!=scripts.size())
+            throw new IllegalArgumentException("Invalid exact segment timeline");
+        long total=0L;
+        for(int i=0;i<scripts.size();i++){
+            Integer num=sceneNumbers.get(i);
+            Long dur=exactDurationsMs.get(i);
+            if(num==null||num<1)throw new IllegalArgumentException("Invalid original scene number at index "+i);
+            if(dur==null||dur<=0L)throw new IllegalArgumentException("Empty segment duration for Scene "+num);
+            if(normalize(scripts.get(i)).isEmpty())throw new IllegalArgumentException("Missing scene script for Scene "+num);
+            total+=dur;
+        }
+        LocalFinalEditPlan p=new LocalFinalEditPlan(total);
+        if(clock!=null&&!clock.usable())clock=null;
+        p.pauseAssisted=clock!=null;
+        long start=0L;
+        for(int i=0;i<scripts.size();i++){
+            int num=sceneNumbers.get(i);
+            String s=scripts.get(i);
+            long dur=exactDurationsMs.get(i);
+            long end=start+dur;
+            p.scenes.add(new Scene(num,start,end,dur,clock));
+            List<String> parts=chunks(s);
+            long weights=0,done=0,begin=start;
+            for(String c:parts)weights+=weight(c);
+            for(int j=0;j<parts.size();j++){
+                String c=parts.get(j);done+=weight(c);
+                long finish=j==parts.size()-1?end:start+Math.round(dur*done/(double)Math.max(1L,weights));
+                if(finish<=begin)finish=Math.min(end,begin+1L);
+                if(finish>begin)p.cues.add(new Cue(begin,finish,c));
+                begin=finish;
+            }
+            start=end;
+        }
+        return p;
+    }
+
+    /** Snaps a duration in milliseconds to the nearest exact 30 FPS frame count boundary (<=16.7ms delta). */
+    static long snapFrames30Fps(long durationMs){
+        if(durationMs<=0L)return 0L;
+        return Math.max(1L,Math.round(durationMs*30.0/1000.0));
+    }
+    static long frameGridDurationUs(long frames30){
+        return Math.max(1L,frames30)*1_000_000L/30L;
+    }
+    static long frameGridDurationMs(long frames30){
+        return Math.round(Math.max(1L,frames30)*1000.0/30.0);
+    }
     Cue cueAt(long ms){
         int lo=0,hi=cues.size()-1;
         while(lo<=hi){

@@ -2140,16 +2140,22 @@ function renderSample3DPreviewCard(preview, note, isError) {
       if (qr) {
         const alignDesc = qr.alignmentDescription || qr.primaryAlignmentMode || "—";
         const exactTag = qr.exactWordSyncClaimed ? "Exact word alignment" : "Estimated / pause-assisted (honest fallback)";
-        const driftStr = (typeof qr.measuredAvDriftMs === "number" && qr.measuredAvDriftMs >= 0) ? (qr.measuredAvDriftMs + "ms") : "—";
+        const driftVal = (typeof qr.measuredAvDriftMs === "number" && qr.measuredAvDriftMs >= 0) ? qr.measuredAvDriftMs : -1;
+        const driftBadge = driftVal >= 0 ? (driftVal <= 34 ? " (1-frame PASS)" : " (target ≤33ms WARN)") : "";
+        const driftStr = driftVal >= 0 ? (driftVal + "ms" + driftBadge) : "—";
+        const trackStr = (typeof qr.audioDurationMs === "number" && qr.audioDurationMs >= 0 && typeof qr.videoDurationMs === "number" && qr.videoDurationMs >= 0)
+          ? (" | A=" + qr.audioDurationMs + "ms V=" + qr.videoDurationMs + "ms") : "";
         const memStr = (typeof qr.peakHeapMb === "number" && qr.peakHeapMb > 0) ? (qr.peakHeapMb + " MB") : "—";
         const timeStr = (typeof qr.renderDurationMs === "number" && qr.renderDurationMs > 0) ? ((qr.renderDurationMs / 1000).toFixed(1) + "s") : "—";
         const freeStr = (typeof qr.freeStorageMb === "number" && qr.freeStorageMb > 0) ? (qr.freeStorageMb + " MB free") : "";
+        const shortStr = (typeof qr.shortSceneCount === "number" && qr.shortSceneCount > 0) ? (" | Short=" + qr.shortSceneCount) : "";
         lines.push("Alignment: " + alignDesc + " · " + exactTag);
-        lines.push("Diagnostics: A/V drift=" + driftStr + " | Peak mem=" + memStr + " | Render=" + timeStr + (freeStr ? " | " + freeStr : ""));
+        lines.push("Diagnostics: A/V drift=" + driftStr + trackStr + " | Peak mem=" + memStr + " | Render=" + timeStr + shortStr + (freeStr ? " | " + freeStr : ""));
         if (Array.isArray(qr.scenes) && qr.scenes.length) {
-          lines.push("Scene Timings:");
+          lines.push("Scene Timings (Original IDs):");
           qr.scenes.slice(0, 5).forEach(function(sc) {
-            const vo = sc.sceneStartMs + "–" + sc.sceneEndMs + "ms";
+            const durMs = Math.max(0, Number(sc.sceneEndMs || 0) - Number(sc.sceneStartMs || 0));
+            const vo = sc.sceneStartMs + "–" + sc.sceneEndMs + "ms (" + durMs + "ms)";
             const icons = Array.isArray(sc.iconRevealTimestampsMs) && sc.iconRevealTimestampsMs.length
               ? sc.iconRevealTimestampsMs.join(",") + "ms" : "—";
             const texts = Array.isArray(sc.textRevealTimestampsMs) && sc.textRevealTimestampsMs.length
@@ -2414,9 +2420,10 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       }
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1014" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING"));
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1015" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING"));
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0)) {
-          lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms") : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—"));
+          const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS)" : " (target ≤33ms WARN)") : "";
+          lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms" + expDriftTag) : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—"));
         }
         if (isV17 && finalVid.qualitySummary) {
           lines.push("• Quality Report: " + escapeHtmlSafe(finalVid.qualitySummary));

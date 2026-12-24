@@ -144,12 +144,16 @@ final class Sample4QualityReport {
     final long freeStorageMb;
     final long measuredAvDriftMs;
     final long renderDurationMs;
+    final long audioDurationMs;
+    final long videoDurationMs;
+    final int shortSceneCount;
 
     private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
                                  String primaryAlignmentMode, int totalScenes, int passedScenes,
                                  int scenesWithWarnings, int suppressedDuplicateScenes,
                                  int marginCleanedScenes, List<SceneCheck> scenes,
-                                 long peakHeapMb, long freeStorageMb, long measuredAvDriftMs, long renderDurationMs) {
+                                 long peakHeapMb, long freeStorageMb, long measuredAvDriftMs, long renderDurationMs,
+                                 long audioDurationMs, long videoDurationMs, int shortSceneCount) {
         this.renderMode = renderMode;
         this.typographySpecId = typographySpecId;
         this.checkpointFingerprint = checkpointFingerprint;
@@ -164,14 +168,24 @@ final class Sample4QualityReport {
         this.freeStorageMb = freeStorageMb;
         this.measuredAvDriftMs = measuredAvDriftMs;
         this.renderDurationMs = renderDurationMs;
+        this.audioDurationMs = audioDurationMs;
+        this.videoDurationMs = videoDurationMs;
+        this.shortSceneCount = shortSceneCount;
     }
 
     Sample4QualityReport withRuntimeMetrics(long peakHeapMb, long freeStorageMb,
                                              long measuredAvDriftMs, long renderDurationMs) {
+        return withRuntimeMetrics(peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs, -1L, -1L);
+    }
+
+    Sample4QualityReport withRuntimeMetrics(long peakHeapMb, long freeStorageMb,
+                                             long measuredAvDriftMs, long renderDurationMs,
+                                             long audioDurationMs, long videoDurationMs) {
         return new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
-            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs
+            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
+            audioDurationMs, videoDurationMs, shortSceneCount
         );
     }
 
@@ -183,10 +197,22 @@ final class Sample4QualityReport {
         Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
         Map<Integer, Sample4SourceTimeline> timelines
     ) {
+        return evaluate(plan, scripts, ocrWarnings, embeddedResults, timelines, Collections.emptyMap());
+    }
+
+    /** Version 1015 overload accepting optional genuine forced-aligned Hindi word timestamps keyed by original scene number. */
+    static Sample4QualityReport evaluate(
+        LocalFinalEditPlan plan,
+        List<String> scripts,
+        Map<Integer, String> ocrWarnings,
+        Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
+        Map<Integer, Sample4SourceTimeline> timelines,
+        Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments
+    ) {
         int n = plan.scenes.size();
         List<SceneCheck> checks = new ArrayList<>(n);
         Set<String> prevLabels = new HashSet<>();
-        int passed = 0, warned = 0, suppressedDup = 0, marginCleaned = 0;
+        int passed = 0, warned = 0, suppressedDup = 0, marginCleaned = 0, shortScenes = 0, exactScenes = 0;
         long prevEnd = 0L;
         String globalAlign = plan.pauseAssisted
             ? Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED
@@ -246,6 +272,14 @@ final class Sample4QualityReport {
                 }
             }
             if (!page.heading.isEmpty()) textRevealTs.add(page.headingAt);
+            if (Sample4PagePlan.isShortScene(scene)) {
+                shortScenes++;
+                warnings.add("SHORT_SCENE_FAST_REVEAL");
+            }
+            Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWordTimestamps = wordAlignments != null
+                ? wordAlignments.get(scene.number) : null;
+            int evaluatedBeats = 0;
+            int exactBeats = 0;
             boolean exactAligned = false;
 
             for (int bIdx = 0; bIdx < page.beats.size(); bIdx++) {
@@ -282,9 +316,10 @@ final class Sample4QualityReport {
                 textRevealTs.add(startAt);
                 Sample4WordSyncPlan wp = Sample4WordSyncPlan.buildForPhrase(
                     sel.words, scene, startAt, beat.phraseEnd, scroll, script, beat.offset,
-                    beat.highlighted(), sel.verbatimSpoken, null
+                    beat.highlighted(), sel.verbatimSpoken, sceneWordTimestamps
                 );
-                if (wp.exactWordAligned) exactAligned = true;
+                evaluatedBeats++;
+                if (wp.exactWordAligned) exactBeats++;
                 if (!sel.verbatimSpoken) {
                     sceneAlign = wp.alignmentMode;
                     warnings.add("NON_VERBATIM_PHRASE_SEGMENT_SYNC");
@@ -303,6 +338,13 @@ final class Sample4QualityReport {
                     warnings.add("PREMATURE_SCENE_TRANSITION");
                     ok = false;
                 }
+            }
+
+            if (evaluatedBeats > 0 && exactBeats == evaluatedBeats) {
+                exactAligned = true;
+                sceneAlign = Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING;
+                sceneAlignConf = Sample4WordSyncPlan.CONFIDENCE_HIGH;
+                exactScenes++;
             }
 
             // Honest timing disclosure: estimated/acoustic timing never claims HIGH exact word confidence.
@@ -332,18 +374,22 @@ final class Sample4QualityReport {
             ));
         }
 
+        String effectiveGlobalAlign = (n > 0 && exactScenes == n)
+            ? Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING
+            : globalAlign;
+
         return new Sample4QualityReport(
             Sample4PagePlan.MODE,
             Sample4Typography.SPEC_ID,
             Sample4Typography.checkpointFingerprint(),
-            globalAlign,
+            effectiveGlobalAlign,
             n,
             passed,
             warned,
             suppressedDup,
             marginCleaned,
             checks,
-            0L, 0L, -1L, 0L
+            0L, 0L, -1L, 0L, -1L, -1L, shortScenes
         );
     }
 
@@ -358,6 +404,7 @@ final class Sample4QualityReport {
             o.put("totalScenes", totalScenes);
             o.put("passedScenes", passedScenes);
             o.put("scenesWithWarnings", scenesWithWarnings);
+            o.put("shortSceneCount", shortSceneCount);
             o.put("suppressedDuplicateEmbeddedScenes", suppressedDuplicateScenes);
             o.put("marginCleanedEmbeddedScenes", marginCleanedScenes);
             o.put("originalsPreserved", true);
@@ -365,6 +412,10 @@ final class Sample4QualityReport {
             o.put("peakHeapMb", peakHeapMb);
             o.put("freeStorageMb", freeStorageMb);
             o.put("measuredAvDriftMs", measuredAvDriftMs);
+            o.put("audioDurationMs", audioDurationMs);
+            o.put("videoDurationMs", videoDurationMs);
+            o.put("withinOneFrameSync", measuredAvDriftMs >= 0L && measuredAvDriftMs <= 34L);
+            o.put("targetAvDriftMs", 33L);
             o.put("renderDurationMs", renderDurationMs);
             JSONArray arr = new JSONArray();
             for (SceneCheck sc : scenes) arr.put(sc.toJson());

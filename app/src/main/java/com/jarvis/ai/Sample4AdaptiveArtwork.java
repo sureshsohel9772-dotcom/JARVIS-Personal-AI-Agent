@@ -65,7 +65,9 @@ final class Sample4AdaptiveArtwork {
             for(int i=0;i<total;i++){
                 LocalFinalVideoService.check(cancel);
                 File original=images.get(i);
-                Sample4MotionPlan.Page p=Sample4MotionPlan.create(plan.scenes.get(i),scripts.get(i));
+                LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+                int sceneNum=scene.number;
+                Sample4MotionPlan.Page p=Sample4MotionPlan.create(scene,scripts.get(i));
                 if(!Sample4ArtworkSlots.needsArtwork(p)){
                     effective.add(original);
                     continue;
@@ -73,18 +75,18 @@ final class Sample4AdaptiveArtwork {
                 Sample4ImageNormalizer.NormalizationMeta meta=null;
                 Bitmap b=null;
                 try{
-                    meta=Sample4ImageNormalizer.normalizeIfNeeded(original,i+1,derivativeDir);
+                    meta=Sample4ImageNormalizer.normalizeIfNeeded(original,sceneNum,derivativeDir);
                     metas.add(meta);
                     File sceneEffective=meta.effectiveFile;
                     if(progress!=null){
                         String verb=meta.wasNormalized()?"SAMPLE4_NORMALIZING_SCENE_":"SAMPLE4_CHECKING_SCENE_";
-                        progress.report(verb+(i+1)+"_OF_"+total+"_"+meta.origDims()+"_TO_"+meta.normDims()+"_"+meta.status);
+                        progress.report(verb+sceneNum+"_OF_"+total+"_"+meta.origDims()+"_TO_"+meta.normDims()+"_"+meta.status);
                     }
                     b=decode(meta.effectiveFile);
                     int[] data=pixels(b);
                     Sample4ArtworkSlots.SourceLayout layout=Sample4ArtworkSlots.sourceLayout(data,b.getWidth(),b.getHeight(),p.beats.size());
                     if(!Sample4ArtworkSlots.coversSource(data,b.getWidth(),b.getHeight(),layout))
-                        throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+(i+1)+" missing usable artwork; source retained ("+meta.origDims()+" -> "+meta.normDims()+", "+meta.status+")");
+                        throw new IOException("SAMPLE4_ARTWORK_EMPTY_GROUP: Scene "+sceneNum+" missing usable artwork; source retained ("+meta.origDims()+" -> "+meta.normDims()+", "+meta.status+")");
                     String warning;
                     List<Sample4EmbeddedTextHandler.TextRegion> regions=Collections.emptyList();
                     try{
@@ -104,9 +106,9 @@ final class Sample4AdaptiveArtwork {
                     }
                     LocalFinalVideoService.check(cancel);
                     Sample4EmbeddedTextHandler.HandlingResult handled=Sample4EmbeddedTextHandler.analyzeAndClean(
-                        i+1,sceneEffective,b,data,regions,warning,derivativeDir
+                        sceneNum,sceneEffective,b,data,regions,warning,derivativeDir
                     );
-                    embeddedMap.put(i+1,handled);
+                    embeddedMap.put(sceneNum,handled);
                     if(Sample4EmbeddedTextHandler.ACTION_SAFE_MARGIN_CLEANED.equals(handled.action)
                         &&handled.effectiveFile!=null&&handled.effectiveFile.isFile()){
                         // Recompute layout on the cleaned derivative so artwork centers cleanly.
@@ -122,19 +124,19 @@ final class Sample4AdaptiveArtwork {
                         }catch(IOException ignored){}finally{if(cb!=null)cb.recycle();}
                     }
                     effective.add(sceneEffective);
-                    if(!warning.isEmpty())warnings.put(i+1,warning);
-                    clocks.put(i+1,Sample4SourceTimeline.create(plan.scenes.get(i),p,layout));
-                    accepted.add(i+1);
+                    if(!warning.isEmpty())warnings.put(sceneNum,warning);
+                    clocks.put(sceneNum,Sample4SourceTimeline.create(scene,p,layout));
+                    accepted.add(sceneNum);
                 }catch(InterruptedException e){throw e;}
                 catch(IOException e){
-                    if(meta!=null&&(e.getMessage()==null||!e.getMessage().contains("Scene "+(i+1)))){
-                        throw new IOException("Scene "+(i+1)+" ("+meta.origDims()+", exif="+meta.exifOrientation+", fmt="+meta.format+", "+meta.status+"): "+e.getMessage(),e);
+                    if(meta!=null&&(e.getMessage()==null||!e.getMessage().contains("Scene "+sceneNum))){
+                        throw new IOException("Scene "+sceneNum+" ("+meta.origDims()+", exif="+meta.exifOrientation+", fmt="+meta.format+", "+meta.status+"): "+e.getMessage(),e);
                     }
                     throw e;
                 }
                 catch(Exception e){
                     String info=meta!=null?" ("+meta.origDims()+", exif="+meta.exifOrientation+", fmt="+meta.format+", "+meta.status+")":"";
-                    throw new IOException("Scene "+(i+1)+info+" source verification failed; retry without replacing artwork",e);
+                    throw new IOException("Scene "+sceneNum+info+" source verification failed; retry without replacing artwork",e);
                 }
                 finally{if(b!=null)b.recycle();}
             }

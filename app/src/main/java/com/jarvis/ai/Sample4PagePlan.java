@@ -32,8 +32,23 @@ final class Sample4PagePlan {
         return groups;
     }
 
+    static final long SHORT_SCENE_THRESHOLD_MS = 900L;
+
+    static boolean isShortScene(LocalFinalEditPlan.Scene scene){
+        return scene!=null&&(scene.end-scene.start)<SHORT_SCENE_THRESHOLD_MS;
+    }
+
     static long transitionMs(LocalFinalEditPlan.Scene scene) {
         long span=scene.end-scene.start;
+        // Short-scene intelligent pacing: keep ~67-80% of the scene readable while guaranteeing
+        // a real blank frame at 30 FPS (50ms tail for >=250ms scenes). Never cuts or stretches narration.
+        if(span<SHORT_SCENE_THRESHOLD_MS){
+            long minTrans=span>=250L?83L:66L;
+            long quietShort=scene.clock==null?0L:Math.max(0L,scene.end-scene.speechEnd());
+            long cap=Math.max(minTrans,Math.min(200L,span/5L));
+            if(quietShort>=minTrans&&quietShort<cap)cap=quietShort;
+            return Math.min(cap,Math.max(34L,span/2L));
+        }
         if(scene.clock==null)return Math.min(420,Math.max(100,span/7));
         // Prioritize holding the complete page through the spoken phrase.
         // If there is no usable pause, only a short exit can fit without altering the narration.
@@ -44,7 +59,13 @@ final class Sample4PagePlan {
         return Math.min(desired,Math.max(100,span/4));
     }
     static long blankTailMs(LocalFinalEditPlan.Scene scene){
-        return Math.min(90,Math.max(50,transitionMs(scene)/5));
+        long span=scene.end-scene.start;
+        long trans=transitionMs(scene);
+        if(span<SHORT_SCENE_THRESHOLD_MS){
+            if(span>=250L)return Math.min(50L,Math.max(50L,trans/3L));
+            return Math.min(34L,Math.max(17L,trans/2L));
+        }
+        return Math.min(90,Math.max(50,trans/5));
     }
     static long scrollStart(LocalFinalEditPlan.Scene scene) {
         return scene.end-transitionMs(scene);
@@ -82,9 +103,14 @@ final class Sample4PagePlan {
     static float iconWidth(int count,float cell){return count==1?Math.min(1120,cell*.90f):cell*(count<=3?.87f:.84f);}
     // The intro is intentionally blank for a few frames, never several seconds.
     static long firstReveal(LocalFinalEditPlan.Scene scene){
-        long intro=scene.start+Math.min(115,Math.max(20,(scene.end-scene.start)/12));
+        long span=scene.end-scene.start;
         long scroll=scrollStart(scene);
         long usable=scroll-scene.start;
+        if(span<SHORT_SCENE_THRESHOLD_MS){
+            // Show short-scene content promptly (frame 1) so the viewer gets maximum reading time.
+            return Math.min(scroll-Math.min(usable,Math.max(40L,usable/2L)),scene.start+Math.min(17L,Math.max(0L,usable/6L)));
+        }
+        long intro=scene.start+Math.min(115,Math.max(20,span/12));
         // Even when the measured speech begins near its scene cut, retain
         // enough time for a visible page and at least one complete video frame.
         long reserve=Math.min(440,Math.max(100,usable/3));
@@ -170,9 +196,13 @@ final class Sample4PagePlan {
     }
     /** Whole-page scroll-off displacement {dx, dy} so the entire composition moves together. */
     static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int totalScenes,long timeMs){
+        return scrollOffset(scene,scene.number-1,totalScenes,timeMs);
+    }
+    /** Position-aware overload so non-consecutive previews (e.g., S1, S30, S65, S100, S133) alternate LEFT/UP properly. */
+    static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int sceneIndex,int totalScenes,long timeMs){
         float p=scroll(scene,timeMs);
         if(p<=0f)return new float[]{0f,0f};
-        Sample4StyleProfile.TransitionType dir=Sample4StyleProfile.transitionForSceneIndex(scene.number-1,Math.max(1,totalScenes));
+        Sample4StyleProfile.TransitionType dir=Sample4StyleProfile.transitionForSceneIndex(sceneIndex,Math.max(1,totalScenes));
         if(dir==Sample4StyleProfile.TransitionType.WHOLE_PAGE_SCROLL_UP){
             return new float[]{0f,-HEIGHT*p};
         }

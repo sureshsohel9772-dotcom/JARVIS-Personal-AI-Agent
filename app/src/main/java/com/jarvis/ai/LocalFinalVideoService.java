@@ -28,6 +28,9 @@ final class LocalFinalVideoService {
         default Sample4QualityReport qualityReport(){return null;}
         default long peakHeapMb(){return 0L;}
         default long measuredAvDriftMs(){return -1L;}
+        default long audioDurationMs(){return -1L;}
+        default long videoDurationMs(){return -1L;}
+        default void setWordAlignments(Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> alignments){}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -325,6 +328,8 @@ final class LocalFinalVideoService {
             throw new IOException("Long-video render checkpoint path unavailable");
         File normalizedDir=pages?repo.resolveArtifactFile(id,"artifacts/native_normalized"):null;
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
+        Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments=pages?Sample4WordAlignmentStore.loadForProject(repo,id):Collections.emptyMap();
+        if(pages)exporter.setWordAlignments(wordAlignments);
         try{
             progress.report("EDITING_1080P_0_PERCENT");
             if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,normalizedDir,cancel,progress);
@@ -400,7 +405,7 @@ final class LocalFinalVideoService {
             }
             Sample4QualityReport qReport=pages?exporter.qualityReport():null;
             if(pages&&qReport==null){
-                qReport=Sample4QualityReport.evaluate(plan,scripts,exporter.artworkOcrWarnings(),exporter.embeddedTextResults(),exporter.sourceTimelines());
+                qReport=Sample4QualityReport.evaluate(plan,scripts,exporter.artworkOcrWarnings(),exporter.embeddedTextResults(),exporter.sourceTimelines(),wordAlignments);
             }
             JSONArray embeddedHandlingJson=new JSONArray();
             if(pages)for(Sample4EmbeddedTextHandler.HandlingResult hr:new TreeMap<>(exporter.embeddedTextResults()).values()){
@@ -411,9 +416,9 @@ final class LocalFinalVideoService {
                 .put("originalsPreserved",true)
                 .put("sample3dTypography",Sample4Typography.toMetadataJson())
                 .put("keywordPolicy","MEANING_BASED_CONTIGUOUS_HINDI_PHRASE_MAX_5_WORDS")
-                .put("wordSyncAlignmentMode",plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)
-                .put("wordSyncDescription",Sample4WordSyncPlan.describeMode(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK))
-                .put("exactWordSyncClaimed",false)
+                .put("wordSyncAlignmentMode",qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK))
+                .put("wordSyncDescription",Sample4WordSyncPlan.describeMode(qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)))
+                .put("exactWordSyncClaimed",qReport!=null&&Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(qReport.primaryAlignmentMode))
                 .put("embeddedTextPolicy","PRESERVE_ORIGINAL_SAFE_MARGIN_CLEAN_OR_SUPPRESS_DUPLICATE")
                 .put("embeddedTextScenes",embeddedScenesJson)
                 .put("embeddedTextHandling",embeddedHandlingJson)
@@ -421,6 +426,10 @@ final class LocalFinalVideoService {
                 .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
                 .put("peakHeapMb",pages?exporter.peakHeapMb():0L)
                 .put("measuredAvDriftMs",pages?exporter.measuredAvDriftMs():-1L)
+                .put("audioDurationMs",pages?exporter.audioDurationMs():-1L)
+                .put("videoDurationMs",pages?exporter.videoDurationMs():-1L)
+                .put("withinOneFrameSync",pages&&exporter.measuredAvDriftMs()>=0L&&exporter.measuredAvDriftMs()<=34L)
+                .put("targetAvDriftMs",33L)
                 .put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
                 .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();

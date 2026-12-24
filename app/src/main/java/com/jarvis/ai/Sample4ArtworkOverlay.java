@@ -44,6 +44,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Map<Integer, Sample4SourceTimeline> timelines;
     private final Map<Integer, String> ocrWarnings;
     private final Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults;
+    private final Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments;
     private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
     private float artLeft, artTop, artScale;
@@ -147,6 +148,15 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                           Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
                           Map<Integer, String> ocrWarnings,
                           Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults, long offsetMs) {
+        this(context, p, images, scripts, approved, clocks, ocrWarnings, embeddedResults, Collections.emptyMap(), offsetMs);
+    }
+
+    /** Version 1015 Sample 3D constructor supporting optional genuine forced-aligned Hindi word timestamps. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings,
+                          Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
+                          Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments, long offsetMs) {
         this.plan = p;
         this.sources = images;
         this.scripts = scripts;
@@ -154,6 +164,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         this.timelines = clocks != null ? clocks : Collections.emptyMap();
         this.ocrWarnings = ocrWarnings != null ? ocrWarnings : Collections.emptyMap();
         this.embeddedResults = embeddedResults != null ? embeddedResults : Collections.emptyMap();
+        this.wordAlignments = wordAlignments != null ? wordAlignments : Collections.emptyMap();
         this.timeOffsetUs = offsetMs * 1000L;
         this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
         for (int i = 0; i < scripts.size(); i++) {
@@ -277,9 +288,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         long scroll = Sample4PagePlan.scrollStart(scene);
         boolean embeddedText = sceneHasEmbeddedText(scene.number);
 
-        if (adaptiveScenes.contains(index + 1)) {
+        if (adaptiveScenes.contains(scene.number)) {
             try {
-                sourceTimeline = timelines.get(index + 1);
+                sourceTimeline = timelines.get(scene.number);
                 sourcePage = Sample4AdaptiveArtwork.load(sources.get(index), page, sourceTimeline);
                 if (sourceTimeline == null) {
                     sourceTimeline = Sample4SourceTimeline.create(scene, page, sourcePage.layout);
@@ -294,6 +305,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
 
         // Heading: max 5 essential words, Poppins Bold V2 (+17% readability), #15365B -> #008EAF.
+        Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWordTimestamps = wordAlignments.get(scene.number);
         Sample4KeywordSelector.Selection headingSel = Sample4KeywordSelector.selectHeading(page.heading, embeddedText);
         if (!headingSel.suppressed && !headingSel.words.isEmpty()) {
             int hFont = Sample4Typography.desiredHeadingFontSize(headingSel.hasNumericFact());
@@ -301,7 +313,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             headingSync = Sample4WordSyncPlan.buildForPhrase(
                 headingSel.words, scene, page.headingAt,
                 Math.min(scroll - 45L, page.headingAt + Math.max(400L, headingSel.words.size() * 280L)),
-                scroll, script, 0, true, headingSel.verbatimSpoken, null
+                scroll, script, 0, true, headingSel.verbatimSpoken, sceneWordTimestamps
             );
         } else {
             headingBlock = null;
@@ -351,7 +363,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 labelBlocks.add(layoutWords(sel.words, width, font, Math.max(54, Math.round(rowH * 0.36f)), n <= 3 && b.highlighted()));
                 wordPlans.add(Sample4WordSyncPlan.buildForPhrase(
                     sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted(),
-                    sel.verbatimSpoken, null
+                    sel.verbatimSpoken, sceneWordTimestamps
                 ));
             }
         }
@@ -564,7 +576,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if (scroll >= 1f) return frame;
 
         c.save();
-        float[] offset = Sample4PagePlan.scrollOffset(scene, plan.scenes.size(), ms);
+        float[] offset = Sample4PagePlan.scrollOffset(scene, index, plan.scenes.size(), ms);
         c.translate(offset[0], offset[1]);
         if (headingBlock != null && !headingBlock.isEmpty()) {
             drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);

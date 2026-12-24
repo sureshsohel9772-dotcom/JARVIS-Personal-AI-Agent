@@ -322,6 +322,7 @@ final class Sample4QualityPreviewService {
         List<SelectedScene> chosen = selectRepresentativeScenes(allScripts, requestedScenes, prevOcr);
         if (chosen.isEmpty()) throw new IOException("No scenes available for preview");
 
+        List<Integer> originalSceneNumbers = new ArrayList<>(chosen.size());
         List<String> previewScripts = new ArrayList<>(chosen.size());
         List<File> previewImages = new ArrayList<>(chosen.size());
         List<long[]> audioSegmentsMs = new ArrayList<>(chosen.size());
@@ -330,13 +331,16 @@ final class Sample4QualityPreviewService {
         for (SelectedScene sc : chosen) {
             int idx = sc.sceneNumber - 1;
             LocalFinalEditPlan.Scene fs = fullPlan.scenes.get(idx);
+            originalSceneNumbers.add(fs.number);
             previewScripts.add(allScripts.get(idx));
             previewImages.add(allImages.get(idx));
             audioSegmentsMs.add(new long[]{fs.start, fs.end});
-            long dur = Math.max(500L, fs.end - fs.start);
+            long dur = Math.max(250L, fs.end - fs.start);
             segDurations.add(dur);
             totalPreviewMs += dur;
         }
+        Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> fullWordAlignments =
+            Sample4WordAlignmentStore.loadForProject(repo, projectId);
 
         if (!cacheDir.isDirectory() && !cacheDir.mkdirs()) {
             throw new IOException("Preview cache unavailable");
@@ -354,11 +358,11 @@ final class Sample4QualityPreviewService {
             List<Long> actualSegDurations = extractAudioSegmentsToWav(voice, audioInfo, audioSegmentsMs, previewAudio);
             long actualTotalMs = 0L;
             if (actualSegDurations.size() == chosen.size()) {
-                for (long d : actualSegDurations) actualTotalMs += Math.max(250L, d);
+                for (long d : actualSegDurations) actualTotalMs += Math.max(1L, d);
             }
             if (actualTotalMs >= chosen.size() * 250L) {
                 segDurations = new ArrayList<>(chosen.size());
-                for (long d : actualSegDurations) segDurations.add(Math.max(250L, d));
+                for (long d : actualSegDurations) segDurations.add(Math.max(1L, d));
                 totalPreviewMs = actualTotalMs;
             }
             // Use the EXACT same acoustic pause-assisted narration clock as the final render.
@@ -370,25 +374,39 @@ final class Sample4QualityPreviewService {
             if (previewClock == null && fullClock != null) {
                 previewClock = fullClock.slice(audioSegmentsMs);
             }
-            LocalFinalEditPlan previewPlan = LocalFinalEditPlan.create(previewScripts, segDurations, totalPreviewMs, previewClock);
+            // Preserve exact original scene numbers (e.g., 1, 30, 65, 100, 133) and exact audio boundaries!
+            LocalFinalEditPlan previewPlan = LocalFinalEditPlan.createWithExactSegments(
+                originalSceneNumbers, previewScripts, segDurations, previewClock
+            );
+            Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> previewWordAlignments =
+                Sample4WordAlignmentStore.rebaseForPreview(fullWordAlignments, fullPlan, previewPlan);
 
             File normDir = new File(tempDir, "norm");
             Sample4AdaptiveArtwork.Prepared prepared = Sample4AdaptiveArtwork.prepare(
                 previewImages, previewScripts, previewPlan, normDir, neverCancel, v -> {}
             );
             Sample4QualityReport qReport = Sample4QualityReport.evaluate(
-                previewPlan, previewScripts, prepared.ocrWarnings, prepared.embeddedResults, prepared.timelines
+                previewPlan, previewScripts, prepared.ocrWarnings, prepared.embeddedResults,
+                prepared.timelines, previewWordAlignments
             );
             List<File> effectiveArt = prepared.effectiveImages.size() == previewImages.size()
                 ? prepared.effectiveImages : previewImages;
 
             // Mix the exact same 15% Sample 4 SFX track (zero BGM) used by the final render.
+            // Use ceil 30 FPS frame count so ZERO ms of genuine narration is ever clipped while targeting <=33ms A/V drift.
+            long frameCount = Math.max(1L, (totalPreviewMs * 30L + 999L) / 1000L);
+            long alignedDurationUs = LocalFinalEditPlan.frameGridDurationUs(frameCount);
+            long alignedDurationMs = LocalFinalEditPlan.frameGridDurationMs(frameCount);
+
             List<SoundEffectSynthesizer.SfxCue> sfxCues = LocalFinalVideoService.nativePageSfxCues(
                 previewPlan, previewScripts, prepared.accepted, prepared.timelines
             );
-            LocalFinalVideoService.AudioInfo pAudioInfo = new LocalFinalVideoService.AudioInfo(totalPreviewMs, audioInfo.rate, audioInfo.channels);
+            LocalFinalVideoService.AudioInfo pAudioInfo = new LocalFinalVideoService.AudioInfo(alignedDurationMs, audioInfo.rate, audioInfo.channels);
             try {
-                pAudioInfo = exporter.inspect(previewAudio);
+                LocalFinalVideoService.AudioInfo measuredVo = exporter.inspect(previewAudio);
+                pAudioInfo = new LocalFinalVideoService.AudioInfo(
+                    Math.max(measuredVo.duration, alignedDurationMs), measuredVo.rate, measuredVo.channels
+                );
             } catch (Exception ignored) {}
             AndroidLocalFinalExporter.writeSfxWav(previewSfx, previewPlan, pAudioInfo, neverCancel, sfxCues);
 
@@ -402,14 +420,14 @@ final class Sample4QualityPreviewService {
 
             Sample4ArtworkOverlay overlay = new Sample4ArtworkOverlay(
                 context, previewPlan, effectiveArt, previewScripts, prepared.accepted,
-                prepared.timelines, prepared.ocrWarnings, prepared.embeddedResults, 0L
+                prepared.timelines, prepared.ocrWarnings, prepared.embeddedResults, previewWordAlignments, 0L
             );
-            MediaItem imageItem = new MediaItem.Builder().setUri(Uri.fromFile(clockPng)).setImageDurationMs(totalPreviewMs).build();
+            MediaItem imageItem = new MediaItem.Builder().setUri(Uri.fromFile(clockPng)).setImageDurationMs(alignedDurationMs).build();
             EditedMediaItem videoItem = new EditedMediaItem.Builder(imageItem).setFrameRate(30).build();
             EditedMediaItem voItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewAudio)))
-                .setRemoveVideo(true).setDurationUs(totalPreviewMs * 1000L).build();
+                .setRemoveVideo(true).setDurationUs(alignedDurationUs).build();
             EditedMediaItem sfxItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewSfx)))
-                .setRemoveVideo(true).setDurationUs(totalPreviewMs * 1000L).build();
+                .setRemoveVideo(true).setDurationUs(alignedDurationUs).build();
             Composition comp = new Composition.Builder(
                 new EditedMediaItemSequence.Builder(videoItem).build(),
                 new EditedMediaItemSequence.Builder(voItem).build(),
@@ -417,15 +435,16 @@ final class Sample4QualityPreviewService {
             ).setEffects(new Effects(Collections.emptyList(),
                 Collections.singletonList(new OverlayEffect(Collections.<TextureOverlay>singletonList(overlay))))).build();
 
-            encodePreview(context, comp, previewOut, totalPreviewMs);
-            long avDriftMs = AndroidLocalFinalExporter.measureAvDriftMs(previewOut);
+            encodePreview(context, comp, previewOut, alignedDurationMs);
+            AndroidLocalFinalExporter.TrackTiming timing = AndroidLocalFinalExporter.measureTrackTiming(previewOut);
+            long avDriftMs = timing.driftMs;
             long heapNowMb = Math.max(0L, (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L));
             peakHeapMb = Math.max(peakHeapMb, Math.max(heapNowMb, overlay.getPeakBitmapBytes() / (1024L * 1024L)));
             long freeStorageMb = cacheDir.getUsableSpace() / (1024L * 1024L);
             long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
-            qReport = qReport.withRuntimeMetrics(peakHeapMb, freeStorageMb, avDriftMs, elapsedMs);
+            qReport = qReport.withRuntimeMetrics(peakHeapMb, freeStorageMb, avDriftMs, elapsedMs, timing.audioMs, timing.videoMs);
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1014_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1015_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }
@@ -570,26 +589,49 @@ final class Sample4QualityPreviewService {
                         } else if (outIdx >= 0) {
                             try {
                                 ByteBuffer out = decoder.getOutputBuffer(outIdx);
-                                if (out != null && bi.size > 0 && bi.presentationTimeUs >= startUs && bi.presentationTimeUs <= endUs) {
+                                if (out != null && bi.size > 0) {
                                     out.order(ByteOrder.nativeOrder());
                                     out.position(bi.offset);
                                     out.limit(bi.offset + bi.size);
-                                    if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                        while (out.remaining() >= 4) {
-                                            float s = Math.max(-1f, Math.min(1f, out.getFloat()));
-                                            short v = (short) Math.round(s * 32767f);
-                                            pcmOut.write(v & 255);
-                                            pcmOut.write((v >>> 8) & 255);
-                                            totalBytes += 2;
+                                    int sampleBytes = (encoding == AudioFormat.ENCODING_PCM_FLOAT) ? 4 : 2;
+                                    int frameBytes = Math.max(1, channels * sampleBytes);
+                                    int frameCount = bi.size / frameBytes;
+                                    long safeRate = Math.max(1, rate);
+                                    long bufStartUs = bi.presentationTimeUs;
+                                    long bufEndUs = bufStartUs + (frameCount * 1_000_000L) / safeRate;
+
+                                    // Sample-accurate PCM trim: include partial overlapping frames instead of dropping them.
+                                    if (bufEndUs > startUs && bufStartUs < endUs && frameCount > 0) {
+                                        int skipFrames = bufStartUs < startUs
+                                            ? (int) Math.min(frameCount, Math.max(0L, ((startUs - bufStartUs) * safeRate) / 1_000_000L))
+                                            : 0;
+                                        int takeEndFrames = bufEndUs > endUs
+                                            ? (int) Math.min(frameCount, Math.max(skipFrames, ((endUs - bufStartUs) * safeRate) / 1_000_000L))
+                                            : frameCount;
+                                        int writeFrames = takeEndFrames - skipFrames;
+                                        if (writeFrames > 0) {
+                                            out.position(bi.offset + skipFrames * frameBytes);
+                                            out.limit(bi.offset + takeEndFrames * frameBytes);
+                                            if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                                while (out.remaining() >= 4) {
+                                                    float s = Math.max(-1f, Math.min(1f, out.getFloat()));
+                                                    short v = (short) Math.round(s * 32767f);
+                                                    pcmOut.write(v & 255);
+                                                    pcmOut.write((v >>> 8) & 255);
+                                                    totalBytes += 2;
+                                                }
+                                            } else {
+                                                byte[] buf = new byte[writeFrames * frameBytes];
+                                                out.get(buf);
+                                                pcmOut.write(buf);
+                                                totalBytes += buf.length;
+                                            }
                                         }
-                                    } else {
-                                        byte[] buf = new byte[bi.size];
-                                        out.get(buf);
-                                        pcmOut.write(buf);
-                                        totalBytes += buf.length;
                                     }
-                                }
-                                if ((bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || bi.presentationTimeUs > endUs) {
+                                    if ((bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || bufEndUs >= endUs) {
+                                        outDone = true;
+                                    }
+                                } else if ((bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || bi.presentationTimeUs > endUs) {
                                     outDone = true;
                                 }
                             } finally {

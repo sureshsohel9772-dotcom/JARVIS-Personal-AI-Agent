@@ -11,6 +11,7 @@ final class Sample4PagePlan {
     static final int DOT_SPACING = 42;
     static final float TRACE_FRACTION = .55f;
     static final long FADE_MS = 160;
+    static final long MAX_BLANK_INTRO_MS = 650;
     private Sample4PagePlan() {}
 
     static boolean textOnly(String script) {
@@ -38,6 +39,8 @@ final class Sample4PagePlan {
         // If there is no usable pause, only a short exit can fit without altering the narration.
         long quiet=Math.max(0,scene.end-scene.speechEnd());
         long desired=Math.max(220,Math.min(620,quiet));
+        // When speech runs near the scene seam, cap transition so narration finishes before scroll-off.
+        if(quiet>=100&&quiet<desired)desired=quiet;
         return Math.min(desired,Math.max(100,span/4));
     }
     static long blankTailMs(LocalFinalEditPlan.Scene scene){
@@ -85,7 +88,10 @@ final class Sample4PagePlan {
         // Even when the measured speech begins near its scene cut, retain
         // enough time for a visible page and at least one complete video frame.
         long reserve=Math.min(440,Math.max(100,usable/3));
-        return Math.max(intro,Math.min(scroll-reserve,Math.max(intro,scene.speechStart())));
+        long speechStart=scene.speechStart();
+        // Avoid unnecessarily long blank-screen intros when a scene begins with extended silence.
+        if(speechStart>scene.start+MAX_BLANK_INTRO_MS)speechStart=scene.start+MAX_BLANK_INTRO_MS;
+        return Math.max(intro,Math.min(scroll-reserve,Math.max(intro,speechStart)));
     }
     /** Shared by renderer and verifier. Reserve a settled frame before scrolling. */
     static long labelFadeMs(long scroll,long at){
@@ -146,15 +152,31 @@ final class Sample4PagePlan {
         t=Math.max(0f,Math.min(1f,t));
         return t*t*(3f-2f*t);
     }
-    // A short local pop, never an expanding or shaking whole-page camera.
+    /** Smooth natural deceleration with zero overshoot or bounce. */
+    static float easeOutCubic(float t) {
+        t=Math.max(0f,Math.min(1f,t));
+        float inv=1f-t;
+        return 1f-inv*inv*inv;
+    }
+    // Subtle, disciplined local entrance motion (7% settle, zero zoom-shake or bounce).
     static float popScale(float q){
-        return .86f+.14f*ease(q/.64f);
+        return .93f+.07f*easeOutCubic(q/.68f);
     }
     static float popOpacity(float q){return ease(q/.40f);}
     static float popFill(float q){return ease((q-TRACE_FRACTION)/(1-TRACE_FRACTION));}
     static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {
         // Reach a genuinely blank frame before the next scene, including the final scene.
         return ease((timeMs-scrollStart(scene))/(float)Math.max(1,transitionMs(scene)-blankTailMs(scene)));
+    }
+    /** Whole-page scroll-off displacement {dx, dy} so the entire composition moves together. */
+    static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int totalScenes,long timeMs){
+        float p=scroll(scene,timeMs);
+        if(p<=0f)return new float[]{0f,0f};
+        Sample4StyleProfile.TransitionType dir=Sample4StyleProfile.transitionForSceneIndex(scene.number-1,Math.max(1,totalScenes));
+        if(dir==Sample4StyleProfile.TransitionType.WHOLE_PAGE_SCROLL_UP){
+            return new float[]{0f,-HEIGHT*p};
+        }
+        return new float[]{-WIDTH*p,0f};
     }
 }
 

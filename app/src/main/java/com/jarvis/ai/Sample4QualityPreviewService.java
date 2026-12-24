@@ -24,6 +24,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -343,12 +344,33 @@ final class Sample4QualityPreviewService {
         File tempDir = new File(cacheDir, "preview_" + UUID.randomUUID());
         if (!tempDir.mkdirs()) throw new IOException("Cannot create preview temp directory");
         File previewAudio = new File(tempDir, "preview_vo.wav");
+        File previewSfx = new File(tempDir, "preview_sfx.wav");
         File previewOut = new File(tempDir, "preview.mp4");
         File clockPng = new File(tempDir, "clock.png");
         File saved = null;
+        long renderStartMs = SystemClock.elapsedRealtime();
+        long peakHeapMb = Math.max(0L, (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L));
         try {
-            extractAudioSegmentsToWav(voice, audioInfo, audioSegmentsMs, previewAudio);
-            LocalFinalEditPlan previewPlan = LocalFinalEditPlan.create(previewScripts, segDurations, totalPreviewMs, null);
+            List<Long> actualSegDurations = extractAudioSegmentsToWav(voice, audioInfo, audioSegmentsMs, previewAudio);
+            long actualTotalMs = 0L;
+            if (actualSegDurations.size() == chosen.size()) {
+                for (long d : actualSegDurations) actualTotalMs += Math.max(250L, d);
+            }
+            if (actualTotalMs >= chosen.size() * 250L) {
+                segDurations = new ArrayList<>(chosen.size());
+                for (long d : actualSegDurations) segDurations.add(Math.max(250L, d));
+                totalPreviewMs = actualTotalMs;
+            }
+            // Use the EXACT same acoustic pause-assisted narration clock as the final render.
+            Sample4NarrationClock previewClock = null;
+            try {
+                LocalFinalVideoService.AudioInfo previewInfo = exporter.inspect(previewAudio);
+                previewClock = exporter.narrationClock(previewAudio, previewInfo, neverCancel);
+            } catch (Exception ignored) {}
+            if (previewClock == null && fullClock != null) {
+                previewClock = fullClock.slice(audioSegmentsMs);
+            }
+            LocalFinalEditPlan previewPlan = LocalFinalEditPlan.create(previewScripts, segDurations, totalPreviewMs, previewClock);
 
             File normDir = new File(tempDir, "norm");
             Sample4AdaptiveArtwork.Prepared prepared = Sample4AdaptiveArtwork.prepare(
@@ -359,6 +381,16 @@ final class Sample4QualityPreviewService {
             );
             List<File> effectiveArt = prepared.effectiveImages.size() == previewImages.size()
                 ? prepared.effectiveImages : previewImages;
+
+            // Mix the exact same 15% Sample 4 SFX track (zero BGM) used by the final render.
+            List<SoundEffectSynthesizer.SfxCue> sfxCues = LocalFinalVideoService.nativePageSfxCues(
+                previewPlan, previewScripts, prepared.accepted, prepared.timelines
+            );
+            LocalFinalVideoService.AudioInfo pAudioInfo = new LocalFinalVideoService.AudioInfo(totalPreviewMs, audioInfo.rate, audioInfo.channels);
+            try {
+                pAudioInfo = exporter.inspect(previewAudio);
+            } catch (Exception ignored) {}
+            AndroidLocalFinalExporter.writeSfxWav(previewSfx, previewPlan, pAudioInfo, neverCancel, sfxCues);
 
             Bitmap blank = Bitmap.createBitmap(Sample4PagePlan.WIDTH, Sample4PagePlan.HEIGHT, Bitmap.Config.ARGB_8888);
             try (FileOutputStream out = new FileOutputStream(clockPng)) {
@@ -376,15 +408,24 @@ final class Sample4QualityPreviewService {
             EditedMediaItem videoItem = new EditedMediaItem.Builder(imageItem).setFrameRate(30).build();
             EditedMediaItem voItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewAudio)))
                 .setRemoveVideo(true).setDurationUs(totalPreviewMs * 1000L).build();
+            EditedMediaItem sfxItem = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(previewSfx)))
+                .setRemoveVideo(true).setDurationUs(totalPreviewMs * 1000L).build();
             Composition comp = new Composition.Builder(
                 new EditedMediaItemSequence.Builder(videoItem).build(),
-                new EditedMediaItemSequence.Builder(voItem).build()
+                new EditedMediaItemSequence.Builder(voItem).build(),
+                new EditedMediaItemSequence.Builder(sfxItem).build()
             ).setEffects(new Effects(Collections.emptyList(),
                 Collections.singletonList(new OverlayEffect(Collections.<TextureOverlay>singletonList(overlay))))).build();
 
             encodePreview(context, comp, previewOut, totalPreviewMs);
+            long avDriftMs = AndroidLocalFinalExporter.measureAvDriftMs(previewOut);
+            long heapNowMb = Math.max(0L, (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L));
+            peakHeapMb = Math.max(peakHeapMb, Math.max(heapNowMb, overlay.getPeakBitmapBytes() / (1024L * 1024L)));
+            long freeStorageMb = cacheDir.getUsableSpace() / (1024L * 1024L);
+            long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
+            qReport = qReport.withRuntimeMetrics(peakHeapMb, freeStorageMb, avDriftMs, elapsedMs);
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1012_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1014_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }
@@ -460,8 +501,8 @@ final class Sample4QualityPreviewService {
         }
     }
 
-    /** Decodes and concatenates only the selected [startMs, endMs] ranges of the original VO to a WAV. */
-    private static void extractAudioSegmentsToWav(
+    /** Decodes and concatenates only the selected [startMs, endMs] ranges of the original VO to a WAV, returning exact written durations per segment (ms). */
+    private static List<Long> extractAudioSegmentsToWav(
         File voiceFile,
         LocalFinalVideoService.AudioInfo info,
         List<long[]> segmentsMs,
@@ -473,6 +514,7 @@ final class Sample4QualityPreviewService {
         int rate = info.rate;
         int channels = info.channels;
         long totalBytes = 0L;
+        List<Long> writtenSegDurationsMs = new ArrayList<>(segmentsMs.size());
         try {
             extractor.setDataSource(voiceFile.getAbsolutePath());
             MediaFormat format = null;
@@ -494,6 +536,7 @@ final class Sample4QualityPreviewService {
                 MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
                 int encoding = AudioFormat.ENCODING_PCM_16BIT;
                 for (long[] seg : segmentsMs) {
+                    long segStartBytes = totalBytes;
                     long startUs = Math.max(0L, seg[0] * 1000L);
                     long endUs = Math.max(startUs + 100_000L, seg[1] * 1000L);
                     extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
@@ -554,7 +597,13 @@ final class Sample4QualityPreviewService {
                             }
                         }
                     }
+                    long bytesPerSec = Math.max(1L, (long) rate * Math.max(1, channels) * 2L);
+                    long segMs = Math.round(((totalBytes - segStartBytes) * 1000.0) / bytesPerSec);
+                    writtenSegDurationsMs.add(segMs > 0L ? segMs : Math.max(250L, seg[1] - seg[0]));
                 }
+            }
+            if (totalBytes > Integer.MAX_VALUE - 44L) {
+                throw new IOException("Preview WAV exceeds RIFF size limit.");
             }
             // Write WAV header + raw PCM.
             try (OutputStream wav = new BufferedOutputStream(new FileOutputStream(outWav), 65536);
@@ -575,6 +624,7 @@ final class Sample4QualityPreviewService {
                 int r;
                 while ((r = in.read(copy)) > 0) wav.write(copy, 0, r);
             }
+            return writtenSegDurationsMs;
         } finally {
             if (decoder != null) {
                 try { decoder.stop(); } catch (Exception ignored) {}

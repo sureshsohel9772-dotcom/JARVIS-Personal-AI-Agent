@@ -63,6 +63,26 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private WordBlock headingBlock;
     private Sample4WordSyncPlan headingSync;
     private int loaded = -1;
+    private long peakBitmapBytes = 0L;
+
+    long getPeakBitmapBytes() {
+        return peakBitmapBytes;
+    }
+
+    private void recordBitmapFootprint() {
+        long bytes = (long) W * H * 4L * 2L; // frame + backdrop
+        if (sourcePage != null && sourcePage.illustrations != null) {
+            for (Sample4AdaptiveArtwork.Illustration ill : sourcePage.illustrations) {
+                if (ill != null && ill.filled != null && !ill.filled.isRecycled()) {
+                    bytes += (long) ill.filled.getByteCount();
+                }
+                if (ill != null && ill.outline != null && !ill.outline.isRecycled()) {
+                    bytes += (long) ill.outline.getByteCount();
+                }
+            }
+        }
+        if (bytes > peakBitmapBytes) peakBitmapBytes = bytes;
+    }
 
     /** Measured layout for complete Unicode-shaped Hindi words arranged cleanly inside a column. */
     private static final class WordLayout {
@@ -336,6 +356,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             }
         }
         if (sourcePage != null) layoutSourceLabels(page);
+        recordBitmapFootprint();
     }
 
     private void layoutSourceLabels(Sample4MotionPlan.Page page) {
@@ -543,7 +564,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if (scroll >= 1f) return frame;
 
         c.save();
-        c.translate(-W * scroll, 0);
+        float[] offset = Sample4PagePlan.scrollOffset(scene, plan.scenes.size(), ms);
+        c.translate(offset[0], offset[1]);
         if (headingBlock != null && !headingBlock.isEmpty()) {
             drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);
         }

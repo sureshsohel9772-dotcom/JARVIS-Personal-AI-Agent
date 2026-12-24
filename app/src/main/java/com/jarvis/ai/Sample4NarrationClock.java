@@ -162,4 +162,63 @@ final class Sample4NarrationClock {
         for(int i=n;i>=0;i--){result[i]=candidates.get(i)[at];at=prev[i][at];}
         return result;
     }
+
+    /** Number of detected genuine quiet intervals (>=120ms) across the analysed audio. */
+    int pauseCount(){return pauses.size();}
+
+    /** Duration of active (non-quiet) speech within [startMs, endMs] measured in 20ms RMS windows. */
+    long activeSpeechMs(long startMs,long endMs){
+        if(!usable()||endMs<=startMs)return 0L;
+        int a=frame(startMs),b=frame(endMs);
+        return Math.max(0,activePrefix[b]-activePrefix[a])*(long)WINDOW_MS;
+    }
+
+    /** Duration of quiet/pause intervals within [startMs, endMs]. */
+    long totalSilenceMs(long startMs,long endMs){
+        if(endMs<=startMs)return 0L;
+        return Math.max(0L,(endMs-startMs)-activeSpeechMs(startMs,endMs));
+    }
+
+    /** Fraction of [startMs, endMs] containing active speech energy (0..1). */
+    double speechRatio(long startMs,long endMs){
+        if(endMs<=startMs)return 0.0;
+        return Math.max(0.0,Math.min(1.0,activeSpeechMs(startMs,endMs)/(double)(endMs-startMs)));
+    }
+
+    /**
+     * Honest confidence label for energy-envelope alignment.
+     * Acoustic RMS never claims HIGH exact word-level speech recognition.
+     */
+    String confidenceForRange(long startMs,long endMs){
+        if(!usable()||endMs<=startMs)return Sample4WordSyncPlan.CONFIDENCE_LOW;
+        double ratio=speechRatio(startMs,endMs);
+        return (ratio>=0.15&&ratio<=0.99)?Sample4WordSyncPlan.CONFIDENCE_MEDIUM:Sample4WordSyncPlan.CONFIDENCE_LOW;
+    }
+
+    /**
+     * Builds a composite narration clock for non-contiguous preview segments by concatenating
+     * the exact 20ms RMS windows from the full voice-over without re-estimating pauses.
+     */
+    Sample4NarrationClock slice(List<long[]> segmentsMs){
+        if(!usable()||segmentsMs==null||segmentsMs.isEmpty())return null;
+        int totalFrames=0;
+        for(long[] seg:segmentsMs){
+            if(seg==null||seg.length<2||seg[1]<=seg[0])continue;
+            totalFrames+=Math.max(1,(int)((seg[1]-seg[0]+WINDOW_MS-1)/WINDOW_MS));
+        }
+        if(totalFrames<5)return null;
+        float[] combined=new float[totalFrames];
+        int dst=0;
+        for(long[] seg:segmentsMs){
+            if(seg==null||seg.length<2||seg[1]<=seg[0])continue;
+            int count=Math.max(1,(int)((seg[1]-seg[0]+WINDOW_MS-1)/WINDOW_MS));
+            int srcStart=frame(seg[0]);
+            for(int k=0;k<count&&dst<combined.length;k++){
+                int src=srcStart+k;
+                combined[dst++]=(src>=0&&src<levels.length)?levels[src]:0f;
+            }
+        }
+        Sample4NarrationClock sliced=new Sample4NarrationClock(combined);
+        return sliced.usable()?sliced:null;
+    }
 }

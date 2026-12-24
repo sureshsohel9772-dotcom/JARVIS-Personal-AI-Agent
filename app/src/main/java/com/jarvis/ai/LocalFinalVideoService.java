@@ -26,6 +26,8 @@ final class LocalFinalVideoService {
         default List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return Collections.emptyList();}
         default Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedTextResults(){return Collections.emptyMap();}
         default Sample4QualityReport qualityReport(){return null;}
+        default long peakHeapMb(){return 0L;}
+        default long measuredAvDriftMs(){return -1L;}
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -316,6 +318,7 @@ final class LocalFinalVideoService {
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
         }
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
+        cleanupStaleTempFiles(cache,2L*60L*60L*1000L);
         File checkpoints=pages&&LongVideoExportPlan.segmented(info.duration)
             ?repo.resolveArtifactFile(id,"artifacts/native_render/"+sig):null;
         if(pages&&LongVideoExportPlan.segmented(info.duration)&&checkpoints==null)
@@ -416,6 +419,8 @@ final class LocalFinalVideoService {
                 .put("embeddedTextHandling",embeddedHandlingJson)
                 .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
                 .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
+                .put("peakHeapMb",pages?exporter.peakHeapMb():0L)
+                .put("measuredAvDriftMs",pages?exporter.measuredAvDriftMs():-1L)
                 .put("verifiedRenderParts",pages?exporter.verifiedRenderParts():0)
                 .put("renderStrategy",pages&&exporter.verifiedRenderParts()>0?"CHECKPOINTED_GLOBAL_CLOCK":"DIRECT");
             JSONArray timeline=new JSONArray();
@@ -472,6 +477,23 @@ final class LocalFinalVideoService {
             child.delete();
         }
         directory.delete();
+    }
+    /** Safely deletes only orphaned disposable render temp files inside cacheDir older than maxAgeMs. */
+    static int cleanupStaleTempFiles(File cacheDir,long maxAgeMs){
+        if(cacheDir==null||!cacheDir.isDirectory())return 0;
+        File[] files=cacheDir.listFiles();
+        if(files==null)return 0;
+        long cutoff=System.currentTimeMillis()-Math.max(0L,maxAgeMs);
+        int removed=0;
+        for(File f:files){
+            if(f==null||!f.isFile())continue;
+            String n=f.getName();
+            boolean disposable=n.startsWith("jarvis-final-")&&n.endsWith(".mp4")
+                ||n.startsWith("jarvis-sfx-")&&n.endsWith(".wav")
+                ||n.startsWith("jarvis-clock-")&&n.endsWith(".png");
+            if(disposable&&f.lastModified()<=cutoff&&f.delete())removed++;
+        }
+        return removed;
     }
 
 }

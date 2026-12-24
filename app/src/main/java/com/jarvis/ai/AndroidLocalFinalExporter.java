@@ -31,13 +31,21 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private List<Sample4ImageNormalizer.NormalizationMeta> normalizations=Collections.emptyList();
     private Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedResults=Collections.emptyMap();
     private Sample4QualityReport qualityReport;
+    private long lastPeakHeapMb;
+    private long lastMeasuredAvDriftMs = -1L;
     @Override public Map<Integer,Sample4SourceTimeline> sourceTimelines(){return timelines;}
     @Override public List<Sample4ImageNormalizer.NormalizationMeta> imageNormalizations(){return normalizations;}
     @Override public Map<Integer,Sample4EmbeddedTextHandler.HandlingResult> embeddedTextResults(){return embeddedResults;}
     @Override public Sample4QualityReport qualityReport(){return qualityReport;}
+    @Override public long peakHeapMb(){return lastPeakHeapMb;}
+    @Override public long measuredAvDriftMs(){return lastMeasuredAvDriftMs;}
     @Override public Map<Integer,String> artworkOcrWarnings(){return ocrWarnings;}
     @Override public Set<Integer> adaptiveArtworkScenes(){return adaptiveScenes;}
     @Override public List<Integer> artworkFallbackScenes(){return fallbackScenes;}
+    private static long currentHeapUsedMb(){
+        Runtime rt=Runtime.getRuntime();
+        return Math.max(0L,(rt.totalMemory()-rt.freeMemory())/(1024L*1024L));
+    }
     AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();}
     @Override public AudioInfo inspect(File audio)throws IOException{
         MediaExtractor x=new MediaExtractor();
@@ -180,10 +188,20 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         List<File> effectiveArtwork=prepared.effectiveImages.size()==artwork.size()?prepared.effectiveImages:artwork;
         List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
+        long exportStartedMs=SystemClock.elapsedRealtime();
+        lastPeakHeapMb=currentHeapUsedMb();
+        lastMeasuredAvDriftMs=-1L;
         if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
             exportLongArtwork(effectiveArtwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
         }else exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
             new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,0L),cues);
+        lastPeakHeapMb=Math.max(lastPeakHeapMb,currentHeapUsedMb());
+        lastMeasuredAvDriftMs=measureAvDriftMs(output);
+        long freeMb=output.getParentFile()!=null?output.getParentFile().getUsableSpace()/(1024L*1024L):0L;
+        long elapsedMs=Math.max(0L,SystemClock.elapsedRealtime()-exportStartedMs);
+        if(qualityReport!=null){
+            qualityReport=qualityReport.withRuntimeMetrics(lastPeakHeapMb,freeMb,lastMeasuredAvDriftMs,elapsedMs);
+        }
     }
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
@@ -324,8 +342,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                                 Collections.<TextureOverlay>singletonList(overlay))))).build();
                         run(composition,pending,part.duration(),cancel,value->progress.report("PART_"+part.number+"_OF_"+parts.size()+"_"+value),
                             LongVideoExportPlan.VIDEO_BITRATE,false);
+                        lastPeakHeapMb=Math.max(lastPeakHeapMb,Math.max(currentHeapUsedMb(),overlay.getPeakBitmapBytes()/(1024L*1024L)));
+                        overlay=null;
                         checkPart(pending,part,i==parts.size()-1,cancel);
                         commitPart(folder,part,pending,cancel);
+                        System.gc();
                     }finally{pending.delete();}
                 }else progress.report("LONG_VIDEO_REUSED_VERIFIED_PART_"+part.number+"_OF_"+parts.size());
                 verifiedParts=i+1;
@@ -388,7 +409,15 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     }
     private void exportInternal(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,
                                 Progress progress,List<String> scripts,TextureOverlay overlay,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
-        File sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
+        File parent=output.getParentFile();
+        if(parent!=null){
+            long required=LongVideoExportPlan.estimatedMp4Bytes(info.duration)+Math.round(info.duration*info.rate/1000.0)*2L*info.channels+48L*1024*1024;
+            long avail=parent.getUsableSpace();
+            if(avail>0&&avail<required){
+                throw new IOException("Insufficient storage: need about "+((required+1048575)/1048576)+" MiB free; available "+(avail/1048576)+" MiB.");
+            }
+        }
+        File sound=File.createTempFile("jarvis-sfx-",".wav",parent);
         File clock=null;
         try{
             sfx(sound,plan,info,cancel,cues);
@@ -510,6 +539,31 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             if(avDriftMs>Sample4StyleProfile.MAX_AV_SYNC_DRIFT_MS)
                 throw new IOException("A/V sync drift exceeded ("+avDriftMs+"ms; audio="+audioDurationMs+"ms, video="+videoDurationMs+"ms)");
         }finally{x.release();}
+    }
+    /** Measures actual encoded audio vs video track duration delta in ms (-1 if unavailable). */
+    static long measureAvDriftMs(File mp4){
+        if(mp4==null||!mp4.isFile()||mp4.length()==0L)return -1L;
+        MediaExtractor x=new MediaExtractor();
+        try{
+            x.setDataSource(mp4.getAbsolutePath());
+            long audioMs=-1L,videoMs=-1L;
+            for(int i=0;i<x.getTrackCount();i++){
+                MediaFormat m=x.getTrackFormat(i);
+                String mime=m.getString(MediaFormat.KEY_MIME);
+                if(mime==null||!m.containsKey(MediaFormat.KEY_DURATION))continue;
+                long ms=m.getLong(MediaFormat.KEY_DURATION)/1000L;
+                if(mime.startsWith("audio/"))audioMs=ms;
+                else if(mime.startsWith("video/"))videoMs=ms;
+            }
+            if(audioMs<0L||videoMs<0L)return -1L;
+            return Math.abs(videoMs-audioMs);
+        }catch(Exception ignored){
+            return -1L;
+        }finally{x.release();}
+    }
+    /** Shared 15% Sample 4 SFX WAV builder used identically by both Preview and Final render. */
+    static void writeSfxWav(File outWav,LocalFinalEditPlan plan,AudioInfo info,Cancellation cancel,List<SoundEffectSynthesizer.SfxCue> cues)throws Exception{
+        sfx(outWav,plan,info,cancel,cues);
     }
     private void run(Composition composition,File output,long duration,Cancellation cancel,Progress progress)throws Exception{
         int bitrate=(int)Math.max(850000,Math.min(8000000,230L*1024*1024*8*1000/Math.max(1,duration)-220000));

@@ -292,7 +292,9 @@ final class Sample4MotionPlan {
             if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
             label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
             double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
-            long phraseEnd=scene.phraseTime(endFraction);
+            long rawPhraseEnd=scene.phraseTime(endFraction);
+            long phraseCeiling=Math.max(ts,scroll-20L);
+            long phraseEnd=Math.max(Math.min(phraseCeiling,ts+60L),Math.min(phraseCeiling,rawPhraseEnd));
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd));
         }
         return new Page(heading,first,beats);

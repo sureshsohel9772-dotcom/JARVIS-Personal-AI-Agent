@@ -372,8 +372,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         if (!updated) {
             return StepOutcome.retryableError("Failed to save workflow scene artifacts.");
         }
+        // Best-effort offline model readiness check; never blocks or fails segmentation if offline.
+        String modelNote = "";
+        try {
+            HindiAlignmentModelManager.ModelStatus ms = HindiAlignmentModelManager.inspect(appContext);
+            modelNote = ms.ready
+                ? " Offline Hindi alignment model ready."
+                : " Offline Hindi alignment model will download automatically before rendering.";
+        } catch (Throwable ignored) {}
         return StepOutcome.completed(
-            "Script segmented into " + scenes.size() + " scenes without altering original script."
+            "Script segmented into " + scenes.size() + " scenes without altering original script." + modelNote
         );
     }
 
@@ -414,6 +422,42 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 verifiedImages[0]=preparedCount;
                 lastTotal[0]=Math.max(lastTotal[0],preparedCount);
             }
+            // V1017: Automatically ensure offline Vosk Hindi model is downloaded (once), initialized,
+            // and aligned/cached before final render — zero manual button clicks needed.
+            try{
+                JarvisBackgroundWorkService.update(appContext,"JARVIS Hindi Alignment","Checking offline Hindi alignment…",0,true);
+                HindiVoskAlignmentService.CachedAlignment aligned=HindiVoskAlignmentService.alignProject(
+                    appContext,
+                    projectRepository,
+                    id,
+                    true,
+                    ()->editorEpoch.get()!=epoch,
+                    (phase,pct,msg)->{
+                        lastAction[0]="HINDI_ALIGN_"+phase;
+                        JarvisBackgroundWorkService.update(appContext,"JARVIS Hindi Alignment",msg,Math.max(0,pct),pct<0);
+                        if(sink!=null&&editorEpoch.get()==epoch){
+                            TaskModels.LiveDiagnostics d=new TaskModels.LiveDiagnostics();
+                            d.currentAction="HINDI_ALIGN_"+phase;
+                            d.currentUiScreen="JARVIS_LOCAL_EDITOR";
+                            d.expectedTargetApp="jarvis_local_editor";
+                            d.totalScenes=lastTotal[0];
+                            d.verifiedImageCount=verifiedImages[0];
+                            d.nextAction=msg;
+                            d.actualForegroundApp=automationDriver.getObservedForegroundPackage();
+                            d.updatedAtMs=System.currentTimeMillis();
+                            sink.onDiagnosticsUpdated(id,d);
+                        }
+                    },
+                    (procMs,totMs)->{}
+                );
+                lastAction[0]=aligned.ok?"HINDI_ALIGN_READY":"HINDI_ALIGN_FALLBACK";
+            }catch(InterruptedException ie){
+                throw ie;
+            }catch(Throwable alignErr){
+                // Offline/network/model errors never crash workflow — honest acoustic fallback continues.
+                lastAction[0]="HINDI_ALIGN_FALLBACK";
+            }
+            JarvisBackgroundWorkService.update(appContext,"JARVIS Video Export","Rendering Sample 3D V17 1080p video…",0,true);
             ArtifactCheckResult a=finalEditor.render(id,()->editorEpoch.get()!=epoch,action->{
                 if(action!=null){
                     lastAction[0]=action;
@@ -485,6 +529,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             if(e.getMessage()!=null&&(e.getMessage().contains("SAMPLE4_ARTWORK_TEXT_DETECTED")||e.getMessage().contains("SAMPLE4_ARTWORK_EMPTY_GROUP")))
                 return StepOutcome.waitingUser("Sample 4 visual quality check: "+e.getMessage(),"SAMPLE4_ARTWORK_QUALITY_FAILED","बताए गए Scene की text-free original image जाँचें; पुरानी files सुरक्षित हैं।");
             return StepOutcome.waitingUser("JARVIS editor: "+e.getMessage(),"LOCAL_FINAL_EDIT_FAILED","Resume दबाएँ। पुराने clips और मूल script/audio सुरक्षित हैं।");
+        }finally{
+            JarvisBackgroundWorkService.stop(appContext);
         }
     }
 

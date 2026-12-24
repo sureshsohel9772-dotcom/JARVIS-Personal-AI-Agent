@@ -98,12 +98,13 @@ final class Sample4QualityPreviewService {
         final String galleryPath;
         final boolean galleryVerified;
         final String galleryError;
+        final String jobId;
 
         PreviewResult(boolean ok, String fileName, String relativePath, String sha256,
                       long durationMs, List<SelectedScene> selectedScenes,
                       Sample4QualityReport qualityReport, String detail) {
             this(ok, fileName, relativePath, sha256, durationMs, selectedScenes, qualityReport,
-                detail, "", 0L, "", "", false, "");
+                detail, "", 0L, "", "", false, "", "");
         }
 
         PreviewResult(boolean ok, String fileName, String relativePath, String sha256,
@@ -111,6 +112,16 @@ final class Sample4QualityPreviewService {
                       Sample4QualityReport qualityReport, String detail,
                       String projectId, long fileSizeBytes, String galleryUri,
                       String galleryPath, boolean galleryVerified, String galleryError) {
+            this(ok, fileName, relativePath, sha256, durationMs, selectedScenes, qualityReport,
+                detail, projectId, fileSizeBytes, galleryUri, galleryPath, galleryVerified, galleryError, "");
+        }
+
+        PreviewResult(boolean ok, String fileName, String relativePath, String sha256,
+                      long durationMs, List<SelectedScene> selectedScenes,
+                      Sample4QualityReport qualityReport, String detail,
+                      String projectId, long fileSizeBytes, String galleryUri,
+                      String galleryPath, boolean galleryVerified, String galleryError,
+                      String jobId) {
             this.ok = ok;
             this.fileName = fileName;
             this.relativePath = relativePath;
@@ -125,6 +136,7 @@ final class Sample4QualityPreviewService {
             this.galleryPath = galleryPath == null ? "" : galleryPath;
             this.galleryVerified = galleryVerified;
             this.galleryError = galleryError == null ? "" : galleryError;
+            this.jobId = jobId == null ? "" : jobId;
         }
 
         JSONObject toJson() {
@@ -134,6 +146,14 @@ final class Sample4QualityPreviewService {
                 o.put("verified", ok);
                 o.put("nonDestructive", true);
                 o.put("projectId", projectId);
+                o.put("jobId", jobId);
+                o.put("apkVersion", "1.0.1017");
+                o.put("apkVersionCode", 1017);
+                o.put("previewVersionCode", 1017);
+                o.put("rendererVersion", Sample4PagePlan.MODE);
+                o.put("isRestoredLegacy", false);
+                o.put("isLegacyRenderer", false);
+                o.put("originLabel", "V1017 fresh preview (" + Sample4PagePlan.MODE + ")");
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
@@ -266,6 +286,19 @@ final class Sample4QualityPreviewService {
         String projectId,
         List<Integer> requestedScenes,
         File cacheDir
+    ) throws Exception {
+        return renderPreview(context, repo, verifier, projectId, requestedScenes, cacheDir, "");
+    }
+
+    @UnstableApi
+    static PreviewResult renderPreview(
+        Context context,
+        ProjectRepository repo,
+        ArtifactVerifier verifier,
+        String projectId,
+        List<Integer> requestedScenes,
+        File cacheDir,
+        String jobId
     ) throws Exception {
         ProjectRepository.ProjectResult pr = repo.loadProject(projectId);
         if (!pr.ok || pr.project == null) {
@@ -481,7 +514,7 @@ final class Sample4QualityPreviewService {
                 finalHoldMs, thermalStatus
             );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1016_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1017_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }
@@ -508,7 +541,7 @@ final class Sample4QualityPreviewService {
                 chosen.size(), reportedDurationMs / 1000.0,
                 galleryVerified ? (" · Saved to " + galleryPath) : "");
             PreviewResult res = new PreviewResult(true, name, relPath, sha, reportedDurationMs, chosen, qReport, detail,
-                projectId, sizeBytes, galleryUri, galleryPath, galleryVerified, galleryErr);
+                projectId, sizeBytes, galleryUri, galleryPath, galleryVerified, galleryErr, jobId);
             Sample4PreviewAccessService.persistPreviewMetadata(repo, projectId, res.toJson());
             return res;
         } finally {

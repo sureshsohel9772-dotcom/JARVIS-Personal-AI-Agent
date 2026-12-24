@@ -117,6 +117,8 @@ public class JarvisBridge {
     public static final String ACTION_SAVE_PREVIEW_TO_GALLERY = "savePreviewToGallery";
     public static final String ACTION_GET_ALIGNMENT_STATUS = "getAlignmentStatus";
     public static final String ACTION_PREPARE_HINDI_ALIGNMENT = "prepareHindiAlignment";
+    public static final String ACTION_GET_JOB_STATUS = "getJobStatus";
+    public static final String ACTION_CANCEL_JOB = "cancelJob";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -197,6 +199,8 @@ public class JarvisBridge {
         actions.add(ACTION_SAVE_PREVIEW_TO_GALLERY);
         actions.add(ACTION_GET_ALIGNMENT_STATUS);
         actions.add(ACTION_PREPARE_HINDI_ALIGNMENT);
+        actions.add(ACTION_GET_JOB_STATUS);
+        actions.add(ACTION_CANCEL_JOB);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -222,8 +226,9 @@ public class JarvisBridge {
     }
 
     private final Activity activity;
-    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "jarvis-bridge-io");
+    private final java.util.concurrent.atomic.AtomicInteger ioThreadCounter = new java.util.concurrent.atomic.AtomicInteger(1);
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "jarvis-bridge-io-" + ioThreadCounter.getAndIncrement());
         t.setDaemon(true);
         return t;
     });
@@ -890,6 +895,14 @@ public class JarvisBridge {
                 }
                 case ACTION_PREPARE_HINDI_ALIGNMENT: {
                     handlePrepareHindiAlignment(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_GET_JOB_STATUS: {
+                    handleGetJobStatus(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_CANCEL_JOB: {
+                    handleCancelJob(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_SWITCH_VIDEO_MODE: {
@@ -2399,15 +2412,18 @@ public class JarvisBridge {
                 JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
                 ProjectRepository repo=runtime.getProjectRepository();
                 String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
-                File cacheDir=new File(activity.getCacheDir(),"sample3d_preview");
-                Sample4QualityPreviewService.PreviewResult result=Sample4QualityPreviewService.renderPreview(
-                    activity,repo,new ArtifactVerifier(),id,requestedScenes,cacheDir
-                );
-                JSONObject resp=buildTaskControlPayload(requestId,action,true,"PREVIEW_READY",result.detail,runtime.getTaskEngine().getSnapshot());
-                try{resp.put("preview",result.toJson());}catch(JSONException ignored){}
+                JarvisAlignmentJobManager jobs=JarvisAlignmentJobManager.getInstance(activity);
+                JarvisAlignmentJobManager.JobRecord job=jobs.enqueuePreviewSample3D(id,requestedScenes);
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,job.state,job.detail,runtime.getTaskEngine().getSnapshot());
+                resp.put("accepted",true);
+                resp.put("projectId",id);
+                resp.put("jobId",job.jobId);
+                resp.put("state",job.state);
+                resp.put("job",job.toJson());
+                resp.put("alignment",jobs.buildStatusSnapshot(id,job.jobId));
                 deliverResponse(replyProxy,resp);
             }catch(Exception e){
-                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_FAILED","Quality Preview failed: "+e.getMessage()));
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_ENQUEUE_FAILED","Could not queue Quality Preview: "+e.getMessage()));
             }
         });
     }
@@ -2428,6 +2444,7 @@ public class JarvisBridge {
                 try{
                     resp.put("projectId",id);
                     resp.put("preview",recovered!=null?recovered:JSONObject.NULL);
+                    resp.put("alignment",JarvisAlignmentJobManager.getInstance(activity).buildStatusSnapshot(id,""));
                 }catch(JSONException ignored){}
                 deliverResponse(replyProxy,resp);
             }catch(Exception e){
@@ -2443,32 +2460,13 @@ public class JarvisBridge {
                 JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
                 ProjectRepository repo=runtime.getProjectRepository();
                 String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
-                HindiAlignmentModelManager.ModelStatus modelStatus=HindiAlignmentModelManager.inspect(activity);
-                String thermal=HindiAlignmentModelManager.readThermalStatus(activity);
-                Sample4WordAlignmentStore.LoadedAlignment loaded=Sample4WordAlignmentStore.loadFullForProject(repo,id);
-                boolean cacheValid=false;
-                if(loaded!=null&&id!=null&&!id.isEmpty()){
-                    ProjectRepository.ProjectResult pr=repo.loadProject(id);
-                    if(pr.ok&&pr.project!=null){
-                        cacheValid=loaded.isCacheValid(pr.project.voiceOverSha256,pr.project.scriptSha256);
-                    }
-                }
-                JSONObject statusJson=new JSONObject();
-                statusJson.put("model",modelStatus.toJson());
-                statusJson.put("thermalStatus",thermal);
-                statusJson.put("cachePresent",loaded!=null);
-                statusJson.put("cacheValid",cacheValid);
-                if(loaded!=null){
-                    statusJson.put("cachedMethod",loaded.alignmentMethod);
-                    statusJson.put("cachedModelId",loaded.modelId);
-                    statusJson.put("cachedExactWordRatio",Math.round(loaded.exactWordRatio*1000.0)/1000.0);
-                    statusJson.put("cachedAvgConfidence",Math.round(loaded.avgConfidence*1000.0)/1000.0);
-                    statusJson.put("cachedSceneCount",loaded.sceneBoundaries.size());
-                }
-                String detail=cacheValid
-                    ?("Cached alignment ready ("+loaded.alignmentMethod+", "+Math.round(loaded.exactWordRatio*100)+"% exact)")
-                    :modelStatus.detail;
-                JSONObject resp=buildTaskControlPayload(requestId,action,true,modelStatus.status,detail,runtime.getTaskEngine().getSnapshot());
+                JSONObject statusJson=JarvisAlignmentJobManager.getInstance(activity).buildStatusSnapshot(id,"");
+                JSONObject modelObj=statusJson.optJSONObject("model");
+                String modelStatus=modelObj!=null?modelObj.optString("status",HindiAlignmentModelManager.STATUS_NOT_INSTALLED):HindiAlignmentModelManager.STATUS_NOT_INSTALLED;
+                String detail=statusJson.optBoolean("cacheValid",false)
+                    ?("Cached alignment ready ("+statusJson.optString("cachedMethod","")+", "+Math.round(statusJson.optDouble("cachedExactWordRatio",0.0)*100)+"% exact)")
+                    :(modelObj!=null?modelObj.optString("detail","Offline Hindi model not installed."):"Offline Hindi model not installed.");
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,modelStatus,detail,runtime.getTaskEngine().getSnapshot());
                 resp.put("projectId",id);
                 resp.put("alignment",statusJson);
                 deliverResponse(replyProxy,resp);
@@ -2486,15 +2484,67 @@ public class JarvisBridge {
                 JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
                 ProjectRepository repo=runtime.getProjectRepository();
                 String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
-                HindiVoskAlignmentService.CachedAlignment res=HindiVoskAlignmentService.alignProject(
-                    activity,repo,id,allowDownload,()->Thread.currentThread().isInterrupted(),(phase,pct,msg)->{}
-                );
-                JSONObject resp=buildTaskControlPayload(requestId,action,res.ok,res.alignmentMethod,res.detail,runtime.getTaskEngine().getSnapshot());
+                JarvisAlignmentJobManager jobs=JarvisAlignmentJobManager.getInstance(activity);
+                JarvisAlignmentJobManager.JobRecord job=jobs.enqueuePrepareAlignment(id,allowDownload);
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,job.state,job.detail,runtime.getTaskEngine().getSnapshot());
+                resp.put("accepted",true);
                 resp.put("projectId",id);
-                resp.put("alignment",res.toJson());
+                resp.put("jobId",job.jobId);
+                resp.put("state",job.state);
+                resp.put("job",job.toJson());
+                resp.put("alignment",jobs.buildStatusSnapshot(id,job.jobId));
                 deliverResponse(replyProxy,resp);
             }catch(Exception e){
-                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"ALIGNMENT_FAILED","Hindi forced alignment failed: "+e.getMessage()));
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"ALIGNMENT_ENQUEUE_FAILED","Could not queue Hindi alignment: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handleGetJobStatus(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final String jobId=sanitizeRequestId(json.optString("jobId",""));
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                JSONObject snap=JarvisAlignmentJobManager.getInstance(activity).buildStatusSnapshot(id,jobId);
+                JSONObject jobObj=snap.optJSONObject("job");
+                String state=jobObj!=null?jobObj.optString("state","IDLE"):"IDLE";
+                String detail=jobObj!=null?jobObj.optString("detail","No active job."):"No active job.";
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,state,detail,runtime.getTaskEngine().getSnapshot());
+                resp.put("projectId",id);
+                resp.put("jobId",jobObj!=null?jobObj.optString("jobId",jobId):jobId);
+                resp.put("state",state);
+                if(jobObj!=null)resp.put("job",jobObj);
+                resp.put("alignment",snap);
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"JOB_STATUS_FAILED","Could not read job status: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handleCancelJob(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String jobId=sanitizeRequestId(json.optString("jobId",""));
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                JarvisAlignmentJobManager jobs=JarvisAlignmentJobManager.getInstance(activity);
+                boolean cancelled=!jobId.isEmpty()&&jobs.cancelJob(jobId);
+                JSONObject snap=jobs.buildStatusSnapshot(id,jobId);
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,cancelled?"CANCELLED":"NOT_ACTIVE",
+                    cancelled?"Background job cancelled.":"Job already finished or not found.",runtime.getTaskEngine().getSnapshot());
+                resp.put("projectId",id);
+                resp.put("jobId",jobId);
+                resp.put("cancelled",cancelled);
+                resp.put("alignment",snap);
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"JOB_CANCEL_FAILED","Could not cancel job: "+e.getMessage()));
             }
         });
     }

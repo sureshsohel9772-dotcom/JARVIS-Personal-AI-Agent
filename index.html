@@ -615,7 +615,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
    return callBridge("reeditFinalVideo", {projectId: projectId || getActiveProjectId(), confirmed: true}, 20000);
   },
   previewSample3D: function(projectId, sceneNumbers) {
-   return callBridge("previewSample3D", {projectId: projectId || getActiveProjectId(), sceneNumbers: Array.isArray(sceneNumbers) ? sceneNumbers : []}, 180000);
+   return callBridge("previewSample3D", {projectId: projectId || getActiveProjectId(), sceneNumbers: Array.isArray(sceneNumbers) ? sceneNumbers : []}, 20000);
   },
   getLatestPreview: function(projectId) {
    return callBridge("getLatestPreview", {projectId: projectId || getActiveProjectId()}, 20000);
@@ -633,7 +633,13 @@ function openJarvisTarget(target, query, fallbackUrl) {
    return callBridge("getAlignmentStatus", {projectId: projectId || getActiveProjectId()}, 20000);
   },
   prepareHindiAlignment: function(projectId, allowModelDownload) {
-   return callBridge("prepareHindiAlignment", {projectId: projectId || getActiveProjectId(), allowModelDownload: allowModelDownload !== false}, 300000);
+   return callBridge("prepareHindiAlignment", {projectId: projectId || getActiveProjectId(), allowModelDownload: allowModelDownload !== false}, 20000);
+  },
+  getJobStatus: function(projectId, jobId) {
+   return callBridge("getJobStatus", {projectId: projectId || getActiveProjectId(), jobId: jobId || ""}, 20000);
+  },
+  cancelJob: function(projectId, jobId) {
+   return callBridge("cancelJob", {projectId: projectId || getActiveProjectId(), jobId: jobId || ""}, 20000);
   },
   switchVideoMode: function(projectId, local, redoAll) {
    return callBridge("switchVideoMode", {projectId: projectId || getActiveProjectId(), local: local, redoAll: redoAll, confirmed: true}, 20000);
@@ -1334,9 +1340,19 @@ function getYoutubeMemory() {
       <button id="sharePreviewBtn" type="button" onclick="shareSample3DPreviewFromDashboard()" style="background:#0284c7;color:white;min-height:44px;padding:8px 12px;">📤 Share Preview</button>
       <button id="savePreviewGalleryBtn" type="button" onclick="saveSample3DPreviewToGalleryFromDashboard()" style="background:#7c3aed;color:white;min-height:44px;padding:8px 12px;">💾 Save to Gallery</button>
     </div>
-    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-      <button id="prepareHindiAlignBtn" type="button" onclick="prepareHindiAlignmentFromDashboard()" style="background:#0f766e;color:white;min-height:44px;padding:6px 10px;font-size:12px;">🎙 Prepare Hindi Alignment (~42 MB offline)</button>
-      <span id="hindiAlignmentStatusLine" aria-live="polite" style="font-size:11px;color:#94a3b8;">Offline Vosk Hindi aligner: not checked yet</span>
+    <div id="hindiAlignmentManagerCard" style="margin-top:8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e3a5f;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+        <div style="font-size:11.5px;font-weight:bold;color:#5eead4;">🎙 Hindi Alignment Manager (Vosk Offline · Auto)</div>
+        <span id="hindiModelBadge" style="font-size:10.5px;padding:2px 6px;border-radius:999px;background:#1e293b;color:#cbd5e1;">NOT_INSTALLED</span>
+      </div>
+      <div id="hindiAlignmentStatusLine" aria-live="polite" style="margin-top:4px;font-size:11px;color:#94a3b8;line-height:1.45;white-space:pre-line;">Offline Vosk Hindi aligner: not checked yet</div>
+      <div style="margin-top:6px;height:6px;border-radius:999px;background:#1e293b;overflow:hidden;">
+        <div id="hindiAlignmentProgressBar" style="height:100%;width:0%;background:#14b8a6;transition:width 0.25s ease;"></div>
+      </div>
+      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button id="prepareHindiAlignBtn" type="button" onclick="prepareHindiAlignmentFromDashboard()" style="background:#0f766e;color:white;min-height:44px;padding:6px 10px;font-size:12px;">🎙 Prepare Hindi Alignment (~42 MB offline)</button>
+        <button id="cancelActiveJobBtn" type="button" onclick="cancelActiveAlignmentJobFromDashboard()" style="display:none;background:#b91c1c;color:white;min-height:44px;padding:6px 10px;font-size:12px;">⏹ Cancel Job</button>
+      </div>
     </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
       Meta AI images Scene 1 → Scene N क्रम में verified होते ही JARVIS अंदर ही animation और final MP4 तैयार करेगा। Google Flow clips की जरूरत नहीं है।
@@ -2135,17 +2151,29 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const durStr = ((Number(active.durationMs || 0)) / 1000).toFixed(1) + "s";
       const resStr = (active.width || 1920) + "×" + (active.height || 1080);
       const fpsStr = (active.fps || 30) + " FPS";
+      const verCode = Number(active.previewVersionCode || 0);
+      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1017);
       const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
+      const engineLine = "Engine: APK " + (active.apkVersion || (verCode > 0 ? ("1.0." + verCode) : "unknown"))
+        + " · Renderer " + (active.rendererVersion || active.renderMode || "unknown")
+        + (active.jobId ? (" · Job " + active.jobId) : "");
       const galleryLine = active.galleryVerified && active.galleryPath
         ? "Gallery: ✅ " + active.galleryPath + (active.galleryReusedExisting ? " (already saved)" : "")
         : (active.galleryError ? "Gallery: ⚠ " + active.galleryError : "Gallery: Not exported yet (tap Save to Gallery)");
-      const lines = [
-        (isError ? "⚠ " : "✅ ") + (note || ("Quality Preview Ready: " + active.fileName)),
+      const lines = [];
+      if (isLegacyPreview) {
+        const legacyLabel = verCode > 0 ? ("V" + verCode) : "older";
+        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1017 render");
+        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1017 preview.");
+      }
+      lines.push(
+        (isError ? "⚠ " : (isLegacyPreview ? "ℹ " : "✅ ")) + (note || ("Quality Preview Ready: " + active.fileName)),
         "File: " + active.fileName + (sizeStr ? " (" + sizeStr + ")" : ""),
+        engineLine,
         "Specs: " + durStr + " | " + resStr + " | " + fpsStr + " | Status: " + verifyLabel,
         "Scenes: " + picked,
         galleryLine
-      ];
+      );
       const qr = active.qualityReport;
       if (qr) {
         const alignDesc = qr.alignmentDescription || qr.primaryAlignmentMode || "—";
@@ -2197,18 +2225,158 @@ function renderSample3DPreviewCard(preview, note, isError) {
   }
 }
 
+let __jarvisActiveJobPollTimer = null;
+let __jarvisActiveJobId = "";
+
+function stopJarvisJobPolling() {
+  if (__jarvisActiveJobPollTimer) {
+    clearTimeout(__jarvisActiveJobPollTimer);
+    __jarvisActiveJobPollTimer = null;
+  }
+}
+
+function renderHindiAlignmentManagerSnapshot(snap, overrideJob) {
+  const el = document.getElementById("hindiAlignmentStatusLine");
+  const badge = document.getElementById("hindiModelBadge");
+  const bar = document.getElementById("hindiAlignmentProgressBar");
+  const cancelBtn = document.getElementById("cancelActiveJobBtn");
+  const alignBtn = document.getElementById("prepareHindiAlignBtn");
+  if (!snap) return;
+  const m = snap.model || {};
+  const job = overrideJob || snap.job || null;
+  const modelStatus = m.status || (m.ready ? "READY" : "NOT_INSTALLED");
+  if (badge) {
+    badge.textContent = modelStatus;
+    if (modelStatus === "READY") {
+      badge.style.background = "#14532d"; badge.style.color = "#86efac";
+    } else if (modelStatus === "FAILED") {
+      badge.style.background = "#7f1d1d"; badge.style.color = "#fca5a5";
+    } else if (["DOWNLOADING","EXTRACTING","VERIFYING","INITIALIZING"].includes(modelStatus)) {
+      badge.style.background = "#0c4a6e"; badge.style.color = "#7dd3fc";
+    } else {
+      badge.style.background = "#1e293b"; badge.style.color = "#cbd5e1";
+    }
+  }
+  const hasRealModelPct = typeof m.percent === "number" && m.percent >= 0 && m.percent <= 100;
+  const hasRealJobPct = job && typeof job.percent === "number" && job.percent >= 0 && job.percent <= 100;
+  const displayPct = hasRealJobPct ? job.percent : (hasRealModelPct ? m.percent : -1);
+  if (bar) {
+    bar.style.width = displayPct >= 0 ? (displayPct + "%") : (modelStatus === "READY" ? "100%" : "0%");
+    bar.style.background = modelStatus === "FAILED" ? "#ef4444" : (modelStatus === "READY" ? "#22c55e" : "#14b8a6");
+  }
+  const lines = [];
+  if (m.ready) {
+    lines.push("Model: " + (m.modelId || "vosk-model-small-hi-0.22") + " · READY (" + (m.diskMb || 0) + " MB on device, persistent)");
+  } else {
+    const dlMb = Number(m.downloadedMb || 0);
+    const totMb = Number(m.totalMb || 0);
+    const pctStr = hasRealModelPct ? (m.percent + "%") : "—";
+    const spdStr = Number(m.speedKbps || 0) > 0 ? (" · " + Number(m.speedKbps).toFixed(1) + " KB/s") : "";
+    const retryStr = Number(m.retryAttempt || 0) > 0 ? (" · Retry " + m.retryAttempt + "/" + (m.maxRetries || 3)) : "";
+    const resumeStr = Number(m.resumedMb || 0) > 0 ? (" · Resumed " + m.resumedMb + " MB") : "";
+    const sizeLine = (dlMb > 0 || totMb > 0) ? (" · " + dlMb.toFixed(1) + "/" + (totMb > 0 ? totMb.toFixed(1) : "?") + " MB (" + pctStr + ")" + spdStr + retryStr + resumeStr) : "";
+    lines.push("Model: " + modelStatus + sizeLine);
+    if (m.lastError) lines.push("Last error: " + m.lastError);
+    if (m.recoveryAction) lines.push("Recovery: " + m.recoveryAction);
+  }
+  if (snap.cacheValid) {
+    lines.push("Cache: ✅ VALID · " + (snap.cachedMethod || "—") + " · " + Math.round((snap.cachedExactWordRatio || 0) * 100) + "% exact · " + Math.round((snap.cachedAvgConfidence || 0) * 100) + "% conf · Thermal=" + (snap.thermalStatus || "—"));
+  } else {
+    lines.push("Cache: Not yet aligned for current script/audio · Thermal=" + (snap.thermalStatus || "—"));
+  }
+  const jobActive = Boolean(job && !job.terminal);
+  if (job) {
+    __jarvisActiveJobId = jobActive ? (job.jobId || "") : "";
+    const audioLine = Number(job.totalAudioMs || 0) > 0
+      ? (" · Audio " + (Number(job.processedAudioMs || 0) / 1000).toFixed(1) + "/" + (Number(job.totalAudioMs) / 1000).toFixed(1) + "s")
+      : "";
+    lines.push("Job " + (job.jobId || "—") + " [" + (job.state || "—") + "]" + audioLine + ": " + (job.detail || ""));
+    if (job.error) lines.push("Job error: " + job.error);
+    if (job.recoveryAction && !m.recoveryAction) lines.push("Recovery: " + job.recoveryAction);
+  } else {
+    __jarvisActiveJobId = "";
+  }
+  if (el) {
+    el.style.color = (job && job.state === "FAILED") || modelStatus === "FAILED" ? "#fca5a5" : (snap.cacheValid || m.ready ? "#86efac" : "#cbd5e1");
+    el.textContent = lines.join("\n");
+  }
+  if (cancelBtn) cancelBtn.style.display = jobActive ? "inline-block" : "none";
+  if (alignBtn) alignBtn.disabled = Boolean(jobActive && job.jobType === "PREPARE_ALIGNMENT");
+}
+
+function scheduleJarvisJobPoll(projectId, jobId) {
+  stopJarvisJobPolling();
+  if (!jobId || !window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getJobStatus !== "function") return;
+  __jarvisActiveJobPollTimer = setTimeout(async function() {
+    try {
+      const res = await window.jarvisTaskEngine.getJobStatus(projectId || getActiveProjectId(), jobId);
+      if (projectId && projectId !== getActiveProjectId()) return;
+      if (res && res.ok) {
+        if (res.alignment) renderHindiAlignmentManagerSnapshot(res.alignment, res.job || null);
+        const job = res.job;
+        if (job && job.jobType === "PREVIEW_SAMPLE3D") {
+          const box = document.getElementById("sample3dPreviewStatus");
+          if (job.terminal) {
+            if (job.state === "COMPLETED" && job.result && job.result.fileName) {
+              const p = job.result;
+              renderSample3DPreviewCard(p, "Quality Preview Ready (V1017)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
+            } else if (job.state === "FAILED") {
+              renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + (job.error || job.detail || "Unknown error"), true);
+            } else if (job.state === "CANCELLED") {
+              renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview रद्द किया गया।", false);
+            }
+            return;
+          } else if (box) {
+            box.style.display = "block";
+            box.style.borderColor = "#0284c7";
+            box.style.background = "#082f49";
+            const audioTxt = Number(job.totalAudioMs || 0) > 0
+              ? (" · Audio " + (Number(job.processedAudioMs || 0) / 1000).toFixed(1) + "/" + (Number(job.totalAudioMs) / 1000).toFixed(1) + "s")
+              : "";
+            box.textContent = "⏳ [" + job.state + "] Job " + job.jobId + audioTxt + "\n" + (job.detail || "Working in background…");
+            box.style.whiteSpace = "pre-line";
+          }
+        }
+        if (job && !job.terminal) {
+          scheduleJarvisJobPoll(projectId, job.jobId);
+          return;
+        }
+        // Check if another dependent job (e.g. queued preview behind alignment) is still active.
+        if (res.alignment && res.alignment.hasActiveJobs && res.alignment.job && !res.alignment.job.terminal) {
+          scheduleJarvisJobPoll(projectId, res.alignment.job.jobId);
+        }
+      }
+    } catch (e) {
+      // Transient poll failure — retry softly without losing jobId.
+      scheduleJarvisJobPoll(projectId, jobId);
+    }
+  }, 1500);
+}
+
 async function loadLatestPreviewFromDashboard(projectId) {
   if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getLatestPreview !== "function") return;
   const targetProjectId = projectId || getActiveProjectId();
   try {
     const res = await window.jarvisTaskEngine.getLatestPreview(targetProjectId);
     if (targetProjectId !== getActiveProjectId()) return; // Ignore stale cross-project response.
+    const activeJob = res && res.alignment && res.alignment.job && !res.alignment.job.terminal ? res.alignment.job : null;
+    if (res && res.alignment) renderHindiAlignmentManagerSnapshot(res.alignment, activeJob);
+    if (activeJob) {
+      // Resume live polling immediately after reload/restart instead of showing stale preview as active!
+      scheduleJarvisJobPoll(targetProjectId, activeJob.jobId);
+    }
     if (res && res.ok && res.preview && res.preview.fileName) {
-      const recoveredNote = res.preview.recoveredFromDisk
-        ? "Recovered existing preview video (no rerender performed)"
-        : "Verified Quality Preview ready";
-      renderSample3DPreviewCard(res.preview, recoveredNote, false);
-    } else {
+      const p = res.preview;
+      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1017);
+      const recoveredNote = isLegacy
+        ? (p.originLabel || "Restored older preview video (not V1017)")
+        : (p.recoveredFromDisk ? "Recovered existing V1017 preview video (no rerender performed)" : "Verified V1017 Quality Preview ready");
+      if (!(activeJob && activeJob.jobType === "PREVIEW_SAMPLE3D")) {
+        renderSample3DPreviewCard(p, recoveredNote, false);
+      } else {
+        window.__jarvisLastPreview = p;
+      }
+    } else if (!activeJob) {
       clearSample3DPreviewCard();
     }
   } catch (e) {
@@ -2218,24 +2386,25 @@ async function loadLatestPreviewFromDashboard(projectId) {
 }
 
 async function refreshHindiAlignmentStatusFromDashboard(projectId) {
-  const el = document.getElementById("hindiAlignmentStatusLine");
-  if (!el || !window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getAlignmentStatus !== "function") return;
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getAlignmentStatus !== "function") return;
+  const targetProjectId = projectId || getActiveProjectId();
   try {
-    const res = await window.jarvisTaskEngine.getAlignmentStatus(projectId || getActiveProjectId());
+    const res = await window.jarvisTaskEngine.getAlignmentStatus(targetProjectId);
     if (res && res.ok && res.alignment) {
-      const a = res.alignment;
-      const m = a.model || {};
-      if (a.cacheValid) {
-        el.style.color = "#86efac";
-        el.textContent = "✅ Cache ready: " + (a.cachedMethod || "—") + " · " + Math.round((a.cachedExactWordRatio || 0) * 100) + "% exact · " + (a.cachedModelId || m.modelId || "") + " · Thermal=" + (a.thermalStatus || "—");
-      } else if (m.ready) {
-        el.style.color = "#7dd3fc";
-        el.textContent = "Model ready (" + (m.modelId || "vosk-model-small-hi-0.22") + ", " + (m.source || "LOCAL") + ") · Tap to align";
-      } else {
-        el.style.color = "#cbd5e1";
-        el.textContent = "Offline model not downloaded (~42 MB Apache-2.0) · Acoustic fallback active";
+      renderHindiAlignmentManagerSnapshot(res.alignment, res.alignment.job || null);
+      if (res.alignment.job && !res.alignment.job.terminal) {
+        scheduleJarvisJobPoll(targetProjectId, res.alignment.job.jobId);
       }
     }
+  } catch (e) {}
+}
+
+async function cancelActiveAlignmentJobFromDashboard() {
+  if (!__jarvisActiveJobId || !window.jarvisTaskEngine || typeof window.jarvisTaskEngine.cancelJob !== "function") return;
+  try {
+    const res = await window.jarvisTaskEngine.cancelJob(getActiveProjectId(), __jarvisActiveJobId);
+    stopJarvisJobPolling();
+    if (res && res.alignment) renderHindiAlignmentManagerSnapshot(res.alignment, res.alignment.job || null);
   } catch (e) {}
 }
 
@@ -2246,30 +2415,24 @@ async function prepareHindiAlignmentFromDashboard() {
   if (btn) btn.disabled = true;
   if (el) {
     el.style.color = "#7dd3fc";
-    el.textContent = "⏳ Preparing offline Hindi alignment (downloads ~42 MB model once if missing)...";
+    el.textContent = "⏳ Queueing offline Hindi alignment job…";
   }
+  const projectId = getActiveProjectId();
   try {
-    const res = await window.jarvisTaskEngine.prepareHindiAlignment(getActiveProjectId(), true);
-    if (res && res.alignment) {
-      const a = res.alignment;
-      const pct = Math.round((a.exactWordRatio || 0) * 100);
-      const conf = Math.round((a.avgConfidence || 0) * 100);
-      if (el) {
-        el.style.color = a.ok ? "#86efac" : "#fca5a5";
-        el.textContent = (a.ok ? "✅ " : "⚠ ") + (a.alignmentMethod || "FALLBACK") +
-          (a.cacheHit ? " (CACHE HIT)" : "") + " · " + pct + "% exact · " + conf + "% conf · " +
-          (a.modelId || "") + " · " + (a.thermalStatus || "");
-      }
+    const res = await window.jarvisTaskEngine.prepareHindiAlignment(projectId, true);
+    if (res && res.ok && res.jobId) {
+      if (res.alignment) renderHindiAlignmentManagerSnapshot(res.alignment, res.job || null);
+      scheduleJarvisJobPoll(projectId, res.jobId);
     } else if (el) {
       el.style.color = "#fca5a5";
-      el.textContent = "⚠ Alignment failed: " + ((res && res.detail) || "Unknown error");
+      el.textContent = "⚠ Alignment failed to queue: " + ((res && res.detail) || "Unknown error");
+      if (btn) btn.disabled = false;
     }
   } catch (err) {
     if (el) {
       el.style.color = "#fca5a5";
       el.textContent = "⚠ Alignment error: " + String(err && err.message ? err.message : err);
     }
-  } finally {
     if (btn) btn.disabled = false;
   }
 }
@@ -2365,11 +2528,18 @@ async function previewSample3DFromDashboard() {
     const scenes = input.trim()
       ? input.split(",").map(s => parseInt(s.trim(), 10)).filter(n => Number.isFinite(n) && n > 0).slice(0, 5)
       : [];
-    const res = await window.jarvisTaskEngine.previewSample3D(getActiveProjectId(), scenes);
-    if (res && res.ok && res.preview) {
-      const p = res.preview;
-      const note = "Quality Preview Ready" + (p.qualitySummary ? " · " + p.qualitySummary : "");
-      renderSample3DPreviewCard(p, note, false);
+    const projectId = getActiveProjectId();
+    const res = await window.jarvisTaskEngine.previewSample3D(projectId, scenes);
+    if (res && res.ok && res.jobId) {
+      if (res.alignment) renderHindiAlignmentManagerSnapshot(res.alignment, res.job || null);
+      if (box) {
+        box.style.display = "block";
+        box.style.borderColor = "#0284c7";
+        box.style.background = "#082f49";
+        box.textContent = "⏳ [" + (res.state || "QUEUED") + "] Job " + res.jobId + "\n" + (res.detail || "Preview queued automatically in background…");
+        box.style.whiteSpace = "pre-line";
+      }
+      scheduleJarvisJobPoll(projectId, res.jobId);
     } else {
       renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + ((res && res.detail) ? res.detail : "Unknown error"), true);
     }
@@ -2500,7 +2670,8 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       }
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1016" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING"));
+        const legacyV16Note = isV17 ? "" : " (Legacy V16 — tap \"Sample 4 · सिर्फ Final Video दोबारा\" to upgrade to V17)";
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1017" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
           const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
           const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";

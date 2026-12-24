@@ -458,6 +458,9 @@ final class Sample4QualityReport {
     JSONObject toJson() {
         JSONObject o = new JSONObject();
         try {
+            o.put("apkVersion", "1.0.1017");
+            o.put("apkVersionCode", 1017);
+            o.put("rendererVersion", renderMode);
             o.put("renderMode", renderMode);
             o.put("typographySpecId", typographySpecId);
             o.put("checkpointFingerprint", checkpointFingerprint);

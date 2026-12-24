@@ -45,6 +45,10 @@ final class HindiVoskAlignmentService {
         void onProgress(String phase, int percent, String detail);
     }
 
+    interface AudioProgressCallback {
+        void onAudioProgress(long processedMs, long totalMs);
+    }
+
     static final class CachedAlignment {
         final boolean ok;
         final boolean cacheHit;
@@ -113,6 +117,18 @@ final class HindiVoskAlignmentService {
         boolean allowModelDownload,
         LocalFinalVideoService.Cancellation cancel,
         ProgressCallback progress
+    ) throws Exception {
+        return alignProject(context, repo, projectId, allowModelDownload, cancel, progress, null);
+    }
+
+    static CachedAlignment alignProject(
+        Context context,
+        ProjectRepository repo,
+        String projectId,
+        boolean allowModelDownload,
+        LocalFinalVideoService.Cancellation cancel,
+        ProgressCallback progress,
+        AudioProgressCallback audioProgress
     ) throws Exception {
         long startClock = SystemClock.elapsedRealtime();
         long peakHeapMb = currentHeapMb();
@@ -201,7 +217,7 @@ final class HindiVoskAlignmentService {
             voskModel = new Model(modelDir.getAbsolutePath());
             peakHeapMb = Math.max(peakHeapMb, currentHeapMb());
             recognized = recognizeAudioInCheckpointedChunks(
-                context, voskModel, voice, audioInfo, ckptDir, cancel, progress
+                context, voskModel, voice, audioInfo, ckptDir, cancel, progress, audioProgress
             );
             peakHeapMb = Math.max(peakHeapMb, currentHeapMb());
         } catch (InterruptedException e) {
@@ -273,10 +289,14 @@ final class HindiVoskAlignmentService {
         LocalFinalVideoService.AudioInfo info,
         File ckptDir,
         LocalFinalVideoService.Cancellation cancel,
-        ProgressCallback progress
+        ProgressCallback progress,
+        AudioProgressCallback audioProgress
     ) throws IOException, InterruptedException {
         int totalChunks = Math.max(1, (int) ((info.duration + CHUNK_DURATION_MS - 1L) / CHUNK_DURATION_MS));
         List<HindiScriptForcedAligner.RecognizedWord> allWords = new ArrayList<>();
+        if (audioProgress != null) {
+            audioProgress.onAudioProgress(0L, info.duration);
+        }
 
         for (int c = 0; c < totalChunks; c++) {
             LocalFinalVideoService.check(cancel);
@@ -297,6 +317,9 @@ final class HindiVoskAlignmentService {
                 saveChunkCheckpoint(chunkFile, chunkWords);
             }
             allWords.addAll(chunkWords);
+            if (audioProgress != null) {
+                audioProgress.onAudioProgress(chunkEndMs, info.duration);
+            }
 
             if (progress != null) {
                 int pct = 35 + Math.round(((c + 1f) / totalChunks) * 53f);

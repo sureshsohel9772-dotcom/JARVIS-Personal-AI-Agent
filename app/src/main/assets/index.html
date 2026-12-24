@@ -617,6 +617,18 @@ function openJarvisTarget(target, query, fallbackUrl) {
   previewSample3D: function(projectId, sceneNumbers) {
    return callBridge("previewSample3D", {projectId: projectId || getActiveProjectId(), sceneNumbers: Array.isArray(sceneNumbers) ? sceneNumbers : []}, 180000);
   },
+  getLatestPreview: function(projectId) {
+   return callBridge("getLatestPreview", {projectId: projectId || getActiveProjectId()}, 20000);
+  },
+  playPreview: function(projectId, fileName) {
+   return callBridge("playPreview", {projectId: projectId || getActiveProjectId(), fileName: fileName || ""}, 20000);
+  },
+  sharePreview: function(projectId, fileName) {
+   return callBridge("sharePreview", {projectId: projectId || getActiveProjectId(), fileName: fileName || ""}, 20000);
+  },
+  savePreviewToGallery: function(projectId, fileName) {
+   return callBridge("savePreviewToGallery", {projectId: projectId || getActiveProjectId(), fileName: fileName || ""}, 60000);
+  },
   switchVideoMode: function(projectId, local, redoAll) {
    return callBridge("switchVideoMode", {projectId: projectId || getActiveProjectId(), local: local, redoAll: redoAll, confirmed: true}, 20000);
   },
@@ -1311,6 +1323,11 @@ function getYoutubeMemory() {
       <button onclick="toggleManualPromptDrawer()">📋 Paste ChatGPT Prompts</button>
     </div>
     <div id="sample3dPreviewStatus" aria-live="polite" style="display:none;margin-top:6px;padding:8px;border-radius:8px;background:#082f49;border:1px solid #0284c7;font-size:11.5px;color:#e0f2fe;line-height:1.45;"></div>
+    <div id="sample3dPreviewActions" style="display:none;margin-top:6px;gap:6px;flex-wrap:wrap;align-items:center;">
+      <button id="playPreviewBtn" type="button" onclick="playSample3DPreviewFromDashboard()" style="background:#16a34a;color:white;min-height:44px;padding:8px 12px;">▶ Play Preview</button>
+      <button id="sharePreviewBtn" type="button" onclick="shareSample3DPreviewFromDashboard()" style="background:#0284c7;color:white;min-height:44px;padding:8px 12px;">📤 Share Preview</button>
+      <button id="savePreviewGalleryBtn" type="button" onclick="saveSample3DPreviewToGalleryFromDashboard()" style="background:#7c3aed;color:white;min-height:44px;padding:8px 12px;">💾 Save to Gallery</button>
+    </div>
     <div style="margin-top:6px;font-size:11px;color:#94a3b8;line-height:1.45;">
       Meta AI images Scene 1 → Scene N क्रम में verified होते ही JARVIS अंदर ही animation और final MP4 तैयार करेगा। Google Flow clips की जरूरत नहीं है।
     </div>
@@ -2065,38 +2082,190 @@ async function reeditFinalVideoFromDashboard() {
   });
 }
 
+window.__jarvisLastPreview = null;
+
+function formatPreviewBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
+  return Math.max(1, Math.round(n / 1024)) + " KB";
+}
+
+function clearSample3DPreviewCard() {
+  window.__jarvisLastPreview = null;
+  const box = document.getElementById("sample3dPreviewStatus");
+  const actions = document.getElementById("sample3dPreviewActions");
+  if (box) {
+    box.style.display = "none";
+    box.textContent = "";
+    box.style.borderColor = "#0284c7";
+    box.style.background = "#082f49";
+  }
+  if (actions) actions.style.display = "none";
+}
+
+function renderSample3DPreviewCard(preview, note, isError) {
+  const box = document.getElementById("sample3dPreviewStatus");
+  const actions = document.getElementById("sample3dPreviewActions");
+  if (preview && preview.fileName) {
+    window.__jarvisLastPreview = preview;
+  }
+  const active = (preview && preview.fileName) ? preview : window.__jarvisLastPreview;
+  if (box) {
+    box.style.display = "block";
+    box.style.borderColor = isError ? "#dc2626" : "#0284c7";
+    box.style.background = isError ? "#450a0a" : "#082f49";
+    if (!active) {
+      box.textContent = note || "No verified preview video available yet.";
+    } else {
+      const picked = Array.isArray(active.selectedScenes) && active.selectedScenes.length
+        ? active.selectedScenes.map(function(s) { return "S" + s.sceneNumber + (s.category ? " (" + s.category + ")" : ""); }).join(", ")
+        : "—";
+      const sizeStr = formatPreviewBytes(active.fileSizeBytes);
+      const durStr = ((Number(active.durationMs || 0)) / 1000).toFixed(1) + "s";
+      const resStr = (active.width || 1920) + "×" + (active.height || 1080);
+      const fpsStr = (active.fps || 30) + " FPS";
+      const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
+      const galleryLine = active.galleryVerified && active.galleryPath
+        ? "Gallery: ✅ " + active.galleryPath + (active.galleryReusedExisting ? " (already saved)" : "")
+        : (active.galleryError ? "Gallery: ⚠ " + active.galleryError : "Gallery: Not exported yet (tap Save to Gallery)");
+      const lines = [
+        (isError ? "⚠ " : "✅ ") + (note || ("Quality Preview Ready: " + active.fileName)),
+        "File: " + active.fileName + (sizeStr ? " (" + sizeStr + ")" : ""),
+        "Specs: " + durStr + " | " + resStr + " | " + fpsStr + " | Status: " + verifyLabel,
+        "Scenes: " + picked,
+        galleryLine,
+        "Main project, script, images, voice-over & checkpoints are untouched."
+      ];
+      box.textContent = lines.join("\n");
+      box.style.whiteSpace = "pre-line";
+    }
+  }
+  if (actions) {
+    actions.style.display = (active && active.fileName && active.verified !== false) ? "flex" : "none";
+  }
+}
+
+async function loadLatestPreviewFromDashboard(projectId) {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.getLatestPreview !== "function") return;
+  const targetProjectId = projectId || getActiveProjectId();
+  try {
+    const res = await window.jarvisTaskEngine.getLatestPreview(targetProjectId);
+    if (targetProjectId !== getActiveProjectId()) return; // Ignore stale cross-project response.
+    if (res && res.ok && res.preview && res.preview.fileName) {
+      const recoveredNote = res.preview.recoveredFromDisk
+        ? "Recovered existing preview video (no rerender performed)"
+        : "Verified Quality Preview ready";
+      renderSample3DPreviewCard(res.preview, recoveredNote, false);
+    } else {
+      clearSample3DPreviewCard();
+    }
+  } catch (e) {
+    // Keep UI clean if lookup fails silently during init.
+  }
+}
+
+async function playSample3DPreviewFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.playPreview !== "function") return;
+  const p = window.__jarvisLastPreview;
+  if (!p || !p.fileName) {
+    renderSample3DPreviewCard(null, "⚠ No verified preview video is available to play.", true);
+    return;
+  }
+  try {
+    const res = await window.jarvisTaskEngine.playPreview(getActiveProjectId(), p.fileName);
+    if (!res || !res.ok) {
+      renderSample3DPreviewCard(p, "Play failed: " + ((res && res.detail) || "Unknown error"), true);
+    }
+  } catch (err) {
+    renderSample3DPreviewCard(p, "Play error: " + String(err && err.message ? err.message : err), true);
+  }
+}
+
+async function shareSample3DPreviewFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.sharePreview !== "function") return;
+  const p = window.__jarvisLastPreview;
+  if (!p || !p.fileName) {
+    renderSample3DPreviewCard(null, "⚠ No verified preview video is available to share.", true);
+    return;
+  }
+  try {
+    const res = await window.jarvisTaskEngine.sharePreview(getActiveProjectId(), p.fileName);
+    if (res && res.ok) {
+      renderSample3DPreviewCard(p, "Share chooser opened for " + p.fileName, false);
+    } else {
+      renderSample3DPreviewCard(p, "Share failed: " + ((res && res.detail) || "Unknown error"), true);
+    }
+  } catch (err) {
+    renderSample3DPreviewCard(p, "Share error: " + String(err && err.message ? err.message : err), true);
+  }
+}
+
+async function saveSample3DPreviewToGalleryFromDashboard() {
+  if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.savePreviewToGallery !== "function") return;
+  const p = window.__jarvisLastPreview;
+  if (!p || !p.fileName) {
+    renderSample3DPreviewCard(null, "⚠ No verified preview video is available to save.", true);
+    return;
+  }
+  const btn = document.getElementById("savePreviewGalleryBtn");
+  if (btn) btn.disabled = true;
+  renderSample3DPreviewCard(p, "Saving and verifying in Movies/JARVIS/Previews/...", false);
+  try {
+    const res = await window.jarvisTaskEngine.savePreviewToGallery(getActiveProjectId(), p.fileName);
+    if (res && res.ok) {
+      const updated = res.preview || Object.assign({}, p, {
+        galleryPath: res.galleryPath || p.galleryPath,
+        galleryUri: res.galleryUri || p.galleryUri,
+        galleryVerified: true,
+        galleryReusedExisting: Boolean(res.reusedExisting),
+        galleryError: ""
+      });
+      renderSample3DPreviewCard(updated, res.detail || "Saved to Gallery!", false);
+    } else {
+      renderSample3DPreviewCard(p, "Save to Gallery failed: " + ((res && res.detail) || "Unknown error"), true);
+    }
+  } catch (err) {
+    renderSample3DPreviewCard(p, "Save to Gallery error: " + String(err && err.message ? err.message : err), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function previewSample3DFromDashboard() {
   if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.previewSample3D !== "function") return;
   const box = document.getElementById("sample3dPreviewStatus");
+  const actions = document.getElementById("sample3dPreviewActions");
   if (box) {
     box.style.display = "block";
+    box.style.borderColor = "#0284c7";
+    box.style.background = "#082f49";
     box.textContent = "⏳ 3–5 representative scenes का non-destructive Sample 3D Quality Preview तैयार हो रहा है... Main project सुरक्षित है।";
   }
+  if (actions) actions.style.display = "none";
   try {
     const input = window.prompt("Optional: 3–5 scene numbers comma से लिखें (जैसे 1, 15, 60) या auto-select के लिए खाली छोड़ें:", "");
     if (input === null) {
-      if (box) box.style.display = "none";
+      if (window.__jarvisLastPreview) {
+        renderSample3DPreviewCard(window.__jarvisLastPreview, "Verified Quality Preview ready", false);
+      } else if (box) {
+        box.style.display = "none";
+      }
       return;
     }
     const scenes = input.trim()
       ? input.split(",").map(s => parseInt(s.trim(), 10)).filter(n => Number.isFinite(n) && n > 0).slice(0, 5)
       : [];
     const res = await window.jarvisTaskEngine.previewSample3D(getActiveProjectId(), scenes);
-    if (box) {
-      if (res && res.ok && res.preview) {
-        const p = res.preview;
-        const picked = Array.isArray(p.selectedScenes) ? p.selectedScenes.map(s => "S" + s.sceneNumber + " (" + s.category + ")").join(", ") : "";
-        box.textContent = "✅ Quality Preview तैयार: " + (p.fileName || "preview.mp4") +
-          " (" + ((p.durationMs || 0) / 1000).toFixed(1) + "s, " + (p.width || 1920) + "×" + (p.height || 1080) + ", 30 FPS)" +
-          (picked ? " | Scenes: " + picked : "") +
-          (p.qualitySummary ? " | " + p.qualitySummary : "") +
-          " | Main project और पुरानी MP4 सुरक्षित हैं।";
-      } else {
-        box.textContent = "⚠ Preview विफल: " + ((res && res.detail) ? res.detail : "Unknown error");
-      }
+    if (res && res.ok && res.preview) {
+      const p = res.preview;
+      const note = "Quality Preview Ready" + (p.qualitySummary ? " · " + p.qualitySummary : "");
+      renderSample3DPreviewCard(p, note, false);
+    } else {
+      renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + ((res && res.detail) ? res.detail : "Unknown error"), true);
     }
   } catch (err) {
-    if (box) box.textContent = "⚠ Preview त्रुटि: " + String(err && err.message ? err.message : err);
+    renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview त्रुटि: " + String(err && err.message ? err.message : err), true);
   }
 }
 
@@ -2513,6 +2682,10 @@ function applyLoadedProjectToUi(res) {
     if (typeof window.renderWorkflowArtifactsSummary === "function") {
       window.renderWorkflowArtifactsSummary(res.workflowArtifacts || null, "", Boolean(res.workflowArtifacts), res.flowReport || null);
     }
+    clearSample3DPreviewCard();
+    if (typeof loadLatestPreviewFromDashboard === "function") {
+      loadLatestPreviewFromDashboard(res.project.projectId);
+    }
     if (statusEl) {
       if (res.recoveredFromBackup) {
         statusEl.innerText = "🛡️ Primary file क्षतिग्रस्त थी — Verified .bak Backup से Project सुरक्षित Recover हो गया (" + res.project.projectId + ")!";
@@ -2551,6 +2724,7 @@ async function createNewProjectFromDashboard() {
       if (typeof window.renderWorkflowArtifactsSummary === "function") {
         window.renderWorkflowArtifactsSummary(null, "नया Project तैयार है (" + res.project.projectId + ")।", true);
       }
+      clearSample3DPreviewCard();
       renderProjectsSelectorOptions(res.projects, res.project.projectId);
       if (statusEl) statusEl.innerText = "🆕 नया Project बनाया गया (" + res.project.projectId + ")। अपनी Hindi Script और Voice-over जोड़ें।";
       if (autosaveEl) autosaveEl.innerText = "Script autosave इस नए Project के लिए तैयार है।";

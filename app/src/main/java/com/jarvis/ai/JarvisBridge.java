@@ -111,6 +111,10 @@ public class JarvisBridge {
     public static final String ACTION_SWITCH_VIDEO_MODE = "switchVideoMode";
     public static final String ACTION_REEDIT_FINAL_VIDEO = "reeditFinalVideo";
     public static final String ACTION_PREVIEW_SAMPLE3D = "previewSample3D";
+    public static final String ACTION_GET_LATEST_PREVIEW = "getLatestPreview";
+    public static final String ACTION_PLAY_PREVIEW = "playPreview";
+    public static final String ACTION_SHARE_PREVIEW = "sharePreview";
+    public static final String ACTION_SAVE_PREVIEW_TO_GALLERY = "savePreviewToGallery";
     public static final String ACTION_SKIP_FLOW_SCENE = "skipFlowScene";
     public static final String ACTION_GET_FLOW_REPORT = "getFlowReport";
 
@@ -185,6 +189,10 @@ public class JarvisBridge {
         actions.add(ACTION_SWITCH_VIDEO_MODE);
         actions.add(ACTION_REEDIT_FINAL_VIDEO);
         actions.add(ACTION_PREVIEW_SAMPLE3D);
+        actions.add(ACTION_GET_LATEST_PREVIEW);
+        actions.add(ACTION_PLAY_PREVIEW);
+        actions.add(ACTION_SHARE_PREVIEW);
+        actions.add(ACTION_SAVE_PREVIEW_TO_GALLERY);
         actions.add(ACTION_SKIP_FLOW_SCENE);
         actions.add(ACTION_GET_FLOW_REPORT);
         SUPPORTED_ACTIONS = Collections.unmodifiableSet(actions);
@@ -854,6 +862,22 @@ public class JarvisBridge {
                 }
                 case ACTION_PREVIEW_SAMPLE3D: {
                     handlePreviewSample3D(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_GET_LATEST_PREVIEW: {
+                    handleGetLatestPreview(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_PLAY_PREVIEW: {
+                    handlePlayPreview(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_SHARE_PREVIEW: {
+                    handleSharePreview(json,requestId,action,replyProxy);
+                    return;
+                }
+                case ACTION_SAVE_PREVIEW_TO_GALLERY: {
+                    handleSavePreviewToGallery(json,requestId,action,replyProxy);
                     return;
                 }
                 case ACTION_SWITCH_VIDEO_MODE: {
@@ -2374,6 +2398,137 @@ public class JarvisBridge {
                 deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_FAILED","Quality Preview failed: "+e.getMessage()));
             }
         });
+    }
+
+    private void handleGetLatestPreview(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                JSONObject recovered=Sample4PreviewAccessService.recoverLatestPreview(repo,new ArtifactVerifier(),id);
+                String status=recovered!=null?"PREVIEW_READY":"PREVIEW_NOT_FOUND";
+                String detail=recovered!=null
+                    ?recovered.optString("detail","Verified preview video ready: "+recovered.optString("fileName","preview.mp4"))
+                    :"No verified preview video found for this project yet.";
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,status,detail,runtime.getTaskEngine().getSnapshot());
+                try{
+                    resp.put("projectId",id);
+                    resp.put("preview",recovered!=null?recovered:JSONObject.NULL);
+                }catch(JSONException ignored){}
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PREVIEW_LOOKUP_FAILED","Could not check preview videos: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handlePlayPreview(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final String requestedFile=boundText(json.optString("fileName",""),128);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                File previewFile=Sample4PreviewAccessService.resolveVerifiedPreviewFile(repo,new ArtifactVerifier(),id,requestedFile);
+                Intent playIntent=Sample4PreviewAccessService.buildPlayIntent(activity,id,previewFile,previewFile.getName());
+                launchActivityOnUiThread(playIntent);
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,"PLAYER_OPENED",
+                    "Playing preview: "+previewFile.getName(),runtime.getTaskEngine().getSnapshot());
+                try{
+                    resp.put("projectId",id);
+                    resp.put("fileName",previewFile.getName());
+                }catch(JSONException ignored){}
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"PLAY_PREVIEW_FAILED","Could not play preview video: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handleSharePreview(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final String requestedFile=boundText(json.optString("fileName",""),128);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                File previewFile=Sample4PreviewAccessService.resolveVerifiedPreviewFile(repo,new ArtifactVerifier(),id,requestedFile);
+                Intent chooser=Sample4PreviewAccessService.buildShareIntent(activity,previewFile,previewFile.getName());
+                launchActivityOnUiThread(chooser);
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,"SHARE_OPENED",
+                    "Share chooser opened for "+previewFile.getName(),runtime.getTaskEngine().getSnapshot());
+                try{
+                    resp.put("projectId",id);
+                    resp.put("fileName",previewFile.getName());
+                }catch(JSONException ignored){}
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"SHARE_PREVIEW_FAILED","Could not share preview video: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void handleSavePreviewToGallery(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {
+        final String requestedId=boundText(json.optString("projectId",""),64);
+        final String requestedFile=boundText(json.optString("fileName",""),128);
+        ioExecutor.execute(()->{
+            try{
+                JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                ProjectRepository repo=runtime.getProjectRepository();
+                ArtifactVerifier verifier=new ArtifactVerifier();
+                String id=requestedId.isEmpty()?repo.getActiveProjectId():requestedId;
+                File previewFile=Sample4PreviewAccessService.resolveVerifiedPreviewFile(repo,verifier,id,requestedFile);
+                String sha=ProjectRepository.computeSha256Hex(previewFile);
+                Sample4PreviewGalleryPublisher.PublishResult pub=
+                    new Sample4PreviewGalleryPublisher(activity).publish(previewFile,previewFile.getName(),sha);
+                Sample4PreviewAccessService.persistGalleryResult(repo,id,previewFile.getName(),pub);
+                JSONObject updated=Sample4PreviewAccessService.recoverLatestPreview(repo,verifier,id);
+                String status=pub.reusedExisting?"GALLERY_ALREADY_SAVED":"GALLERY_SAVED";
+                String detail=pub.reusedExisting
+                    ?"Already saved in Gallery (no duplicate created): "+pub.relativePath
+                    :"Saved and verified in Gallery: "+pub.relativePath+" ("+pub.width+"x"+pub.height+", "+(pub.durationMs/1000L)+"s)";
+                JSONObject resp=buildTaskControlPayload(requestId,action,true,status,detail,runtime.getTaskEngine().getSnapshot());
+                try{
+                    resp.put("projectId",id);
+                    resp.put("fileName",previewFile.getName());
+                    resp.put("galleryPath",pub.relativePath);
+                    resp.put("galleryUri",pub.uri);
+                    resp.put("reusedExisting",pub.reusedExisting);
+                    if(updated!=null)resp.put("preview",updated);
+                }catch(JSONException ignored){}
+                deliverResponse(replyProxy,resp);
+            }catch(Exception e){
+                deliverResponse(replyProxy,buildErrorPayload(requestId,action,"SAVE_GALLERY_FAILED","Could not save preview to Gallery: "+e.getMessage()));
+            }
+        });
+    }
+
+    private void launchActivityOnUiThread(Intent intent) throws Exception {
+        final java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<Exception> err=new java.util.concurrent.atomic.AtomicReference<>(null);
+        activity.runOnUiThread(()->{
+            try{
+                if(activity.isFinishing()||activity.isDestroyed()){
+                    err.set(new IllegalStateException("App screen is not active."));
+                    return;
+                }
+                activity.startActivity(intent);
+            }catch(Exception e){
+                err.set(e);
+            }finally{
+                latch.countDown();
+            }
+        });
+        if(!latch.await(3L,java.util.concurrent.TimeUnit.SECONDS)){
+            throw new IllegalStateException("Timed out waiting to open screen.");
+        }
+        if(err.get()!=null){
+            throw err.get();
+        }
     }
 
     private void handleSwitchVideoMode(JSONObject json,String requestId,String action,JavaScriptReplyProxy replyProxy) {

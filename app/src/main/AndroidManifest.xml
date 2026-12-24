@@ -28,6 +28,10 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="image/*" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="video/mp4" />
+        </intent>
     </queries>
 
     <application
@@ -56,6 +60,22 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity="com.jarvis.ai.clipboard_capture" />
+
+        <activity
+            android:name=".PreviewVideoPlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.jarvis.ai.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/jarvis_file_paths" />
+        </provider>
 
         <service
             android:name=".JarvisAccessibilityService"

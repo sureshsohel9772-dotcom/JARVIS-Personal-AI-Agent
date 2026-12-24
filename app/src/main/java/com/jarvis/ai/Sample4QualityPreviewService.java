@@ -91,10 +91,25 @@ final class Sample4QualityPreviewService {
         final List<SelectedScene> selectedScenes;
         final Sample4QualityReport qualityReport;
         final String detail;
+        final String projectId;
+        final long fileSizeBytes;
+        final String galleryUri;
+        final String galleryPath;
+        final boolean galleryVerified;
+        final String galleryError;
 
         PreviewResult(boolean ok, String fileName, String relativePath, String sha256,
                       long durationMs, List<SelectedScene> selectedScenes,
                       Sample4QualityReport qualityReport, String detail) {
+            this(ok, fileName, relativePath, sha256, durationMs, selectedScenes, qualityReport,
+                detail, "", 0L, "", "", false, "");
+        }
+
+        PreviewResult(boolean ok, String fileName, String relativePath, String sha256,
+                      long durationMs, List<SelectedScene> selectedScenes,
+                      Sample4QualityReport qualityReport, String detail,
+                      String projectId, long fileSizeBytes, String galleryUri,
+                      String galleryPath, boolean galleryVerified, String galleryError) {
             this.ok = ok;
             this.fileName = fileName;
             this.relativePath = relativePath;
@@ -103,22 +118,35 @@ final class Sample4QualityPreviewService {
             this.selectedScenes = selectedScenes;
             this.qualityReport = qualityReport;
             this.detail = detail;
+            this.projectId = projectId == null ? "" : projectId;
+            this.fileSizeBytes = fileSizeBytes;
+            this.galleryUri = galleryUri == null ? "" : galleryUri;
+            this.galleryPath = galleryPath == null ? "" : galleryPath;
+            this.galleryVerified = galleryVerified;
+            this.galleryError = galleryError == null ? "" : galleryError;
         }
 
         JSONObject toJson() {
             JSONObject o = new JSONObject();
             try {
                 o.put("ok", ok);
+                o.put("verified", ok);
                 o.put("nonDestructive", true);
+                o.put("projectId", projectId);
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
                 o.put("relativePath", relativePath);
                 o.put("sha256", sha256);
+                o.put("fileSizeBytes", fileSizeBytes);
                 o.put("durationMs", durationMs);
                 o.put("width", Sample4PagePlan.WIDTH);
                 o.put("height", Sample4PagePlan.HEIGHT);
                 o.put("fps", 30);
+                o.put("galleryUri", galleryUri);
+                o.put("galleryPath", galleryPath);
+                o.put("galleryVerified", galleryVerified);
+                o.put("galleryError", galleryError);
                 o.put("detail", detail);
                 JSONArray scenesArr = new JSONArray();
                 for (SelectedScene s : selectedScenes) scenesArr.put(s.toJson());
@@ -365,10 +393,26 @@ final class Sample4QualityPreviewService {
                 throw new IOException("Preview MP4 verification failed: " + verified.detail);
             }
             String relPath = "artifacts/previews/" + name;
+            long sizeBytes = saved != null ? saved.length() : 0L;
+            String galleryUri = "", galleryPath = "", galleryErr = "";
+            boolean galleryVerified = false;
+            try {
+                Sample4PreviewGalleryPublisher.PublishResult pub =
+                    new Sample4PreviewGalleryPublisher(context).publish(saved, name, sha);
+                galleryUri = pub.uri;
+                galleryPath = pub.relativePath;
+                galleryVerified = true;
+            } catch (Exception pubEx) {
+                galleryErr = pubEx.getMessage() != null ? pubEx.getMessage() : "Gallery publish failed";
+            }
             String detail = String.format(Locale.ROOT,
-                "Non-destructive Sample 3D Quality Preview ready: %d scenes (%.1fs, 1920×1080, 30 FPS). Main project & previous MP4 untouched.",
-                chosen.size(), totalPreviewMs / 1000.0);
-            return new PreviewResult(true, name, relPath, sha, totalPreviewMs, chosen, qReport, detail);
+                "Non-destructive Sample 3D Quality Preview ready: %d scenes (%.1fs, 1920×1080, 30 FPS)%s. Main project & previous MP4 untouched.",
+                chosen.size(), totalPreviewMs / 1000.0,
+                galleryVerified ? (" · Saved to " + galleryPath) : "");
+            PreviewResult res = new PreviewResult(true, name, relPath, sha, totalPreviewMs, chosen, qReport, detail,
+                projectId, sizeBytes, galleryUri, galleryPath, galleryVerified, galleryErr);
+            Sample4PreviewAccessService.persistPreviewMetadata(repo, projectId, res.toJson());
+            return res;
         } finally {
             deleteRecursive(tempDir);
         }

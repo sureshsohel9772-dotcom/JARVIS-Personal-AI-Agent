@@ -147,13 +147,17 @@ final class Sample4QualityPreviewService {
                 o.put("nonDestructive", true);
                 o.put("projectId", projectId);
                 o.put("jobId", jobId);
-                o.put("apkVersion", "1.0.1019");
-                o.put("apkVersionCode", 1019);
-                o.put("previewVersionCode", 1019);
+                o.put("engineVersion", JarvisVersionInfo.ENGINE_VERSION);
+                o.put("engineVersionCode", JarvisVersionInfo.ENGINE_CODE);
+                o.put("apkVersion", qualityReport != null ? qualityReport.packageVersionName : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+                o.put("apkVersionCode", qualityReport != null ? qualityReport.packageVersionCode : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+                o.put("packageVersionName", qualityReport != null ? qualityReport.packageVersionName : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+                o.put("packageVersionCode", qualityReport != null ? qualityReport.packageVersionCode : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+                o.put("previewVersionCode", JarvisVersionInfo.ENGINE_CODE);
                 o.put("rendererVersion", Sample4PagePlan.MODE);
                 o.put("isRestoredLegacy", false);
                 o.put("isLegacyRenderer", false);
-                o.put("originLabel", "V1019 fresh preview (" + Sample4PagePlan.MODE + ")");
+                o.put("originLabel", "V1020 fresh preview (" + Sample4PagePlan.MODE + ")");
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
@@ -519,9 +523,14 @@ final class Sample4QualityPreviewService {
             long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
             qReport = qReport
                 .withRenderedFrameTraces(overlay.getRenderedTraces())
-                .withWordCounts(
+                .withWordCoverage(
                     alignCacheHit ? loadedAlign.totalWordCount : 0,
+                    alignCacheHit ? loadedAlign.recognizedWordCount : -1,
                     alignCacheHit ? loadedAlign.exactWordCount : 0
+                )
+                .withPackageVersion(
+                    JarvisVersionInfo.resolvePackageVersionCode(context),
+                    JarvisVersionInfo.resolvePackageVersionName(context)
                 )
                 .withSyncAndAlignmentMetrics(
                     peakHeapMb, freeStorageMb, elapsedMs, syncReport,
@@ -529,7 +538,7 @@ final class Sample4QualityPreviewService {
                     finalHoldMs, thermalStatus
                 );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1019_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1020_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }

@@ -217,15 +217,18 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1019_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1020_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
             boolean isFinal=i==plan.scenes.size()-1;
-            Sample4PagePlan.visibleCheckTimes(scene,Sample4MotionPlan.create(scene,scripts.get(i),
-                wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal),
-                timelines.get(scene.number),isFinal);
+            Sample4MotionPlan.Page pCheck=Sample4MotionPlan.create(scene,scripts.get(i),
+                wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
+            long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,pCheck);
+            if(Sample4PagePlan.scrollStart(scene,isFinal,authEnd)<scene.end){
+                Sample4PagePlan.visibleCheckTimes(scene,pCheck,timelines.get(scene.number),isFinal);
+            }
         }
         List<File> effectiveArtwork=prepared.effectiveImages.size()==artwork.size()?prepared.effectiveImages:artwork;
         List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
@@ -265,12 +268,17 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             }else if(!lastLongRenderedTraces.isEmpty()){
                 qualityReport=qualityReport.withRenderedFrameTraces(lastLongRenderedTraces);
             }
-            qualityReport=qualityReport.withSyncAndAlignmentMetrics(
-                lastPeakHeapMb,freeMb,elapsedMs,syncReport,
-                lastAlignmentModel,lastAlignmentCacheHit,lastCacheValidationReason,
-                lastAvgAlignmentConfidence,lastExactWordRatio,
-                finalHoldMs,thermal
-            );
+            qualityReport=qualityReport
+                .withPackageVersion(
+                    JarvisVersionInfo.resolvePackageVersionCode(ctx),
+                    JarvisVersionInfo.resolvePackageVersionName(ctx)
+                )
+                .withSyncAndAlignmentMetrics(
+                    lastPeakHeapMb,freeMb,elapsedMs,syncReport,
+                    lastAlignmentModel,lastAlignmentCacheHit,lastCacheValidationReason,
+                    lastAvgAlignmentConfidence,lastExactWordRatio,
+                    finalHoldMs,thermal
+                );
         }
     }
     private final Map<Integer,Sample4ArtworkOverlay.SceneTrace> lastLongRenderedTraces=new java.util.TreeMap<>();
@@ -282,7 +290,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
      * cached video stream to the exact global native visual clock, Vosk alignment fingerprint,
      * APK version, typography spec, and encoder settings. */
     private String renderClockKey(LocalFinalEditPlan plan,List<String> scripts,List<LongVideoExportPlan.Part> parts){
-        StringBuilder key=new StringBuilder("sample4-long-global-v5-1019|").append(Sample4PagePlan.MODE)
+        StringBuilder key=new StringBuilder("sample4-long-global-v6-1020|").append(Sample4PagePlan.MODE)
             .append('|').append(Sample4Typography.checkpointFingerprint())
             .append('|').append(lastAlignmentFingerprint)
             .append('|').append(LongVideoExportPlan.VIDEO_BITRATE).append('|').append(plan.duration);
@@ -292,9 +300,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             boolean isFinal=i==plan.scenes.size()-1;
             Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i),
                 wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
+            long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
             key.append('|').append(scene.number).append(':').append(scene.start).append(':').append(scene.end)
                 .append(':').append(scene.speechStart()).append(':').append(scene.speechEnd()).append(':')
-                .append(Sample4PagePlan.scrollStart(scene,isFinal)).append(':').append(page.headingAt);
+                .append(Sample4PagePlan.scrollStart(scene,isFinal,authEnd)).append(':').append(page.headingAt);
             for(Sample4MotionPlan.Beat beat:page.beats)key.append(';').append(beat.start).append(':')
                 .append(beat.fillEnd).append(':').append(beat.labelAt).append(':').append(beat.phraseEnd);
             Sample4SourceTimeline clock=timelines.get(scene.number);

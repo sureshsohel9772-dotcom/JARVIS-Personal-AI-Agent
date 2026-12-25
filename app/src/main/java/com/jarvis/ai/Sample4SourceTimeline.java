@@ -11,7 +11,11 @@ final class Sample4SourceTimeline {
             start=s;end=Math.max(s+1,e);
             fillAt=start+Math.round((end-start)*Sample4PagePlan.TRACE_FRACTION);
         }
-        float progress(long ms){return Math.max(0f,Math.min(1f,(ms-start)/(float)(end-start)));}
+        float progress(long ms){
+            if(ms<start)return 0f;
+            if(ms>=end)return 1f;
+            return Math.max(0.02f,(ms-start)/(float)(end-start));
+        }
     }
     final List<Reveal> reveals;
     final long[] labelAt;
@@ -23,7 +27,9 @@ final class Sample4SourceTimeline {
         return create(scene,page,layout,false);
     }
     static Sample4SourceTimeline create(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4ArtworkSlots.SourceLayout layout,boolean isFinalScene){
-        int n=page.beats.size();long scroll=Sample4PagePlan.scrollStart(scene,isFinalScene);
+        int n=page.beats.size();
+        long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
+        long scroll=Sample4PagePlan.scrollStart(scene,isFinalScene,authEnd);
         List<Reveal> result=new ArrayList<>(Collections.nCopies(layout.parts.size(),null));
         long[] labels=new long[n];
         for(int b=0;b<n;b++){
@@ -34,26 +40,34 @@ final class Sample4SourceTimeline {
             // Reserve a final readable hold where possible and divide the actual
             // spoken phrase interval among its source components, avoiding premature clustering.
             if(beat.usesVoskTiming()){
-                long phraseWindow=Math.max(beat.phraseEnd+180L,beat.start+Math.max(360L,indices.size()*360L));
-                next=Math.min(next,phraseWindow);
+                long phraseWindow=Math.max(beat.phraseEnd+120L,beat.start+Math.max(240L,indices.size()*260L));
+                next=Math.min(next,Math.max(beat.start+33L,phraseWindow));
             }else if(scene.clock!=null){
                 long phraseWindow=Math.max(beat.phraseEnd+120,beat.start+Math.max(240,indices.size()*220L));
                 next=Math.min(next,phraseWindow);
             }
             long span=Math.max(1,next-beat.start);
-            long reserve=Math.min(b==n-1?(isFinalScene?180:420):160,Math.max(0,span/6));
-            long available=Math.max(1,Math.min(span-reserve,scroll-beat.start-45));
+            long reserve=beat.usesVoskTiming()
+                ? Math.min(b==n-1?(isFinalScene?180:220):90,Math.max(0,span/6))
+                : Math.min(b==n-1?(isFinalScene?180:420):160,Math.max(0,span/6));
+            long endPad=scroll<scene.end?34L:17L;
+            long available=Math.max(1,Math.min(Math.max(1L,span-reserve),Math.max(1L,scroll-beat.start-endPad)));
             for(int j=0;j<indices.size();j++){
                 long start=beat.start+(available*j/indices.size());
                 long slotEnd=beat.start+(available*(j+1)/indices.size());
                 long slot=Math.max(1,slotEnd-start);
-                long duration=Math.min(beat.usesVoskTiming()?860:720,Math.max(1,slot-Math.min(110,slot/7)));
+                long duration=Math.min(beat.usesVoskTiming()?820:720,Math.max(1,slot-Math.min(90,slot/7)));
                 result.set(indices.get(j),new Reveal(start,Math.min(scroll,start+duration)));
             }
-            labels[b]=Math.max(beat.start,Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),beat.labelAt));
-            if(!indices.isEmpty()){
-                Reveal first=result.get(indices.get(0));
-                labels[b]=Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
+            if(beat.usesVoskTiming()){
+                // Single authoritative scheduler (V1020): icon and Hindi text reveal at the exact same cue frame.
+                labels[b]=beat.labelAt;
+            }else{
+                labels[b]=Math.max(beat.start,Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),beat.labelAt));
+                if(!indices.isEmpty()){
+                    Reveal first=result.get(indices.get(0));
+                    labels[b]=Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
+                }
             }
         }
         return new Sample4SourceTimeline(layout,result,labels);

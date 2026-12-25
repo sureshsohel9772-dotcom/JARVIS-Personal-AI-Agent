@@ -99,6 +99,7 @@ final class Sample4WordAlignmentStore {
         final double avgConfidence;
         final int exactWordCount;
         final int totalWordCount;
+        final int recognizedWordCount; // -1 when not recorded in legacy cache (never alias totalWordCount!)
         final long elapsedMs;
         final long peakHeapMb;
         final String thermalStatus;
@@ -113,7 +114,7 @@ final class Sample4WordAlignmentStore {
                         Map<Integer, SceneBoundary> sceneBoundaries) {
             this(schemaVersion, modelId, alignmentMethod, sourceAudioSha256, scriptSha256,
                 exactWordRatio, avgConfidence, elapsedMs, peakHeapMb, thermalStatus,
-                wordSpans, Collections.emptyMap(), sceneBoundaries, 0, 0);
+                wordSpans, Collections.emptyMap(), sceneBoundaries, 0, 0, -1);
         }
 
         LoadedAlignment(int schemaVersion, String modelId, String alignmentMethod,
@@ -124,7 +125,7 @@ final class Sample4WordAlignmentStore {
                         Map<Integer, SceneBoundary> sceneBoundaries) {
             this(schemaVersion, modelId, alignmentMethod, sourceAudioSha256, scriptSha256,
                 exactWordRatio, avgConfidence, elapsedMs, peakHeapMb, thermalStatus,
-                wordSpans, orderedWords, sceneBoundaries, 0, 0);
+                wordSpans, orderedWords, sceneBoundaries, 0, 0, -1);
         }
 
         LoadedAlignment(int schemaVersion, String modelId, String alignmentMethod,
@@ -134,6 +135,18 @@ final class Sample4WordAlignmentStore {
                         Map<Integer, List<AlignedWordEntry>> orderedWords,
                         Map<Integer, SceneBoundary> sceneBoundaries,
                         int exactWordCount, int totalWordCount) {
+            this(schemaVersion, modelId, alignmentMethod, sourceAudioSha256, scriptSha256,
+                exactWordRatio, avgConfidence, elapsedMs, peakHeapMb, thermalStatus,
+                wordSpans, orderedWords, sceneBoundaries, exactWordCount, totalWordCount, -1);
+        }
+
+        LoadedAlignment(int schemaVersion, String modelId, String alignmentMethod,
+                        String sourceAudioSha256, String scriptSha256, double exactWordRatio,
+                        double avgConfidence, long elapsedMs, long peakHeapMb, String thermalStatus,
+                        Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpans,
+                        Map<Integer, List<AlignedWordEntry>> orderedWords,
+                        Map<Integer, SceneBoundary> sceneBoundaries,
+                        int exactWordCount, int totalWordCount, int recognizedWordCount) {
             this.schemaVersion = schemaVersion;
             this.modelId = modelId == null ? "" : modelId;
             this.alignmentMethod = alignmentMethod == null ? "" : alignmentMethod;
@@ -156,6 +169,7 @@ final class Sample4WordAlignmentStore {
             }
             this.totalWordCount = totalWordCount > 0 ? totalWordCount : countedTotal;
             this.exactWordCount = exactWordCount > 0 ? exactWordCount : countedExact;
+            this.recognizedWordCount = recognizedWordCount >= 0 ? recognizedWordCount : -1;
         }
 
         /** Backward-compatible cache validation checking hashes & non-empty alignment spans. */
@@ -280,6 +294,9 @@ final class Sample4WordAlignmentStore {
         root.put("scriptSha256", scriptSha256);
         root.put("exactWordCount", alignment.exactWordCount);
         root.put("totalWordCount", alignment.totalWordCount);
+        if (alignment.recognizedWordCount >= 0) {
+            root.put("recognizedWordCount", alignment.recognizedWordCount);
+        }
         root.put("exactWordRatio", alignment.exactWordRatio);
         root.put("avgConfidence", alignment.avgConfidence);
         root.put("elapsedMs", elapsedMs);
@@ -434,7 +451,8 @@ final class Sample4WordAlignmentStore {
             orderedResult,
             boundsMap,
             root.optInt("exactWordCount", 0),
-            root.optInt("totalWordCount", 0)
+            root.optInt("totalWordCount", 0),
+            root.has("recognizedWordCount") ? root.optInt("recognizedWordCount", -1) : -1
         );
     }
 

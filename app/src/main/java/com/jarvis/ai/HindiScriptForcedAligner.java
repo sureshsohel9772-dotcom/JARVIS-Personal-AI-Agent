@@ -105,11 +105,18 @@ final class HindiScriptForcedAligner {
         final double avgConfidence;
         final int exactWordCount;
         final int totalWordCount;
+        final int recognizedWordCount;
         final List<SceneAlignment> scenes;
         final Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpanMap;
 
         FullAlignment(String method, String modelId, double exactWordRatio, double avgConfidence,
                       int exactWordCount, int totalWordCount, List<SceneAlignment> scenes,
+                      Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpanMap) {
+            this(method, modelId, exactWordRatio, avgConfidence, exactWordCount, totalWordCount, -1, scenes, wordSpanMap);
+        }
+
+        FullAlignment(String method, String modelId, double exactWordRatio, double avgConfidence,
+                      int exactWordCount, int totalWordCount, int recognizedWordCount, List<SceneAlignment> scenes,
                       Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpanMap) {
             this.method = method;
             this.modelId = modelId;
@@ -117,6 +124,7 @@ final class HindiScriptForcedAligner {
             this.avgConfidence = avgConfidence;
             this.exactWordCount = exactWordCount;
             this.totalWordCount = totalWordCount;
+            this.recognizedWordCount = recognizedWordCount;
             this.scenes = Collections.unmodifiableList(scenes);
             this.wordSpanMap = Collections.unmodifiableMap(wordSpanMap);
         }
@@ -519,6 +527,6 @@ final class HindiScriptForcedAligner {
             method = METHOD_ACOUSTIC_FALLBACK;
         }
         return new FullAlignment(method, modelId == null ? "" : modelId, globalRatio, globalConf,
-            exactCount, n, sceneAlignments, spanMap);
+            exactCount, n, m, sceneAlignments, spanMap);
     }
 }

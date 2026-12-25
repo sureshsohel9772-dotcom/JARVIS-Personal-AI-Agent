@@ -143,13 +143,13 @@ public class Sample4Version1019VerificationTest {
         MasterAudioVideoSync.SyncReport sync = new MasterAudioVideoSync.SyncReport(6600L, 6606L, 6L, 0, 0, 0, 280, 198, false);
         Sample4QualityReport verified = planned
             .withRenderedFrameTraces(traces)
-            .withWordCounts(4, 4)
+            .withWordCoverage(4, 4, 4)
             .withSyncAndAlignmentMetrics(82L, 2048L, 4500L, sync,
                 "vosk-model-small-hi-0.22", true, "VALID", 0.93, 1.0, 600L, "NONE");
 
         JSONObject j = verified.toJson();
-        assertEquals("1.0.1019", j.getString("apkVersion"));
-        assertEquals(1019, j.getInt("apkVersionCode"));
+        assertEquals("1.0.1520", j.getString("apkVersion"));
+        assertEquals(1520, j.getInt("apkVersionCode"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_RENDERED, j.getString("timingBasis"));
         assertTrue(j.getBoolean("withinTenMsSync"));
         assertTrue(j.getBoolean("withinOneFrameSync"));
@@ -170,8 +170,8 @@ public class Sample4Version1019VerificationTest {
         assertTrue(evs.getJSONObject(0).getBoolean("verifiedFromRenderedFrames"));
 
         String copyable = j.getString("copyableReport");
-        assertTrue(copyable.contains("JARVIS Quality Verification Report (V1019 / 1.0.1019)"));
-        assertTrue(copyable.contains("RENDERED_FRAME_VERIFIED"));
+        assertTrue(copyable.contains("JARVIS Quality Verification Report (V1020 | Package 1.0.1520 / versionCode=1520)"));
+        assertTrue(copyable.contains("RENDERED_CALLBACK_VERIFIED"));
         assertTrue(copyable.contains("S1_G1"));
         assertTrue(copyable.contains("FINAL_HOLD"));
     }
@@ -200,7 +200,7 @@ public class Sample4Version1019VerificationTest {
         assertTrue(assetHtml.contains("copySample3DQualityReportFromDashboard"));
         assertTrue(assetHtml.contains("qr.timingBasis || \"PLANNED_TIMELINE_ONLY\""));
         assertTrue(assetHtml.contains("\"Basis=\" + timingBasis"));
-        assertTrue(assetHtml.contains("V17 / 1019"));
+        assertTrue(assetHtml.contains("V17 / 1020"));
         assertTrue(assetHtml.contains("PASS ≤10ms target"));
 
         String manifest = new String(Files.readAllBytes(new File(root, "app/src/main/AndroidManifest.xml").toPath()), StandardCharsets.UTF_8);

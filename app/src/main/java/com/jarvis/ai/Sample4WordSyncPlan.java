@@ -186,6 +186,260 @@ final class Sample4WordSyncPlan {
         return null;
     }
 
+    private static final java.util.Set<String> COMMON_FUNCTION_WORDS = new java.util.HashSet<>(
+        java.util.Arrays.asList("में", "या", "और", "के", "की", "का", "से", "को", "पर", "ने",
+            "तो", "भी", "ही", "कि", "ये", "यह", "वो", "वह", "इस", "उस", "है", "हैं", "था", "थी", "थे",
+            "of", "to", "in", "on", "or", "and", "the", "a", "an", "is", "are")
+    );
+
+    /** Authoritative monotonic Vosk cue shared by icon scheduling, text scheduling, and reporting. */
+    static final class ClauseSemanticAnchor {
+        final long cueStartMs;
+        final long cueEndMs;
+        final long clauseEndMs;
+        final int matchedCount;
+        final int targetCount;
+        final double confidence;
+        final int rangeStartIdx;
+        final int rangeEndIdx;
+        final int nextCursor;
+
+        ClauseSemanticAnchor(long cueStartMs, long cueEndMs, long clauseEndMs,
+                             int matchedCount, int targetCount, double confidence,
+                             int rangeStartIdx, int rangeEndIdx, int nextCursor) {
+            this.cueStartMs = cueStartMs;
+            this.cueEndMs = Math.max(cueStartMs, cueEndMs);
+            this.clauseEndMs = Math.max(this.cueEndMs, clauseEndMs);
+            this.matchedCount = Math.max(0, matchedCount);
+            this.targetCount = Math.max(0, targetCount);
+            this.confidence = Math.max(0.0, Math.min(1.0, Double.isFinite(confidence) ? confidence : 0.0));
+            this.rangeStartIdx = rangeStartIdx;
+            this.rangeEndIdx = rangeEndIdx;
+            this.nextCursor = Math.max(0, nextCursor);
+        }
+    }
+
+    /**
+     * Single authoritative Vosk phrase locator (V1020):
+     * 1. Locates the beat's FULL clause monotonically inside `orderedEntries` via sliding-window
+     *    normalized token matching so a lone repeated stopword ("में", "या", "के", ...) can NEVER
+     *    drag an illustration back to an earlier unrelated occurrence.
+     * 2. Inside that exact clause window `[rangeStartIdx..rangeEndIdx]`, matches `semanticWords`
+     *    (or the first meaningful content token if suppressed) so icons and Hindi text lock to
+     *    the exact same spoken cue.
+     */
+    static ClauseSemanticAnchor resolveClauseAndSemanticAnchor(
+        String clauseText,
+        List<String> semanticWords,
+        List<Sample4WordAlignmentStore.AlignedWordEntry> orderedEntries,
+        Map<String, AlignedSpan> fallbackMap,
+        int minCursor,
+        long preferredStartMs,
+        long sceneStart,
+        long sceneEnd
+    ) {
+        List<String> clauseTokens = HindiScriptForcedAligner.tokenizeOriginal(clauseText);
+        if (orderedEntries != null && !orderedEntries.isEmpty() && !clauseTokens.isEmpty()) {
+            List<String> clauseNorms = new ArrayList<>(clauseTokens.size());
+            for (String t : clauseTokens) {
+                String n = HindiScriptForcedAligner.normalizeToken(t);
+                if (!n.isEmpty()) clauseNorms.add(n);
+            }
+            if (!clauseNorms.isEmpty()) {
+                int[] win = findBestClauseWindow(clauseNorms, orderedEntries, Math.max(0, minCursor), preferredStartMs);
+                // If forward search found fewer than 2 matches on a multi-word clause, try full-scene search
+                // (still requiring >=2 ordered matches so a lone stopword can never steal the beat).
+                if ((win == null || (clauseNorms.size() >= 2 && win[2] < 2)) && minCursor > 0) {
+                    int[] fullWin = findBestClauseWindow(clauseNorms, orderedEntries, 0, preferredStartMs);
+                    if (fullWin != null && (win == null || fullWin[2] > win[2])) {
+                        win = fullWin;
+                    }
+                }
+                int minRequired = clauseNorms.size() >= 2 ? 2 : 1;
+                if (win != null && win[2] >= minRequired) {
+                    int rStart = win[0];
+                    int rEnd = win[1];
+                    long clauseEnd = orderedEntries.get(rEnd).endMs;
+                    for (int idx = rStart; idx <= rEnd; idx++) {
+                        Sample4WordAlignmentStore.AlignedWordEntry e = orderedEntries.get(idx);
+                        if (e != null && e.exactWord && e.endMs > clauseEnd) clauseEnd = e.endMs;
+                    }
+                    clauseEnd = Math.max(sceneStart, Math.min(clauseEnd, sceneEnd));
+
+                    // Step 2: match semantic display words STRICTLY inside [rStart..rEnd].
+                    long semStart = Long.MAX_VALUE, semEnd = -1L;
+                    int semMatched = 0;
+                    double confSum = 0.0;
+                    int targetCount = 0;
+                    if (semanticWords != null && !semanticWords.isEmpty()) {
+                        targetCount = semanticWords.size();
+                        int cur = rStart;
+                        for (String sw : semanticWords) {
+                            String sn = HindiScriptForcedAligner.normalizeToken(sw);
+                            if (sn.isEmpty()) continue;
+                            for (int idx = cur; idx <= rEnd; idx++) {
+                                Sample4WordAlignmentStore.AlignedWordEntry e = orderedEntries.get(idx);
+                                if (e != null && e.exactWord && sn.equals(e.normalizedWord)) {
+                                    semStart = Math.min(semStart, e.startMs);
+                                    semEnd = Math.max(semEnd, e.endMs);
+                                    confSum += e.confidence;
+                                    semMatched++;
+                                    cur = idx + 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Fallback inside the exact verified clause window: use first content token (skip leading stopwords).
+                    if (semMatched == 0 || semStart == Long.MAX_VALUE) {
+                        for (int idx = rStart; idx <= rEnd; idx++) {
+                            Sample4WordAlignmentStore.AlignedWordEntry e = orderedEntries.get(idx);
+                            if (e == null || !e.exactWord) continue;
+                            if (!COMMON_FUNCTION_WORDS.contains(e.normalizedWord)) {
+                                semStart = e.startMs;
+                                semEnd = e.endMs;
+                                confSum = e.confidence;
+                                semMatched = 1;
+                                targetCount = Math.max(1, targetCount);
+                                break;
+                            }
+                        }
+                        if (semMatched == 0) {
+                            for (int idx = rStart; idx <= rEnd; idx++) {
+                                Sample4WordAlignmentStore.AlignedWordEntry e = orderedEntries.get(idx);
+                                if (e != null && e.exactWord) {
+                                    semStart = e.startMs;
+                                    semEnd = e.endMs;
+                                    confSum = e.confidence;
+                                    semMatched = 1;
+                                    targetCount = Math.max(1, targetCount);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (semMatched > 0 && semStart < Long.MAX_VALUE) {
+                        long clampedS = Math.max(sceneStart, Math.min(semStart, sceneEnd));
+                        long clampedE = Math.max(clampedS + 40L, Math.min(semEnd, sceneEnd));
+                        return new ClauseSemanticAnchor(clampedS, clampedE, clauseEnd,
+                            semMatched, Math.max(semMatched, targetCount), confSum / semMatched,
+                            rStart, rEnd, Math.min(orderedEntries.size(), rEnd + 1));
+                    }
+                }
+            }
+        }
+        // Fallback when orderedEntries is empty or clause could not match contiguously:
+        // try exact semanticWords lookup from fallbackMap (never leading raw stopwords!).
+        List<String> lookupTokens = (semanticWords != null && !semanticWords.isEmpty())
+            ? semanticWords : clauseTokens;
+        if (fallbackMap != null && !fallbackMap.isEmpty() && !lookupTokens.isEmpty()) {
+            long minS = Long.MAX_VALUE, maxE = -1L;
+            int matched = 0;
+            double confSum = 0.0;
+            for (String w : lookupTokens) {
+                AlignedSpan sp = lookupSpan(fallbackMap, w);
+                if (sp != null && sp.exactWord) {
+                    long s = Math.max(sceneStart, Math.min(sp.startMs, sceneEnd));
+                    long e = Math.max(s + 40L, Math.min(sp.endMs, sceneEnd));
+                    minS = Math.min(minS, s);
+                    maxE = Math.max(maxE, e);
+                    confSum += sp.confidence;
+                    matched++;
+                }
+            }
+            if (matched > 0 && minS < Long.MAX_VALUE) {
+                return new ClauseSemanticAnchor(minS, maxE, maxE, matched, lookupTokens.size(),
+                    confSum / matched, -1, -1, Math.max(0, minCursor));
+            }
+        }
+        return null;
+    }
+
+    /** Returns {firstMatchedIdx, lastMatchedIdx, matchedCount, spanPenalty} or null. */
+    private static int[] findBestClauseWindow(
+        List<String> clauseNorms,
+        List<Sample4WordAlignmentStore.AlignedWordEntry> orderedEntries,
+        int startFrom,
+        long preferredStartMs
+    ) {
+        int total = orderedEntries.size();
+        if (startFrom >= total || clauseNorms.isEmpty()) return null;
+        int bestMatches = 0, bestPenalty = Integer.MAX_VALUE;
+        long bestDist = Long.MAX_VALUE;
+        int bestFirst = -1, bestLast = -1;
+        int maxLookahead = clauseNorms.size() + 6;
+        String firstClause = clauseNorms.get(0);
+        for (int cand = startFrom; cand < total; cand++) {
+            Sample4WordAlignmentStore.AlignedWordEntry ce = orderedEntries.get(cand);
+            if (ce == null) continue;
+            // Quick skip: candidate should match one of the first few tokens in the clause.
+            int ciStart = -1;
+            int firstSearchLimit = Math.min(clauseNorms.size(), 3);
+            for (int ci = 0; ci < firstSearchLimit; ci++) {
+                if (clauseNorms.get(ci).equals(ce.normalizedWord)) {
+                    ciStart = ci;
+                    break;
+                }
+            }
+            if (ciStart < 0 && !firstClause.equals(ce.normalizedWord)) continue;
+            int cursor = cand;
+            int clausePos = Math.max(0, ciStart);
+            int matches = 0, firstIdx = -1, lastIdx = -1, gapPenalty = 0;
+            int limit = Math.min(total, cand + maxLookahead);
+            while (clausePos < clauseNorms.size() && cursor < limit) {
+                String target = clauseNorms.get(clausePos);
+                int found = -1;
+                int wLim = Math.min(limit, cursor + 4);
+                for (int j = cursor; j < wLim; j++) {
+                    Sample4WordAlignmentStore.AlignedWordEntry e = orderedEntries.get(j);
+                    if (e != null && target.equals(e.normalizedWord)) {
+                        found = j;
+                        break;
+                    }
+                }
+                if (found >= 0) {
+                    if (firstIdx < 0) firstIdx = found;
+                    else gapPenalty += Math.max(0, found - cursor);
+                    lastIdx = found;
+                    cursor = found + 1;
+                    matches++;
+                }
+                clausePos++;
+            }
+            if (matches == 0 || firstIdx < 0) continue;
+            long dist = Math.abs(orderedEntries.get(firstIdx).startMs - preferredStartMs);
+            boolean better = matches > bestMatches
+                || (matches == bestMatches && gapPenalty < bestPenalty)
+                || (matches == bestMatches && gapPenalty == bestPenalty && dist < bestDist);
+            if (better) {
+                bestMatches = matches;
+                bestPenalty = gapPenalty;
+                bestDist = dist;
+                bestFirst = firstIdx;
+                bestLast = lastIdx;
+            }
+        }
+        if (bestMatches == 0 || bestFirst < 0) return null;
+        return new int[]{bestFirst, bestLast, bestMatches, bestPenalty};
+    }
+
+    /** Matches an ordered sequence of words strictly inside an authoritative clause window when provided. */
+    static List<AlignedSpan> matchOrderedSpansInRange(
+        List<String> targetWords,
+        List<Sample4WordAlignmentStore.AlignedWordEntry> orderedEntries,
+        Map<String, AlignedSpan> fallbackMap,
+        long preferredStartMs,
+        int rangeStartIdx,
+        int rangeEndIdx
+    ) {
+        if (orderedEntries != null && !orderedEntries.isEmpty()
+            && rangeStartIdx >= 0 && rangeEndIdx >= rangeStartIdx && rangeEndIdx < orderedEntries.size()) {
+            List<Sample4WordAlignmentStore.AlignedWordEntry> slice = orderedEntries.subList(rangeStartIdx, rangeEndIdx + 1);
+            return matchOrderedSpans(targetWords, slice, null, preferredStartMs);
+        }
+        return matchOrderedSpans(targetWords, orderedEntries, fallbackMap, preferredStartMs);
+    }
+
     /** Matches an ordered sequence of words against ordered word entries starting near searchFromIdx. */
     static List<AlignedSpan> matchOrderedSpans(
         List<String> targetWords,
@@ -314,6 +568,26 @@ final class Sample4WordSyncPlan {
         Map<String, AlignedSpan> externalTimestamps,
         List<Sample4WordAlignmentStore.AlignedWordEntry> orderedEntries
     ) {
+        return buildForPhraseWithAnchor(selectedWords, scene, beatStartMs, beatPhraseEndMs, scrollStartMs,
+            originalScript, beatOffset, beatHighlighted, isVerbatimSpoken, externalTimestamps, orderedEntries, -1, -1);
+    }
+
+    /** Authoritative V1020 alignment builder locked to the beat's exact monotonic clause window `[rangeStartIdx..rangeEndIdx]`. */
+    static Sample4WordSyncPlan buildForPhraseWithAnchor(
+        List<String> selectedWords,
+        LocalFinalEditPlan.Scene scene,
+        long beatStartMs,
+        long beatPhraseEndMs,
+        long scrollStartMs,
+        String originalScript,
+        int beatOffset,
+        boolean beatHighlighted,
+        boolean isVerbatimSpoken,
+        Map<String, AlignedSpan> externalTimestamps,
+        List<Sample4WordAlignmentStore.AlignedWordEntry> orderedEntries,
+        int rangeStartIdx,
+        int rangeEndIdx
+    ) {
         boolean acoustic = scene != null && scene.clock != null && scene.clock.usable();
         String baseMode = acoustic ? MODE_ACOUSTIC_PAUSE_ASSISTED : MODE_PHRASE_FALLBACK;
         String baseConf = acoustic ? CONFIDENCE_MEDIUM : CONFIDENCE_LOW;
@@ -332,7 +606,7 @@ final class Sample4WordSyncPlan {
         boolean hasExternal = (externalTimestamps != null && !externalTimestamps.isEmpty())
             || (orderedEntries != null && !orderedEntries.isEmpty());
         List<AlignedSpan> matchedSpans = hasExternal
-            ? matchOrderedSpans(selectedWords, orderedEntries, externalTimestamps, beatStartMs)
+            ? matchOrderedSpansInRange(selectedWords, orderedEntries, externalTimestamps, beatStartMs, rangeStartIdx, rangeEndIdx)
             : Collections.emptyList();
 
         // Non-verbatim summarized labels: anchor the phrase to genuine Vosk spans if ANY word matches,

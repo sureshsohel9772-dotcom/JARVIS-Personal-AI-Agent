@@ -12,8 +12,9 @@ final class Sample4MotionPlan {
         final boolean adaptive;
         final long start, fillEnd, labelAt, phraseEnd;
         final String alignmentSource;
-        final long spokenStartMs, spokenEndMs, syncErrorMs;
+        final long spokenStartMs, spokenEndMs, syncErrorMs, semanticCueMs;
         final double matchConfidence;
+        final int orderedStartIdx, orderedEndIdx;
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
             this(i,l,o,s,f,t,false);
         }
@@ -21,18 +22,25 @@ final class Sample4MotionPlan {
             this(i,l,o,s,f,t,a,f);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe){
-            this(i,l,o,s,f,t,a,pe,Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED,s,pe,0L,0.0);
+            this(i,l,o,s,f,t,a,pe,Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED,s,pe,0L,0.0,-1,-1);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
              String alignSrc,long spokenStart,long spokenEnd,long syncErr){
-            this(i,l,o,s,f,t,a,pe,alignSrc,spokenStart,spokenEnd,syncErr,0.0);
+            this(i,l,o,s,f,t,a,pe,alignSrc,spokenStart,spokenEnd,syncErr,0.0,-1,-1);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
              String alignSrc,long spokenStart,long spokenEnd,long syncErr,double conf){
+            this(i,l,o,s,f,t,a,pe,alignSrc,spokenStart,spokenEnd,syncErr,conf,-1,-1);
+        }
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
+             String alignSrc,long spokenStart,long spokenEnd,long syncErr,double conf,
+             int ordStart,int ordEnd){
             icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;phraseEnd=pe;
             alignmentSource=alignSrc==null?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:alignSrc;
             spokenStartMs=spokenStart;spokenEndMs=Math.max(spokenStart,spokenEnd);syncErrorMs=Math.max(0L,syncErr);
+            semanticCueMs=spokenStart;
             matchConfidence=Math.max(0.0,Math.min(1.0,Double.isFinite(conf)?conf:0.0));
+            orderedStartIdx=ordStart;orderedEndIdx=ordEnd;
         }
         boolean usesVoskTiming(){
             return Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(alignmentSource)
@@ -225,8 +233,9 @@ final class Sample4MotionPlan {
                        boolean isFinalScene){
         String s=LocalFinalEditPlan.normalize(original);
         long span=scene.end-scene.start;
+        long authSpeechEnd=Sample4PagePlan.authoritativeSpeechEnd(scene, orderedWords);
         long first=Sample4PagePlan.firstReveal(scene);
-        long scroll=Sample4PagePlan.scrollStart(scene, isFinalScene);
+        long scroll=Sample4PagePlan.scrollStart(scene, isFinalScene, authSpeechEnd);
         List<Match> matches=new ArrayList<>();
         String heading="";
         Matcher h=HEADING.matcher(s);
@@ -322,77 +331,111 @@ final class Sample4MotionPlan {
         // Do not pull the final keywords forward by an entire animation window.
         long finishReserve=Math.min(240,Math.max(100,step/5));
         long last=Math.max(first,scroll-finishReserve);
-        // V1019: resolve Vosk spans first so we never pull earlier beats backwards or delay genuine spoken onsets!
-        List<long[]> voskSpans=new ArrayList<>(n);
+        // V1020: Single authoritative semantic reveal scheduler!
+        // Resolve every beat monotonically using contiguous clause matching + semantic display words
+        // so repeated stopwords ("में", "या", "के", ...) NEVER trigger premature icon reveals.
+        List<Sample4WordSyncPlan.ClauseSemanticAnchor> anchors=new ArrayList<>(n);
+        int orderedCursor=0;
         int voskBeatCount=0;
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             long estSpeech=phraseTarget(scene,s,match.start);
-            long[] vSpan=findBeatVoskSpan(match.label,estSpeech,scene.start,scroll,sceneWords,orderedWords);
-            voskSpans.add(vSpan);
-            if(vSpan!=null)voskBeatCount++;
-        }
-        boolean allBeatsVosk=n>0&&voskBeatCount==n;
-        long maxNaturalGap = allBeatsVosk
-            ? Math.min(120L, (last-first)/Math.max(1,n-1))
-            : (hasVosk ? Math.max(Sample4StyleProfile.MIN_REVEAL_GAP_MS, 420L) : Sample4StyleProfile.MIN_REVEAL_GAP_MS);
-        long gap=n<=1?0:Math.min(maxNaturalGap,(last-first)/(n-1));
-        List<Long> starts=new ArrayList<>();
-        for(int j=0;j<n;j++){
-            Match match=matches.get(j);
-            long estSpeech=phraseTarget(scene,s,match.start);
-            long[] vSpan=voskSpans.get(j);
-            long speech=vSpan!=null?vSpan[0]:estSpeech;
-            // Start crisp sketch gently ahead of spoken phrase (<=35ms with Vosk) so icon & label stay within 100-150ms.
-            long lead=vSpan!=null?Math.min(35L,Math.max(0L,step/14)):Math.min(65,Math.max(20,step/9));
-            long ideal=speech-(match.icon==null?0:lead);
-            long minStep=(vSpan!=null&&j>0&&voskSpans.get(j-1)!=null)?Math.min(gap,120L):gap;
-            long lower=j==0?first:starts.get(j-1)+minStep;
-            long upper=allBeatsVosk?Math.max(lower,last-(n-1-j)*Math.min(gap,80L)):last-(n-1-j)*gap;
-            long ts=Math.max(lower,Math.min(ideal,upper));
-            // Never drag a late Vosk-anchored Beat 0 prematurely back to `first` (fixes S100 premature reveal!).
-            if(j==0&&heading.isEmpty()){
-                if(vSpan==null&&(scene.clock==null||match.start==0)){
-                    ts=first;
-                }else if(vSpan!=null){
-                    ts=Math.max(first,Math.min(last,vSpan[0]-lead));
-                }
+            Sample4KeywordSelector.Selection semSel=Sample4KeywordSelector.selectSemantic(
+                match.label, s, true, false, null, null);
+            List<String> semWords=semSel!=null&&!semSel.words.isEmpty()?semSel.words:Collections.emptyList();
+            Sample4WordSyncPlan.ClauseSemanticAnchor anchor=
+                Sample4WordSyncPlan.resolveClauseAndSemanticAnchor(
+                    match.label, semWords, orderedWords, sceneWords,
+                    orderedCursor, estSpeech, scene.start, scene.end);
+            anchors.add(anchor);
+            if(anchor!=null){
+                voskBeatCount++;
+                if(anchor.nextCursor>orderedCursor)orderedCursor=anchor.nextCursor;
             }
-            starts.add(ts);
         }
-        List<Beat> beats=new ArrayList<>();
+        boolean anyVoskBeat=voskBeatCount>0;
+        long gap=n<=1?0:Math.min(Sample4StyleProfile.MIN_REVEAL_GAP_MS,(last-first)/(n-1));
+        List<Long> starts=new ArrayList<>(n);
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
-            long[] vSpan=voskSpans.get(j);
-            long ts=starts.get(j),next=j+1<n?starts.get(j+1):scroll;
-            long available=Math.max(1,next-ts-Math.min(hold,Math.max(25,(next-ts)/4)));
+            Sample4WordSyncPlan.ClauseSemanticAnchor anchor=anchors.get(j);
+            if(anchor!=null){
+                // Quantize verified Vosk semantic cue cleanly to 30 FPS (0..+33ms, NEVER early!).
+                // Zero legacy lead subtraction, zero 420ms forced spacing, zero finishReserve pull-back!
+                long cueCeiling=Math.max(scene.start,scroll-34L);
+                long quantized=Sample4PagePlan.frameAtOrAfter(Math.max(scene.start,Math.min(anchor.cueStartMs,cueCeiling)));
+                if(quantized>cueCeiling)quantized=cueCeiling;
+                if(j>0&&quantized<starts.get(j-1)+33L){
+                    quantized=Math.min(cueCeiling,starts.get(j-1)+33L);
+                }
+                starts.add(quantized);
+            }else{
+                long estSpeech=phraseTarget(scene,s,match.start);
+                long lead=Math.min(65,Math.max(20,step/9));
+                long ideal=estSpeech-(match.icon==null?0:lead);
+                long lower=j==0?first:starts.get(j-1)+gap;
+                // Do not let an unaligned beat push past a following Vosk-anchored beat.
+                long nextVoskCap=last-(n-1-j)*gap;
+                if(anyVoskBeat){
+                    for(int k=j+1;k<n;k++){
+                        if(anchors.get(k)!=null){
+                            nextVoskCap=Math.min(nextVoskCap,Math.max(lower,anchors.get(k).cueStartMs-33L));
+                            break;
+                        }
+                    }
+                }
+                long ts=Math.max(lower,Math.min(ideal,Math.max(lower,nextVoskCap)));
+                if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0)){
+                    ts=first;
+                }
+                starts.add(ts);
+            }
+        }
+        List<Beat> beats=new ArrayList<>(n);
+        for(int j=0;j<n;j++){
+            Match match=matches.get(j);
+            Sample4WordSyncPlan.ClauseSemanticAnchor anchor=anchors.get(j);
+            long ts=starts.get(j);
+            long next=j+1<n?starts.get(j+1):scroll;
+            long holdMin=anchor!=null?Math.min(180L,Math.max(17L,(next-ts)/5L)):Math.min(hold,Math.max(25L,(next-ts)/4L));
+            long available=Math.max(1L,next-ts-holdMin);
             boolean adaptive=match.icon==null&&!Sample4PagePlan.textOnly(s)&&n<=Sample4ArtworkSlots.MAX_SLOTS
                 &&match.label.codePoints().anyMatch(Character::isLetter);
             int components=new Beat(match.icon,match.label,match.start,ts,ts,ts,adaptive).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
-            long end=Math.min(Math.max(ts,scroll-45),ts+Math.min(available,desired));
-            long target=vSpan!=null?vSpan[0]:phraseTarget(scene,s,match.start);
-            long label=Math.max(ts,Math.min(target,end));
-            if(j==0&&heading.isEmpty()&&vSpan==null&&(scene.clock==null||match.start==0)){
-                label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+            // Adaptive drawing speed: finish drawing inside available window rather than shifting reveal earlier!
+            long tailPad=scroll<scene.end?34L:17L;
+            long endCeiling=Math.max(ts,scroll-tailPad);
+            long end=Math.min(endCeiling,ts+Math.min(available,desired));
+            long label;
+            if(anchor!=null){
+                // Icon and Hindi text share the EXACT same authoritative reveal timestamp!
+                label=Math.min(ts,Sample4PagePlan.labelLatest(scroll,ts));
+            }else{
+                long target=phraseTarget(scene,s,match.start);
+                label=Math.max(ts,Math.min(target,end));
+                if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0)){
+                    label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+                }
+                label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
             }
-            label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
             double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
-            long rawPhraseEnd=vSpan!=null?vSpan[1]:scene.phraseTime(endFraction);
-            long phraseCeiling=Math.max(ts,scroll-20L);
-            long phraseEnd=Math.max(Math.min(phraseCeiling,ts+60L),Math.min(phraseCeiling,rawPhraseEnd));
+            long rawPhraseEnd=anchor!=null?anchor.clauseEndMs:scene.phraseTime(endFraction);
+            long phraseCeiling=Math.max(ts,scene.end);
+            long phraseEnd=Math.max(Math.min(phraseCeiling,ts+40L),Math.min(phraseCeiling,rawPhraseEnd));
             String beatSrc;
-            if(vSpan!=null){
-                beatSrc=(vSpan[2]>=vSpan[3])?Sample4WordSyncPlan.MODE_VOSK_EXACT:Sample4WordSyncPlan.MODE_HYBRID;
+            if(anchor!=null){
+                beatSrc=(anchor.matchedCount>=anchor.targetCount)?Sample4WordSyncPlan.MODE_VOSK_EXACT:Sample4WordSyncPlan.MODE_HYBRID;
             }else{
                 beatSrc=(scene.clock!=null&&scene.clock.usable())
                     ?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED
                     :Sample4WordSyncPlan.MODE_PHRASE_FALLBACK;
             }
-            long syncErr=vSpan!=null?Math.abs(label-vSpan[0]):0L;
-            double beatConf=vSpan!=null?(vSpan[4]/1000.0):0.0;
+            long syncErr=anchor!=null?Math.abs(label-anchor.cueStartMs):0L;
+            double beatConf=anchor!=null?anchor.confidence:0.0;
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd,
-                beatSrc,vSpan!=null?vSpan[0]:label,phraseEnd,syncErr,beatConf));
+                beatSrc,anchor!=null?anchor.cueStartMs:label,phraseEnd,syncErr,beatConf,
+                anchor!=null?anchor.rangeStartIdx:-1,anchor!=null?anchor.rangeEndIdx:-1));
         }
         return new Page(heading,first,beats);
     }

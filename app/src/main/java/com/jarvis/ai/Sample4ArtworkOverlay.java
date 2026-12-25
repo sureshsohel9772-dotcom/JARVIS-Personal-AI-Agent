@@ -363,7 +363,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
         boolean isFinalScene = index == plan.scenes.size() - 1;
         String script = scripts.get(index);
-        long scroll = Sample4PagePlan.scrollStart(scene, isFinalScene);
+        long authEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
+        long scroll = Sample4PagePlan.scrollStart(scene, isFinalScene, authEnd);
         boolean embeddedText = sceneHasEmbeddedText(scene.number);
 
         if (adaptiveScenes.contains(scene.number)) {
@@ -437,12 +438,13 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                     Collections.emptyList(), scene, b.labelAt, b.phraseEnd, scroll, script, b.offset, false, false, null
                 ));
             } else {
-                long startAt = sourceTimeline != null ? sourceTimeline.labelAt[i] : b.labelAt;
+                long startAt = b.usesVoskTiming() ? b.labelAt : (sourceTimeline != null ? sourceTimeline.labelAt[i] : b.labelAt);
                 prefixBlocks.add(null);
                 labelBlocks.add(layoutWords(sel.words, width, font, Math.max(54, Math.round(rowH * 0.36f)), n <= 3 && b.highlighted()));
-                wordPlans.add(Sample4WordSyncPlan.buildForPhrase(
+                wordPlans.add(Sample4WordSyncPlan.buildForPhraseWithAnchor(
                     sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted(),
-                    sel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords
+                    sel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords,
+                    b.orderedStartIdx, b.orderedEndIdx
                 ));
             }
         }
@@ -661,18 +663,19 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         SceneTrace trace = traceFor(scene, page.beats.size());
         trace.framesRendered++;
         if (ms > trace.lastRenderedMs) trace.lastRenderedMs = ms;
-        float scroll = Sample4PagePlan.scroll(scene, isFinalScene, ms);
+        long authEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
+        float scroll = Sample4PagePlan.scroll(scene, isFinalScene, ms, authEnd);
         if (scroll > 0f && trace.transitionStartMs < 0L) trace.transitionStartMs = ms;
         if (scroll >= 1f) {
             if (trace.transitionEndMs < 0L) trace.transitionEndMs = ms;
             return frame;
         }
-        if (isFinalScene && ms >= scene.speechEnd() && trace.settledFrameStartMs < 0L) {
+        if (isFinalScene && ms >= Math.max(scene.speechEnd(), authEnd) && trace.settledFrameStartMs < 0L) {
             trace.settledFrameStartMs = ms;
         }
 
         c.save();
-        float[] offset = Sample4PagePlan.scrollOffset(scene, index, plan.scenes.size(), ms);
+        float[] offset = Sample4PagePlan.scrollOffset(scene, index, plan.scenes.size(), ms, authEnd);
         c.translate(offset[0], offset[1]);
         if (headingBlock != null && !headingBlock.isEmpty()) {
             drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);
@@ -709,7 +712,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             if (aspect > 0) {
                 float iconW = Math.min(maxW, maxH * aspect);
                 float iconH = iconW / aspect;
-                float progress = Math.max(0, Math.min(1, (ms - beat.start) / (float) Math.max(1, beat.fillEnd - beat.start)));
+                float progress = Math.max(0.02f, Math.min(1f, (ms - beat.start) / (float) Math.max(1, beat.fillEnd - beat.start)));
                 if (col > 0 && aspect(i - 1) > 0) {
                     float previousW = Math.min(maxW, maxH * aspect(i - 1));
                     float left = cx - cell + previousW / 2 + 9;

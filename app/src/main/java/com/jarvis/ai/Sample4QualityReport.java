@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
@@ -11,18 +12,41 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Automated per-scene & project-wide Sample 3D quality verifier (Version 1019).
+ * Automated per-scene & project-wide Sample 3D quality verifier (Engine V1020).
  *
- * Audits every scene honestly using the ACTUAL alignment timestamps consumed by the renderer,
- * and distinguishes planned timeline events from timestamps actually rendered by getBitmap(timeUs):
- * - VOSK_EXACT_ALIGNMENT: only when every evaluated word/reveal used a validated Vosk timestamp.
- * - HYBRID_ALIGNMENT: mix of validated Vosk timestamps + acoustic/interpolated fallback.
- * - ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING: no usable Vosk timestamps consumed.
+ * Audits every scene honestly using the exact same authoritative semantic cues consumed by the renderer:
+ * - Distinguishes `RENDERED_CALLBACK_VERIFIED` (getBitmap frame tracing — NOT decoded MP4 pixel inspection)
+ *   from `PLANNED_TIMELINE_ONLY`.
+ * - Reports exact script-word coverage (`matchedScriptWords / totalScriptWords`) separately from
+ *   displayed-label word coverage and ASR recognized word count (never fabricating 100% coverage).
+ * - Grades every reliably aligned reveal event honestly as PASS (<=150ms) or FAIL (>150ms) with
+ *   EARLY/LATE direction, icon & text sync errors, p95, max, avg, and count >150ms.
  */
 final class Sample4QualityReport {
 
-    static final String TIMING_BASIS_RENDERED = "RENDERED_FRAME_VERIFIED";
+    static final String TIMING_BASIS_RENDERED = "RENDERED_CALLBACK_VERIFIED";
     static final String TIMING_BASIS_PLANNED = "PLANNED_TIMELINE_ONLY";
+    static final String VERIFICATION_NOTE_CALLBACK =
+        "Renderer callback frame tracing (not decoded MP4 pixel inspection)";
+    static final String VERIFICATION_NOTE_PLANNED =
+        "Planned timeline estimates only (no rendered frame callbacks recorded)";
+    static final long PREFERRED_SYNC_TOLERANCE_MS = 100L;
+    static final long MAX_SYNC_TOLERANCE_MS = 150L;
+
+    static String directionLabel(long actualMs, long cueMs) {
+        if (actualMs < 0L) return "UNVERIFIED";
+        long delta = actualMs - cueMs;
+        if (delta == 0L) return "EXACT";
+        return delta < 0L ? "EARLY" : "LATE";
+    }
+
+    static String syncStatusFor(boolean voskBacked, long iconErrMs, long textErrMs, boolean hasIcon, boolean hasText) {
+        if (!voskBacked) return "ESTIMATED";
+        long worst = 0L;
+        if (hasIcon && iconErrMs >= 0L) worst = Math.max(worst, iconErrMs);
+        if (hasText && textErrMs >= 0L) worst = Math.max(worst, textErrMs);
+        return worst <= MAX_SYNC_TOLERANCE_MS ? "PASS" : "FAIL";
+    }
 
     /** Per-illustration reveal audit record (original phrase -> illustration -> actual/planned timing). */
     static final class RevealEvent {
@@ -34,10 +58,17 @@ final class Sample4QualityReport {
         final long plannedTextRevealMs;
         final long actualIconRevealMs;
         final long actualTextRevealMs;
+        final long iconSyncErrorMs;
+        final long textSyncErrorMs;
+        final String iconDirection;
+        final String textDirection;
         final long syncErrorMs;
+        final String syncStatus;
         final double confidence;
         final String alignmentSource;
         final long visibilityDurationMs;
+        final long transitionStartMs;
+        final long transitionEndMs;
         final boolean verifiedFromRenderedFrames;
 
         RevealEvent(String illustrationId, String spokenPhrase, long phraseStartMs, long phraseEndMs,
@@ -45,6 +76,18 @@ final class Sample4QualityReport {
                     long actualIconRevealMs, long actualTextRevealMs,
                     long syncErrorMs, double confidence, String alignmentSource,
                     long visibilityDurationMs, boolean verifiedFromRenderedFrames) {
+            this(illustrationId, spokenPhrase, phraseStartMs, phraseEndMs,
+                plannedIconRevealMs, plannedTextRevealMs, actualIconRevealMs, actualTextRevealMs,
+                syncErrorMs, confidence, alignmentSource, visibilityDurationMs,
+                -1L, -1L, verifiedFromRenderedFrames);
+        }
+
+        RevealEvent(String illustrationId, String spokenPhrase, long phraseStartMs, long phraseEndMs,
+                    long plannedIconRevealMs, long plannedTextRevealMs,
+                    long actualIconRevealMs, long actualTextRevealMs,
+                    long syncErrorMs, double confidence, String alignmentSource,
+                    long visibilityDurationMs, long transitionStartMs, long transitionEndMs,
+                    boolean verifiedFromRenderedFrames) {
             this.illustrationId = illustrationId == null ? "" : illustrationId;
             this.spokenPhrase = spokenPhrase == null ? "" : spokenPhrase;
             this.phraseStartMs = Math.max(0L, phraseStartMs);
@@ -53,11 +96,33 @@ final class Sample4QualityReport {
             this.plannedTextRevealMs = plannedTextRevealMs;
             this.actualIconRevealMs = actualIconRevealMs;
             this.actualTextRevealMs = actualTextRevealMs;
-            this.syncErrorMs = Math.max(0L, syncErrorMs);
-            this.confidence = Math.max(0.0, Math.min(1.0, Double.isFinite(confidence) ? confidence : 0.0));
             this.alignmentSource = alignmentSource == null ? Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED : alignmentSource;
+            boolean voskBacked = Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(this.alignmentSource)
+                || Sample4WordSyncPlan.MODE_HYBRID.equals(this.alignmentSource);
+            long evalIcon = actualIconRevealMs >= 0L ? actualIconRevealMs : plannedIconRevealMs;
+            long evalText = actualTextRevealMs >= 0L ? actualTextRevealMs : plannedTextRevealMs;
+            this.iconSyncErrorMs = evalIcon >= 0L ? Math.abs(evalIcon - this.phraseStartMs) : -1L;
+            this.textSyncErrorMs = evalText >= 0L ? Math.abs(evalText - this.phraseStartMs) : -1L;
+            this.iconDirection = directionLabel(evalIcon, this.phraseStartMs);
+            this.textDirection = directionLabel(evalText, this.phraseStartMs);
+            long worst = Math.max(0L, syncErrorMs);
+            if (voskBacked) {
+                if (this.iconSyncErrorMs >= 0L) worst = Math.max(worst, this.iconSyncErrorMs);
+                if (this.textSyncErrorMs >= 0L) worst = Math.max(worst, this.textSyncErrorMs);
+            }
+            this.syncErrorMs = worst;
+            this.syncStatus = syncStatusFor(voskBacked, this.iconSyncErrorMs, this.textSyncErrorMs,
+                evalIcon >= 0L, evalText >= 0L);
+            this.confidence = Math.max(0.0, Math.min(1.0, Double.isFinite(confidence) ? confidence : 0.0));
             this.visibilityDurationMs = Math.max(0L, visibilityDurationMs);
+            this.transitionStartMs = transitionStartMs;
+            this.transitionEndMs = transitionEndMs;
             this.verifiedFromRenderedFrames = verifiedFromRenderedFrames;
+        }
+
+        boolean isVoskBacked() {
+            return Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(alignmentSource)
+                || Sample4WordSyncPlan.MODE_HYBRID.equals(alignmentSource);
         }
 
         JSONObject toJson() {
@@ -65,16 +130,24 @@ final class Sample4QualityReport {
             try {
                 o.put("illustrationId", illustrationId);
                 o.put("spokenPhrase", spokenPhrase);
+                o.put("cueTimestampMs", phraseStartMs);
                 o.put("phraseStartMs", phraseStartMs);
                 o.put("phraseEndMs", phraseEndMs);
                 o.put("plannedIconRevealMs", plannedIconRevealMs);
                 o.put("plannedTextRevealMs", plannedTextRevealMs);
                 o.put("actualIconRevealMs", actualIconRevealMs);
                 o.put("actualTextRevealMs", actualTextRevealMs);
+                o.put("iconSyncErrorMs", iconSyncErrorMs);
+                o.put("textSyncErrorMs", textSyncErrorMs);
+                o.put("iconDirection", iconDirection);
+                o.put("textDirection", textDirection);
                 o.put("syncErrorMs", syncErrorMs);
+                o.put("syncStatus", syncStatus);
                 o.put("confidence", Math.round(confidence * 1000.0) / 1000.0);
                 o.put("alignmentSource", alignmentSource);
                 o.put("visibilityDurationMs", visibilityDurationMs);
+                o.put("transitionStartMs", transitionStartMs);
+                o.put("transitionEndMs", transitionEndMs);
                 o.put("verifiedFromRenderedFrames", verifiedFromRenderedFrames);
             } catch (JSONException ignored) {}
             return o;
@@ -265,6 +338,10 @@ final class Sample4QualityReport {
     final int estimatedWordCount;
     final long avgRevealSyncErrorMs;
     final long maxRevealSyncErrorMs;
+    final long p95RevealSyncErrorMs;
+    final int eventsExceeding150Ms;
+    final int totalEvaluatedRevealEvents;
+    final int exactSemanticRevealEvents;
     final long finalHoldMs;
     final long rawPreTrimDriftMs;
     final int aacTrimmedPackets;
@@ -274,8 +351,11 @@ final class Sample4QualityReport {
     final double renderSpeedFps;
     final long estimatedRemainingSec;
     final String timingBasis;
-    final int recognizedWordCount;
+    final int totalScriptWords;
+    final int recognizedWordCount; // -1 when not recorded in legacy cache
     final int matchedWordCount;
+    final int packageVersionCode;
+    final String packageVersionName;
 
     private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
                                  String primaryAlignmentMode, int totalScenes, int passedScenes,
@@ -287,32 +367,13 @@ final class Sample4QualityReport {
                                  double avgAlignmentConfidence, double exactWordRatio,
                                  int exactWordCount, int estimatedWordCount,
                                  long avgRevealSyncErrorMs, long maxRevealSyncErrorMs,
-                                 long finalHoldMs, long rawPreTrimDriftMs,
-                                 int aacTrimmedPackets, int encoderDelaySamples, int encoderPaddingSamples,
-                                 String thermalStatus, double renderSpeedFps, long estimatedRemainingSec) {
-        this(renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode, totalScenes, passedScenes,
-            scenesWithWarnings, suppressedDuplicateScenes, marginCleanedScenes, scenes, peakHeapMb, freeStorageMb,
-            measuredAvDriftMs, renderDurationMs, audioDurationMs, videoDurationMs, shortSceneCount,
-            alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
-            exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs, finalHoldMs,
-            rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples, encoderPaddingSamples, thermalStatus,
-            renderSpeedFps, estimatedRemainingSec, TIMING_BASIS_PLANNED, 0, exactWordCount);
-    }
-
-    private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
-                                 String primaryAlignmentMode, int totalScenes, int passedScenes,
-                                 int scenesWithWarnings, int suppressedDuplicateScenes,
-                                 int marginCleanedScenes, List<SceneCheck> scenes,
-                                 long peakHeapMb, long freeStorageMb, long measuredAvDriftMs, long renderDurationMs,
-                                 long audioDurationMs, long videoDurationMs, int shortSceneCount,
-                                 String alignmentModel, boolean alignmentCacheHit, String cacheValidationReason,
-                                 double avgAlignmentConfidence, double exactWordRatio,
-                                 int exactWordCount, int estimatedWordCount,
-                                 long avgRevealSyncErrorMs, long maxRevealSyncErrorMs,
+                                 long p95RevealSyncErrorMs, int eventsExceeding150Ms,
+                                 int totalEvaluatedRevealEvents, int exactSemanticRevealEvents,
                                  long finalHoldMs, long rawPreTrimDriftMs,
                                  int aacTrimmedPackets, int encoderDelaySamples, int encoderPaddingSamples,
                                  String thermalStatus, double renderSpeedFps, long estimatedRemainingSec,
-                                 String timingBasis, int recognizedWordCount, int matchedWordCount) {
+                                 String timingBasis, int totalScriptWords, int recognizedWordCount, int matchedWordCount,
+                                 int packageVersionCode, String packageVersionName) {
         this.renderMode = renderMode;
         this.typographySpecId = typographySpecId;
         this.checkpointFingerprint = checkpointFingerprint;
@@ -339,6 +400,10 @@ final class Sample4QualityReport {
         this.estimatedWordCount = Math.max(0, estimatedWordCount);
         this.avgRevealSyncErrorMs = Math.max(0L, avgRevealSyncErrorMs);
         this.maxRevealSyncErrorMs = Math.max(0L, maxRevealSyncErrorMs);
+        this.p95RevealSyncErrorMs = Math.max(0L, p95RevealSyncErrorMs);
+        this.eventsExceeding150Ms = Math.max(0, eventsExceeding150Ms);
+        this.totalEvaluatedRevealEvents = Math.max(0, totalEvaluatedRevealEvents);
+        this.exactSemanticRevealEvents = Math.max(0, exactSemanticRevealEvents);
         this.finalHoldMs = Math.max(0L, finalHoldMs);
         this.rawPreTrimDriftMs = rawPreTrimDriftMs;
         this.aacTrimmedPackets = Math.max(0, aacTrimmedPackets);
@@ -348,8 +413,45 @@ final class Sample4QualityReport {
         this.renderSpeedFps = Math.max(0.0, renderSpeedFps);
         this.estimatedRemainingSec = estimatedRemainingSec;
         this.timingBasis = timingBasis == null || timingBasis.isEmpty() ? TIMING_BASIS_PLANNED : timingBasis;
-        this.recognizedWordCount = Math.max(0, recognizedWordCount);
+        this.totalScriptWords = Math.max(0, totalScriptWords);
+        this.recognizedWordCount = recognizedWordCount >= 0 ? recognizedWordCount : -1;
         this.matchedWordCount = Math.max(0, matchedWordCount);
+        this.packageVersionCode = packageVersionCode > 0 ? packageVersionCode : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE;
+        this.packageVersionName = packageVersionName != null && !packageVersionName.isEmpty()
+            ? packageVersionName : JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME;
+    }
+
+    private static long[] computeErrorStats(List<SceneCheck> sceneList) {
+        List<Long> errs = new ArrayList<>();
+        int over150 = 0;
+        int totalEv = 0;
+        int exactEv = 0;
+        long sum = 0L, max = 0L;
+        for (SceneCheck sc : sceneList) {
+            for (RevealEvent ev : sc.revealEvents) {
+                totalEv++;
+                if (ev.isVoskBacked()) {
+                    exactEv++;
+                    long e = ev.syncErrorMs;
+                    errs.add(e);
+                    sum += e;
+                    if (e > max) max = e;
+                    if (e > MAX_SYNC_TOLERANCE_MS) over150++;
+                }
+            }
+        }
+        long avg = errs.isEmpty() ? 0L : Math.round(sum / (double) errs.size());
+        long p95 = 0L;
+        if (!errs.isEmpty()) {
+            Collections.sort(errs);
+            int idx = Math.min(errs.size() - 1, (int) Math.ceil(errs.size() * 0.95) - 1);
+            p95 = errs.get(Math.max(0, idx));
+        }
+        return new long[]{avg, max, p95, over150, totalEv, exactEv};
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
     }
 
     Sample4QualityReport withRuntimeMetrics(long peakHeapMb, long freeStorageMb,
@@ -368,8 +470,11 @@ final class Sample4QualityReport {
             audioDurationMs, videoDurationMs, shortSceneCount,
             alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
             exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs,
+            p95RevealSyncErrorMs, eventsExceeding150Ms, totalEvaluatedRevealEvents, exactSemanticRevealEvents,
             finalHoldMs, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples,
-            encoderPaddingSamples, thermalStatus, fps, 0L
+            encoderPaddingSamples, thermalStatus, fps, 0L,
+            timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
+            packageVersionCode, packageVersionName
         );
     }
 
@@ -404,13 +509,15 @@ final class Sample4QualityReport {
             audioMs, videoMs, shortSceneCount,
             alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
             exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs,
+            p95RevealSyncErrorMs, eventsExceeding150Ms, totalEvaluatedRevealEvents, exactSemanticRevealEvents,
             finalHoldMs, rawDrift, trimmed, delay, pad, thermalStatus, fps, 0L,
-            timingBasis, recognizedWordCount, matchedWordCount
+            timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
+            packageVersionCode, packageVersionName
         );
     }
 
-    /** Enriches the report with honest cache word totals (recognized vs matched). */
-    Sample4QualityReport withWordCounts(int recognizedWords, int matchedWords) {
+    /** Records exact runtime Android package version (distinct from engine version V1020). */
+    Sample4QualityReport withPackageVersion(int versionCode, String versionName) {
         return new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
@@ -418,22 +525,47 @@ final class Sample4QualityReport {
             audioDurationMs, videoDurationMs, shortSceneCount,
             alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
             exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs,
+            p95RevealSyncErrorMs, eventsExceeding150Ms, totalEvaluatedRevealEvents, exactSemanticRevealEvents,
             finalHoldMs, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples, encoderPaddingSamples,
             thermalStatus, renderSpeedFps, estimatedRemainingSec,
-            timingBasis, Math.max(0, recognizedWords), Math.max(0, matchedWords)
+            timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
+            versionCode, versionName
         );
     }
 
-    /** Updates reveal timestamps, sync errors, visibility durations, transitions, and final hold from actual getBitmap(timeUs) frame traces. */
+    /** Backward-compatible overload: treats first arg as totalScriptWords when recognized count wasn't recorded. */
+    Sample4QualityReport withWordCounts(int totalScriptWords, int matchedScriptWords) {
+        return withWordCoverage(totalScriptWords, -1, matchedScriptWords);
+    }
+
+    /** Enriches the report with honest, separately tracked script-word and ASR-word denominators. */
+    Sample4QualityReport withWordCoverage(int totalScriptWords, int recognizedWords, int matchedScriptWords) {
+        return new Sample4QualityReport(
+            renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
+            totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
+            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
+            audioDurationMs, videoDurationMs, shortSceneCount,
+            alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
+            exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs,
+            p95RevealSyncErrorMs, eventsExceeding150Ms, totalEvaluatedRevealEvents, exactSemanticRevealEvents,
+            finalHoldMs, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples, encoderPaddingSamples,
+            thermalStatus, renderSpeedFps, estimatedRemainingSec,
+            timingBasis, Math.max(0, totalScriptWords), recognizedWords >= 0 ? recognizedWords : -1, Math.max(0, matchedScriptWords),
+            packageVersionCode, packageVersionName
+        );
+    }
+
+    /** Updates reveal timestamps, sync errors, visibility durations, transitions, and final hold from actual getBitmap(timeUs) callbacks. */
     Sample4QualityReport withRenderedFrameTraces(Map<Integer, Sample4ArtworkOverlay.SceneTrace> traces) {
         if (traces == null || traces.isEmpty()) return this;
         List<SceneCheck> updated = new ArrayList<>(scenes.size());
-        long errSum = 0L, errCount = 0L, maxErr = 0L;
         long observedHold = finalHoldMs;
         boolean anyVerified = false;
+        int passedCount = 0;
         for (SceneCheck sc : scenes) {
             Sample4ArtworkOverlay.SceneTrace tr = traces.get(sc.sceneNumber);
             if (tr == null || tr.framesRendered <= 0) {
+                if (sc.passed) passedCount++;
                 updated.add(sc);
                 continue;
             }
@@ -449,8 +581,12 @@ final class Sample4QualityReport {
             }
             if (texts.isEmpty()) texts.addAll(sc.textRevealTimestampsMs);
 
+            long trStart = tr.transitionStartMs >= 0L ? tr.transitionStartMs : sc.transitionStartMs;
+            long trEnd = tr.transitionEndMs >= 0L ? tr.transitionEndMs : sc.transitionEndMs;
             List<RevealEvent> evList = new ArrayList<>(sc.revealEvents.size());
             long scErrSum = 0L, scErrCnt = 0L;
+            boolean scPassed = sc.passed;
+            List<String> scWarnings = new ArrayList<>(sc.warnings);
             for (int k = 0; k < sc.revealEvents.size(); k++) {
                 RevealEvent ev = sc.revealEvents.get(k);
                 long actIcon = (k < tr.iconFirstVisibleMs.length && tr.iconFirstVisibleMs[k] >= 0L)
@@ -462,48 +598,51 @@ final class Sample4QualityReport {
                 boolean beatVerified = (k < tr.iconFirstVisibleMs.length && tr.iconFirstVisibleMs[k] >= 0L)
                     || (k < tr.textFirstVisibleMs.length && tr.textFirstVisibleMs[k] >= 0L);
                 long err = ev.syncErrorMs;
-                if (beatVerified && (Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(ev.alignmentSource)
-                    || Sample4WordSyncPlan.MODE_HYBRID.equals(ev.alignmentSource))) {
-                    long ref = actIcon >= 0L ? actIcon : actText;
-                    err = ref >= 0L ? Math.abs(ref - ev.phraseStartMs) : ev.syncErrorMs;
+                if (beatVerified && ev.isVoskBacked()) {
+                    long iErr = actIcon >= 0L ? Math.abs(actIcon - ev.phraseStartMs) : -1L;
+                    long tErr = actText >= 0L ? Math.abs(actText - ev.phraseStartMs) : -1L;
+                    err = Math.max(Math.max(0L, iErr), Math.max(0L, tErr));
                     scErrSum += err;
                     scErrCnt++;
-                    errSum += err;
-                    errCount++;
-                    maxErr = Math.max(maxErr, err);
+                    if (err > MAX_SYNC_TOLERANCE_MS) {
+                        scWarnings.add("SYNC_ERROR_EXCEEDS_150MS:" + ev.illustrationId + "=" + err + "ms");
+                        scPassed = false;
+                    }
                 }
                 evList.add(new RevealEvent(ev.illustrationId, ev.spokenPhrase, ev.phraseStartMs, ev.phraseEndMs,
                     ev.plannedIconRevealMs, ev.plannedTextRevealMs, actIcon, actText,
-                    err, ev.confidence, ev.alignmentSource, visMs, beatVerified));
+                    err, ev.confidence, ev.alignmentSource, visMs, trStart, trEnd, beatVerified));
             }
-            long trStart = tr.transitionStartMs >= 0L ? tr.transitionStartMs : sc.transitionStartMs;
-            long trEnd = tr.transitionEndMs >= 0L ? tr.transitionEndMs : sc.transitionEndMs;
             long scHold = (sc.isFinalSceneHeld && tr.settledFrameStartMs >= 0L && tr.lastRenderedMs >= tr.settledFrameStartMs)
                 ? (tr.lastRenderedMs - tr.settledFrameStartMs) : sc.observedFinalHoldMs;
             if (sc.isFinalSceneHeld && scHold > 0L) observedHold = scHold;
             long scAvgErr = scErrCnt > 0L ? Math.round(scErrSum / (double) scErrCnt) : sc.revealSyncErrorMs;
+            if (scPassed) passedCount++;
             updated.add(new SceneCheck(
                 sc.sceneNumber, sc.alignmentMode, sc.alignmentConfidence, sc.semanticConfidence,
-                sc.embeddedTextAction, sc.labelCount, sc.maxWordsUsed, sc.passed, sc.originalsPreserved,
-                sc.warnings, sc.selectedLabels, sc.sceneStartMs, sc.sceneEndMs, sc.speechStartMs, sc.speechEndMs,
+                sc.embeddedTextAction, sc.labelCount, sc.maxWordsUsed, scPassed, sc.originalsPreserved,
+                scWarnings, sc.selectedLabels, sc.sceneStartMs, sc.sceneEndMs, sc.speechStartMs, sc.speechEndMs,
                 sc.spokenPhraseStartMs, sc.spokenPhraseEndMs, trStart, trEnd, sc.transitionDirection,
                 icons, texts, sc.exactWordAligned, sc.blankIntroMs,
                 sc.exactWordsInScene, sc.estimatedWordsInScene, scAvgErr, sc.isFinalSceneHeld,
                 evList, true, scHold
             ));
         }
+        long[] stats = computeErrorStats(updated);
         return new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
-            totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
+            totalScenes, passedCount, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, updated, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
             audioDurationMs, videoDurationMs, shortSceneCount,
             alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
             exactWordCount, estimatedWordCount,
-            errCount > 0L ? Math.round(errSum / (double) errCount) : avgRevealSyncErrorMs,
-            errCount > 0L ? maxErr : maxRevealSyncErrorMs,
+            stats[4] > 0L && stats[5] > 0L ? stats[0] : avgRevealSyncErrorMs,
+            stats[4] > 0L && stats[5] > 0L ? stats[1] : maxRevealSyncErrorMs,
+            stats[2], (int) stats[3], (int) stats[4], (int) stats[5],
             observedHold, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples, encoderPaddingSamples,
             thermalStatus, renderSpeedFps, estimatedRemainingSec,
-            anyVerified ? TIMING_BASIS_RENDERED : timingBasis, recognizedWordCount, matchedWordCount
+            anyVerified ? TIMING_BASIS_RENDERED : timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
+            packageVersionCode, packageVersionName
         );
     }
 
@@ -518,7 +657,6 @@ final class Sample4QualityReport {
         return evaluate(plan, scripts, ocrWarnings, embeddedResults, timelines, Collections.emptyMap(), Collections.emptyMap());
     }
 
-    /** Version 1015-compatible overload delegating cleanly to V1018 evaluator. */
     static Sample4QualityReport evaluate(
         LocalFinalEditPlan plan,
         List<String> scripts,
@@ -530,7 +668,7 @@ final class Sample4QualityReport {
         return evaluate(plan, scripts, ocrWarnings, embeddedResults, timelines, wordAlignments, Collections.emptyMap());
     }
 
-    /** Full Version 1018 evaluator using exact ordered Vosk word timestamps consumed by the renderer. */
+    /** Full V1020 evaluator using the exact same authoritative semantic cues consumed by the renderer. */
     static Sample4QualityReport evaluate(
         LocalFinalEditPlan plan,
         List<String> scripts,
@@ -545,7 +683,7 @@ final class Sample4QualityReport {
         Set<String> prevLabels = new HashSet<>();
         int passed = 0, warned = 0, suppressedDup = 0, marginCleaned = 0, shortScenes = 0;
         int totalExactWords = 0, totalEstWords = 0;
-        long totalSyncErrSum = 0L, totalSyncErrCount = 0L, maxSyncErr = 0L;
+        int previewScriptWords = 0, previewMatchedWords = 0;
         long prevEnd = 0L;
         String globalAlign = plan.pauseAssisted
             ? Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED
@@ -561,11 +699,18 @@ final class Sample4QualityReport {
                 ? wordAlignments.get(scene.number) : null;
             List<Sample4WordAlignmentStore.AlignedWordEntry> sceneOrderedWords = orderedWordAlignments != null
                 ? orderedWordAlignments.get(scene.number) : null;
+            previewScriptWords += HindiScriptForcedAligner.tokenizeOriginal(script).size();
+            if (sceneOrderedWords != null) {
+                for (Sample4WordAlignmentStore.AlignedWordEntry e : sceneOrderedWords) {
+                    if (e != null && e.exactWord) previewMatchedWords++;
+                }
+            }
+
             Sample4MotionPlan.Page page = Sample4MotionPlan.create(
                 scene, script, sceneWordTimestamps, sceneOrderedWords, isFinal);
-            long scroll = Sample4PagePlan.scrollStart(scene, isFinal);
+            long authSpeechEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
+            long scroll = Sample4PagePlan.scrollStart(scene, isFinal, authSpeechEnd);
 
-            // Check timing monotonicity & non-empty scene span.
             boolean ok = true;
             if (scene.end <= scene.start || scene.start < prevEnd) {
                 warnings.add("VOICE_TIMING_INCONSISTENT");
@@ -573,7 +718,6 @@ final class Sample4QualityReport {
             }
             prevEnd = scene.end;
 
-            // Embedded text handling status.
             String ocr = ocrWarnings != null ? ocrWarnings.get(scene.number) : null;
             Sample4EmbeddedTextHandler.HandlingResult hr = embeddedResults != null ? embeddedResults.get(scene.number) : null;
             String embAction = hr != null ? hr.action
@@ -639,7 +783,8 @@ final class Sample4QualityReport {
                         }
                     }
                 }
-                long startAt = (sceneSource != null && bIdx < sceneSource.labelAt.length) ? sceneSource.labelAt[bIdx] : beat.labelAt;
+                long startAt = beat.usesVoskTiming() ? beat.labelAt
+                    : ((sceneSource != null && bIdx < sceneSource.labelAt.length) ? sceneSource.labelAt[bIdx] : beat.labelAt);
                 if (sel.suppressed) {
                     if (Sample4KeywordSelector.REASON_LOW_CONFIDENCE_SUPPRESSED.equals(sel.reason)) {
                         warnings.add("LOW_CONFIDENCE_LABEL_SUPPRESSED:" + beat.label);
@@ -651,7 +796,7 @@ final class Sample4QualityReport {
                         "S" + scene.number + "_G" + (bIdx + 1), beat.label,
                         beat.spokenStartMs, beat.spokenEndMs, plannedIconMs, -1L, -1L, -1L,
                         beat.syncErrorMs, beat.matchConfidence, beat.alignmentSource,
-                        Math.max(0L, scroll - plannedIconMs), false
+                        Math.max(0L, scroll - plannedIconMs), scroll, scene.end, false
                     ));
                     continue;
                 }
@@ -670,31 +815,31 @@ final class Sample4QualityReport {
                 }
 
                 textRevealTs.add(startAt);
-                Sample4WordSyncPlan wp = Sample4WordSyncPlan.buildForPhrase(
+                Sample4WordSyncPlan wp = Sample4WordSyncPlan.buildForPhraseWithAnchor(
                     sel.words, scene, startAt, beat.phraseEnd, scroll, script, beat.offset,
-                    beat.highlighted(), sel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords
+                    beat.highlighted(), sel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords,
+                    beat.orderedStartIdx, beat.orderedEndIdx
                 );
                 sceneExactWords += wp.exactWordCount;
                 sceneEstWords += wp.estimatedWordCount;
-                long beatErr = beat.syncErrorMs;
+                long cueStart = beat.usesVoskTiming() ? beat.semanticCueMs
+                    : (wp.usesVoskTimestamps() ? wp.spokenStartMs : beat.spokenStartMs);
+                long cueEnd = wp.usesVoskTimestamps() ? Math.max(beat.spokenEndMs, wp.spokenEndMs) : beat.spokenEndMs;
                 double beatConf = wp.usesVoskTimestamps() ? wp.avgConfidence : beat.matchConfidence;
-                if (wp.usesVoskTimestamps()) {
-                    sceneSpokenStart = Math.min(sceneSpokenStart, wp.spokenStartMs);
-                    sceneSpokenEnd = Math.max(sceneSpokenEnd, wp.spokenEndMs);
-                    beatErr = Math.max(wp.syncErrorMs, beat.syncErrorMs);
+                long beatErr = beat.usesVoskTiming() ? Math.abs(plannedIconMs - cueStart) : beat.syncErrorMs;
+                if (beat.usesVoskTiming() || wp.usesVoskTimestamps()) {
+                    sceneSpokenStart = Math.min(sceneSpokenStart, cueStart);
+                    sceneSpokenEnd = Math.max(sceneSpokenEnd, cueEnd);
                     sceneErrSum += beatErr;
                     sceneErrCount++;
-                    totalSyncErrSum += beatErr;
-                    totalSyncErrCount++;
-                    maxSyncErr = Math.max(maxSyncErr, beatErr);
                 }
+                String evSrc = beat.usesVoskTiming() ? beat.alignmentSource
+                    : (wp.usesVoskTimestamps() ? wp.alignmentMode : beat.alignmentSource);
                 sceneRevealEvents.add(new RevealEvent(
                     "S" + scene.number + "_G" + (bIdx + 1), beat.label,
-                    wp.usesVoskTimestamps() ? wp.spokenStartMs : beat.spokenStartMs,
-                    wp.usesVoskTimestamps() ? wp.spokenEndMs : beat.spokenEndMs,
-                    plannedIconMs, startAt, -1L, -1L, beatErr, beatConf,
-                    wp.usesVoskTimestamps() ? wp.alignmentMode : beat.alignmentSource,
-                    Math.max(0L, scroll - plannedIconMs), false
+                    cueStart, cueEnd,
+                    plannedIconMs, startAt, -1L, -1L, beatErr, beatConf, evSrc,
+                    Math.max(0L, scroll - plannedIconMs), scroll, scene.end, false
                 ));
                 if (!sel.verbatimSpoken) {
                     warnings.add("NON_VERBATIM_PHRASE_SEGMENT_SYNC");
@@ -709,13 +854,12 @@ final class Sample4QualityReport {
                         ok = false;
                     }
                 }
-                if (!isFinal && wp.settledMs > scroll) {
+                if (!isFinal && scroll < scene.end && wp.settledMs > scroll) {
                     warnings.add("PREMATURE_SCENE_TRANSITION");
                     ok = false;
                 }
             }
 
-            // If all text labels were suppressed (e.g., text-free illustration) still credit beat-level Vosk sync if used!
             if (sceneExactWords == 0 && sceneEstWords == 0 && !page.beats.isEmpty()) {
                 for (Sample4MotionPlan.Beat beat : page.beats) {
                     if (beat.usesVoskTiming()) {
@@ -724,9 +868,6 @@ final class Sample4QualityReport {
                         sceneSpokenEnd = Math.max(sceneSpokenEnd, beat.spokenEndMs);
                         sceneErrSum += beat.syncErrorMs;
                         sceneErrCount++;
-                        totalSyncErrSum += beat.syncErrorMs;
-                        totalSyncErrCount++;
-                        maxSyncErr = Math.max(maxSyncErr, beat.syncErrorMs);
                     } else {
                         sceneEstWords++;
                     }
@@ -755,14 +896,16 @@ final class Sample4QualityReport {
 
             prevLabels = new HashSet<>();
             for (String l : labels) {
-                prevLabels.add(l.replaceAll("[?!.,;।…—–\\s]+", " ").trim().toLowerCase(java.util.Locale.ROOT));
+                prevLabels.add(l.replaceAll("[?!.,;।…—–\\s]+", " ").trim().toLowerCase(Locale.ROOT));
             }
 
             if (ok) passed++;
             if (!warnings.isEmpty()) warned++;
             Sample4StyleProfile.TransitionType tType = isFinal
                 ? Sample4StyleProfile.TransitionType.NONE
-                : Sample4StyleProfile.transitionForSceneIndex(i, n);
+                : (scroll >= scene.end ? Sample4StyleProfile.TransitionType.NONE
+                    : Sample4StyleProfile.transitionForSceneIndex(i, n));
+            String trDir = isFinal ? "FINAL_HOLD" : (scroll >= scene.end ? "CLEAN_CUT" : tType.name());
             long firstVisible = Sample4PagePlan.firstReveal(scene);
             long blankIntroMs = Math.max(0L, firstVisible - scene.start);
             long spStart = sceneSpokenStart < Long.MAX_VALUE ? sceneSpokenStart : scene.speechStart();
@@ -771,16 +914,15 @@ final class Sample4QualityReport {
             checks.add(new SceneCheck(
                 scene.number, sceneAlign, sceneAlignConf, sceneSemConf, embAction,
                 labels.size(), maxWords, ok, true, warnings, labels,
-                scene.start, scene.end, scene.speechStart(), scene.speechEnd(),
+                scene.start, scene.end, scene.speechStart(), Math.max(scene.speechEnd(), authSpeechEnd),
                 spStart, spEnd,
-                scroll, scene.end, isFinal ? "FINAL_HOLD" : tType.name(),
+                scroll, scene.end, trDir,
                 iconRevealTs, textRevealTs, exactAligned, blankIntroMs,
                 sceneExactWords, sceneEstWords, avgSceneErr, isFinal,
                 sceneRevealEvents, false, 0L
             ));
         }
 
-        // Honest global alignment label derived STRICTLY from what the renderer actually consumed!
         String effectiveGlobalAlign;
         if (totalExactWords > 0 && totalEstWords == 0) {
             effectiveGlobalAlign = Sample4WordSyncPlan.MODE_VOSK_EXACT;
@@ -789,38 +931,47 @@ final class Sample4QualityReport {
         } else {
             effectiveGlobalAlign = globalAlign;
         }
-        double computedExactRatio = (totalExactWords + totalEstWords) > 0
-            ? totalExactWords / (double) (totalExactWords + totalEstWords) : 0.0;
-        long avgGlobalErr = totalSyncErrCount > 0L ? Math.round(totalSyncErrSum / (double) totalSyncErrCount) : 0L;
+        double computedExactRatio = previewScriptWords > 0
+            ? previewMatchedWords / (double) previewScriptWords : 0.0;
+        long[] stats = computeErrorStats(checks);
 
         return new Sample4QualityReport(
             Sample4PagePlan.MODE,
             Sample4Typography.SPEC_ID,
             Sample4Typography.checkpointFingerprint(),
             effectiveGlobalAlign,
-            n,
-            passed,
-            warned,
-            suppressedDup,
-            marginCleaned,
-            checks,
+            n, passed, warned, suppressedDup, marginCleaned, checks,
             0L, 0L, -1L, 0L, -1L, -1L, shortScenes,
             "", totalExactWords > 0, totalExactWords > 0 ? "CONSUMED" : "NONE",
             0.0, computedExactRatio,
             totalExactWords, totalEstWords,
-            avgGlobalErr, maxSyncErr,
-            0L, -1L, 0, 0, 0, "UNKNOWN", 0.0, 0L
+            stats[0], stats[1], stats[2], (int) stats[3], (int) stats[4], (int) stats[5],
+            0L, -1L, 0, 0, 0, "UNKNOWN", 0.0, 0L,
+            TIMING_BASIS_PLANNED, previewScriptWords, -1, previewMatchedWords,
+            JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME
         );
     }
 
     JSONObject toJson() {
         JSONObject o = new JSONObject();
         try {
-            int totalWords = exactWordCount + estimatedWordCount;
-            double exactPct = totalWords > 0 ? Math.round((exactWordCount * 1000.0) / totalWords) / 10.0 : 0.0;
-            double estPct = totalWords > 0 ? Math.round((estimatedWordCount * 1000.0) / totalWords) / 10.0 : 0.0;
-            o.put("apkVersion", "1.0.1019");
-            o.put("apkVersionCode", 1019);
+            int labelTotal = exactWordCount + estimatedWordCount;
+            double labelExactPct = labelTotal > 0 ? round1((exactWordCount * 100.0) / labelTotal) : 0.0;
+            int scriptDenom = totalScriptWords > 0 ? totalScriptWords : labelTotal;
+            int matchedScript = totalScriptWords > 0 ? Math.min(totalScriptWords, matchedWordCount) : matchedWordCount;
+            int unmatchedScript = Math.max(0, scriptDenom - matchedScript);
+            int unmatchedRecognized = recognizedWordCount >= 0 ? Math.max(0, recognizedWordCount - matchedScript) : -1;
+            double scriptExactCovPct = scriptDenom > 0 ? round1((matchedScript * 100.0) / scriptDenom) : 0.0;
+            double semEventCovPct = totalEvaluatedRevealEvents > 0
+                ? round1((exactSemanticRevealEvents * 100.0) / totalEvaluatedRevealEvents) : 0.0;
+            double confPct = round1(avgAlignmentConfidence * 100.0);
+
+            o.put("engineVersion", JarvisVersionInfo.ENGINE_VERSION);
+            o.put("engineVersionCode", JarvisVersionInfo.ENGINE_CODE);
+            o.put("apkVersion", packageVersionName);
+            o.put("apkVersionCode", packageVersionCode);
+            o.put("packageVersionName", packageVersionName);
+            o.put("packageVersionCode", packageVersionCode);
             o.put("rendererVersion", renderMode);
             o.put("renderMode", renderMode);
             o.put("typographySpecId", typographySpecId);
@@ -828,6 +979,7 @@ final class Sample4QualityReport {
             o.put("primaryAlignmentMode", primaryAlignmentMode);
             o.put("alignmentDescription", Sample4WordSyncPlan.describeMode(primaryAlignmentMode));
             o.put("timingBasis", timingBasis);
+            o.put("verificationNote", TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED);
             o.put("totalScenes", totalScenes);
             o.put("passedScenes", passedScenes);
             o.put("scenesWithWarnings", scenesWithWarnings);
@@ -836,16 +988,37 @@ final class Sample4QualityReport {
             o.put("marginCleanedEmbeddedScenes", marginCleanedScenes);
             o.put("originalsPreserved", true);
             o.put("exactWordSyncClaimed", Sample4WordSyncPlan.isExactMode(primaryAlignmentMode));
-            o.put("usesVoskTimestamps", exactWordCount > 0);
+            o.put("usesVoskTimestamps", exactWordCount > 0 || exactSemanticRevealEvents > 0);
+
+            // Separate honest word denominators (NEVER fabricate 100% script coverage!).
+            o.put("totalScriptWords", scriptDenom);
+            o.put("totalRecognizedWords", recognizedWordCount);
             o.put("recognizedWordCount", recognizedWordCount);
-            o.put("matchedWordCount", matchedWordCount > 0 ? matchedWordCount : exactWordCount);
+            o.put("matchedScriptWords", matchedScript);
+            o.put("matchedWordCount", matchedScript);
+            o.put("unmatchedScriptWords", unmatchedScript);
+            o.put("unmatchedRecognizedWords", unmatchedRecognized);
+            o.put("estimatedScriptWordTimings", unmatchedScript);
             o.put("exactWordCount", exactWordCount);
             o.put("estimatedWordCount", estimatedWordCount);
-            o.put("exactWordPercent", exactPct);
-            o.put("exactCoveragePercent", exactPct);
-            o.put("estimatedWordPercent", estPct);
+            o.put("exactWordPercent", labelExactPct);
+            o.put("exactCoveragePercent", scriptExactCovPct);
+            o.put("exactScriptWordCoveragePercent", scriptExactCovPct);
+            o.put("exactSemanticEventCoveragePercent", semEventCovPct);
+            o.put("estimatedWordPercent", labelTotal > 0 ? round1((estimatedWordCount * 100.0) / labelTotal) : 0.0);
+            o.put("alignmentConfidencePercent", confPct);
+
+            // Aggregate reveal sync metrics + strict PASS/FAIL counts.
+            o.put("preferredSyncToleranceMs", PREFERRED_SYNC_TOLERANCE_MS);
+            o.put("maxSyncToleranceMs", MAX_SYNC_TOLERANCE_MS);
             o.put("avgRevealSyncErrorMs", avgRevealSyncErrorMs);
             o.put("maxRevealSyncErrorMs", maxRevealSyncErrorMs);
+            o.put("p95RevealSyncErrorMs", p95RevealSyncErrorMs);
+            o.put("eventsExceeding150Ms", eventsExceeding150Ms);
+            o.put("totalEvaluatedRevealEvents", totalEvaluatedRevealEvents);
+            o.put("exactSemanticRevealEvents", exactSemanticRevealEvents);
+            o.put("allRevealsWithin150Ms", exactSemanticRevealEvents > 0 && eventsExceeding150Ms == 0);
+
             o.put("alignmentModel", alignmentModel);
             o.put("alignmentCacheHit", alignmentCacheHit);
             o.put("cacheValidated", alignmentCacheHit && "VALID".equals(cacheValidationReason));
@@ -880,44 +1053,71 @@ final class Sample4QualityReport {
 
     /** Generates a detailed, honest, copyable plain-text verification report for the Live Dashboard. */
     String toPlainTextReport() {
-        int totalWords = exactWordCount + estimatedWordCount;
-        double exactPct = totalWords > 0 ? Math.round((exactWordCount * 1000.0) / totalWords) / 10.0 : 0.0;
+        int scriptDenom = totalScriptWords > 0 ? totalScriptWords : (exactWordCount + estimatedWordCount);
+        int matchedScript = totalScriptWords > 0 ? Math.min(totalScriptWords, matchedWordCount) : matchedWordCount;
+        int unmatchedScript = Math.max(0, scriptDenom - matchedScript);
+        double scriptCovPct = scriptDenom > 0 ? round1((matchedScript * 100.0) / scriptDenom) : 0.0;
+        double semCovPct = totalEvaluatedRevealEvents > 0
+            ? round1((exactSemanticRevealEvents * 100.0) / totalEvaluatedRevealEvents) : 0.0;
+        String recStr = recognizedWordCount >= 0 ? String.valueOf(recognizedWordCount) : "NOT_RECORDED";
+        String unmRecStr = recognizedWordCount >= 0 ? String.valueOf(Math.max(0, recognizedWordCount - matchedScript)) : "NOT_RECORDED";
+
         StringBuilder sb = new StringBuilder();
-        sb.append("JARVIS Quality Verification Report (V1019 / 1.0.1019)\n");
+        sb.append("JARVIS Quality Verification Report (")
+            .append(JarvisVersionInfo.ENGINE_VERSION)
+            .append(" | Package ").append(packageVersionName)
+            .append(" / versionCode=").append(packageVersionCode).append(")\n");
         sb.append("Renderer: ").append(renderMode).append(" | Typography: ").append(typographySpecId).append('\n');
         sb.append("Alignment Engine: ").append(primaryAlignmentMode).append(" | Model: ")
             .append(alignmentModel.isEmpty() ? "None" : alignmentModel).append('\n');
         sb.append("Cache Validity: ").append(cacheValidationReason).append(" | Timing Basis: ").append(timingBasis).append('\n');
-        sb.append("Words: recognized=").append(recognizedWordCount)
-            .append(", matched=").append(matchedWordCount > 0 ? matchedWordCount : exactWordCount)
-            .append(", estimated=").append(estimatedWordCount)
-            .append(" (exact coverage ").append(exactPct).append("%)\n");
-        sb.append("Sync Error: avg=").append(avgRevealSyncErrorMs).append("ms, max=").append(maxRevealSyncErrorMs).append("ms\n");
+        sb.append("Verification Note: ").append(TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED).append('\n');
+        sb.append("Script Words: total=").append(scriptDenom)
+            .append(", recognized=").append(recStr)
+            .append(", matched=").append(matchedScript)
+            .append(", unmatchedScript=").append(unmatchedScript)
+            .append(", unmatchedRecognized=").append(unmRecStr)
+            .append(", estimatedScriptTimings=").append(unmatchedScript).append('\n');
+        sb.append("Coverage: exactScriptWord=").append(scriptCovPct).append("%")
+            .append(" | exactSemanticEvent=").append(semCovPct).append("% (")
+            .append(exactSemanticRevealEvents).append('/').append(totalEvaluatedRevealEvents).append(")")
+            .append(" | confidence=").append(round1(avgAlignmentConfidence * 100.0)).append("%\n");
+        sb.append("Display Label Words: exact=").append(exactWordCount).append(", estimated=").append(estimatedWordCount).append('\n');
+        sb.append("Sync Error: avg=").append(avgRevealSyncErrorMs).append("ms")
+            .append(", p95=").append(p95RevealSyncErrorMs).append("ms")
+            .append(", max=").append(maxRevealSyncErrorMs).append("ms")
+            .append(", >150ms=").append(eventsExceeding150Ms)
+            .append(" (target 0–100ms preferred, <=150ms max)\n");
         sb.append("A/V Drift: ").append(measuredAvDriftMs >= 0L ? (measuredAvDriftMs + "ms") : "—")
             .append(" (A=").append(audioDurationMs).append("ms, V=").append(videoDurationMs).append("ms")
             .append(", Final Hold=").append(finalHoldMs).append("ms)\n");
         sb.append("Performance: Peak Mem=").append(peakHeapMb).append(" MB | Render=")
-            .append(renderDurationMs > 0L ? String.format(java.util.Locale.ROOT, "%.1fs", renderDurationMs / 1000.0) : "—")
+            .append(renderDurationMs > 0L ? String.format(Locale.ROOT, "%.1fs", renderDurationMs / 1000.0) : "—")
             .append(" | Speed=").append(renderSpeedFps).append(" fps | Thermal=").append(thermalStatus)
             .append(" | Free=").append(freeStorageMb).append(" MB\n");
         sb.append("Scenes (").append(passedScenes).append('/').append(totalScenes).append(" passed):\n");
         for (SceneCheck sc : scenes) {
             sb.append("  S").append(sc.sceneNumber)
                 .append(" [").append(sc.alignmentMode)
-                .append(" | ").append(sc.verifiedFromRenderedFrames ? "RENDERED" : "PLANNED")
+                .append(" | ").append(sc.verifiedFromRenderedFrames ? "CALLBACK_VERIFIED" : "PLANNED")
                 .append(" | err=").append(sc.revealSyncErrorMs).append("ms")
-                .append(" | Scroll=").append(sc.isFinalSceneHeld ? ("FINAL_HOLD(" + sc.observedFinalHoldMs + "ms)")
-                    : (sc.transitionStartMs + "–" + sc.transitionEndMs + "ms " + sc.transitionDirection))
+                .append(" | Transition=").append(sc.isFinalSceneHeld ? ("FINAL_HOLD(" + sc.observedFinalHoldMs + "ms)")
+                    : ("CLEAN_CUT".equals(sc.transitionDirection) ? "CLEAN_CUT"
+                        : (sc.transitionStartMs + "–" + sc.transitionEndMs + "ms " + sc.transitionDirection)))
                 .append("]\n");
             for (RevealEvent ev : sc.revealEvents) {
                 long showIcon = ev.actualIconRevealMs >= 0L ? ev.actualIconRevealMs : ev.plannedIconRevealMs;
                 long showText = ev.actualTextRevealMs >= 0L ? ev.actualTextRevealMs : ev.plannedTextRevealMs;
                 sb.append("    • ").append(ev.illustrationId)
+                    .append(" [").append(ev.syncStatus).append("]")
                     .append(" \"").append(ev.spokenPhrase).append("\"")
-                    .append(" phrase=").append(ev.phraseStartMs).append("–").append(ev.phraseEndMs).append("ms")
+                    .append(" cue=").append(ev.phraseStartMs).append("ms")
+                    .append(" (phrase=").append(ev.phraseStartMs).append("–").append(ev.phraseEndMs).append("ms)")
+                    .append(" planIcon=").append(ev.plannedIconRevealMs).append("ms")
                     .append(" icon=").append(showIcon).append("ms")
                     .append(" text=").append(showText >= 0L ? (showText + "ms") : "—")
-                    .append(" err=").append(ev.syncErrorMs).append("ms")
+                    .append(" iconErr=").append(ev.iconSyncErrorMs >= 0L ? (ev.iconSyncErrorMs + "ms " + ev.iconDirection) : "—")
+                    .append(" textErr=").append(ev.textSyncErrorMs >= 0L ? (ev.textSyncErrorMs + "ms " + ev.textDirection) : "—")
                     .append(" conf=").append(Math.round(ev.confidence * 100)).append("%")
                     .append(" vis=").append(ev.visibilityDurationMs).append("ms")
                     .append(" src=").append(ev.alignmentSource).append('\n');
@@ -928,11 +1128,14 @@ final class Sample4QualityReport {
 
     /** Returns a compact summary suitable for dashboard display. */
     String compactSummary() {
+        int scriptDenom = totalScriptWords > 0 ? totalScriptWords : (exactWordCount + estimatedWordCount);
+        int matchedScript = totalScriptWords > 0 ? Math.min(totalScriptWords, matchedWordCount) : matchedWordCount;
+        double scriptCovPct = scriptDenom > 0 ? round1((matchedScript * 100.0) / scriptDenom) : 0.0;
         return passedScenes + "/" + totalScenes + " scenes passed · "
             + primaryAlignmentMode
             + " · " + timingBasis
-            + (exactWordCount > 0 ? (" (" + exactWordCount + " Vosk / " + estimatedWordCount + " est words)") : "")
-            + (suppressedDuplicateScenes > 0 ? (" · " + suppressedDuplicateScenes + " embedded-text preserved") : "")
-            + (marginCleanedScenes > 0 ? (" · " + marginCleanedScenes + " margin-cleaned") : "");
+            + " · script=" + matchedScript + "/" + scriptDenom + " (" + scriptCovPct + "%)"
+            + (eventsExceeding150Ms > 0 ? (" · " + eventsExceeding150Ms + " reveals >150ms") : "")
+            + (suppressedDuplicateScenes > 0 ? (" · " + suppressedDuplicateScenes + " embedded-text preserved") : "");
     }
 }

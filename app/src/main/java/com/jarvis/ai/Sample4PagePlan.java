@@ -38,6 +38,32 @@ final class Sample4PagePlan {
         return scene!=null&&(scene.end-scene.start)<SHORT_SCENE_THRESHOLD_MS;
     }
 
+    static long authoritativeSpeechEnd(LocalFinalEditPlan.Scene scene,
+                                       List<Sample4WordAlignmentStore.AlignedWordEntry> orderedWords) {
+        if (scene == null || orderedWords == null || orderedWords.isEmpty()) return -1L;
+        long maxEnd = -1L;
+        for (Sample4WordAlignmentStore.AlignedWordEntry e : orderedWords) {
+            if (e != null && e.exactWord) {
+                long clamped = Math.max(scene.start, Math.min(e.endMs, scene.end));
+                if (clamped > maxEnd) maxEnd = clamped;
+            }
+        }
+        return maxEnd;
+    }
+
+    static long authoritativeSpeechEnd(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page) {
+        if (scene == null || page == null || page.beats == null || page.beats.isEmpty()) return -1L;
+        long maxEnd = -1L;
+        for (Sample4MotionPlan.Beat b : page.beats) {
+            if (b != null && b.usesVoskTiming()) {
+                long candidate = Math.max(b.spokenEndMs, b.phraseEnd);
+                long clamped = Math.max(scene.start, Math.min(candidate, scene.end));
+                if (clamped > maxEnd) maxEnd = clamped;
+            }
+        }
+        return maxEnd;
+    }
+
     static long transitionMs(LocalFinalEditPlan.Scene scene) {
         return transitionMs(scene, false);
     }
@@ -66,6 +92,23 @@ final class Sample4PagePlan {
         if(quiet>=100&&quiet<desired)desired=quiet;
         return Math.min(desired,Math.max(100,span/4));
     }
+    /** Vosk-aware transition length: NEVER begins scrolling before authoritative speech ends. */
+    static long transitionMs(LocalFinalEditPlan.Scene scene, boolean isFinalScene, long authoritativeSpeechEndMs) {
+        if (isFinalScene) return 0L;
+        if (authoritativeSpeechEndMs < 0L) return transitionMs(scene, false);
+        long span = scene.end - scene.start;
+        long effectiveEnd = Math.max(scene.start, Math.min(scene.end, authoritativeSpeechEndMs));
+        long quietAuth = Math.max(0L, scene.end - effectiveEnd);
+        if (span < SHORT_SCENE_THRESHOLD_MS) {
+            // Prioritize short-scene readability: clean cut (0ms scroll) when span < 650ms or quiet tail < 2 frames.
+            if (span < 650L || quietAuth < 66L) return 0L;
+            long cap = Math.max(66L, Math.min(165L, span / 5L));
+            return Math.min(quietAuth, cap);
+        }
+        if (quietAuth < 66L) return 0L;
+        long desired = Math.min(620L, quietAuth);
+        return Math.min(desired, Math.max(66L, span / 4L));
+    }
     static long blankTailMs(LocalFinalEditPlan.Scene scene){
         long span=scene.end-scene.start;
         long trans=transitionMs(scene);
@@ -75,11 +118,24 @@ final class Sample4PagePlan {
         }
         return Math.min(90,Math.max(50,trans/5));
     }
+    static long blankTailMs(LocalFinalEditPlan.Scene scene, long authoritativeSpeechEndMs) {
+        if (authoritativeSpeechEndMs < 0L) return blankTailMs(scene);
+        long trans = transitionMs(scene, false, authoritativeSpeechEndMs);
+        if (trans <= 0L) return 0L;
+        long span = scene.end - scene.start;
+        if (span < SHORT_SCENE_THRESHOLD_MS) {
+            return Math.min(50L, Math.max(17L, trans / 3L));
+        }
+        return Math.min(90L, Math.max(33L, trans / 5L));
+    }
     static long scrollStart(LocalFinalEditPlan.Scene scene) {
         return scene.end-transitionMs(scene, false);
     }
     static long scrollStart(LocalFinalEditPlan.Scene scene, boolean isFinalScene) {
         return scene.end-transitionMs(scene, isFinalScene);
+    }
+    static long scrollStart(LocalFinalEditPlan.Scene scene, boolean isFinalScene, long authoritativeSpeechEndMs) {
+        return scene.end-transitionMs(scene, isFinalScene, authoritativeSpeechEndMs);
     }
     static List<Long> revealTimes(LocalFinalEditPlan.Scene scene, List<String> groups) {
         List<Long> result = new ArrayList<>();
@@ -215,21 +271,32 @@ final class Sample4PagePlan {
     }
     static float popFill(float q){return ease((q-TRACE_FRACTION)/(1-TRACE_FRACTION));}
     static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {
-        return scroll(scene, false, timeMs);
+        return scroll(scene, false, timeMs, -1L);
     }
     /** Final-scene-aware scroll curve: holds S133 cleanly at 0f instead of scrolling off to blank white. */
     static float scroll(LocalFinalEditPlan.Scene scene,boolean isFinalScene,long timeMs) {
+        return scroll(scene, isFinalScene, timeMs, -1L);
+    }
+    /** Vosk-aware scroll curve: never removes illustrations/text before authoritative speech finishes. */
+    static float scroll(LocalFinalEditPlan.Scene scene,boolean isFinalScene,long timeMs,long authoritativeSpeechEndMs) {
         if (isFinalScene) return 0f;
-        return ease((timeMs-scrollStart(scene,false))/(float)Math.max(1,transitionMs(scene,false)-blankTailMs(scene)));
+        long trans = transitionMs(scene, false, authoritativeSpeechEndMs);
+        if (trans <= 0L) return 0f;
+        long start = scene.end - trans;
+        if (timeMs < start) return 0f;
+        return ease((timeMs - start) / (float) Math.max(1L, trans - blankTailMs(scene, authoritativeSpeechEndMs)));
     }
     /** Whole-page scroll-off displacement {dx, dy} so the entire composition moves together. */
     static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int totalScenes,long timeMs){
-        return scrollOffset(scene,scene.number-1,totalScenes,timeMs);
+        return scrollOffset(scene,scene.number-1,totalScenes,timeMs,-1L);
     }
     /** Position-aware overload so non-consecutive previews (e.g., S1, S30, S65, S100, S133) alternate LEFT/UP properly and hold the final scene. */
     static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int sceneIndex,int totalScenes,long timeMs){
+        return scrollOffset(scene,sceneIndex,totalScenes,timeMs,-1L);
+    }
+    static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int sceneIndex,int totalScenes,long timeMs,long authoritativeSpeechEndMs){
         boolean isFinal = totalScenes > 0 && sceneIndex >= totalScenes - 1;
-        float p=scroll(scene,isFinal,timeMs);
+        float p=scroll(scene,isFinal,timeMs,authoritativeSpeechEndMs);
         if(p<=0f)return new float[]{0f,0f};
         Sample4StyleProfile.TransitionType dir=Sample4StyleProfile.transitionForSceneIndex(sceneIndex,Math.max(1,totalScenes));
         if(dir==Sample4StyleProfile.TransitionType.WHOLE_PAGE_SCROLL_UP){

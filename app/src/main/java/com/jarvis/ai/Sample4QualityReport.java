@@ -356,6 +356,7 @@ final class Sample4QualityReport {
     final int matchedWordCount;
     final int packageVersionCode;
     final String packageVersionName;
+    private volatile Sample4PreflightScheduler.PreflightReport preflightReport;
 
     private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
                                  String primaryAlignmentMode, int totalScenes, int passedScenes,
@@ -516,9 +517,15 @@ final class Sample4QualityReport {
         );
     }
 
-    /** Records exact runtime Android package version (distinct from engine version V1020). */
+    /** Attaches full-project preflight validation & auto-recovery report (V1021). */
+    Sample4QualityReport withPreflightReport(Sample4PreflightScheduler.PreflightReport report) {
+        this.preflightReport = report;
+        return this;
+    }
+
+    /** Records exact runtime Android package version (distinct from engine version V1021). */
     Sample4QualityReport withPackageVersion(int versionCode, String versionName) {
-        return new Sample4QualityReport(
+        Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
@@ -531,6 +538,8 @@ final class Sample4QualityReport {
             timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
             versionCode, versionName
         );
+        copy.preflightReport = this.preflightReport;
+        return copy;
     }
 
     /** Backward-compatible overload: treats first arg as totalScriptWords when recognized count wasn't recorded. */
@@ -1046,6 +1055,9 @@ final class Sample4QualityReport {
             JSONArray arr = new JSONArray();
             for (SceneCheck sc : scenes) arr.put(sc.toJson());
             o.put("scenes", arr);
+            if (preflightReport != null) {
+                o.put("preflight", preflightReport.toJson());
+            }
             o.put("copyableReport", toPlainTextReport());
         } catch (JSONException ignored) {}
         return o;
@@ -1072,6 +1084,9 @@ final class Sample4QualityReport {
             .append(alignmentModel.isEmpty() ? "None" : alignmentModel).append('\n');
         sb.append("Cache Validity: ").append(cacheValidationReason).append(" | Timing Basis: ").append(timingBasis).append('\n');
         sb.append("Verification Note: ").append(TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED).append('\n');
+        if (preflightReport != null) {
+            sb.append(preflightReport.toPlainTextSummary()).append('\n');
+        }
         sb.append("Script Words: total=").append(scriptDenom)
             .append(", recognized=").append(recStr)
             .append(", matched=").append(matchedScript)

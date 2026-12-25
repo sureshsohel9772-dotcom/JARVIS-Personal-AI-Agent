@@ -8,7 +8,11 @@ final class Sample4SourceTimeline {
     static final class Reveal {
         final long start,end,fillAt;
         Reveal(long s,long e){
-            start=s;end=Math.max(s+1,e);
+            this(s,e,false);
+        }
+        Reveal(long s,long e,boolean allowImmediate){
+            start=s;
+            end=allowImmediate?Math.max(s,e):Math.max(s+1,e);
             fillAt=start+Math.round((end-start)*Sample4PagePlan.TRACE_FRACTION);
         }
         float progress(long ms){
@@ -23,6 +27,9 @@ final class Sample4SourceTimeline {
     private Sample4SourceTimeline(Sample4ArtworkSlots.SourceLayout l,List<Reveal> r,long[] labels){
         layout=l;reveals=Collections.unmodifiableList(r);labelAt=labels;
     }
+    Sample4SourceTimeline withAdjustedReveals(List<Reveal> adjustedReveals, long[] adjustedLabels) {
+        return new Sample4SourceTimeline(layout, new ArrayList<>(adjustedReveals), adjustedLabels.clone());
+    }
     static Sample4SourceTimeline create(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4ArtworkSlots.SourceLayout layout){
         return create(scene,page,layout,false);
     }
@@ -30,43 +37,47 @@ final class Sample4SourceTimeline {
         int n=page.beats.size();
         long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
         long scroll=Sample4PagePlan.scrollStart(scene,isFinalScene,authEnd);
+        long lateFrame=Math.max(scene.start,Sample4PagePlan.lastPreScrollFrameMs(scroll));
         List<Reveal> result=new ArrayList<>(Collections.nCopies(layout.parts.size(),null));
         long[] labels=new long[n];
         for(int b=0;b<n;b++){
             Sample4MotionPlan.Beat beat=page.beats.get(b);
             List<Integer> indices=new ArrayList<>();
             for(int k=0;k<layout.parts.size();k++)if(layout.parts.get(k).beat==b)indices.add(k);
-            long next=b+1<n?page.beats.get(b+1).start:scroll;
+            long beatStart=Math.max(scene.start,Math.min(beat.start,lateFrame));
+            long next=b+1<n?Math.min(lateFrame,page.beats.get(b+1).start):scroll;
             // Reserve a final readable hold where possible and divide the actual
             // spoken phrase interval among its source components, avoiding premature clustering.
             if(beat.usesVoskTiming()){
-                long phraseWindow=Math.max(beat.phraseEnd+120L,beat.start+Math.max(240L,indices.size()*260L));
-                next=Math.min(next,Math.max(beat.start+33L,phraseWindow));
+                long phraseWindow=Math.max(beat.phraseEnd+120L,beatStart+Math.max(240L,indices.size()*260L));
+                next=Math.min(next,Math.max(beatStart,phraseWindow));
             }else if(scene.clock!=null){
-                long phraseWindow=Math.max(beat.phraseEnd+120,beat.start+Math.max(240,indices.size()*220L));
+                long phraseWindow=Math.max(beat.phraseEnd+120,beatStart+Math.max(240,indices.size()*220L));
                 next=Math.min(next,phraseWindow);
             }
-            long span=Math.max(1,next-beat.start);
+            long span=Math.max(0L,next-beatStart);
             long reserve=beat.usesVoskTiming()
                 ? Math.min(b==n-1?(isFinalScene?180:220):90,Math.max(0,span/6))
                 : Math.min(b==n-1?(isFinalScene?180:420):160,Math.max(0,span/6));
-            long endPad=scroll<scene.end?34L:17L;
-            long available=Math.max(1,Math.min(Math.max(1L,span-reserve),Math.max(1L,scroll-beat.start-endPad)));
+            long frameRoom=Math.max(0L,lateFrame-beatStart);
+            long available=Math.min(Math.max(0L,span-reserve),frameRoom);
             for(int j=0;j<indices.size();j++){
-                long start=beat.start+(available*j/indices.size());
-                long slotEnd=beat.start+(available*(j+1)/indices.size());
-                long slot=Math.max(1,slotEnd-start);
-                long duration=Math.min(beat.usesVoskTiming()?820:720,Math.max(1,slot-Math.min(90,slot/7)));
-                result.set(indices.get(j),new Reveal(start,Math.min(scroll,start+duration)));
+                long start=beatStart+(indices.isEmpty()?0L:(available*j/indices.size()));
+                long slotEnd=beatStart+(indices.isEmpty()?0L:(available*(j+1)/indices.size()));
+                long slot=Math.max(0L,slotEnd-start);
+                long duration=Math.min(beat.usesVoskTiming()?820:720,Math.max(0L,slot-Math.min(90,slot/7)));
+                long safeEnd=Math.min(lateFrame,start+duration);
+                result.set(indices.get(j),new Reveal(start,safeEnd,true));
             }
             if(beat.usesVoskTiming()){
-                // Single authoritative scheduler (V1020): icon and Hindi text reveal at the exact same cue frame.
-                labels[b]=beat.labelAt;
+                // Single authoritative scheduler (V1020/V1021): icon and Hindi text reveal at the exact same cue frame.
+                labels[b]=Math.min(lateFrame,Math.max(scene.start,beat.labelAt));
             }else{
-                labels[b]=Math.max(beat.start,Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),beat.labelAt));
+                long latest=Math.min(lateFrame,Sample4PagePlan.labelLatest(scroll,beatStart));
+                labels[b]=Math.max(beatStart,Math.min(latest,beat.labelAt));
                 if(!indices.isEmpty()){
                     Reveal first=result.get(indices.get(0));
-                    labels[b]=Math.min(Sample4PagePlan.labelLatest(scroll,beat.start),Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
+                    labels[b]=Math.min(latest,Math.max(first.start+Math.min(80,(first.end-first.start)/3),labels[b]));
                 }
             }
         }

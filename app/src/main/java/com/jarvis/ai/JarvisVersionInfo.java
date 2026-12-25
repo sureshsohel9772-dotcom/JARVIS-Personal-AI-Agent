@@ -8,15 +8,15 @@ import android.os.Build;
  * Single source of truth distinguishing JARVIS engine version from Android package VersionCode.
  *
  * GitHub Actions supplies monotonically increasing package codes via
- * `VERSION_CODE = 1000 + GITHUB_RUN_NUMBER` (V1019 Build #513 installed as 1.0.1513).
- * Local builds default to 1520 (> 1513) so in-place upgrades never downgrade.
+ * `VERSION_CODE = 1000 + GITHUB_RUN_NUMBER` (V1020 Build #514 installed as 1.0.1514).
+ * Local builds default to 1521 (> 1514) so in-place upgrades never downgrade.
  */
 final class JarvisVersionInfo {
-    static final String ENGINE_VERSION = "V1020";
-    static final int ENGINE_CODE = 1020;
-    static final int DEFAULT_PACKAGE_VERSION_CODE = 1520;
-    static final String DEFAULT_PACKAGE_VERSION_NAME = "1.0.1520";
-    static final int MIN_DISTRIBUTED_VERSION_CODE = 1514;
+    static final String ENGINE_VERSION = "V1021";
+    static final int ENGINE_CODE = 1021;
+    static final int DEFAULT_PACKAGE_VERSION_CODE = 1521;
+    static final String DEFAULT_PACKAGE_VERSION_NAME = "1.0.1521";
+    static final int MIN_DISTRIBUTED_VERSION_CODE = 1515;
 
     private JarvisVersionInfo() {}
 

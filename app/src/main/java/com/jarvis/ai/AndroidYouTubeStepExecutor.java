@@ -494,6 +494,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         d.nextAction="Exporting 1080p MP4"+partSuffix+" ("+action+")";
                     }else if(action!=null&&action.startsWith("SAMPLE3D_KEYWORDS_")){
                         d.nextAction="Sample 3D Poppins Bold keywords & voice-sync ready";
+                    }else if(action!=null&&action.startsWith("SAMPLE4_PREFLIGHT_")){
+                        d.nextAction="Preflight frame-safe validation complete: "+action;
+                    }else if(action!=null&&action.startsWith("LONG_VIDEO_SCENE_")){
+                        d.nextAction=action.replace('_',' ');
                     }else if(action!=null&&action.startsWith("LONG_VIDEO_")){
                         String partSuffix=totalParts[0]>0?(" ("+lastParts[0]+"/"+totalParts[0]+" parts verified)"):"";
                         d.nextAction="Long-video checkpointed export"+partSuffix;

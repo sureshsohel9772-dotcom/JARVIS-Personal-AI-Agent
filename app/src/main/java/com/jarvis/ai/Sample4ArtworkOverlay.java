@@ -46,6 +46,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults;
     private final Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments;
     private final Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments;
+    private final Map<Integer, Long> resolvedScrollStarts;
     private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
     private float artLeft, artTop, artScale;
@@ -229,6 +230,20 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                           Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments,
                           Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments,
                           long offsetMs) {
+        this(context, p, images, scripts, approved, clocks, ocrWarnings, embeddedResults,
+            wordAlignments, orderedWordAlignments, Collections.emptyMap(), Collections.emptyMap(), offsetMs);
+    }
+
+    /** Version 1021 constructor consuming exact preflight-resolved pages and scroll-start timestamps. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings,
+                          Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
+                          Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments,
+                          Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments,
+                          Map<Integer, Sample4MotionPlan.Page> resolvedPages,
+                          Map<Integer, Long> resolvedScrollStarts,
+                          long offsetMs) {
         this.plan = p;
         this.sources = images;
         this.scripts = scripts;
@@ -238,17 +253,26 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         this.embeddedResults = embeddedResults != null ? embeddedResults : Collections.emptyMap();
         this.wordAlignments = wordAlignments != null ? wordAlignments : Collections.emptyMap();
         this.orderedWordAlignments = orderedWordAlignments != null ? orderedWordAlignments : Collections.emptyMap();
+        this.resolvedScrollStarts = resolvedScrollStarts != null ? resolvedScrollStarts : Collections.emptyMap();
         this.timeOffsetUs = offsetMs * 1000L;
         this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
         int totalScenes = scripts.size();
         for (int i = 0; i < totalScenes; i++) {
             LocalFinalEditPlan.Scene sc = p.scenes.get(i);
             boolean isFinal = i == totalScenes - 1;
-            pages.add(Sample4MotionPlan.create(sc, scripts.get(i),
+            Sample4MotionPlan.Page preResolved = resolvedPages != null ? resolvedPages.get(sc.number) : null;
+            pages.add(preResolved != null ? preResolved : Sample4MotionPlan.create(sc, scripts.get(i),
                 this.wordAlignments.get(sc.number), this.orderedWordAlignments.get(sc.number), isFinal));
         }
         Canvas bg = new Canvas(backdrop);
         bg.drawColor(BG);
+    }
+
+    private long resolvedScrollFor(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, boolean isFinalScene) {
+        Long override = resolvedScrollStarts.get(scene.number);
+        if (override != null) return override;
+        long authEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
+        return Sample4PagePlan.scrollStart(scene, isFinalScene, authEnd);
     }
 
     private TextPaint makePaint(float sizePx, int color) {
@@ -363,8 +387,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
         boolean isFinalScene = index == plan.scenes.size() - 1;
         String script = scripts.get(index);
-        long authEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
-        long scroll = Sample4PagePlan.scrollStart(scene, isFinalScene, authEnd);
+        long scroll = resolvedScrollFor(scene, page, isFinalScene);
         boolean embeddedText = sceneHasEmbeddedText(scene.number);
 
         if (adaptiveScenes.contains(scene.number)) {
@@ -664,7 +687,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         trace.framesRendered++;
         if (ms > trace.lastRenderedMs) trace.lastRenderedMs = ms;
         long authEnd = Sample4PagePlan.authoritativeSpeechEnd(scene, page);
-        float scroll = Sample4PagePlan.scroll(scene, isFinalScene, ms, authEnd);
+        long scrollStartMs = resolvedScrollFor(scene, page, isFinalScene);
+        float scroll = Sample4PagePlan.scrollForStart(scene, isFinalScene, scrollStartMs, ms);
         if (scroll > 0f && trace.transitionStartMs < 0L) trace.transitionStartMs = ms;
         if (scroll >= 1f) {
             if (trace.transitionEndMs < 0L) trace.transitionEndMs = ms;
@@ -675,7 +699,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
 
         c.save();
-        float[] offset = Sample4PagePlan.scrollOffset(scene, index, plan.scenes.size(), ms, authEnd);
+        float[] offset = Sample4PagePlan.scrollOffsetForStart(scene, index, plan.scenes.size(), scrollStartMs, ms);
         c.translate(offset[0], offset[1]);
         if (headingBlock != null && !headingBlock.isEmpty()) {
             drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);

@@ -2153,11 +2153,11 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const resStr = (active.width || 1920) + "×" + (active.height || 1080);
       const fpsStr = (active.fps || 30) + " FPS";
       const verCode = Number(active.previewVersionCode || 0);
-      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1020);
+      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1021);
       const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
       const pkgVer = active.packageVersionName || active.apkVersion || (verCode > 0 ? ("1.0." + verCode) : "unknown");
       const pkgCode = active.packageVersionCode || active.apkVersionCode || "";
-      const engVer = active.engineVersion || (verCode >= 1020 ? "V1020" : (verCode > 0 ? ("V" + verCode) : "unknown"));
+      const engVer = active.engineVersion || (verCode >= 1021 ? "V1021" : (verCode > 0 ? ("V" + verCode) : "unknown"));
       const engineLine = "Engine: " + engVer + " · Package: " + pkgVer + (pkgCode ? (" (code " + pkgCode + ")") : "")
         + " · Renderer " + (active.rendererVersion || active.renderMode || "unknown")
         + (active.jobId ? (" · Job " + active.jobId) : "");
@@ -2167,8 +2167,8 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const lines = [];
       if (isLegacyPreview) {
         const legacyLabel = verCode > 0 ? ("V" + verCode) : "older";
-        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1020 render");
-        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1020 preview.");
+        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1021 render");
+        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1021 preview.");
       }
       lines.push(
         (isError ? "⚠ " : (isLegacyPreview ? "ℹ " : "✅ ")) + (note || ("Quality Preview Ready: " + active.fileName)),
@@ -2227,6 +2227,14 @@ function renderSample3DPreviewCard(preview, note, isError) {
         lines.push("Alignment: " + modeId + " — " + alignDesc + " · " + exactTag);
         lines.push("Align Engine: " + qualMeta);
         if (qr.verificationNote) lines.push("Note: " + qr.verificationNote);
+        if (qr.preflight && typeof qr.preflight.totalScenesValidated === "number") {
+          lines.push("Preflight: validated=" + qr.preflight.totalScenesValidated
+            + " · autoCorrected=" + (qr.preflight.automaticallyCorrectedScenes || 0)
+            + " · adaptiveDraw=" + (qr.preflight.adaptiveDrawingAdjustments || 0)
+            + " · shortenedTrans=" + (qr.preflight.shortenedTransitions || 0)
+            + " · CLEAN_CUT=" + (qr.preflight.cleanCutFallbackCount || 0)
+            + " · unresolved=" + (qr.preflight.remainingUnresolvedErrors || 0));
+        }
         lines.push("Diagnostics: A/V drift=" + driftStr + preTrimStr + trackStr + encStr + holdStr + " | Peak mem=" + memStr + " | Render=" + timeStr + fpsPerf + etaStr + shortStr + thermStr + (freeStr ? " | " + freeStr : ""));
         if (Array.isArray(qr.scenes) && qr.scenes.length) {
           lines.push("Scene Timings (Original IDs):");
@@ -2360,7 +2368,7 @@ function scheduleJarvisJobPoll(projectId, jobId) {
           if (job.terminal) {
             if (job.state === "COMPLETED" && job.result && job.result.fileName) {
               const p = job.result;
-              renderSample3DPreviewCard(p, "Quality Preview Ready (V1020)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
+              renderSample3DPreviewCard(p, "Quality Preview Ready (V1021)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
             } else if (job.state === "FAILED") {
               renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + (job.error || job.detail || "Unknown error"), true);
             } else if (job.state === "CANCELLED") {
@@ -2408,10 +2416,10 @@ async function loadLatestPreviewFromDashboard(projectId) {
     }
     if (res && res.ok && res.preview && res.preview.fileName) {
       const p = res.preview;
-      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1020);
+      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1021);
       const recoveredNote = isLegacy
-        ? (p.originLabel || "Restored older preview video (not V1020)")
-        : (p.recoveredFromDisk ? "Recovered existing V1020 preview video (no rerender performed)" : "Verified V1020 Quality Preview ready");
+        ? (p.originLabel || "Restored older preview video (not V1021)")
+        : (p.recoveredFromDisk ? "Recovered existing V1021 preview video (no rerender performed)" : "Verified V1021 Quality Preview ready");
       if (!(activeJob && activeJob.jobType === "PREVIEW_SAMPLE3D")) {
         renderSample3DPreviewCard(p, recoveredNote, false);
       } else {
@@ -2744,7 +2752,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
         const legacyV16Note = isV17 ? "" : " (Legacy V16 — tap \"Sample 4 · सिर्फ Final Video दोबारा\" to upgrade to V17)";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1020" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1021" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
           const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
           const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";

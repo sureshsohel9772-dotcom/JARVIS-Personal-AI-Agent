@@ -354,6 +354,7 @@ final class Sample4MotionPlan {
             }
         }
         boolean anyVoskBeat=voskBeatCount>0;
+        long preScrollFrame=Math.max(scene.start,Sample4PagePlan.lastPreScrollFrameMs(scroll));
         long gap=n<=1?0:Math.min(Sample4StyleProfile.MIN_REVEAL_GAP_MS,(last-first)/(n-1));
         List<Long> starts=new ArrayList<>(n);
         for(int j=0;j<n;j++){
@@ -362,7 +363,7 @@ final class Sample4MotionPlan {
             if(anchor!=null){
                 // Quantize verified Vosk semantic cue cleanly to 30 FPS (0..+33ms, NEVER early!).
                 // Zero legacy lead subtraction, zero 420ms forced spacing, zero finishReserve pull-back!
-                long cueCeiling=Math.max(scene.start,scroll-34L);
+                long cueCeiling=preScrollFrame;
                 long quantized=Sample4PagePlan.frameAtOrAfter(Math.max(scene.start,Math.min(anchor.cueStartMs,cueCeiling)));
                 if(quantized>cueCeiling)quantized=cueCeiling;
                 if(j>0&&quantized<starts.get(j-1)+33L){
@@ -375,7 +376,7 @@ final class Sample4MotionPlan {
                 long ideal=estSpeech-(match.icon==null?0:lead);
                 long lower=j==0?first:starts.get(j-1)+gap;
                 // Do not let an unaligned beat push past a following Vosk-anchored beat.
-                long nextVoskCap=last-(n-1-j)*gap;
+                long nextVoskCap=Math.min(preScrollFrame,last-(n-1-j)*gap);
                 if(anyVoskBeat){
                     for(int k=j+1;k<n;k++){
                         if(anchors.get(k)!=null){
@@ -384,9 +385,9 @@ final class Sample4MotionPlan {
                         }
                     }
                 }
-                long ts=Math.max(lower,Math.min(ideal,Math.max(lower,nextVoskCap)));
+                long ts=Math.min(preScrollFrame,Math.max(lower,Math.min(ideal,Math.max(lower,nextVoskCap))));
                 if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0)){
-                    ts=first;
+                    ts=Math.min(preScrollFrame,first);
                 }
                 starts.add(ts);
             }
@@ -395,29 +396,28 @@ final class Sample4MotionPlan {
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             Sample4WordSyncPlan.ClauseSemanticAnchor anchor=anchors.get(j);
-            long ts=starts.get(j);
-            long next=j+1<n?starts.get(j+1):scroll;
-            long holdMin=anchor!=null?Math.min(180L,Math.max(17L,(next-ts)/5L)):Math.min(hold,Math.max(25L,(next-ts)/4L));
-            long available=Math.max(1L,next-ts-holdMin);
+            long ts=Math.min(preScrollFrame,starts.get(j));
+            long next=j+1<n?Math.min(preScrollFrame,starts.get(j+1)):scroll;
+            long holdMin=anchor!=null?Math.min(180L,Math.max(0L,(next-ts)/5L)):Math.min(hold,Math.max(25L,(next-ts)/4L));
+            long available=Math.max(0L,next-ts-holdMin);
             boolean adaptive=match.icon==null&&!Sample4PagePlan.textOnly(s)&&n<=Sample4ArtworkSlots.MAX_SLOTS
                 &&match.label.codePoints().anyMatch(Character::isLetter);
             int components=new Beat(match.icon,match.label,match.start,ts,ts,ts,adaptive).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
-            // Adaptive drawing speed: finish drawing inside available window rather than shifting reveal earlier!
-            long tailPad=scroll<scene.end?34L:17L;
-            long endCeiling=Math.max(ts,scroll-tailPad);
+            // Adaptive drawing speed: finish drawing on or before the last valid 30 FPS pre-scroll frame!
+            long endCeiling=Math.max(ts,preScrollFrame);
             long end=Math.min(endCeiling,ts+Math.min(available,desired));
             long label;
             if(anchor!=null){
                 // Icon and Hindi text share the EXACT same authoritative reveal timestamp!
-                label=Math.min(ts,Sample4PagePlan.labelLatest(scroll,ts));
+                label=Math.min(ts,Math.min(preScrollFrame,Sample4PagePlan.labelLatest(scroll,ts)));
             }else{
                 long target=phraseTarget(scene,s,match.start);
                 label=Math.max(ts,Math.min(target,end));
                 if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0)){
                     label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
                 }
-                label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
+                label=Math.min(preScrollFrame,Math.min(label,Sample4PagePlan.labelLatest(scroll,ts)));
             }
             double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
             long rawPhraseEnd=anchor!=null?anchor.clauseEndMs:scene.phraseTime(endFraction);

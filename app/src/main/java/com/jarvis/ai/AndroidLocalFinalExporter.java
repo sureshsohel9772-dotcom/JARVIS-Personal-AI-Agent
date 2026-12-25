@@ -217,19 +217,24 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1020_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1021_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
-        for(int i=0;i<plan.scenes.size();i++){
-            LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
-            boolean isFinal=i==plan.scenes.size()-1;
-            Sample4MotionPlan.Page pCheck=Sample4MotionPlan.create(scene,scripts.get(i),
-                wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
-            long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,pCheck);
-            if(Sample4PagePlan.scrollStart(scene,isFinal,authEnd)<scene.end){
-                Sample4PagePlan.visibleCheckTimes(scene,pCheck,timelines.get(scene.number),isFinal);
-            }
+        Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
+            plan,scripts,wordAlignments,orderedWordAlignments,timelines);
+        lastPreflightReport=preflight;
+        lastResolvedPages=preflight.resolvedPages;
+        lastResolvedScrollStarts=preflight.resolvedScrollStarts;
+        timelines=preflight.resolvedTimelines;
+        if(qualityReport!=null){
+            qualityReport=qualityReport.withPreflightReport(preflight);
         }
+        if(!preflight.isReadyToEncode()){
+            throw new IOException("PREFLIGHT_TIMELINE_ERROR: "+preflight.remainingUnresolvedErrors+" unresolved errors: "+preflight.unresolvedDetails);
+        }
+        progress.report("SAMPLE4_PREFLIGHT_OK_"+preflight.totalScenesValidated
+            +"_CORRECTED_"+preflight.automaticallyCorrectedScenes
+            +"_CLEANCUT_"+preflight.cleanCutFallbackCount);
         List<File> effectiveArtwork=prepared.effectiveImages.size()==artwork.size()?prepared.effectiveImages:artwork;
         List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
         long exportStartedMs=SystemClock.elapsedRealtime();
@@ -246,7 +251,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
             exportLongArtwork(effectiveArtwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
         }else{
-            singlePassOverlay=new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,0L);
+            singlePassOverlay=new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,lastResolvedPages,lastResolvedScrollStarts,0L);
             exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,singlePassOverlay,cues);
         }
         lastPeakHeapMb=Math.max(lastPeakHeapMb,currentHeapUsedMb());
@@ -269,6 +274,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 qualityReport=qualityReport.withRenderedFrameTraces(lastLongRenderedTraces);
             }
             qualityReport=qualityReport
+                .withPreflightReport(lastPreflightReport)
                 .withPackageVersion(
                     JarvisVersionInfo.resolvePackageVersionCode(ctx),
                     JarvisVersionInfo.resolvePackageVersionName(ctx)
@@ -281,6 +287,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 );
         }
     }
+    private Sample4PreflightScheduler.PreflightReport lastPreflightReport;
+    private Map<Integer,Sample4MotionPlan.Page> lastResolvedPages=Collections.emptyMap();
+    private Map<Integer,Long> lastResolvedScrollStarts=Collections.emptyMap();
     private final Map<Integer,Sample4ArtworkOverlay.SceneTrace> lastLongRenderedTraces=new java.util.TreeMap<>();
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
@@ -290,7 +299,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
      * cached video stream to the exact global native visual clock, Vosk alignment fingerprint,
      * APK version, typography spec, and encoder settings. */
     private String renderClockKey(LocalFinalEditPlan plan,List<String> scripts,List<LongVideoExportPlan.Part> parts){
-        StringBuilder key=new StringBuilder("sample4-long-global-v6-1020|").append(Sample4PagePlan.MODE)
+        StringBuilder key=new StringBuilder("sample4-long-global-v7-1021|").append(Sample4PagePlan.MODE)
             .append('|').append(Sample4Typography.checkpointFingerprint())
             .append('|').append(lastAlignmentFingerprint)
             .append('|').append(LongVideoExportPlan.VIDEO_BITRATE).append('|').append(plan.duration);
@@ -298,12 +307,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         for(int i=0;i<plan.scenes.size();i++){
             LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
             boolean isFinal=i==plan.scenes.size()-1;
-            Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i),
+            Sample4MotionPlan.Page preResolved=lastResolvedPages.get(scene.number);
+            Sample4MotionPlan.Page page=preResolved!=null?preResolved:Sample4MotionPlan.create(scene,scripts.get(i),
                 wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
-            long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
+            Long resScroll=lastResolvedScrollStarts.get(scene.number);
+            long scrollStart=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,Sample4PagePlan.authoritativeSpeechEnd(scene,page));
             key.append('|').append(scene.number).append(':').append(scene.start).append(':').append(scene.end)
                 .append(':').append(scene.speechStart()).append(':').append(scene.speechEnd()).append(':')
-                .append(Sample4PagePlan.scrollStart(scene,isFinal,authEnd)).append(':').append(page.headingAt);
+                .append(scrollStart).append(':').append(page.headingAt);
             for(Sample4MotionPlan.Beat beat:page.beats)key.append(';').append(beat.start).append(':')
                 .append(beat.fillEnd).append(':').append(beat.labelAt).append(':').append(beat.phraseEnd);
             Sample4SourceTimeline clock=timelines.get(scene.number);
@@ -429,7 +440,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     try{
                         MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock)).setImageDurationMs(part.duration()).build();
                         EditedMediaItem item=new EditedMediaItem.Builder(image).setFrameRate(30).build();
-                        Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(ctx,plan,artwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,part.start);
+                        Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(ctx,plan,artwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,lastResolvedPages,lastResolvedScrollStarts,part.start);
                         Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(Collections.singletonList(item)).build())
                             .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
                                 Collections.<TextureOverlay>singletonList(overlay))))).build();
@@ -444,6 +455,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                         long elapsedPartsMs=Math.max(1L,SystemClock.elapsedRealtime()-partsStartMs);
                         long etaSec=LongVideoExportPlan.estimateRemainingSec(part.end,plan.duration,elapsedPartsMs);
                         double speedFps=LongVideoExportPlan.renderSpeedFps(renderedMediaMs,elapsedPartsMs);
+                        int doneScenes=0,curScene=1;
+                        for(LocalFinalEditPlan.Scene sc:plan.scenes){
+                            if(sc.end<=part.end)doneScenes++;
+                            if(sc.start<=part.end)curScene=sc.number;
+                        }
+                        int pct=Math.min(100,Math.max(0,(int)Math.round(part.end*100.0/Math.max(1L,plan.duration))));
+                        progress.report("LONG_VIDEO_SCENE_"+curScene+"_DONE_"+doneScenes+"_OF_"+plan.scenes.size()
+                            +"_"+pct+"%_ELAPSED_"+(elapsedPartsMs/1000L)+"S_ETA_"+Math.max(0L,etaSec)+"S");
                         if(etaSec>=0L){
                             progress.report("LONG_VIDEO_SPEED_"+Math.round(speedFps)+"FPS_ETA_"+etaSec+"S");
                         }
@@ -586,22 +605,27 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
                 boolean isFinal=(i==plan.scenes.size()-1);
                 LocalFinalVideoService.check(cancel);
-                if(!isFinal){
-                    // Verify clean blank tail before the next non-final page scrolls in.
-                    long tail=Math.max(scene.start,scene.end-Math.min(25L,Math.max(10L,Sample4PagePlan.blankTailMs(scene)/2L)));
-                    if(darkFraction(r,tail)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: incomplete scroll at Scene "+scene.number);
-                }
-                Sample4MotionPlan.Page page=Sample4MotionPlan.create(scene,scripts.get(i),
+                Sample4MotionPlan.Page preResolved=lastResolvedPages.get(scene.number);
+                Sample4MotionPlan.Page page=preResolved!=null?preResolved:Sample4MotionPlan.create(scene,scripts.get(i),
                     wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
                 Sample4SourceTimeline clock=clocks.get(scene.number);
-                long first=Sample4PagePlan.firstSettledText(scene,page,clock,isFinal);
-                long scroll=Sample4PagePlan.scrollStart(scene,isFinal);
-                List<Long> checks=Sample4PagePlan.visibleCheckTimes(scene,page,clock,isFinal);
+                long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
+                Long resScroll=lastResolvedScrollStarts.get(scene.number);
+                long scroll=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,authEnd);
+                boolean cleanCut=!isFinal&&scroll>=scene.end;
+                if(!isFinal&&!cleanCut){
+                    long trans=scene.end-scroll;
+                    long tailOffset=Math.min(25L,Math.max(10L,Math.min(90L,trans/5L)/2L));
+                    long tail=Math.max(scene.start,scene.end-tailOffset);
+                    if(darkFraction(r,tail)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: incomplete scroll at Scene "+scene.number);
+                }
+                List<Long> checks=Sample4PagePlan.visibleCheckTimesForScroll(scene,page,clock,scroll);
+                long first=checks.isEmpty()?scene.start:checks.get(0);
                 for(long t:checks){
                     LocalFinalVideoService.check(cancel);
                     if(darkFraction(r,t)<.00008){
                         boolean visible=false;
-                        long floor=t==checks.get(checks.size()-1)?Sample4PagePlan.lastSettledContent(scene,page,clock,isFinal):first;
+                        long floor=t==checks.get(checks.size()-1)?first:first;
                         for(long retry:new long[]{Sample4PagePlan.frameAtOrBefore(t-1),Sample4PagePlan.frameAtOrAfter(t+1)}){
                             if(retry>=floor&&retry<scroll&&darkFraction(r,retry)>=.00008){visible=true;break;}
                         }

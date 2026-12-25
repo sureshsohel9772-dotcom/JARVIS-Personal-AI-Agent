@@ -186,63 +186,149 @@ final class Sample4PagePlan {
         if(speechStart>scene.start+MAX_BLANK_INTRO_MS)speechStart=scene.start+MAX_BLANK_INTRO_MS;
         return Math.max(intro,Math.min(scroll-reserve,Math.max(intro,speechStart)));
     }
-    /** Shared by renderer and verifier. Reserve a settled frame before scrolling. */
-    static long labelFadeMs(long scroll,long at){
-        return Math.max(1,Math.min(230,(scroll-at-40)/2));
+    static final int FPS = 30;
+
+    /** Exact encoded millisecond timestamp for 30 FPS frame index `frameIndex` (matches Media3/Surface clock). */
+    static long frameMs(long frameIndex) {
+        if (frameIndex <= 0L) return 0L;
+        return (frameIndex * 1000L) / FPS;
     }
-    static long labelLatest(long scroll,long start){return Math.max(start,scroll-75);}
+
+    static long frameIndexAtOrBefore(long ms) {
+        if (ms < 0L) return -1L;
+        return ((ms + 1L) * FPS - 1L) / 1000L;
+    }
+
+    static long frameIndexAtOrAfter(long ms) {
+        if (ms <= 0L) return 0L;
+        return (ms * FPS + 999L) / 1000L;
+    }
+
+    /** Last valid 30 FPS encoded frame strictly before `scrollMs`. */
+    static long lastPreScrollFrameMs(long scrollMs) {
+        long idx = frameIndexAtOrBefore(scrollMs - 1L);
+        return idx <= 0L ? 0L : frameMs(idx);
+    }
+
+    /** Shared by renderer and verifier. Never pushes fade completion past the last pre-scroll 30 FPS frame. */
+    static long labelFadeMs(long scroll, long at) {
+        long late = lastPreScrollFrameMs(scroll);
+        if (at >= late) return 0L;
+        long raw = Math.min(230L, (scroll - at - 40L) / 2L);
+        return Math.max(0L, Math.min(raw, late - at));
+    }
+
+    static long labelLatest(long scroll, long start) {
+        return Math.max(start, scroll - 75L);
+    }
+
     /** The actual 30fps native image clock uses floor(frame * 1000 / 30).
      * Sample a frame in the visible interval, never during the intentional fade. */
-    static long frameAtOrBefore(long ms){
-        if(ms<0)return -1;
-        return (((ms+1)*30-1)/1000)*1000/30;
+    static long frameAtOrBefore(long ms) {
+        long idx = frameIndexAtOrBefore(ms);
+        return idx < 0L ? -1L : frameMs(idx);
     }
-    static long frameAtOrAfter(long ms){
-        if(ms<=0)return 0;
-        return ((ms*30+999)/1000)*1000/30;
+
+    static long frameAtOrAfter(long ms) {
+        return frameMs(frameIndexAtOrAfter(ms));
     }
-    static long firstSettledText(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        return firstSettledText(scene,page,source,false);
+
+    static long firstSettledText(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source) {
+        return firstSettledText(scene, page, source, false, -1L);
     }
-    static long firstSettledText(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
-        long scroll=scrollStart(scene,isFinalScene),first=Long.MAX_VALUE;
-        if(!page.heading.isEmpty())first=page.headingAt+labelFadeMs(scroll,page.headingAt);
-        for(int i=0;i<page.beats.size();i++){
-            long at=source==null?page.beats.get(i).labelAt:source.labelAt[i];
-            first=Math.min(first,at+labelFadeMs(scroll,at));
+
+    static long firstSettledText(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source, boolean isFinalScene) {
+        return firstSettledText(scene, page, source, isFinalScene, -1L);
+    }
+
+    static long firstSettledText(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source,
+                                 boolean isFinalScene, long authoritativeSpeechEndMs) {
+        long scroll = scrollStart(scene, isFinalScene, authoritativeSpeechEndMs);
+        long first = Long.MAX_VALUE;
+        if (!page.heading.isEmpty()) first = page.headingAt + labelFadeMs(scroll, page.headingAt);
+        for (int i = 0; i < page.beats.size(); i++) {
+            long at = source == null ? page.beats.get(i).labelAt : source.labelAt[i];
+            first = Math.min(first, at + labelFadeMs(scroll, at));
         }
         return first;
     }
-    static long lastSettledContent(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        return lastSettledContent(scene,page,source,false);
+
+    static long lastSettledContent(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source) {
+        return lastSettledContent(scene, page, source, false, -1L);
     }
-    static long lastSettledContent(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
-        long scroll=scrollStart(scene,isFinalScene),last=scene.start;
-        if(!page.heading.isEmpty())last=Math.max(last,page.headingAt+labelFadeMs(scroll,page.headingAt));
-        for(int i=0;i<page.beats.size();i++){
-            Sample4MotionPlan.Beat b=page.beats.get(i);
-            long at=source==null?b.labelAt:source.labelAt[i];
-            last=Math.max(last,at+labelFadeMs(scroll,at));
-            if(source==null)last=Math.max(last,b.fillEnd);
+
+    static long lastSettledContent(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source, boolean isFinalScene) {
+        return lastSettledContent(scene, page, source, isFinalScene, -1L);
+    }
+
+    static long lastSettledContent(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source,
+                                   boolean isFinalScene, long authoritativeSpeechEndMs) {
+        long scroll = scrollStart(scene, isFinalScene, authoritativeSpeechEndMs);
+        long last = scene.start;
+        if (!page.heading.isEmpty()) last = Math.max(last, page.headingAt + labelFadeMs(scroll, page.headingAt));
+        for (int i = 0; i < page.beats.size(); i++) {
+            Sample4MotionPlan.Beat b = page.beats.get(i);
+            long at = source == null ? b.labelAt : source.labelAt[i];
+            last = Math.max(last, at + labelFadeMs(scroll, at));
+            if (source == null) last = Math.max(last, b.fillEnd);
         }
-        if(source!=null)for(Sample4SourceTimeline.Reveal reveal:source.reveals)last=Math.max(last,reveal.end);
+        if (source != null) {
+            for (Sample4SourceTimeline.Reveal reveal : source.reveals) {
+                if (reveal != null) last = Math.max(last, reveal.end);
+            }
+        }
         return last;
     }
+
     /** Early, middle, and final checkpoints calculated from fully opaque label
      * timing and completed artwork, including scenes shorter than 400ms. */
-    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        return visibleCheckTimes(scene,page,source,false);
+    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source) {
+        return visibleCheckTimes(scene, page, source, false, -1L);
     }
-    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
-        long scroll=scrollStart(scene,isFinalScene);
-        long first=frameAtOrAfter(firstSettledText(scene,page,source,isFinalScene));
-        long late=frameAtOrBefore(scroll-1);
-        long settled=lastSettledContent(scene,page,source,isFinalScene);
-        if(first>late||settled>late)throw new IllegalArgumentException("No settled pre-scroll frame at Scene "+scene.number+" (first="+first+", settled="+settled+", scroll="+scroll+")");
-        long desiredEarly=scene.start+Math.min(700,Math.max(180,(scene.end-scene.start)/4));
-        long early=Math.min(late,Math.max(first,frameAtOrAfter(desiredEarly)));
-        long middle=Math.min(late,Math.max(first,frameAtOrAfter(scene.start+(scene.end-scene.start)/2)));
-        return new ArrayList<>(new TreeSet<>(Arrays.asList(early,middle,late)));
+
+    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source, boolean isFinalScene) {
+        return visibleCheckTimes(scene, page, source, isFinalScene, -1L);
+    }
+
+    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source,
+                                        boolean isFinalScene, long authoritativeSpeechEndMs) {
+        long scroll = scrollStart(scene, isFinalScene, authoritativeSpeechEndMs);
+        return visibleCheckTimesForScroll(scene, page, source, scroll);
+    }
+
+    /** Explicit-scroll overload shared by preflight recovery, renderer checks, and post-encode verification. */
+    static List<Long> visibleCheckTimesForScroll(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
+                                                 Sample4SourceTimeline source, long scrollMs) {
+        long effectiveScroll = Math.max(scene.start + 1L, Math.min(scene.end, scrollMs));
+        long rawFirst = Long.MAX_VALUE;
+        if (!page.heading.isEmpty()) rawFirst = page.headingAt + labelFadeMs(effectiveScroll, page.headingAt);
+        for (int i = 0; i < page.beats.size(); i++) {
+            long at = source == null ? page.beats.get(i).labelAt : source.labelAt[i];
+            rawFirst = Math.min(rawFirst, at + labelFadeMs(effectiveScroll, at));
+        }
+        long rawSettled = scene.start;
+        if (!page.heading.isEmpty()) rawSettled = Math.max(rawSettled, page.headingAt + labelFadeMs(effectiveScroll, page.headingAt));
+        for (int i = 0; i < page.beats.size(); i++) {
+            Sample4MotionPlan.Beat b = page.beats.get(i);
+            long at = source == null ? b.labelAt : source.labelAt[i];
+            rawSettled = Math.max(rawSettled, at + labelFadeMs(effectiveScroll, at));
+            if (source == null) rawSettled = Math.max(rawSettled, b.fillEnd);
+        }
+        if (source != null) {
+            for (Sample4SourceTimeline.Reveal reveal : source.reveals) {
+                if (reveal != null) rawSettled = Math.max(rawSettled, reveal.end);
+            }
+        }
+        long first = frameAtOrAfter(rawFirst);
+        long late = frameAtOrBefore(effectiveScroll - 1L);
+        if (first > late || rawSettled > late) {
+            throw new IllegalArgumentException("No settled pre-scroll frame at Scene " + scene.number
+                + " (first=" + first + ", settled=" + rawSettled + ", scroll=" + effectiveScroll + ")");
+        }
+        long desiredEarly = scene.start + Math.min(700L, Math.max(180L, (scene.end - scene.start) / 4L));
+        long early = Math.min(late, Math.max(first, frameAtOrAfter(desiredEarly)));
+        long middle = Math.min(late, Math.max(first, frameAtOrAfter(scene.start + (scene.end - scene.start) / 2L)));
+        return new ArrayList<>(new TreeSet<>(Arrays.asList(early, middle, late)));
     }
     static float rowBaseline(float top,float rowHeight,float maxLabelHeight){
         return top+Math.max(rowHeight*.32f,Math.min(rowHeight*.72f,rowHeight-maxLabelHeight-53));
@@ -303,6 +389,27 @@ final class Sample4PagePlan {
             return new float[]{0f,-HEIGHT*p};
         }
         return new float[]{-WIDTH*p,0f};
+    }
+
+    /** Scroll curve using an explicit preflight-resolved scroll start (CLEAN_CUT when scrollStartMs >= scene.end). */
+    static float scrollForStart(LocalFinalEditPlan.Scene scene, boolean isFinalScene, long scrollStartMs, long timeMs) {
+        if (isFinalScene || scrollStartMs >= scene.end || timeMs < scrollStartMs) return 0f;
+        long trans = Math.max(1L, scene.end - scrollStartMs);
+        long tail = (scene.end - scene.start) < SHORT_SCENE_THRESHOLD_MS
+            ? Math.min(50L, Math.max(0L, trans / 3L))
+            : Math.min(90L, Math.max(0L, trans / 5L));
+        return ease((timeMs - scrollStartMs) / (float) Math.max(1L, trans - tail));
+    }
+
+    static float[] scrollOffsetForStart(LocalFinalEditPlan.Scene scene, int sceneIndex, int totalScenes, long scrollStartMs, long timeMs) {
+        boolean isFinal = totalScenes > 0 && sceneIndex >= totalScenes - 1;
+        float p = scrollForStart(scene, isFinal, scrollStartMs, timeMs);
+        if (p <= 0f) return new float[]{0f, 0f};
+        Sample4StyleProfile.TransitionType dir = Sample4StyleProfile.transitionForSceneIndex(sceneIndex, Math.max(1, totalScenes));
+        if (dir == Sample4StyleProfile.TransitionType.WHOLE_PAGE_SCROLL_UP) {
+            return new float[]{0f, -HEIGHT * p};
+        }
+        return new float[]{-WIDTH * p, 0f};
     }
 }
 

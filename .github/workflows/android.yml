@@ -8,6 +8,7 @@ on:
       - 'app/**'
       - 'index.html'
       - '*.gradle'
+      - 'gradle.properties'
       - 'gradle/wrapper/**'
       - 'settings.gradle'
       - '.github/workflows/android.yml'
@@ -44,10 +45,19 @@ jobs:
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
           chmod +x ./gradlew
 
+      - name: Remove stale Gradle caches and incremental build outputs
+        run: |
+          for d in .gradle build app/build .build-outputs; do
+            if [ -e "$d" ]; then
+              echo "Removing stale generated path: $d"
+              rm -rf "$d"
+            fi
+          done
+
       - name: Build Debug APK with increasing version code
         run: |
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          ./gradlew testDebugUnitTest assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE"
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -82,7 +92,7 @@ jobs:
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          ./gradlew assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE"
+          ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$RELEASE_APK" ]; then

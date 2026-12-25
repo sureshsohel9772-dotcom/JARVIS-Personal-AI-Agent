@@ -1,16 +1,31 @@
-# Gradle & build caches
+# Gradle & Android build caches/outputs
 .gradle/
 build/
 app/build/
+app/build/intermediates/
+app/build/outputs/
+app/build/generated/
+app/build/tmp/
+app/build/reports/
+app/build/test-results/
 */build/
 .build-outputs/
 captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+hs_err_pid*
+replay_pid*
+*.log
 
 # Local environment & signing keystores (keep debug.keystore.base64 template)
 local.properties
 *.keystore
 *.jks
 *.p12
+!debug.keystore.base64
 
 # IDE & OS metadata
 .idea/

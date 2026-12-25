@@ -24,8 +24,11 @@ import org.json.JSONObject;
  */
 final class Sample4QualityReport {
 
+    static final String TIMING_BASIS_ENCODED_PIXEL = "ENCODED_PIXEL_VERIFIED";
     static final String TIMING_BASIS_RENDERED = "RENDERED_CALLBACK_VERIFIED";
     static final String TIMING_BASIS_PLANNED = "PLANNED_TIMELINE_ONLY";
+    static final String VERIFICATION_NOTE_ENCODED_PIXEL =
+        "Decoded MP4 pixel inspection with exact presentation timestamp (PTS) verification";
     static final String VERIFICATION_NOTE_CALLBACK =
         "Renderer callback frame tracing (not decoded MP4 pixel inspection)";
     static final String VERIFICATION_NOTE_PLANNED =
@@ -357,6 +360,7 @@ final class Sample4QualityReport {
     final int packageVersionCode;
     final String packageVersionName;
     private volatile Sample4PreflightScheduler.PreflightReport preflightReport;
+    private volatile Sample4EncodedVisualVerifier.VerificationReport encodedVerificationReport;
 
     private Sample4QualityReport(String renderMode, String typographySpecId, String checkpointFingerprint,
                                  String primaryAlignmentMode, int totalScenes, int passedScenes,
@@ -523,7 +527,30 @@ final class Sample4QualityReport {
         return this;
     }
 
-    /** Records exact runtime Android package version (distinct from engine version V1021). */
+    /** Attaches decoded MP4 multi-frame pixel verification, recovery, part-reuse & thermal report (V1022). */
+    Sample4QualityReport withEncodedVerificationReport(Sample4EncodedVisualVerifier.VerificationReport report) {
+        if (report == null) return this;
+        String upgradedBasis = TIMING_BASIS_ENCODED_PIXEL.equals(report.timingBasis)
+            ? TIMING_BASIS_ENCODED_PIXEL : this.timingBasis;
+        Sample4QualityReport copy = new Sample4QualityReport(
+            renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
+            totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
+            marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
+            audioDurationMs, videoDurationMs, shortSceneCount,
+            alignmentModel, alignmentCacheHit, cacheValidationReason, avgAlignmentConfidence, exactWordRatio,
+            exactWordCount, estimatedWordCount, avgRevealSyncErrorMs, maxRevealSyncErrorMs,
+            p95RevealSyncErrorMs, eventsExceeding150Ms, totalEvaluatedRevealEvents, exactSemanticRevealEvents,
+            finalHoldMs, rawPreTrimDriftMs, aacTrimmedPackets, encoderDelaySamples, encoderPaddingSamples,
+            thermalStatus, renderSpeedFps, estimatedRemainingSec,
+            upgradedBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
+            packageVersionCode, packageVersionName
+        );
+        copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = report;
+        return copy;
+    }
+
+    /** Records exact runtime Android package version (distinct from engine version V1022). */
     Sample4QualityReport withPackageVersion(int versionCode, String versionName) {
         Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
@@ -539,6 +566,7 @@ final class Sample4QualityReport {
             versionCode, versionName
         );
         copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = this.encodedVerificationReport;
         return copy;
     }
 
@@ -988,7 +1016,9 @@ final class Sample4QualityReport {
             o.put("primaryAlignmentMode", primaryAlignmentMode);
             o.put("alignmentDescription", Sample4WordSyncPlan.describeMode(primaryAlignmentMode));
             o.put("timingBasis", timingBasis);
-            o.put("verificationNote", TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED);
+            o.put("verificationNote", TIMING_BASIS_ENCODED_PIXEL.equals(timingBasis)
+                ? VERIFICATION_NOTE_ENCODED_PIXEL
+                : (TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED));
             o.put("totalScenes", totalScenes);
             o.put("passedScenes", passedScenes);
             o.put("scenesWithWarnings", scenesWithWarnings);
@@ -1058,6 +1088,9 @@ final class Sample4QualityReport {
             if (preflightReport != null) {
                 o.put("preflight", preflightReport.toJson());
             }
+            if (encodedVerificationReport != null) {
+                o.put("encodedVerification", encodedVerificationReport.toJson());
+            }
             o.put("copyableReport", toPlainTextReport());
         } catch (JSONException ignored) {}
         return o;
@@ -1083,9 +1116,14 @@ final class Sample4QualityReport {
         sb.append("Alignment Engine: ").append(primaryAlignmentMode).append(" | Model: ")
             .append(alignmentModel.isEmpty() ? "None" : alignmentModel).append('\n');
         sb.append("Cache Validity: ").append(cacheValidationReason).append(" | Timing Basis: ").append(timingBasis).append('\n');
-        sb.append("Verification Note: ").append(TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED).append('\n');
+        sb.append("Verification Note: ").append(TIMING_BASIS_ENCODED_PIXEL.equals(timingBasis)
+            ? VERIFICATION_NOTE_ENCODED_PIXEL
+            : (TIMING_BASIS_RENDERED.equals(timingBasis) ? VERIFICATION_NOTE_CALLBACK : VERIFICATION_NOTE_PLANNED)).append('\n');
         if (preflightReport != null) {
             sb.append(preflightReport.toPlainTextSummary()).append('\n');
+        }
+        if (encodedVerificationReport != null) {
+            sb.append(encodedVerificationReport.toPlainTextSummary()).append('\n');
         }
         sb.append("Script Words: total=").append(scriptDenom)
             .append(", recognized=").append(recStr)

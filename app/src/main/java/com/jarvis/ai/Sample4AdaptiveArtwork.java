@@ -182,8 +182,10 @@ final class Sample4AdaptiveArtwork {
                     int lum=luma(src);
                     int gx=Math.abs(luma(pixels[(q.t+y)*w+Math.min(w-1,q.l+x+1)])-luma(pixels[(q.t+y)*w+Math.max(0,q.l+x-1)]));
                     int gy=Math.abs(luma(pixels[Math.min(h-1,q.t+y+1)*w+q.l+x])-luma(pixels[Math.max(0,q.t+y-1)*w+q.l+x]));
-                    // V1019 crisp Navy #15365B contour layer: solid opaque ink for real strokes, clean white canvas.
-                    if(lum<160||gx+gy>42){
+                    // V1019/V1022 crisp Navy #15365B contour layer: solid opaque ink for real strokes & cyan accents, clean white canvas.
+                    int cr=(src>>>16)&255, cb=src&255;
+                    boolean cyanStroke=(cb-cr)>=24&&cb>=125&&lum<218;
+                    if(lum<160||gx+gy>42||cyanStroke){
                         int strokeAlpha=lum<115?255:Math.min(255,Math.max(220,Math.max((215-lum)*4,(gx+gy)*3)));
                         line[idx]=(strokeAlpha<<24)|0x0015365B;
                     }
@@ -207,14 +209,28 @@ final class Sample4AdaptiveArtwork {
         Illustration(Bitmap a,Bitmap b){outline=a;filled=b;}
         float aspect(){return filled.getWidth()/(float)filled.getHeight();}
         void draw(Canvas c,RectF d,float q,Paint p){
+            draw(c,d,q,p,false);
+        }
+        void draw(Canvas c,RectF d,float q,Paint p,boolean deterministicFallback){
             if(q<=0)return;
             p.setAlpha(255);p.setStyle(Paint.Style.FILL);
             // V1019: Progressive crisp Navy #15365B stroke trace reveal first (0..TRACE_FRACTION),
             // then smooth reveal of exact original cyan/light-blue fills. Zero distortion or harsh clipping.
+            // V1022: On bounded recovery retry (deterministicFallback=true), skip saveLayer/DST_IN masking
+            // so original illustration, crisp outlines and fills render deterministically at exact cue timing.
             float scale=Sample4PagePlan.popScale(q);
             float alpha=Sample4PagePlan.popOpacity(q),fill=Sample4PagePlan.popFill(q);
             float dx=d.width()*(1-scale)/2f,dy=d.height()*(1-scale)/2f;
             RectF pop=new RectF(d.left+dx,d.top+dy,d.right-dx,d.bottom-dy);
+            if(deterministicFallback){
+                int baseAlpha=Math.min(255,Math.max(180,Math.round(255*alpha)));
+                p.setAlpha(baseAlpha);
+                c.drawBitmap(outline,null,pop,p);
+                p.setAlpha(Math.min(255,Math.max(Math.round(255*fill),Math.round(255*Math.min(1f,q*1.5f)))));
+                c.drawBitmap(filled,null,pop,p);
+                p.setAlpha(255);
+                return;
+            }
             if(fill<1){
                 int outlineAlpha=Math.min(255,Math.round(255*alpha*(1-fill*0.88f)));
                 p.setAlpha(outlineAlpha);

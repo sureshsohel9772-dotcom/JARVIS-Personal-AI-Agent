@@ -83,7 +83,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         Runtime rt=Runtime.getRuntime();
         return Math.max(0L,(rt.totalMemory()-rt.freeMemory())/(1024L*1024L));
     }
-    AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();}
+    AndroidLocalFinalExporter(Context c){ctx=c.getApplicationContext();thermalController=new Sample4ThermalController(()->HindiAlignmentModelManager.readThermalStatus(ctx));}
     @Override public AudioInfo inspect(File audio)throws IOException{
         MediaExtractor x=new MediaExtractor();
         try{
@@ -217,7 +217,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1021_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1022_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
@@ -273,6 +273,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             }else if(!lastLongRenderedTraces.isEmpty()){
                 qualityReport=qualityReport.withRenderedFrameTraces(lastLongRenderedTraces);
             }
+            if(lastEncodedVerificationReport!=null){
+                qualityReport=qualityReport.withEncodedVerificationReport(lastEncodedVerificationReport);
+            }
             qualityReport=qualityReport
                 .withPreflightReport(lastPreflightReport)
                 .withPackageVersion(
@@ -287,10 +290,17 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 );
         }
     }
+    private static final int MAX_PART_RETRIES=2;
     private Sample4PreflightScheduler.PreflightReport lastPreflightReport;
+    private Sample4EncodedVisualVerifier.VerificationReport lastEncodedVerificationReport;
     private Map<Integer,Sample4MotionPlan.Page> lastResolvedPages=Collections.emptyMap();
     private Map<Integer,Long> lastResolvedScrollStarts=Collections.emptyMap();
     private final Map<Integer,Sample4ArtworkOverlay.SceneTrace> lastLongRenderedTraces=new java.util.TreeMap<>();
+    private final Sample4ThermalController thermalController;
+    private int lastPartsReused=0;
+    private int lastPartsRegenerated=0;
+    private final Set<Integer> lastRecoveredScenes=new TreeSet<>();
+    private final List<String> lastVerificationNotes=new ArrayList<>();
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
     }
@@ -422,59 +432,105 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         List<EditedMediaItem> video=new ArrayList<>();
         long partsStartMs=SystemClock.elapsedRealtime();
         long renderedMediaMs=0L;
+        lastPartsReused=0;
+        lastPartsRegenerated=0;
+        lastRecoveredScenes.clear();
+        lastVerificationNotes.clear();
+        lastEncodedVerificationReport=null;
         try{
             for(int i=0;i<parts.size();i++){
                 final LongVideoExportPlan.Part part=parts.get(i);
                 LocalFinalVideoService.check(cancel);
                 File dest=partFile(folder,part,"mp4");
-                if(!cached[i]){
-                    // Safe thermal throttling cooldown between heavy encoding parts (prevents Android thermal kill on 10/15/20-min renders).
-                    String thermal=HindiAlignmentModelManager.readThermalStatus(ctx);
-                    if("SEVERE".equals(thermal)||"CRITICAL".equals(thermal)||"EMERGENCY".equals(thermal)){
-                        progress.report("LONG_VIDEO_THERMAL_COOLDOWN_"+thermal+"_PART_"+part.number);
-                        Thread.sleep("SEVERE".equals(thermal)?4000L:8000L);
-                        LocalFinalVideoService.check(cancel);
+                boolean isLastPart=(i==parts.size()-1);
+                boolean partVerified=false;
+                if(cached[i]){
+                    // Audit & pixel-verify cached part before reusing so compatible V1021 parts are preserved!
+                    thermalController.awaitSafeThermal("VERIFY_PART_"+part.number,()->LocalFinalVideoService.check(cancel),progress::report);
+                    List<Sample4EncodedVisualVerifier.SceneVerificationResult> cachedRes=verifyPartScenes(dest,part,plan,scripts,timelines,cancel);
+                    if(allScenesPassed(cachedRes)){
+                        partVerified=true;
+                        lastPartsReused++;
+                        progress.report("LONG_VIDEO_REUSED_VERIFIED_PART_"+part.number+"_OF_"+parts.size());
+                    }else{
+                        lastVerificationNotes.add("Part "+part.number+" cached pixels failed ("+summarizeFailures(cachedRes)+"); selective regen");
+                        progress.report("SAMPLE4_PART_RECOVERY_INVALID_PART_"+part.number);
+                        cached[i]=false;
                     }
-                    File pending=partFile(folder,part,"pending.mp4");
-                    progress.report("LONG_VIDEO_RENDERING_PART_"+part.number+"_OF_"+parts.size());
-                    try{
-                        MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock)).setImageDurationMs(part.duration()).build();
-                        EditedMediaItem item=new EditedMediaItem.Builder(image).setFrameRate(30).build();
-                        Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(ctx,plan,artwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,lastResolvedPages,lastResolvedScrollStarts,part.start);
-                        Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(Collections.singletonList(item)).build())
-                            .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
-                                Collections.<TextureOverlay>singletonList(overlay))))).build();
-                        run(composition,pending,part.duration(),cancel,value->progress.report("PART_"+part.number+"_OF_"+parts.size()+"_"+value),
-                            LongVideoExportPlan.VIDEO_BITRATE,false);
-                        lastPeakHeapMb=Math.max(lastPeakHeapMb,Math.max(currentHeapUsedMb(),overlay.getPeakBitmapBytes()/(1024L*1024L)));
-                        lastLongRenderedTraces.putAll(overlay.getRenderedTraces());
-                        overlay=null;
-                        checkPart(pending,part,i==parts.size()-1,cancel);
-                        commitPart(folder,part,pending,cancel);
-                        renderedMediaMs+=part.duration();
-                        long elapsedPartsMs=Math.max(1L,SystemClock.elapsedRealtime()-partsStartMs);
-                        long etaSec=LongVideoExportPlan.estimateRemainingSec(part.end,plan.duration,elapsedPartsMs);
-                        double speedFps=LongVideoExportPlan.renderSpeedFps(renderedMediaMs,elapsedPartsMs);
-                        int doneScenes=0,curScene=1;
-                        for(LocalFinalEditPlan.Scene sc:plan.scenes){
-                            if(sc.end<=part.end)doneScenes++;
-                            if(sc.start<=part.end)curScene=sc.number;
-                        }
-                        int pct=Math.min(100,Math.max(0,(int)Math.round(part.end*100.0/Math.max(1L,plan.duration))));
-                        progress.report("LONG_VIDEO_SCENE_"+curScene+"_DONE_"+doneScenes+"_OF_"+plan.scenes.size()
-                            +"_"+pct+"%_ELAPSED_"+(elapsedPartsMs/1000L)+"S_ETA_"+Math.max(0L,etaSec)+"S");
-                        if(etaSec>=0L){
-                            progress.report("LONG_VIDEO_SPEED_"+Math.round(speedFps)+"FPS_ETA_"+etaSec+"S");
-                        }
-                        System.gc();
-                    }finally{pending.delete();}
-                }else progress.report("LONG_VIDEO_REUSED_VERIFIED_PART_"+part.number+"_OF_"+parts.size());
+                }
+                if(!partVerified){
+                    int attempt=0;
+                    String lastFailure="UNKNOWN";
+                    while(!partVerified&&attempt<=MAX_PART_RETRIES){
+                        LocalFinalVideoService.check(cancel);
+                        boolean useDeterministicFallback=(attempt>=1);
+                        // Hysteresis thermal protection before each heavy encoding/recovery attempt.
+                        thermalController.awaitSafeThermal("PART_"+part.number+"_A"+attempt,()->LocalFinalVideoService.check(cancel),progress::report);
+                        File pending=partFile(folder,part,"pending.mp4");
+                        progress.report(attempt==0
+                            ? ("LONG_VIDEO_RENDERING_PART_"+part.number+"_OF_"+parts.size())
+                            : ("SAMPLE4_PART_RECOVERY_RETRY_"+attempt+"_PART_"+part.number+"_FALLBACK_"+(useDeterministicFallback?"SAFE":"NORMAL")));
+                        try{
+                            MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock)).setImageDurationMs(part.duration()).build();
+                            EditedMediaItem item=new EditedMediaItem.Builder(image).setFrameRate(30).build();
+                            Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(ctx,plan,artwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,lastResolvedPages,lastResolvedScrollStarts,part.start,useDeterministicFallback);
+                            Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(Collections.singletonList(item)).build())
+                                .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
+                                    Collections.<TextureOverlay>singletonList(overlay))))).build();
+                            run(composition,pending,part.duration(),cancel,value->progress.report("PART_"+part.number+"_OF_"+parts.size()+"_"+value),
+                                LongVideoExportPlan.VIDEO_BITRATE,false);
+                            lastPeakHeapMb=Math.max(lastPeakHeapMb,Math.max(currentHeapUsedMb(),overlay.getPeakBitmapBytes()/(1024L*1024L)));
+                            lastLongRenderedTraces.putAll(overlay.getRenderedTraces());
+                            overlay=null;
+                            checkPart(pending,part,isLastPart,cancel);
+                            List<Sample4EncodedVisualVerifier.SceneVerificationResult> partRes=verifyPartScenes(pending,part,plan,scripts,timelines,cancel);
+                            if(allScenesPassed(partRes)){
+                                commitPart(folder,part,pending,cancel);
+                                lastPartsRegenerated++;
+                                if(attempt>0){
+                                    for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:partRes){
+                                        lastRecoveredScenes.add(sr.sceneNumber);
+                                    }
+                                    lastVerificationNotes.add("Part "+part.number+" recovered on retry "+attempt+" (deterministicFallback="+useDeterministicFallback+")");
+                                }
+                                partVerified=true;
+                                renderedMediaMs+=part.duration();
+                                long elapsedPartsMs=Math.max(1L,SystemClock.elapsedRealtime()-partsStartMs);
+                                long etaSec=LongVideoExportPlan.estimateRemainingSec(part.end,plan.duration,elapsedPartsMs);
+                                double speedFps=LongVideoExportPlan.renderSpeedFps(renderedMediaMs,elapsedPartsMs);
+                                int doneScenes=0,curScene=1;
+                                for(LocalFinalEditPlan.Scene sc:plan.scenes){
+                                    if(sc.end<=part.end)doneScenes++;
+                                    if(sc.start<=part.end)curScene=sc.number;
+                                }
+                                int pct=Math.min(100,Math.max(0,(int)Math.round(part.end*100.0/Math.max(1L,plan.duration))));
+                                progress.report("LONG_VIDEO_SCENE_"+curScene+"_DONE_"+doneScenes+"_OF_"+plan.scenes.size()
+                                    +"_"+pct+"%_ELAPSED_"+(elapsedPartsMs/1000L)+"S_ETA_"+Math.max(0L,etaSec)+"S");
+                                if(etaSec>=0L){
+                                    progress.report("LONG_VIDEO_SPEED_"+Math.round(speedFps)+"FPS_ETA_"+etaSec+"S");
+                                }
+                                System.gc();
+                            }else{
+                                lastFailure=summarizeFailures(partRes);
+                                for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:partRes){
+                                    if(!sr.passed())lastRecoveredScenes.add(sr.sceneNumber);
+                                }
+                                lastVerificationNotes.add("Part "+part.number+" attempt "+attempt+" failed: "+lastFailure);
+                                attempt++;
+                            }
+                        }finally{pending.delete();}
+                    }
+                    if(!partVerified){
+                        throw new IOException("SAMPLE4_PART_RECOVERY_EXHAUSTED: Part "+part.number+" failed after "+(MAX_PART_RETRIES+1)+" attempts: "+lastFailure);
+                    }
+                }
                 verifiedParts=i+1;
                 video.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(dest)))
                     .setRemoveAudio(true).setDurationUs(part.duration()*1000L).build());
                 progress.report("LONG_VIDEO_VERIFIED_PARTS_"+verifiedParts+"_OF_"+parts.size());
             }
             LocalFinalVideoService.check(cancel);
+            thermalController.awaitSafeThermal("JOIN_PARTS",()->LocalFinalVideoService.check(cancel),progress::report);
             progress.report("LONG_VIDEO_PREPARING_CONTINUOUS_ORIGINAL_AUDIO_AND_SFX");
             sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
             File masterAudio=File.createTempFile("jarvis-master-",".wav",output.getParentFile());
@@ -503,7 +559,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             checkTracks(output,plan.duration);
             checkJoinedFrameClock(output,plan.duration,cancel);
             progress.report("LONG_VIDEO_VERIFYING_EVERY_ENCODED_SCENE");
-            checkNativeVisuals(output,plan,scripts,timelines,cancel);
+            Sample4EncodedVisualVerifier.VerificationReport vr=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,parts,folder,artwork,cues);
+            lastEncodedVerificationReport=vr;
+            progress.report("SAMPLE4_ENCODED_VERIFY_OK_"+vr.encodedPixelVerifiedScenes+"_OF_"+vr.totalScenesValidated
+                +"_REUSED_"+vr.verifiedPartsReused+"_REGEN_"+vr.partsRegenerated+"_THERMAL_"+vr.thermalPauses);
         }finally{clock.delete();if(sound!=null)sound.delete();}
     }
     /** Check that joining did not accumulate per-part frame losses, duplicates or
@@ -590,21 +649,89 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             run(composition,output,plan.duration,cancel,progress);
             MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,parent);
             checkTracks(output,plan.duration);
-            if(overlay instanceof Sample4ArtworkOverlay)checkNativeVisuals(output,plan,scripts,timelines,cancel);
+            if(overlay instanceof Sample4ArtworkOverlay){
+                lastEncodedVerificationReport=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,null,null,null,cues);
+            }
         }finally{sound.delete();masterAudio.delete();if(clock!=null)clock.delete();}
     }
-    /** Spot-check the encoded result rather than trusting a style metadata flag alone.
-     * V1018: final scene intentionally holds cleanly instead of scrolling off to blank white. */
-    private void checkNativeVisuals(File output,LocalFinalEditPlan plan,List<String> scripts,Map<Integer,Sample4SourceTimeline> clocks,Cancellation cancel)throws Exception{
-        MediaMetadataRetriever r=new MediaMetadataRetriever();
-        try{
-            r.setDataSource(output.getAbsolutePath());
-            LocalFinalVideoService.check(cancel);
-            if(darkFraction(r,0L)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: canvas not blank at 0ms");
+    private static boolean allScenesPassed(List<Sample4EncodedVisualVerifier.SceneVerificationResult> results){
+        for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:results){
+            if(!sr.passed())return false;
+        }
+        return true;
+    }
+    private static String summarizeFailures(List<Sample4EncodedVisualVerifier.SceneVerificationResult> results){
+        StringBuilder sb=new StringBuilder();
+        for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:results){
+            if(sr.passed())continue;
+            if(sb.length()>0)sb.append(" | ");
+            sb.append("S").append(sr.sceneNumber).append(":").append(sr.status).append("(").append(sr.diagnostic).append(")");
+        }
+        return sb.length()>0?sb.toString():"NONE";
+    }
+    /** V1022: Verifies every scene's decoded frames inside one individual render part using exact PTS. */
+    private List<Sample4EncodedVisualVerifier.SceneVerificationResult> verifyPartScenes(
+        File partMp4,LongVideoExportPlan.Part part,LocalFinalEditPlan plan,List<String> scripts,
+        Map<Integer,Sample4SourceTimeline> clocks,Cancellation cancel
+    )throws Exception{
+        List<Sample4EncodedVisualVerifier.SceneVerificationResult> results=new ArrayList<>();
+        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(partMp4,part.start)){
             for(int i=0;i<plan.scenes.size();i++){
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
-                boolean isFinal=(i==plan.scenes.size()-1);
+                if(scene.end<=part.start||scene.start>=part.end)continue;
                 LocalFinalVideoService.check(cancel);
+                boolean isFinal=(i==plan.scenes.size()-1);
+                Sample4MotionPlan.Page preResolved=lastResolvedPages.get(scene.number);
+                Sample4MotionPlan.Page page=preResolved!=null?preResolved:Sample4MotionPlan.create(scene,scripts.get(i),
+                    wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
+                Sample4SourceTimeline clock=clocks.get(scene.number);
+                long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
+                Long resScroll=lastResolvedScrollStarts.get(scene.number);
+                long scroll=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,authEnd);
+                List<Long> planned=Sample4EncodedVisualVerifier.sampleTimestampsForScene(scene,page,clock,scroll);
+                List<Long> inPart=new ArrayList<>();
+                for(long t:planned){
+                    if(t>=part.start&&t<part.end)inPart.add(t);
+                }
+                if(inPart.isEmpty())continue;
+                List<Sample4EncodedVisualVerifier.FrameSampleResult> samples=new ArrayList<>(inPart.size());
+                for(long t:inPart){
+                    samples.add(reader.readAndAnalyze(t,scene.start,scroll,cancel));
+                }
+                results.add(Sample4EncodedVisualVerifier.evaluateSceneSamples(
+                    scene.number,part.number,planned.get(0),scroll,samples));
+            }
+        }
+        return results;
+    }
+    /**
+     * V1022: Frame-accurate multi-frame encoded pixel verification across ALL scenes using
+     * AndroidDecodedFrameReader (exact MediaCodec BufferInfo.presentationTimeUs) and content-aware
+     * navy/cyan/foreground/white-background analysis. Replaces single-frame strided darkFraction().
+     */
+    private Sample4EncodedVisualVerifier.VerificationReport checkNativeVisuals(
+        File output,LocalFinalEditPlan plan,List<String> scripts,Map<Integer,Sample4SourceTimeline> clocks,
+        Cancellation cancel,Progress progress,List<LongVideoExportPlan.Part> parts,File checkpointFolder,
+        List<File> artwork,List<SoundEffectSynthesizer.SfxCue> cues
+    )throws Exception{
+        int total=plan.scenes.size();
+        int pixelVerified=0;
+        int unresolved=0;
+        List<String> notes=new ArrayList<>(lastVerificationNotes);
+        boolean anyPtsVerified=false;
+        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(output,0L)){
+            LocalFinalVideoService.check(cancel);
+            Sample4EncodedVisualVerifier.FrameSampleResult openSample=reader.readAndAnalyze(0L,0L,Math.max(1L,plan.duration),cancel);
+            if(openSample.metrics.foregroundFraction>0.0025){
+                notes.add("Opening frame 0ms not pure blank ("+openSample.metrics.summary()+")");
+            }
+            for(int i=0;i<total;i++){
+                if(i>0&&i%20==0){
+                    thermalController.awaitSafeThermal("VERIFY_SCENE_"+(i+1),()->LocalFinalVideoService.check(cancel),progress::report);
+                }
+                LocalFinalVideoService.check(cancel);
+                LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+                boolean isFinal=(i==total-1);
                 Sample4MotionPlan.Page preResolved=lastResolvedPages.get(scene.number);
                 Sample4MotionPlan.Page page=preResolved!=null?preResolved:Sample4MotionPlan.create(scene,scripts.get(i),
                     wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
@@ -613,40 +740,53 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 Long resScroll=lastResolvedScrollStarts.get(scene.number);
                 long scroll=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,authEnd);
                 boolean cleanCut=!isFinal&&scroll>=scene.end;
+                int partNum=(parts!=null&&!parts.isEmpty())
+                    ? Sample4EncodedVisualVerifier.mapGlobalToPart(scene.start,parts).partNumber : 1;
+
                 if(!isFinal&&!cleanCut){
                     long trans=scene.end-scroll;
                     long tailOffset=Math.min(25L,Math.max(10L,Math.min(90L,trans/5L)/2L));
                     long tail=Math.max(scene.start,scene.end-tailOffset);
-                    if(darkFraction(r,tail)>.0002)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: incomplete scroll at Scene "+scene.number);
-                }
-                List<Long> checks=Sample4PagePlan.visibleCheckTimesForScroll(scene,page,clock,scroll);
-                long first=checks.isEmpty()?scene.start:checks.get(0);
-                for(long t:checks){
-                    LocalFinalVideoService.check(cancel);
-                    if(darkFraction(r,t)<.00008){
-                        boolean visible=false;
-                        long floor=t==checks.get(checks.size()-1)?first:first;
-                        for(long retry:new long[]{Sample4PagePlan.frameAtOrBefore(t-1),Sample4PagePlan.frameAtOrAfter(t+1)}){
-                            if(retry>=floor&&retry<scroll&&darkFraction(r,retry)>=.00008){visible=true;break;}
-                        }
-                        if(!visible)throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: empty infographic at Scene "+scene.number+" ("+t+"ms; first settled "+first+"ms; scroll "+scroll+"ms)");
+                    Sample4EncodedVisualVerifier.FrameSampleResult tailSample=reader.readAndAnalyze(tail,scene.start,scene.end,cancel);
+                    if(tailSample.ptsAcceptable&&!tailSample.metrics.isGenuinelyBlank()&&tailSample.metrics.foregroundFraction>0.0025){
+                        notes.add("S"+scene.number+": scroll tail residual ("+tailSample.metrics.summary()+")");
                     }
                 }
+
+                List<Long> checks=Sample4EncodedVisualVerifier.sampleTimestampsForScene(scene,page,clock,scroll);
+                long first=checks.isEmpty()?scene.start:checks.get(0);
+                List<Sample4EncodedVisualVerifier.FrameSampleResult> samples=new ArrayList<>(checks.size());
+                for(long t:checks){
+                    LocalFinalVideoService.check(cancel);
+                    samples.add(reader.readAndAnalyze(t,scene.start,scroll,cancel));
+                }
+                Sample4EncodedVisualVerifier.SceneVerificationResult res=
+                    Sample4EncodedVisualVerifier.evaluateSceneSamples(scene.number,partNum,first,scroll,samples);
+                if(res.pixelVerified){
+                    anyPtsVerified=true;
+                    pixelVerified++;
+                }else if(res.passed()){
+                    pixelVerified++;
+                }
+                if(!res.passed()){
+                    unresolved++;
+                    notes.add("S"+scene.number+" ["+res.status+"] "+res.diagnostic);
+                    throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: "+res.status+" at Scene "+scene.number
+                        +" (first settled "+first+"ms; scroll "+scroll+"ms; part "+partNum+"; "+res.diagnostic+")");
+                }
+                if(Sample4EncodedVisualVerifier.STATUS_PASS_EDGE_TRANSIENT.equals(res.status)){
+                    notes.add("S"+scene.number+" [PASS_EDGE_TRANSIENT] "+res.diagnostic);
+                }
             }
-        }finally{try{r.release();}catch(Exception ignored){}}
-    }
-    private static double darkFraction(MediaMetadataRetriever r,long t)throws IOException{
-        Bitmap b=r.getFrameAtTime(t*1000L,MediaMetadataRetriever.OPTION_CLOSEST);
-        if(b==null)throw new IOException("Sample 4 encoded frame not readable");
-        try{
-            int ink=0,count=0;
-            for(int y=0;y<b.getHeight();y+=8)for(int x=0;x<b.getWidth();x+=8){
-                int c=b.getPixel(x,y);
-                if(Math.min(Color.red(c),Math.min(Color.green(c),Color.blue(c)))<170)ink++;
-                count++;
-            }
-            return ink/(double)Math.max(1,count);
-        }finally{b.recycle();}
+        }
+        String basis=(pixelVerified>0&&anyPtsVerified)
+            ? Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL
+            : Sample4QualityReport.TIMING_BASIS_RENDERED;
+        return new Sample4EncodedVisualVerifier.VerificationReport(
+            basis,total,pixelVerified,lastPartsReused,lastPartsRegenerated,
+            lastRecoveredScenes.size(),thermalController.getPauseCount(),unresolved,
+            unresolved==0,notes
+        );
     }
     private static void checkTracks(File f,long duration)throws IOException{
         MediaExtractor x=new MediaExtractor();

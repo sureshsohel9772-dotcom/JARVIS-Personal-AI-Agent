@@ -47,6 +47,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments;
     private final Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments;
     private final Map<Integer, Long> resolvedScrollStarts;
+    private final boolean deterministicFallback;
     private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
     private float artLeft, artTop, artScale;
@@ -244,6 +245,21 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                           Map<Integer, Sample4MotionPlan.Page> resolvedPages,
                           Map<Integer, Long> resolvedScrollStarts,
                           long offsetMs) {
+        this(context, p, images, scripts, approved, clocks, ocrWarnings, embeddedResults,
+            wordAlignments, orderedWordAlignments, resolvedPages, resolvedScrollStarts, offsetMs, false);
+    }
+
+    /** Version 1022 constructor adding deterministicFallback flag for bounded single-part recovery retries. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings,
+                          Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
+                          Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments,
+                          Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments,
+                          Map<Integer, Sample4MotionPlan.Page> resolvedPages,
+                          Map<Integer, Long> resolvedScrollStarts,
+                          long offsetMs,
+                          boolean deterministicFallback) {
         this.plan = p;
         this.sources = images;
         this.scripts = scripts;
@@ -254,6 +270,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         this.wordAlignments = wordAlignments != null ? wordAlignments : Collections.emptyMap();
         this.orderedWordAlignments = orderedWordAlignments != null ? orderedWordAlignments : Collections.emptyMap();
         this.resolvedScrollStarts = resolvedScrollStarts != null ? resolvedScrollStarts : Collections.emptyMap();
+        this.deterministicFallback = deterministicFallback;
         this.timeOffsetUs = offsetMs * 1000L;
         this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
         int totalScenes = scripts.size();
@@ -639,7 +656,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             );
             Sample4AdaptiveArtwork.Illustration a = sourcePage.illustrations.get(i);
             if (a != null) {
-                a.draw(c, d, progress, paint);
+                a.draw(c, d, progress, paint, deterministicFallback);
             } else if (supplements.get(i) != null) {
                 Sample4NativeSketch extra = supplements.get(i);
                 float ew = Math.min(d.width() * 0.68f, d.height() * 0.68f * extra.aspect());

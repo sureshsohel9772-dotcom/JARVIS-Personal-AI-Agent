@@ -496,6 +496,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         d.nextAction="Sample 3D Poppins Bold keywords & voice-sync ready";
                     }else if(action!=null&&action.startsWith("SAMPLE4_PREFLIGHT_")){
                         d.nextAction="Preflight frame-safe validation complete: "+action;
+                    }else if(action!=null&&action.startsWith("THERMAL_COOLING_PAUSE")){
+                        d.nextAction="THERMAL_COOLING_PAUSE — waiting safely for device to cool before resuming";
+                    }else if(action!=null&&action.startsWith("THERMAL_RECOVERY_READY")){
+                        d.nextAction="THERMAL_RECOVERY_READY — safe temperature restored";
+                    }else if(action!=null&&action.startsWith("AUTO_RESUMING_RENDER")){
+                        d.nextAction="AUTO_RESUMING_RENDER — continuing from verified render parts";
+                    }else if(action!=null&&action.startsWith("SAMPLE4_PART_RECOVERY_")){
+                        d.nextAction="Automatic single-part recovery: "+action.replace('_',' ');
+                    }else if(action!=null&&action.startsWith("SAMPLE4_ENCODED_VERIFY_")){
+                        d.nextAction="Encoded pixel verification complete: "+action.replace('_',' ');
                     }else if(action!=null&&action.startsWith("LONG_VIDEO_SCENE_")){
                         d.nextAction=action.replace('_',' ');
                     }else if(action!=null&&action.startsWith("LONG_VIDEO_")){

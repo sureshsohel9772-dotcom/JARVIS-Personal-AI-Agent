@@ -88,8 +88,8 @@ public class Sample4Version1018SyncAndAnimationTest {
         assertEquals(0, report.estimatedWordCount);
         assertTrue(report.toJson().getBoolean("exactWordSyncClaimed"));
         assertTrue(report.toJson().getBoolean("usesVoskTimestamps"));
-        assertEquals(1522, report.toJson().getInt("apkVersionCode"));
-        assertEquals("1.0.1522", report.toJson().getString("apkVersion"));
+        assertEquals(1523, report.toJson().getInt("apkVersionCode"));
+        assertEquals("1.0.1523", report.toJson().getString("apkVersion"));
     }
 
     @Test
@@ -295,7 +295,7 @@ public class Sample4Version1018SyncAndAnimationTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1022"));
+        assertTrue(assetHtml.contains("V17 / 1023"));
         assertTrue(assetHtml.contains("HYBRID_ALIGNMENT"));
         assertTrue(assetHtml.contains("FINAL_HOLD"));
         assertTrue(assetHtml.contains("CACHE VALID"));

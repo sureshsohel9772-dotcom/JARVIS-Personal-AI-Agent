@@ -9,16 +9,23 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * JARVIS V1022 Pure-Java Frame-Accurate Encoded Visual Verifier & Timestamp Mapper.
+ * JARVIS V1023 Pure-Java Frame-Accurate Encoded Visual Verifier & Timestamp Mapper.
  *
- * Replaces single-frame, strided MediaMetadataRetriever darkFraction() checks with:
- * - Content-aware navy/cyan/foreground/white-background pixel analysis.
- * - Multi-frame scene sampling strictly inside [firstSettled, lastPreScrollFrame].
- * - Exact global-to-local render-part timestamp mapping.
- * - Strict decoded presentation timestamp (PTS) validation.
- * - Honest distinction between genuine empty frames and early-edge transient sweeps.
+ * Improvements over V1022:
+ * - Single shared RGB pixel classifier (`classifyRgb`) used by both ARGB and YUV420 paths.
+ * - Strict white-background threshold preserved (no blind lowering to mask decoder bugs).
+ * - Diagnostic pale-neutral tracking to distinguish limited-range white decode mismatch
+ *   from genuinely dark/corrupted video backgrounds.
+ * - Honest per-sample/per-scene counters: requested, decoded, exact-PTS, accepted-PTS,
+ *   color-calibrated, visible-content, and failed samples.
+ * - Never marks a scene `pixelVerified` / `ENCODED_PIXEL_VERIFIED` on partial PTS or
+ *   uncalibrated color metadata.
+ * - Systemic failure guard (`detectSystemicVerifierFailure`) halts repeated part re-renders
+ *   when unrelated scenes exhibit identical abnormal background statistics.
  */
 final class Sample4EncodedVisualVerifier {
+
+    static final String VERIFIER_VERSION = Sample4YuvColorConverter.VERIFIER_VERSION;
 
     static final String STATUS_PASS = "PASS";
     static final String STATUS_PASS_EDGE_TRANSIENT = "PASS_EDGE_TRANSIENT";
@@ -27,9 +34,22 @@ final class Sample4EncodedVisualVerifier {
     static final String STATUS_FAIL_CORRUPT_BG = "FAIL_CORRUPT_BACKGROUND";
     static final String STATUS_FAIL_PTS_MISMATCH = "FAIL_PTS_MISMATCH";
 
+    // V1023 failure classifications distinguishing decoder/verifier faults from genuine render errors.
+    static final String FAIL_CLASS_NONE = "NONE";
+    static final String FAIL_CLASS_DECODER_CALIBRATION = "DECODER_COLOR_CALIBRATION_FAILED";
+    static final String FAIL_CLASS_COLOR_RANGE_MISMATCH = "DECODER_COLOR_RANGE_MISMATCH";
+    static final String FAIL_CLASS_PLANE_LAYOUT = "DECODER_PLANE_LAYOUT_INVALID";
+    static final String FAIL_CLASS_VERIFIER_SYSTEMIC = "VERIFIER_SYSTEMIC_FAILURE";
+    static final String FAIL_CLASS_GENUINE_CONTENT = "GENUINE_RENDER_CONTENT_FAILURE";
+
+    static final String CALIBRATION_PASS = "DECODER_CALIBRATION_PASS";
+    static final String CALIBRATION_FAILED = "DECODER_CALIBRATION_FAILED";
+    static final String CALIBRATION_NOT_RUN = "DECODER_CALIBRATION_NOT_RUN";
+
     static final long MAX_PTS_TOLERANCE_MS = 50L; // 1.5 frames at 30 FPS
 
     // Content-aware thresholds supporting sparse white-background editorial line-art.
+    // White-background threshold stays STRICT (RGB >= 236 on calibrated RGB) — never blindly lowered.
     static final double MIN_FOREGROUND_FRACTION = 0.0012;
     static final double MIN_SPARSE_FOREGROUND_FRACTION = 0.00022;
     static final int MIN_SPARSE_FOREGROUND_PIXELS = 24;
@@ -38,6 +58,10 @@ final class Sample4EncodedVisualVerifier {
     static final double MIN_WHITE_BG_FRACTION = 0.25;
     static final double MAX_BLANK_FOREGROUND_FRACTION = 0.0002;
     static final int MAX_BLANK_FOREGROUND_PIXELS = 12;
+
+    static final double SYSTEMIC_LOW_WHITE_THRESHOLD = 0.05;
+    static final double SYSTEMIC_PALE_NEUTRAL_HINT = 0.35;
+    static final int SYSTEMIC_MIN_SCENES = 3;
 
     /** Maps a global timeline timestamp (ms) to its owning render part and part-local PTS. */
     static final class PartFrameRef {
@@ -60,6 +84,48 @@ final class Sample4EncodedVisualVerifier {
         }
     }
 
+    /** Shared pure-Java RGB pixel accumulator used by both ARGB and YUV420 decoding paths. */
+    static final class PixelCounter {
+        int total;
+        int fg;
+        int navy;
+        int cyan;
+        int whiteBg;
+        int paleNeutral; // RGB >= 220 neutral — diagnostic only (detects limited-range white decode bug)
+        int darkNeutral; // RGB <= 40 neutral — diagnostic only (detects true black/dark corruption)
+
+        PixelMetrics toMetrics() {
+            double denom = Math.max(1, total);
+            return new PixelMetrics(
+                total, fg, fg / denom, navy / denom, cyan / denom,
+                whiteBg / denom, paleNeutral / denom, darkNeutral / denom
+            );
+        }
+    }
+
+    /** Single source of truth for pixel classification shared across ARGB and YUV paths. */
+    static void classifyRgb(int r, int g, int b, PixelCounter c) {
+        int max = Math.max(r, Math.max(g, b));
+        int min = Math.min(r, Math.min(g, b));
+        int lum = (r * 77 + g * 150 + b * 29) >> 8;
+        c.total++;
+        if (r >= 236 && g >= 236 && b >= 236) {
+            c.whiteBg++;
+        }
+        if (r >= 220 && g >= 220 && b >= 220 && (max - min) <= 10) {
+            c.paleNeutral++;
+        }
+        if (r <= 40 && g <= 40 && b <= 40) {
+            c.darkNeutral++;
+        }
+        boolean isCyan = (b - r) >= 14 && b >= 115 && g >= 95 && min < 245;
+        boolean isNavy = lum < 155 || (min < 130 && b >= r);
+        boolean isFg = isNavy || isCyan || (max - min) >= 14 || lum < 228;
+        if (isNavy) c.navy++;
+        if (isCyan) c.cyan++;
+        if (isFg) c.fg++;
+    }
+
     /** Content-aware pixel statistics from an analyzed decoded video frame. */
     static final class PixelMetrics {
         final int sampledPixels;
@@ -68,15 +134,26 @@ final class Sample4EncodedVisualVerifier {
         final double navyOutlineFraction;
         final double cyanFillFraction;
         final double whiteBgFraction;
+        final double paleNeutralFraction;
+        final double darkNeutralFraction;
 
         PixelMetrics(int sampledPixels, int foregroundPixels, double foregroundFraction,
                      double navyOutlineFraction, double cyanFillFraction, double whiteBgFraction) {
+            this(sampledPixels, foregroundPixels, foregroundFraction,
+                navyOutlineFraction, cyanFillFraction, whiteBgFraction, whiteBgFraction, 0.0);
+        }
+
+        PixelMetrics(int sampledPixels, int foregroundPixels, double foregroundFraction,
+                     double navyOutlineFraction, double cyanFillFraction, double whiteBgFraction,
+                     double paleNeutralFraction, double darkNeutralFraction) {
             this.sampledPixels = sampledPixels;
             this.foregroundPixels = foregroundPixels;
             this.foregroundFraction = foregroundFraction;
             this.navyOutlineFraction = navyOutlineFraction;
             this.cyanFillFraction = cyanFillFraction;
             this.whiteBgFraction = whiteBgFraction;
+            this.paleNeutralFraction = paleNeutralFraction;
+            this.darkNeutralFraction = darkNeutralFraction;
         }
 
         boolean isGenuinelyBlank() {
@@ -86,6 +163,13 @@ final class Sample4EncodedVisualVerifier {
 
         boolean hasValidWhiteBackground() {
             return whiteBgFraction >= MIN_WHITE_BG_FRACTION;
+        }
+
+        /** True when frame looks like limited-range white decoded as full-range (~RGB 235). */
+        boolean suggestsColorRangeMismatch() {
+            return whiteBgFraction <= SYSTEMIC_LOW_WHITE_THRESHOLD
+                && paleNeutralFraction >= SYSTEMIC_PALE_NEUTRAL_HINT
+                && darkNeutralFraction < 0.25;
         }
 
         boolean hasVisibleContent() {
@@ -100,8 +184,9 @@ final class Sample4EncodedVisualVerifier {
 
         String summary() {
             return String.format(java.util.Locale.ROOT,
-                "fg=%.4f(%dpx) navy=%.4f cyan=%.4f white=%.2f",
-                foregroundFraction, foregroundPixels, navyOutlineFraction, cyanFillFraction, whiteBgFraction);
+                "fg=%.4f(%dpx) navy=%.4f cyan=%.4f white=%.2f pale=%.2f dark=%.2f",
+                foregroundFraction, foregroundPixels, navyOutlineFraction, cyanFillFraction,
+                whiteBgFraction, paleNeutralFraction, darkNeutralFraction);
         }
     }
 
@@ -112,18 +197,36 @@ final class Sample4EncodedVisualVerifier {
         final boolean ptsVerified;
         final boolean ptsAcceptable;
         final PixelMetrics metrics;
+        final boolean decoded;
+        final boolean colorCalibrated;
+        final String colorMetadataSummary;
+        final String failureClass;
+        final double independentRefWhiteBg; // -1.0 when not sampled
 
         FrameSampleResult(long requestedGlobalMs, long actualGlobalPtsMs,
                           boolean ptsVerified, boolean ptsAcceptable, PixelMetrics metrics) {
+            this(requestedGlobalMs, actualGlobalPtsMs, ptsVerified, ptsAcceptable, metrics,
+                metrics != null && metrics.sampledPixels > 0, false, "", FAIL_CLASS_NONE, -1.0);
+        }
+
+        FrameSampleResult(long requestedGlobalMs, long actualGlobalPtsMs,
+                          boolean ptsVerified, boolean ptsAcceptable, PixelMetrics metrics,
+                          boolean decoded, boolean colorCalibrated, String colorMetadataSummary,
+                          String failureClass, double independentRefWhiteBg) {
             this.requestedGlobalMs = requestedGlobalMs;
             this.actualGlobalPtsMs = actualGlobalPtsMs;
             this.ptsVerified = ptsVerified;
             this.ptsAcceptable = ptsAcceptable;
             this.metrics = metrics;
+            this.decoded = decoded;
+            this.colorCalibrated = colorCalibrated;
+            this.colorMetadataSummary = colorMetadataSummary == null ? "" : colorMetadataSummary;
+            this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
+            this.independentRefWhiteBg = independentRefWhiteBg;
         }
     }
 
-    /** Multi-frame verification outcome for one scene. */
+    /** Multi-frame verification outcome for one scene with honest separate counters. */
     static final class SceneVerificationResult {
         final int sceneNumber;
         final int partNumber;
@@ -133,27 +236,102 @@ final class Sample4EncodedVisualVerifier {
         final boolean pixelVerified;
         final List<FrameSampleResult> samples;
         final String diagnostic;
+        final int requestedSamples;
+        final int decodedSamples;
+        final int exactPtsConfirmedSamples;
+        final int acceptedPtsSamples;
+        final int colorCalibratedSamples;
+        final int visibleContentSamples;
+        final int failedSamples;
+        final String failureClass;
+        final String colorMetadataSummary;
 
         SceneVerificationResult(int sceneNumber, int partNumber, long firstSettledMs, long scrollStartMs,
                                 String status, boolean pixelVerified, List<FrameSampleResult> samples,
                                 String diagnostic) {
+            this(sceneNumber, partNumber, firstSettledMs, scrollStartMs, status, pixelVerified, samples,
+                diagnostic, samples == null ? 0 : samples.size(), 0, 0, 0, 0, 0, 0,
+                FAIL_CLASS_NONE, "");
+        }
+
+        SceneVerificationResult(int sceneNumber, int partNumber, long firstSettledMs, long scrollStartMs,
+                                String status, boolean pixelVerified, List<FrameSampleResult> samples,
+                                String diagnostic,
+                                int requestedSamples, int decodedSamples, int exactPtsConfirmedSamples,
+                                int acceptedPtsSamples, int colorCalibratedSamples,
+                                int visibleContentSamples, int failedSamples,
+                                String failureClass, String colorMetadataSummary) {
             this.sceneNumber = sceneNumber;
             this.partNumber = partNumber;
             this.firstSettledMs = firstSettledMs;
             this.scrollStartMs = scrollStartMs;
             this.status = status;
             this.pixelVerified = pixelVerified;
-            this.samples = Collections.unmodifiableList(new ArrayList<>(samples));
+            this.samples = Collections.unmodifiableList(samples == null ? new ArrayList<>() : new ArrayList<>(samples));
             this.diagnostic = diagnostic == null ? "" : diagnostic;
+            this.requestedSamples = requestedSamples;
+            this.decodedSamples = decodedSamples;
+            this.exactPtsConfirmedSamples = exactPtsConfirmedSamples;
+            this.acceptedPtsSamples = acceptedPtsSamples;
+            this.colorCalibratedSamples = colorCalibratedSamples;
+            this.visibleContentSamples = visibleContentSamples;
+            this.failedSamples = failedSamples;
+            this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
+            this.colorMetadataSummary = colorMetadataSummary == null ? "" : colorMetadataSummary;
         }
 
         boolean passed() {
             return STATUS_PASS.equals(status) || STATUS_PASS_EDGE_TRANSIENT.equals(status);
         }
+
+        boolean suggestsColorRangeMismatch() {
+            int matching = 0;
+            int checked = 0;
+            for (FrameSampleResult s : samples) {
+                if (!s.decoded || s.metrics == null) continue;
+                checked++;
+                if (s.metrics.suggestsColorRangeMismatch()) matching++;
+            }
+            return checked > 0 && matching == checked;
+        }
+
+        boolean hasAbnormallyLowWhiteBg() {
+            int low = 0;
+            int checked = 0;
+            for (FrameSampleResult s : samples) {
+                if (!s.decoded || s.metrics == null) continue;
+                checked++;
+                if (s.metrics.whiteBgFraction <= SYSTEMIC_LOW_WHITE_THRESHOLD) low++;
+            }
+            return checked > 0 && low == checked;
+        }
     }
 
-    /** Aggregate V1022 verification, recovery, part reuse & thermal report. */
+    /** Systemic failure diagnosis used to block pointless render-part retries. */
+    static final class SystemicFailureDiagnosis {
+        final boolean isSystemic;
+        final String failureClass;
+        final int affectedScenes;
+        final int evaluatedScenes;
+        final String reason;
+
+        SystemicFailureDiagnosis(boolean isSystemic, String failureClass,
+                                 int affectedScenes, int evaluatedScenes, String reason) {
+            this.isSystemic = isSystemic;
+            this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
+            this.affectedScenes = affectedScenes;
+            this.evaluatedScenes = evaluatedScenes;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        static SystemicFailureDiagnosis none(int evaluated) {
+            return new SystemicFailureDiagnosis(false, FAIL_CLASS_NONE, 0, evaluated, "");
+        }
+    }
+
+    /** Aggregate V1023 verification, calibration, recovery, part reuse & thermal report. */
     static final class VerificationReport {
+        final String verifierVersion;
         final String timingBasis;
         final int totalScenesValidated;
         final int encodedPixelVerifiedScenes;
@@ -163,12 +341,41 @@ final class Sample4EncodedVisualVerifier {
         final int thermalPauses;
         final int remainingUnresolvedErrors;
         final boolean finalMp4Verified;
+        final String calibrationStatus;
+        final String colorRangeBasis;
+        final String failureClass;
+        final boolean systemicFailureDetected;
+        final int requestedSamplesTotal;
+        final int decodedSamplesTotal;
+        final int exactPtsConfirmedSamplesTotal;
+        final int acceptedPtsSamplesTotal;
+        final int colorCalibratedSamplesTotal;
+        final int visibleContentSamplesTotal;
+        final int failedSamplesTotal;
         final List<String> notes;
 
         VerificationReport(String timingBasis, int totalScenesValidated, int encodedPixelVerifiedScenes,
                            int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
                            int thermalPauses, int remainingUnresolvedErrors, boolean finalMp4Verified,
                            List<String> notes) {
+            this(VERIFIER_VERSION, timingBasis, totalScenesValidated, encodedPixelVerifiedScenes,
+                verifiedPartsReused, partsRegenerated, automaticallyRecoveredScenes,
+                thermalPauses, remainingUnresolvedErrors, finalMp4Verified,
+                CALIBRATION_NOT_RUN, Sample4YuvColorConverter.BASIS_ASSUMED_UNVERIFIED,
+                FAIL_CLASS_NONE, false, 0, 0, 0, 0, 0, 0, 0, notes);
+        }
+
+        VerificationReport(String verifierVersion, String timingBasis,
+                           int totalScenesValidated, int encodedPixelVerifiedScenes,
+                           int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
+                           int thermalPauses, int remainingUnresolvedErrors, boolean finalMp4Verified,
+                           String calibrationStatus, String colorRangeBasis,
+                           String failureClass, boolean systemicFailureDetected,
+                           int requestedSamplesTotal, int decodedSamplesTotal,
+                           int exactPtsConfirmedSamplesTotal, int acceptedPtsSamplesTotal,
+                           int colorCalibratedSamplesTotal, int visibleContentSamplesTotal,
+                           int failedSamplesTotal, List<String> notes) {
+            this.verifierVersion = verifierVersion == null ? VERIFIER_VERSION : verifierVersion;
             this.timingBasis = timingBasis == null ? Sample4QualityReport.TIMING_BASIS_PLANNED : timingBasis;
             this.totalScenesValidated = totalScenesValidated;
             this.encodedPixelVerifiedScenes = encodedPixelVerifiedScenes;
@@ -178,6 +385,17 @@ final class Sample4EncodedVisualVerifier {
             this.thermalPauses = thermalPauses;
             this.remainingUnresolvedErrors = remainingUnresolvedErrors;
             this.finalMp4Verified = finalMp4Verified;
+            this.calibrationStatus = calibrationStatus == null ? CALIBRATION_NOT_RUN : calibrationStatus;
+            this.colorRangeBasis = colorRangeBasis == null ? Sample4YuvColorConverter.BASIS_ASSUMED_UNVERIFIED : colorRangeBasis;
+            this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
+            this.systemicFailureDetected = systemicFailureDetected;
+            this.requestedSamplesTotal = requestedSamplesTotal;
+            this.decodedSamplesTotal = decodedSamplesTotal;
+            this.exactPtsConfirmedSamplesTotal = exactPtsConfirmedSamplesTotal;
+            this.acceptedPtsSamplesTotal = acceptedPtsSamplesTotal;
+            this.colorCalibratedSamplesTotal = colorCalibratedSamplesTotal;
+            this.visibleContentSamplesTotal = visibleContentSamplesTotal;
+            this.failedSamplesTotal = failedSamplesTotal;
             this.notes = notes == null ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(notes));
         }
@@ -185,6 +403,7 @@ final class Sample4EncodedVisualVerifier {
         JSONObject toJson() {
             JSONObject o = new JSONObject();
             try {
+                o.put("verifierVersion", verifierVersion);
                 o.put("timingBasis", timingBasis);
                 o.put("totalScenesValidated", totalScenesValidated);
                 o.put("encodedPixelVerifiedScenes", encodedPixelVerifiedScenes);
@@ -194,6 +413,17 @@ final class Sample4EncodedVisualVerifier {
                 o.put("thermalPauses", thermalPauses);
                 o.put("remainingUnresolvedErrors", remainingUnresolvedErrors);
                 o.put("finalMp4Verified", finalMp4Verified);
+                o.put("calibrationStatus", calibrationStatus);
+                o.put("colorRangeBasis", colorRangeBasis);
+                o.put("failureClass", failureClass);
+                o.put("systemicFailureDetected", systemicFailureDetected);
+                o.put("requestedSamples", requestedSamplesTotal);
+                o.put("decodedSamples", decodedSamplesTotal);
+                o.put("exactPtsConfirmedSamples", exactPtsConfirmedSamplesTotal);
+                o.put("acceptedPtsSamples", acceptedPtsSamplesTotal);
+                o.put("colorCalibratedSamples", colorCalibratedSamplesTotal);
+                o.put("visibleContentSamples", visibleContentSamplesTotal);
+                o.put("failedSamples", failedSamplesTotal);
                 JSONArray arr = new JSONArray();
                 for (String n : notes) arr.put(n);
                 o.put("notes", arr);
@@ -203,12 +433,24 @@ final class Sample4EncodedVisualVerifier {
 
         String toPlainTextSummary() {
             return "Encoded Verify: basis=" + timingBasis
+                + ", verifier=" + verifierVersion
+                + ", calibration=" + calibrationStatus
+                + ", colorBasis=" + colorRangeBasis
                 + ", validated=" + totalScenesValidated
                 + ", pixelVerified=" + encodedPixelVerifiedScenes
+                + ", samples(req=" + requestedSamplesTotal
+                + ",dec=" + decodedSamplesTotal
+                + ",ptsExact=" + exactPtsConfirmedSamplesTotal
+                + ",ptsAcc=" + acceptedPtsSamplesTotal
+                + ",cal=" + colorCalibratedSamplesTotal
+                + ",vis=" + visibleContentSamplesTotal
+                + ",fail=" + failedSamplesTotal + ")"
                 + ", partsReused=" + verifiedPartsReused
                 + ", partsRegenerated=" + partsRegenerated
                 + ", autoRecovered=" + automaticallyRecoveredScenes
                 + ", thermalPauses=" + thermalPauses
+                + ", failureClass=" + failureClass
+                + ", systemic=" + systemicFailureDetected
                 + ", unresolved=" + remainingUnresolvedErrors
                 + ", finalMp4=" + (finalMp4Verified ? "VERIFIED" : "UNVERIFIED");
         }
@@ -219,34 +461,18 @@ final class Sample4EncodedVisualVerifier {
     /** Computes dense content-aware pixel statistics from ARGB_8888 pixels (pure Java, JVM-testable). */
     static PixelMetrics analyzeArgbPixels(int[] argb, int width, int height, int stride) {
         if (argb == null || width <= 0 || height <= 0 || argb.length < width * height) {
-            return new PixelMetrics(0, 0, 0.0, 0.0, 0.0, 0.0);
+            return new PixelMetrics(0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
         int step = Math.max(1, stride);
-        int total = 0, fg = 0, navy = 0, cyan = 0, whiteBg = 0;
+        PixelCounter counter = new PixelCounter();
         for (int y = 0; y < height; y += step) {
             int rowOffset = y * width;
             for (int x = 0; x < width; x += step) {
                 int p = argb[rowOffset + x];
-                int r = (p >>> 16) & 0xFF;
-                int g = (p >>> 8) & 0xFF;
-                int b = p & 0xFF;
-                int max = Math.max(r, Math.max(g, b));
-                int min = Math.min(r, Math.min(g, b));
-                int lum = (r * 77 + g * 150 + b * 29) >> 8;
-                total++;
-                if (r >= 236 && g >= 236 && b >= 236) {
-                    whiteBg++;
-                }
-                boolean isCyan = (b - r) >= 14 && b >= 115 && g >= 95 && min < 245;
-                boolean isNavy = lum < 155 || (min < 130 && b >= r);
-                boolean isFg = isNavy || isCyan || (max - min) >= 14 || lum < 228;
-                if (isNavy) navy++;
-                if (isCyan) cyan++;
-                if (isFg) fg++;
+                classifyRgb((p >>> 16) & 0xFF, (p >>> 8) & 0xFF, p & 0xFF, counter);
             }
         }
-        double denom = Math.max(1, total);
-        return new PixelMetrics(total, fg, fg / denom, navy / denom, cyan / denom, whiteBg / denom);
+        return counter.toMetrics();
     }
 
     /** Recommended stride for 1080p frames (4px -> 480x270 = 129,600 samples; catches thin 2px strokes). */
@@ -327,34 +553,67 @@ final class Sample4EncodedVisualVerifier {
     }
 
     /**
-     * Evaluates all sampled decoded frames for a scene honestly:
-     * - Rejects genuinely empty scenes, missing later reveals, corrupt non-white backgrounds, and PTS mismatches.
-     * - Does NOT falsely reject a 6-second scene solely because the single edge frame at `firstSettled`
-     *   was transiently blank when subsequent + mid + late settled frames are clearly visible with navy/cyan ink.
+     * Evaluates all sampled decoded frames for a scene honestly.
+     *
+     * Key V1023 fix: NEVER sets `pixelVerified=true` merely because *any* single sample had
+     * `ptsVerified=true`. A scene is `pixelVerified` ONLY when:
+     * - It passed visual verification, AND
+     * - Every decoded sample has exact PTS confirmed, acceptable PTS, and calibrated color metadata, AND
+     * - Zero samples failed PTS/background checks.
      */
     static SceneVerificationResult evaluateSceneSamples(int sceneNumber, int partNumber,
                                                         long firstSettledMs, long scrollStartMs,
                                                         List<FrameSampleResult> samples) {
         if (samples == null || samples.isEmpty()) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_EMPTY, false, Collections.emptyList(), "NO_FRAMES_DECODED");
+                STATUS_FAIL_EMPTY, false, Collections.emptyList(), "NO_FRAMES_DECODED",
+                0, 0, 0, 0, 0, 0, 0, FAIL_CLASS_GENUINE_CONTENT, "");
         }
-        boolean anyPtsConfirmed = false;
+        int requested = samples.size();
+        int decoded = 0;
+        int exactPts = 0;
+        int acceptedPts = 0;
+        int calibrated = 0;
         int visibleCount = 0;
         int badBgCount = 0;
+        int rangeHintCount = 0;
+        int planeErrorCount = 0;
         int ptsMismatchCount = 0;
         int blankCount = 0;
+        int failedCount = 0;
+        String metaSummary = "";
         List<String> details = new ArrayList<>();
 
         for (FrameSampleResult s : samples) {
-            if (s.ptsVerified) anyPtsConfirmed = true;
+            if (metaSummary.isEmpty() && !s.colorMetadataSummary.isEmpty()) {
+                metaSummary = s.colorMetadataSummary;
+            }
+            if (FAIL_CLASS_PLANE_LAYOUT.equals(s.failureClass)) {
+                planeErrorCount++;
+                failedCount++;
+                details.add("PLANE_LAYOUT@" + s.requestedGlobalMs);
+                continue;
+            }
+            if (!s.decoded || s.metrics == null || s.metrics.sampledPixels <= 0) {
+                failedCount++;
+                details.add("UNDECODED@" + s.requestedGlobalMs);
+                continue;
+            }
+            decoded++;
+            if (s.ptsVerified) exactPts++;
+            if (s.ptsAcceptable) acceptedPts++;
+            if (s.colorCalibrated) calibrated++;
+
             if (!s.ptsAcceptable) {
                 ptsMismatchCount++;
+                failedCount++;
                 details.add("PTS_MISMATCH@" + s.requestedGlobalMs + "->got=" + s.actualGlobalPtsMs);
                 continue;
             }
             if (!s.metrics.hasValidWhiteBackground()) {
                 badBgCount++;
+                failedCount++;
+                if (s.metrics.suggestsColorRangeMismatch()) rangeHintCount++;
                 details.add("BAD_BG@" + s.requestedGlobalMs + "(" + s.metrics.summary() + ")");
                 continue;
             }
@@ -366,57 +625,133 @@ final class Sample4EncodedVisualVerifier {
             }
         }
 
-        if (badBgCount > 0 && visibleCount == 0) {
+        if (planeErrorCount > 0) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_CORRUPT_BG, anyPtsConfirmed, samples, String.join("; ", details));
+                STATUS_FAIL_CORRUPT_BG, false, samples, String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                FAIL_CLASS_PLANE_LAYOUT, metaSummary);
         }
-        if (ptsMismatchCount == samples.size()) {
+
+        if (badBgCount > 0 && visibleCount == 0) {
+            String fClass = rangeHintCount == badBgCount
+                ? FAIL_CLASS_COLOR_RANGE_MISMATCH
+                : FAIL_CLASS_GENUINE_CONTENT;
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_PTS_MISMATCH, anyPtsConfirmed, samples, String.join("; ", details));
+                STATUS_FAIL_CORRUPT_BG, false, samples, String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                fClass, metaSummary);
+        }
+        if (ptsMismatchCount == decoded && decoded > 0) {
+            return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+                STATUS_FAIL_PTS_MISMATCH, false, samples, String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                FAIL_CLASS_GENUINE_CONTENT, metaSummary);
         }
         if (visibleCount == 0) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_EMPTY, anyPtsConfirmed, samples, String.join("; ", details));
+                STATUS_FAIL_EMPTY, false, samples, String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                FAIL_CLASS_GENUINE_CONTENT, metaSummary);
         }
 
-        // Check whether a later frame disappeared (genuine missing reveal or premature clear).
         FrameSampleResult last = samples.get(samples.size() - 1);
-        if (last.ptsAcceptable && !last.metrics.hasVisibleContent()) {
+        if (last.decoded && last.ptsAcceptable && !last.metrics.hasVisibleContent()) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_MISSING_REVEAL, anyPtsConfirmed, samples,
-                "LAST_PRE_SCROLL_FRAME_EMPTY: " + String.join("; ", details));
+                STATUS_FAIL_MISSING_REVEAL, false, samples,
+                "LAST_PRE_SCROLL_FRAME_EMPTY: " + String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount + 1,
+                FAIL_CLASS_GENUINE_CONTENT, metaSummary);
         }
 
-        // If ONLY the very first edge frame was blank (or PTS-mismatched) while all subsequent settled
-        // frames in a >=100ms interval are genuinely visible, record PASS_EDGE_TRANSIENT honestly.
+        boolean fullyEvidenceBacked = decoded == requested
+            && exactPts == decoded
+            && acceptedPts == decoded
+            && calibrated == decoded
+            && failedCount == 0;
+
         FrameSampleResult first = samples.get(0);
         boolean onlyEdgeBlank = samples.size() >= 2
             && blankCount == 1
             && ptsMismatchCount == 0
             && badBgCount == 0
+            && first.decoded
             && !first.metrics.hasVisibleContent()
             && visibleCount == samples.size() - 1;
         if (onlyEdgeBlank) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_PASS_EDGE_TRANSIENT, anyPtsConfirmed, samples,
+                STATUS_PASS_EDGE_TRANSIENT, fullyEvidenceBacked, samples,
                 "Edge frame " + first.requestedGlobalMs + "ms sparse/blank; subsequent " + visibleCount
-                    + " settled frames verified (" + String.join("; ", details) + ")");
+                    + " settled frames verified (" + String.join("; ", details) + ")",
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                FAIL_CLASS_NONE, metaSummary);
         }
 
         if (blankCount >= 2 || (samples.size() >= 3 && visibleCount * 2 < samples.size())) {
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_FAIL_MISSING_REVEAL, anyPtsConfirmed, samples, String.join("; ", details));
+                STATUS_FAIL_MISSING_REVEAL, false, samples, String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount + blankCount,
+                FAIL_CLASS_GENUINE_CONTENT, metaSummary);
         }
 
         if (ptsMismatchCount > 0) {
-            // At least one valid settled frame matched PTS & passed, but record mismatch transparently.
+            // Partial PTS mismatch means NOT all samples are confirmed — never mark pixelVerified=true.
             return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-                STATUS_PASS_EDGE_TRANSIENT, anyPtsConfirmed, samples,
-                "Partial PTS mismatch tolerated only because " + visibleCount + " PTS-verified frames passed: "
-                    + String.join("; ", details));
+                STATUS_PASS_EDGE_TRANSIENT, false, samples,
+                "Partial PTS mismatch (" + ptsMismatchCount + "/" + requested + "); " + visibleCount
+                    + " accepted frames visible: " + String.join("; ", details),
+                requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+                FAIL_CLASS_NONE, metaSummary);
         }
 
         return new SceneVerificationResult(sceneNumber, partNumber, firstSettledMs, scrollStartMs,
-            STATUS_PASS, anyPtsConfirmed, samples, "OK(" + visibleCount + "/" + samples.size() + ")");
+            STATUS_PASS, fullyEvidenceBacked, samples,
+            "OK(vis=" + visibleCount + "/" + requested + ",ptsExact=" + exactPts + ",cal=" + calibrated + ")",
+            requested, decoded, exactPts, acceptedPts, calibrated, visibleCount, failedCount,
+            FAIL_CLASS_NONE, metaSummary);
+    }
+
+    /**
+     * Detects systematic decoder/verifier color-classification failures across multiple unrelated
+     * scenes (e.g., V1022 Moto G96 failure where all 22 scenes in Part 1 reported
+     * FAIL_CORRUPT_BACKGROUND with white=0.00-0.01). Halting immediately prevents wasting
+     * multiple 2-minute render-part regenerations on a verifier/decoder bug.
+     */
+    static SystemicFailureDiagnosis detectSystemicVerifierFailure(List<SceneVerificationResult> results) {
+        if (results == null || results.isEmpty()) return SystemicFailureDiagnosis.none(0);
+        int planeErrors = 0;
+        int corruptBg = 0;
+        int rangeHintScenes = 0;
+        int lowWhiteScenes = 0;
+        for (SceneVerificationResult sr : results) {
+            if (FAIL_CLASS_PLANE_LAYOUT.equals(sr.failureClass)) {
+                planeErrors++;
+            }
+            if (STATUS_FAIL_CORRUPT_BG.equals(sr.status)) {
+                corruptBg++;
+                if (sr.suggestsColorRangeMismatch() || FAIL_CLASS_COLOR_RANGE_MISMATCH.equals(sr.failureClass)) {
+                    rangeHintScenes++;
+                }
+                if (sr.hasAbnormallyLowWhiteBg()) {
+                    lowWhiteScenes++;
+                }
+            }
+        }
+        int total = results.size();
+        if (planeErrors >= 1) {
+            return new SystemicFailureDiagnosis(true, FAIL_CLASS_PLANE_LAYOUT, planeErrors, total,
+                "Decoder plane layout invalid across " + planeErrors + "/" + total + " scene(s)");
+        }
+        int threshold = total <= 3 ? Math.max(2, total) : SYSTEMIC_MIN_SCENES;
+        if (rangeHintScenes >= threshold) {
+            return new SystemicFailureDiagnosis(true, FAIL_CLASS_COLOR_RANGE_MISMATCH, rangeHintScenes, total,
+                "All-scene pale-neutral/low-white signature (" + rangeHintScenes + "/" + total
+                    + " scenes) indicates YUV color-range mismatch — halting before re-rendering parts");
+        }
+        if (corruptBg >= threshold && lowWhiteScenes >= threshold) {
+            return new SystemicFailureDiagnosis(true, FAIL_CLASS_VERIFIER_SYSTEMIC, corruptBg, total,
+                "Systematic FAIL_CORRUPT_BACKGROUND with white<=0.05 across " + corruptBg + "/" + total
+                    + " unrelated scenes — halting before re-rendering parts");
+        }
+        return SystemicFailureDiagnosis.none(total);
     }
 }

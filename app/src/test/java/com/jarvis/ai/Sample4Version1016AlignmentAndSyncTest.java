@@ -320,7 +320,7 @@ public class Sample4Version1016AlignmentAndSyncTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals(rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1022"));
+        assertTrue(assetHtml.contains("V17 / 1023"));
         assertTrue(assetHtml.contains("prepareHindiAlignment"));
         assertTrue(assetHtml.contains("getAlignmentStatus"));
         assertTrue(assetHtml.contains("Align Engine:"));

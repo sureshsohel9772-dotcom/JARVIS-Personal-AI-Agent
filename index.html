@@ -2153,11 +2153,11 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const resStr = (active.width || 1920) + "×" + (active.height || 1080);
       const fpsStr = (active.fps || 30) + " FPS";
       const verCode = Number(active.previewVersionCode || 0);
-      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1022);
+      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1023);
       const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
       const pkgVer = active.packageVersionName || active.apkVersion || (verCode > 0 ? ("1.0." + verCode) : "unknown");
       const pkgCode = active.packageVersionCode || active.apkVersionCode || "";
-      const engVer = active.engineVersion || (verCode >= 1022 ? "V1022" : (verCode > 0 ? ("V" + verCode) : "unknown"));
+      const engVer = active.engineVersion || (verCode >= 1023 ? "V1023" : (verCode > 0 ? ("V" + verCode) : "unknown"));
       const engineLine = "Engine: " + engVer + " · Package: " + pkgVer + (pkgCode ? (" (code " + pkgCode + ")") : "")
         + " · Renderer " + (active.rendererVersion || active.renderMode || "unknown")
         + (active.jobId ? (" · Job " + active.jobId) : "");
@@ -2167,8 +2167,8 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const lines = [];
       if (isLegacyPreview) {
         const legacyLabel = verCode > 0 ? ("V" + verCode) : "older";
-        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1022 render");
-        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1022 preview.");
+        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1023 render");
+        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1023 preview.");
       }
       lines.push(
         (isError ? "⚠ " : (isLegacyPreview ? "ℹ " : "✅ ")) + (note || ("Quality Preview Ready: " + active.fileName)),
@@ -2236,12 +2236,16 @@ function renderSample3DPreviewCard(preview, note, isError) {
             + " · unresolved=" + (qr.preflight.remainingUnresolvedErrors || 0));
         }
         if (qr.encodedVerification && typeof qr.encodedVerification.totalScenesValidated === "number") {
-          lines.push("Encoded Verify: basis=" + (qr.encodedVerification.timingBasis || "PLANNED_TIMELINE_ONLY")
-            + " · pixelVerified=" + (qr.encodedVerification.encodedPixelVerifiedScenes || 0) + "/" + qr.encodedVerification.totalScenesValidated
-            + " · reusedParts=" + (qr.encodedVerification.verifiedPartsReused || 0)
-            + " · regenParts=" + (qr.encodedVerification.partsRegenerated || 0)
-            + " · autoRecovered=" + (qr.encodedVerification.automaticallyRecoveredScenes || 0)
-            + " · thermalPauses=" + (qr.encodedVerification.thermalPauses || 0));
+          const ev = qr.encodedVerification;
+          lines.push("Encoded Verify: basis=" + (ev.timingBasis || "PLANNED_TIMELINE_ONLY")
+            + " · cal=" + (ev.calibrationStatus || "NOT_RUN")
+            + " · color=" + (ev.colorRangeBasis || "UNVERIFIED")
+            + " · pixelVerified=" + (ev.encodedPixelVerifiedScenes || 0) + "/" + ev.totalScenesValidated
+            + " · reusedParts=" + (ev.verifiedPartsReused || 0)
+            + " · regenParts=" + (ev.partsRegenerated || 0)
+            + " · autoRecovered=" + (ev.automaticallyRecoveredScenes || 0)
+            + " · thermalPauses=" + (ev.thermalPauses || 0)
+            + (ev.failureClass && ev.failureClass !== "NONE" ? (" · fail=" + ev.failureClass) : ""));
         }
         lines.push("Diagnostics: A/V drift=" + driftStr + preTrimStr + trackStr + encStr + holdStr + " | Peak mem=" + memStr + " | Render=" + timeStr + fpsPerf + etaStr + shortStr + thermStr + (freeStr ? " | " + freeStr : ""));
         if (Array.isArray(qr.scenes) && qr.scenes.length) {
@@ -2376,7 +2380,7 @@ function scheduleJarvisJobPoll(projectId, jobId) {
           if (job.terminal) {
             if (job.state === "COMPLETED" && job.result && job.result.fileName) {
               const p = job.result;
-              renderSample3DPreviewCard(p, "Quality Preview Ready (V1022)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
+              renderSample3DPreviewCard(p, "Quality Preview Ready (V1023)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
             } else if (job.state === "FAILED") {
               renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + (job.error || job.detail || "Unknown error"), true);
             } else if (job.state === "CANCELLED") {
@@ -2424,10 +2428,10 @@ async function loadLatestPreviewFromDashboard(projectId) {
     }
     if (res && res.ok && res.preview && res.preview.fileName) {
       const p = res.preview;
-      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1022);
+      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1023);
       const recoveredNote = isLegacy
-        ? (p.originLabel || "Restored older preview video (not V1022)")
-        : (p.recoveredFromDisk ? "Recovered existing V1022 preview video (no rerender performed)" : "Verified V1022 Quality Preview ready");
+        ? (p.originLabel || "Restored older preview video (not V1023)")
+        : (p.recoveredFromDisk ? "Recovered existing V1023 preview video (no rerender performed)" : "Verified V1023 Quality Preview ready");
       if (!(activeJob && activeJob.jobType === "PREVIEW_SAMPLE3D")) {
         renderSample3DPreviewCard(p, recoveredNote, false);
       } else {
@@ -2760,7 +2764,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
         const legacyV16Note = isV17 ? "" : " (Legacy V16 — tap \"Sample 4 · सिर्फ Final Video दोबारा\" to upgrade to V17)";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1022" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1023" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
           const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
           const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";

@@ -160,10 +160,10 @@ public class Sample4Version1022VerificationAndThermalTest {
     public void multiFrameEvaluationCatchesRealEmptyAndMissingRevealWhileAvoidingEdgeFalsePositive() {
         // Case A: False positive at Scene 11 edge frame (63233ms blank, next 3 frames clearly visible).
         List<Sample4EncodedVisualVerifier.FrameSampleResult> edgeSamples = Arrays.asList(
-            new Sample4EncodedVisualVerifier.FrameSampleResult(63_233L, 63_233L, true, true, blankMetrics()),
-            new Sample4EncodedVisualVerifier.FrameSampleResult(63_366L, 63_366L, true, true, visibleMetrics()),
-            new Sample4EncodedVisualVerifier.FrameSampleResult(66_233L, 66_233L, true, true, visibleMetrics()),
-            new Sample4EncodedVisualVerifier.FrameSampleResult(69_233L, 69_233L, true, true, visibleMetrics())
+            new Sample4EncodedVisualVerifier.FrameSampleResult(63_233L, 63_233L, true, true, blankMetrics(), true, true, "range=LIMITED(DECODER_OUTPUT_FORMAT)", Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, -1.0),
+            new Sample4EncodedVisualVerifier.FrameSampleResult(63_366L, 63_366L, true, true, visibleMetrics(), true, true, "range=LIMITED(DECODER_OUTPUT_FORMAT)", Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, -1.0),
+            new Sample4EncodedVisualVerifier.FrameSampleResult(66_233L, 66_233L, true, true, visibleMetrics(), true, true, "range=LIMITED(DECODER_OUTPUT_FORMAT)", Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, -1.0),
+            new Sample4EncodedVisualVerifier.FrameSampleResult(69_233L, 69_233L, true, true, visibleMetrics(), true, true, "range=LIMITED(DECODER_OUTPUT_FORMAT)", Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, -1.0)
         );
         Sample4EncodedVisualVerifier.SceneVerificationResult edgeRes =
             Sample4EncodedVisualVerifier.evaluateSceneSamples(11, 1, 63_233L, 69_240L, edgeSamples);
@@ -266,12 +266,12 @@ public class Sample4Version1022VerificationAndThermalTest {
             plan,
             Collections.singletonList("मेहनत और सही योजना से सफलता मिलती है।"),
             Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap()
-        ).withEncodedVerificationReport(vr).withPackageVersion(1522, "1.0.1522");
+        ).withEncodedVerificationReport(vr).withPackageVersion(1523, "1.0.1523");
 
         JSONObject j = qr.toJson();
-        assertEquals("V1022", j.getString("engineVersion"));
-        assertEquals(1522, j.getInt("packageVersionCode"));
-        assertEquals("1.0.1522", j.getString("packageVersionName"));
+        assertEquals("V1023", j.getString("engineVersion"));
+        assertEquals(1523, j.getInt("packageVersionCode"));
+        assertEquals("1.0.1523", j.getString("packageVersionName"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL, j.getString("timingBasis"));
         assertTrue(j.getString("verificationNote").contains("Decoded MP4 pixel inspection"));
         assertTrue(j.has("encodedVerification"));
@@ -283,18 +283,18 @@ public class Sample4Version1022VerificationAndThermalTest {
         assertTrue(j.getString("copyableReport").contains("Encoded Verify: basis=ENCODED_PIXEL_VERIFIED"));
 
         // Version, dashboard sync, V1021 render-part reuse compatibility, and selective recovery hooks.
-        assertEquals("V1022", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1022, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1522, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("V1023", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1023, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1523, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
         assertTrue(JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
-        assertEquals(1022, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1022_1806000000000.mp4"));
-        assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1022_1806000000000.mp4"));
+        assertEquals(1023, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1023_1806000000000.mp4"));
+        assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1023_1806000000000.mp4"));
 
         File root = resolveProjectRoot();
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html files must stay byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1022"));
+        assertTrue(assetHtml.contains("V17 / 1023"));
         assertTrue(assetHtml.contains("qr.encodedVerification"));
 
         String exporter = new String(Files.readAllBytes(

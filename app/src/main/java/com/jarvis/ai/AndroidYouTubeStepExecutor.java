@@ -504,6 +504,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         d.nextAction="AUTO_RESUMING_RENDER — continuing from verified render parts";
                     }else if(action!=null&&action.startsWith("SAMPLE4_PART_RECOVERY_")){
                         d.nextAction="Automatic single-part recovery: "+action.replace('_',' ');
+                    }else if(action!=null&&action.startsWith("DECODER_CALIBRATION_")){
+                        d.nextAction=action.replace('_',' ');
+                    }else if(action!=null&&action.startsWith("VERIFIER_DIAG_PNG_")){
+                        d.nextAction="Saved verifier diagnostic PNG(s): "+action.replace('_',' ');
                     }else if(action!=null&&action.startsWith("SAMPLE4_ENCODED_VERIFY_")){
                         d.nextAction="Encoded pixel verification complete: "+action.replace('_',' ');
                     }else if(action!=null&&action.startsWith("LONG_VIDEO_SCENE_")){

@@ -217,7 +217,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1022_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1023_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
@@ -293,6 +293,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private static final int MAX_PART_RETRIES=2;
     private Sample4PreflightScheduler.PreflightReport lastPreflightReport;
     private Sample4EncodedVisualVerifier.VerificationReport lastEncodedVerificationReport;
+    private Sample4YuvColorConverter.ColorMetadata lastCalibratedColorMeta=Sample4YuvColorConverter.ColorMetadata.unknown();
+    private String lastCalibrationStatus=Sample4EncodedVisualVerifier.CALIBRATION_NOT_RUN;
+    private boolean lastCalibrationPassed=false;
     private Map<Integer,Sample4MotionPlan.Page> lastResolvedPages=Collections.emptyMap();
     private Map<Integer,Long> lastResolvedScrollStarts=Collections.emptyMap();
     private final Map<Integer,Sample4ArtworkOverlay.SceneTrace> lastLongRenderedTraces=new java.util.TreeMap<>();
@@ -407,6 +410,25 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         List<LongVideoExportPlan.Part> parts=LongVideoExportPlan.parts(plan);
         File folder=new File(checkpoints,renderClockKey(plan,scripts,parts));
         if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("Long-video checkpoint storage unavailable");
+        // V1023: Mandatory hardware decoder color calibration before reusing/rendering/verifying parts.
+        AndroidDecoderCalibrator.CalibrationResult calRes=
+            AndroidDecoderCalibrator.ensureCalibrated(ctx,checkpoints,cancel,progress);
+        lastCalibrationStatus=calRes.status;
+        lastCalibrationPassed=calRes.passed;
+        lastCalibratedColorMeta=calRes.colorMetadata;
+        lastVerificationNotes.clear();
+        lastVerificationNotes.add("Calibration: "+calRes.status+(calRes.fromCache?" (CACHED)":"")+" "+calRes.diagnostic);
+        if(!calRes.passed){
+            lastEncodedVerificationReport=new Sample4EncodedVisualVerifier.VerificationReport(
+                Sample4EncodedVisualVerifier.VERIFIER_VERSION,Sample4QualityReport.TIMING_BASIS_RENDERED,
+                0,0,0,0,0,thermalController.getPauseCount(),1,false,
+                calRes.status,calRes.colorMetadata.rangeBasis,
+                Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION,true,
+                0,0,0,0,0,0,0,lastVerificationNotes
+            );
+            throw new IOException(Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION
+                +": Stopped before long-video rendering (verified parts preserved): "+calRes.diagnostic);
+        }
         boolean[] cached=new boolean[parts.size()];long remaining=0;
         for(int i=0;i<parts.size();i++){
             LocalFinalVideoService.check(cancel);
@@ -435,8 +457,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         lastPartsReused=0;
         lastPartsRegenerated=0;
         lastRecoveredScenes.clear();
-        lastVerificationNotes.clear();
         lastEncodedVerificationReport=null;
+        File diagDir=new File(checkpoints,"verifier_diagnostics");
         try{
             for(int i=0;i<parts.size();i++){
                 final LongVideoExportPlan.Part part=parts.get(i);
@@ -453,6 +475,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                         lastPartsReused++;
                         progress.report("LONG_VIDEO_REUSED_VERIFIED_PART_"+part.number+"_OF_"+parts.size());
                     }else{
+                        Sample4EncodedVisualVerifier.SystemicFailureDiagnosis sys=
+                            Sample4EncodedVisualVerifier.detectSystemicVerifierFailure(cachedRes);
+                        if(sys.isSystemic){
+                            String refNote=captureSystemicDiagnostics(dest,part.start,cachedRes,diagDir,progress);
+                            lastVerificationNotes.add(sys.failureClass+": "+sys.reason+refNote);
+                            throw new IOException(sys.failureClass+": Part "+part.number+" "+sys.reason+refNote
+                                +" (compatible parts retained; no re-render attempted)");
+                        }
                         lastVerificationNotes.add("Part "+part.number+" cached pixels failed ("+summarizeFailures(cachedRes)+"); selective regen");
                         progress.report("SAMPLE4_PART_RECOVERY_INVALID_PART_"+part.number);
                         cached[i]=false;
@@ -511,6 +541,14 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                                 }
                                 System.gc();
                             }else{
+                                Sample4EncodedVisualVerifier.SystemicFailureDiagnosis sys=
+                                    Sample4EncodedVisualVerifier.detectSystemicVerifierFailure(partRes);
+                                if(sys.isSystemic){
+                                    String refNote=captureSystemicDiagnostics(pending,part.start,partRes,diagDir,progress);
+                                    lastVerificationNotes.add(sys.failureClass+": "+sys.reason+refNote);
+                                    throw new IOException(sys.failureClass+": Part "+part.number+" "+sys.reason+refNote
+                                        +" (halting without further re-renders)");
+                                }
                                 lastFailure=summarizeFailures(partRes);
                                 for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:partRes){
                                     if(!sr.passed())lastRecoveredScenes.add(sr.sceneNumber);
@@ -669,13 +707,53 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         return sb.length()>0?sb.toString():"NONE";
     }
-    /** V1022: Verifies every scene's decoded frames inside one individual render part using exact PTS. */
+    private String captureSystemicDiagnostics(
+        File mp4,long globalOffsetMs,List<Sample4EncodedVisualVerifier.SceneVerificationResult> results,
+        File diagDir,Progress progress
+    ){
+        try(AndroidDecodedFrameReader refReader=new AndroidDecodedFrameReader(mp4,globalOffsetMs,lastCalibratedColorMeta)){
+            int exported=0;
+            String refSummary="";
+            boolean firstFailDone=false;
+            for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:results){
+                boolean keyScene=(sr.sceneNumber==1||sr.sceneNumber==11||sr.sceneNumber==43);
+                boolean isFirstFail=!firstFailDone&&!sr.passed();
+                if(!keyScene&&!isFirstFail)continue;
+                if(sr.samples.isEmpty())continue;
+                Sample4EncodedVisualVerifier.FrameSampleResult sample=sr.samples.get(sr.samples.size()-1);
+                if(isFirstFail){
+                    firstFailDone=true;
+                    Sample4EncodedVisualVerifier.FrameSampleResult ref=refReader.readIndependentBitmapReference(sample.requestedGlobalMs);
+                    if(ref!=null&&ref.metrics!=null){
+                        refSummary=" | mmrRefS"+sr.sceneNumber+"@"+sample.requestedGlobalMs+"ms white="
+                            +String.format(Locale.ROOT,"%.2f",ref.metrics.whiteBgFraction)
+                            +" fg="+String.format(Locale.ROOT,"%.4f",ref.metrics.foregroundFraction)
+                            +" (ptsUnverified)";
+                    }
+                }
+                if(exported<4&&diagDir!=null){
+                    File png=new File(diagDir,"diag_S"+sr.sceneNumber+"_"+sample.requestedGlobalMs+"ms.png");
+                    if(refReader.exportDiagnosticPng(png,sample.requestedGlobalMs,
+                        "S"+sr.sceneNumber+"_"+sr.status,sample.metrics)){
+                        exported++;
+                    }
+                }
+            }
+            if(exported>0&&progress!=null){
+                progress.report("VERIFIER_DIAG_PNG_EXPORTED_"+exported);
+            }
+            return refSummary+(exported>0?" | diagPngs="+exported:"");
+        }catch(Throwable ignored){
+            return "";
+        }
+    }
+    /** V1023: Verifies every scene's decoded frames inside one individual render part using calibrated color & exact PTS. */
     private List<Sample4EncodedVisualVerifier.SceneVerificationResult> verifyPartScenes(
         File partMp4,LongVideoExportPlan.Part part,LocalFinalEditPlan plan,List<String> scripts,
         Map<Integer,Sample4SourceTimeline> clocks,Cancellation cancel
     )throws Exception{
         List<Sample4EncodedVisualVerifier.SceneVerificationResult> results=new ArrayList<>();
-        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(partMp4,part.start)){
+        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(partMp4,part.start,lastCalibratedColorMeta)){
             for(int i=0;i<plan.scenes.size();i++){
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
                 if(scene.end<=part.start||scene.start>=part.end)continue;
@@ -705,9 +783,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         return results;
     }
     /**
-     * V1022: Frame-accurate multi-frame encoded pixel verification across ALL scenes using
-     * AndroidDecodedFrameReader (exact MediaCodec BufferInfo.presentationTimeUs) and content-aware
-     * navy/cyan/foreground/white-background analysis. Replaces single-frame strided darkFraction().
+     * V1023: Frame-accurate multi-frame encoded pixel verification across ALL scenes using
+     * AndroidDecodedFrameReader (explicit color metadata + exact MediaCodec PTS) and shared
+     * Sample4YuvColorConverter + classifyRgb(). Never reports ENCODED_PIXEL_VERIFIED unless
+     * every scene is genuinely decoded, exact-PTS confirmed, and color calibrated.
      */
     private Sample4EncodedVisualVerifier.VerificationReport checkNativeVisuals(
         File output,LocalFinalEditPlan plan,List<String> scripts,Map<Integer,Sample4SourceTimeline> clocks,
@@ -717,9 +796,12 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         int total=plan.scenes.size();
         int pixelVerified=0;
         int unresolved=0;
+        int reqTotal=0,decTotal=0,exactPtsTotal=0,accPtsTotal=0,calTotal=0,visTotal=0,failTotal=0;
         List<String> notes=new ArrayList<>(lastVerificationNotes);
-        boolean anyPtsVerified=false;
-        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(output,0L)){
+        List<Sample4EncodedVisualVerifier.SceneVerificationResult> allResults=new ArrayList<>(total);
+        File diagDir=checkpointFolder!=null&&checkpointFolder.getParentFile()!=null
+            ? new File(checkpointFolder.getParentFile(),"verifier_diagnostics") : null;
+        try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(output,0L,lastCalibratedColorMeta)){
             LocalFinalVideoService.check(cancel);
             Sample4EncodedVisualVerifier.FrameSampleResult openSample=reader.readAndAnalyze(0L,0L,Math.max(1L,plan.duration),cancel);
             if(openSample.metrics.foregroundFraction>0.0025){
@@ -762,30 +844,44 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 }
                 Sample4EncodedVisualVerifier.SceneVerificationResult res=
                     Sample4EncodedVisualVerifier.evaluateSceneSamples(scene.number,partNum,first,scroll,samples);
+                allResults.add(res);
+                reqTotal+=res.requestedSamples;
+                decTotal+=res.decodedSamples;
+                exactPtsTotal+=res.exactPtsConfirmedSamples;
+                accPtsTotal+=res.acceptedPtsSamples;
+                calTotal+=res.colorCalibratedSamples;
+                visTotal+=res.visibleContentSamples;
+                failTotal+=res.failedSamples;
                 if(res.pixelVerified){
-                    anyPtsVerified=true;
-                    pixelVerified++;
-                }else if(res.passed()){
                     pixelVerified++;
                 }
                 if(!res.passed()){
                     unresolved++;
-                    notes.add("S"+scene.number+" ["+res.status+"] "+res.diagnostic);
-                    throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK: "+res.status+" at Scene "+scene.number
-                        +" (first settled "+first+"ms; scroll "+scroll+"ms; part "+partNum+"; "+res.diagnostic+")");
+                    notes.add("S"+scene.number+" ["+res.status+"/"+res.failureClass+"] "+res.diagnostic);
+                    String refNote=captureSystemicDiagnostics(output,0L,allResults,diagDir,progress);
+                    Sample4EncodedVisualVerifier.SystemicFailureDiagnosis sys=
+                        Sample4EncodedVisualVerifier.detectSystemicVerifierFailure(allResults);
+                    String failCode=sys.isSystemic?sys.failureClass:res.failureClass;
+                    throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK["+failCode+"]: "+res.status
+                        +" at Scene "+scene.number+" (first settled "+first+"ms; scroll "+scroll+"ms; part "+partNum
+                        +"; "+res.diagnostic+refNote+")");
                 }
                 if(Sample4EncodedVisualVerifier.STATUS_PASS_EDGE_TRANSIENT.equals(res.status)){
                     notes.add("S"+scene.number+" [PASS_EDGE_TRANSIENT] "+res.diagnostic);
                 }
             }
         }
-        String basis=(pixelVerified>0&&anyPtsVerified)
+        boolean fullyVerified=(unresolved==0&&total>0&&pixelVerified==total&&lastCalibrationPassed);
+        String basis=fullyVerified
             ? Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL
             : Sample4QualityReport.TIMING_BASIS_RENDERED;
         return new Sample4EncodedVisualVerifier.VerificationReport(
-            basis,total,pixelVerified,lastPartsReused,lastPartsRegenerated,
-            lastRecoveredScenes.size(),thermalController.getPauseCount(),unresolved,
-            unresolved==0,notes
+            Sample4EncodedVisualVerifier.VERIFIER_VERSION,basis,total,pixelVerified,
+            lastPartsReused,lastPartsRegenerated,lastRecoveredScenes.size(),
+            thermalController.getPauseCount(),unresolved,fullyVerified,
+            lastCalibrationStatus,lastCalibratedColorMeta.rangeBasis,
+            Sample4EncodedVisualVerifier.FAIL_CLASS_NONE,false,
+            reqTotal,decTotal,exactPtsTotal,accPtsTotal,calTotal,visTotal,failTotal,notes
         );
     }
     private static void checkTracks(File f,long duration)throws IOException{

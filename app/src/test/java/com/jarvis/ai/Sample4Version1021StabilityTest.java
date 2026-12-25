@@ -382,7 +382,7 @@ public class Sample4Version1021StabilityTest {
                     Collections.emptyMap(), vosk
                 ).withPreflightReport(report);
                 JSONObject qrj = qr.toJson();
-                assertEquals("V1022", qrj.getString("engineVersion"));
+                assertEquals("V1023", qrj.getString("engineVersion"));
                 assertTrue(qrj.has("preflight"));
                 assertTrue(qrj.getJSONObject("preflight").getBoolean("readyToEncode"));
                 assertTrue(qrj.getString("copyableReport").contains("Preflight: validated=133"));
@@ -392,13 +392,13 @@ public class Sample4Version1021StabilityTest {
 
     @Test
     public void resumeSafetyVersionSeparationAndDashboardHtmlMatchV1021() throws Exception {
-        assertEquals("V1022", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1022, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals("V1023", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1023, JarvisVersionInfo.ENGINE_CODE);
         assertTrue("Local default package code must exceed distributed V1021 Build #515 (1515)",
             JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
-        assertEquals(1522, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1522", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
-        assertEquals(1516, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
+        assertEquals(1523, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1523", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1517, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals(1021, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1021_1805000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1021_1805000000000.mp4"));
 
@@ -406,7 +406,7 @@ public class Sample4Version1021StabilityTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1022"));
+        assertTrue(assetHtml.contains("V17 / 1023"));
         assertTrue(assetHtml.contains("Preflight:"));
         assertTrue(assetHtml.contains("qr.preflight"));
 

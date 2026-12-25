@@ -527,7 +527,7 @@ final class Sample4QualityReport {
         return this;
     }
 
-    /** Attaches decoded MP4 multi-frame pixel verification, recovery, part-reuse & thermal report (V1022). */
+    /** Attaches decoded MP4 multi-frame pixel verification, calibration, recovery, part-reuse & thermal report (V1023). */
     Sample4QualityReport withEncodedVerificationReport(Sample4EncodedVisualVerifier.VerificationReport report) {
         if (report == null) return this;
         String upgradedBasis = TIMING_BASIS_ENCODED_PIXEL.equals(report.timingBasis)
@@ -550,7 +550,7 @@ final class Sample4QualityReport {
         return copy;
     }
 
-    /** Records exact runtime Android package version (distinct from engine version V1022). */
+    /** Records exact runtime Android package version (distinct from engine version V1023). */
     Sample4QualityReport withPackageVersion(int versionCode, String versionName) {
         Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,

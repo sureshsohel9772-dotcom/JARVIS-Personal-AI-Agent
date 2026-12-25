@@ -1,6 +1,7 @@
 package com.jarvis.ai;
 
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -10,34 +11,58 @@ import android.media.MediaMetadataRetriever;
 import android.os.SystemClock;
 import java.io.Closeable;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 /**
- * JARVIS V1022 Frame-Accurate MP4 Decoder with Exact Presentation Timestamp (PTS) Reporting.
+ * JARVIS V1023 Frame-Accurate MP4 Decoder with Explicit Color Metadata & Plane Safety.
  *
- * Uses MediaExtractor (SEEK_TO_PREVIOUS_SYNC) + MediaCodec decoding to inspect actual decoded
- * YUV_420_888 frames and their real `BufferInfo.presentationTimeUs` — eliminating Android
- * MediaMetadataRetriever keyframe-aliasing and wrong-frame bugs on long transmuxed MP4s.
- *
- * Falls back transparently to MediaMetadataRetriever only if hardware decoding fails,
- * explicitly setting `ptsVerified = false` so the verifier never mislabels unverified frames.
+ * Key upgrades over V1022:
+ * - Captures KEY_COLOR_RANGE, KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER from both track format
+ *   and decoder INFO_OUTPUT_FORMAT_CHANGED output format, plus decoder.getName().
+ * - Respects Image.getCropRect(), ByteBuffer.position()/limit(), rowStride, pixelStride,
+ *   chroma subsampling, padded decoder dimensions, and unsigned byte masking.
+ * - Uses shared Sample4YuvColorConverter + Sample4EncodedVisualVerifier.classifyRgb().
+ * - Never masks plane-layout errors as corrupt black backgrounds.
+ * - Keeps bounded reusable plane scratch buffers to avoid per-frame allocations on 1080p clips.
+ * - Provides independent MediaMetadataRetriever color-reference comparison (explicitly flagged
+ *   ptsVerified=false) and optional diagnostic PNG + sidecar JSON export.
  */
 final class AndroidDecodedFrameReader implements Closeable {
 
     private final File mp4File;
     private final long globalOffsetMs;
+    private final Sample4YuvColorConverter.ColorMetadata calibratedMeta;
     private final MediaExtractor extractor = new MediaExtractor();
     private MediaCodec decoder;
     private MediaFormat trackFormat;
+    private MediaFormat decoderOutputFormat;
+    private Sample4YuvColorConverter.ColorMetadata trackColorMeta;
+    private Sample4YuvColorConverter.ColorMetadata decoderColorMeta;
+    private Sample4YuvColorConverter.ColorMetadata effectiveColorMeta;
+    private String decoderName = "";
     private MediaMetadataRetriever fallbackRetriever;
     private int videoTrack = -1;
     private boolean decoderUnavailable = false;
     private long lastSeekSyncUs = Long.MIN_VALUE;
 
+    // Reusable bounded scratch buffers for safe ByteBuffer extraction (respects position/limit).
+    private byte[] yScratch = new byte[0];
+    private byte[] uScratch = new byte[0];
+    private byte[] vScratch = new byte[0];
+
     AndroidDecodedFrameReader(File mp4File, long globalOffsetMs) throws IOException {
+        this(mp4File, globalOffsetMs, null);
+    }
+
+    AndroidDecodedFrameReader(File mp4File, long globalOffsetMs,
+                              Sample4YuvColorConverter.ColorMetadata calibratedMeta) throws IOException {
         this.mp4File = mp4File;
         this.globalOffsetMs = Math.max(0L, globalOffsetMs);
+        this.calibratedMeta = calibratedMeta;
         extractor.setDataSource(mp4File.getAbsolutePath());
         for (int i = 0; i < extractor.getTrackCount(); i++) {
             MediaFormat fmt = extractor.getTrackFormat(i);
@@ -53,6 +78,27 @@ final class AndroidDecodedFrameReader implements Closeable {
             close();
             throw new IOException("No video track found in " + mp4File.getName());
         }
+        trackColorMeta = extractColorMeta(trackFormat, Sample4YuvColorConverter.BASIS_TRACK_FORMAT, "");
+        decoderColorMeta = Sample4YuvColorConverter.ColorMetadata.unknown();
+        effectiveColorMeta = Sample4YuvColorConverter.resolveEffectiveMetadata(
+            trackColorMeta, decoderColorMeta, calibratedMeta
+        );
+    }
+
+    Sample4YuvColorConverter.ColorMetadata getEffectiveColorMetadata() {
+        return effectiveColorMeta;
+    }
+
+    Sample4YuvColorConverter.ColorMetadata getTrackColorMetadata() {
+        return trackColorMeta;
+    }
+
+    Sample4YuvColorConverter.ColorMetadata getDecoderColorMetadata() {
+        return decoderColorMeta;
+    }
+
+    String getDecoderName() {
+        return decoderName;
     }
 
     Sample4EncodedVisualVerifier.FrameSampleResult readAndAnalyze(
@@ -76,12 +122,119 @@ final class AndroidDecodedFrameReader implements Closeable {
         return readFallbackRetriever(requestedGlobalMs, localTargetMs, sceneStartMs, scrollStartMs);
     }
 
+    /**
+     * Decodes the frame closest to localTargetMs and returns raw YUV pixel samples at normalized
+     * (nx, ny) coordinates in [0..1] for hardware calibration verification.
+     */
+    CalibrationFrame readCalibrationFrame(long localTargetMs,
+                                          float[][] normCoords,
+                                          LocalFinalVideoService.Cancellation cancel)
+        throws InterruptedException, IOException {
+        ensureDecoder();
+        long targetPtsUs = Math.max(0L, localTargetMs) * 1000L;
+        extractor.seekTo(targetPtsUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        decoder.flush();
+
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inputDone = false;
+        boolean outputDone = false;
+        long deadlineMs = SystemClock.elapsedRealtime() + 8_000L;
+
+        long bestPtsUs = Long.MIN_VALUE;
+        long bestDiffUs = Long.MAX_VALUE;
+        int[][] bestRawYuv = null;
+        Sample4EncodedVisualVerifier.PixelMetrics bestMetrics = null;
+        String layoutErr = null;
+        int cw = 0, ch = 0;
+
+        while (!outputDone) {
+            LocalFinalVideoService.check(cancel);
+            if (SystemClock.elapsedRealtime() > deadlineMs) {
+                throw new IOException("Calibration decode timeout at " + localTargetMs + "ms");
+            }
+            if (!inputDone) {
+                int inIdx = decoder.dequeueInputBuffer(5_000L);
+                if (inIdx >= 0) {
+                    ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
+                    if (inBuf == null) throw new IOException("Null decoder input buffer");
+                    inBuf.clear();
+                    int size = extractor.readSampleData(inBuf, 0);
+                    if (size < 0) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        inputDone = true;
+                    } else {
+                        long samplePtsUs = Math.max(0L, extractor.getSampleTime());
+                        decoder.queueInputBuffer(inIdx, 0, size, samplePtsUs, 0);
+                        extractor.advance();
+                    }
+                }
+            }
+            int outIdx = decoder.dequeueOutputBuffer(info, 5_000L);
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                onOutputFormatChanged();
+            } else if (outIdx >= 0) {
+                try {
+                    long ptsUs = info.presentationTimeUs;
+                    boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    long diffUs = Math.abs(ptsUs - targetPtsUs);
+                    if ((diffUs <= 100_000L || ptsUs >= targetPtsUs || eos) && diffUs < bestDiffUs) {
+                        Image img = decoder.getOutputImage(outIdx);
+                        if (img != null) {
+                            try {
+                                Rect crop = effectiveCropRect(img);
+                                cw = crop.width();
+                                ch = crop.height();
+                                Sample4YuvColorConverter.YuvAnalysisResult yr = analyzeImageSafe(img, 1);
+                                layoutErr = yr.layoutError;
+                                bestMetrics = yr.metrics;
+                                bestPtsUs = ptsUs;
+                                bestDiffUs = diffUs;
+                                if (!yr.hasLayoutError() && normCoords != null && normCoords.length > 0) {
+                                    bestRawYuv = sampleRawYuvCoords(img, crop, normCoords);
+                                }
+                            } finally {
+                                img.close();
+                            }
+                        }
+                    }
+                    if ((bestMetrics != null && ptsUs >= targetPtsUs) || ptsUs > targetPtsUs + 120_000L || eos) {
+                        outputDone = true;
+                    }
+                } finally {
+                    decoder.releaseOutputBuffer(outIdx, false);
+                }
+            }
+        }
+        return new CalibrationFrame(bestPtsUs / 1000L, bestRawYuv, bestMetrics, layoutErr, effectiveColorMeta, cw, ch);
+    }
+
+    static final class CalibrationFrame {
+        final long ptsMs;
+        final int[][] rawYuvSamples;
+        final Sample4EncodedVisualVerifier.PixelMetrics metrics;
+        final String layoutError;
+        final Sample4YuvColorConverter.ColorMetadata colorMeta;
+        final int cropWidth;
+        final int cropHeight;
+
+        CalibrationFrame(long ptsMs, int[][] rawYuvSamples,
+                         Sample4EncodedVisualVerifier.PixelMetrics metrics, String layoutError,
+                         Sample4YuvColorConverter.ColorMetadata colorMeta, int cropWidth, int cropHeight) {
+            this.ptsMs = ptsMs;
+            this.rawYuvSamples = rawYuvSamples;
+            this.metrics = metrics;
+            this.layoutError = layoutError;
+            this.colorMeta = colorMeta;
+            this.cropWidth = cropWidth;
+            this.cropHeight = cropHeight;
+        }
+    }
+
     private Sample4EncodedVisualVerifier.FrameSampleResult decodeExactFrame(
         long requestedGlobalMs, long targetPtsUs, long sceneStartMs, long scrollStartMs,
         LocalFinalVideoService.Cancellation cancel
     ) throws InterruptedException, IOException {
         ensureDecoder();
-        // Always seek to the sync frame at or before targetPtsUs for deterministic forward decode.
         extractor.seekTo(targetPtsUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
         long syncUs = extractor.getSampleTime();
         if (syncUs >= 0L) lastSeekSyncUs = syncUs;
@@ -94,8 +247,7 @@ final class AndroidDecodedFrameReader implements Closeable {
 
         long bestPtsUs = Long.MIN_VALUE;
         long bestAbsDiffUs = Long.MAX_VALUE;
-        Sample4EncodedVisualVerifier.PixelMetrics bestMetrics = null;
-        int stride = 4;
+        Sample4YuvColorConverter.YuvAnalysisResult bestYuv = null;
 
         while (!outputDone) {
             LocalFinalVideoService.check(cancel);
@@ -121,30 +273,31 @@ final class AndroidDecodedFrameReader implements Closeable {
             }
 
             int outIdx = decoder.dequeueOutputBuffer(info, 5_000L);
-            if (outIdx >= 0) {
-                boolean release = true;
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                onOutputFormatChanged();
+            } else if (outIdx >= 0) {
                 try {
                     long ptsUs = info.presentationTimeUs;
                     boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     if (info.size > 0 || ptsUs >= 0L) {
                         long diffUs = Math.abs(ptsUs - targetPtsUs);
-                        // Inspect frame if it is the closest candidate yet and near targetPtsUs.
                         if (diffUs <= 100_000L || ptsUs >= targetPtsUs || eos) {
                             Image img = decoder.getOutputImage(outIdx);
                             if (img != null) {
                                 try {
                                     if (diffUs < bestAbsDiffUs) {
+                                        int stride = Sample4EncodedVisualVerifier.recommendedStride(
+                                            img.getWidth(), img.getHeight());
                                         bestAbsDiffUs = diffUs;
                                         bestPtsUs = ptsUs;
-                                        bestMetrics = analyzeYuvImage(img, stride);
+                                        bestYuv = analyzeImageSafe(img, stride);
                                     }
                                 } finally {
                                     img.close();
                                 }
                             }
                         }
-                        // Stop early once we have decoded past targetPtsUs and secured a close frame.
-                        if (bestMetrics != null && ptsUs >= targetPtsUs) {
+                        if (bestYuv != null && ptsUs >= targetPtsUs) {
                             outputDone = true;
                         } else if (ptsUs > targetPtsUs + 120_000L) {
                             outputDone = true;
@@ -152,24 +305,49 @@ final class AndroidDecodedFrameReader implements Closeable {
                     }
                     if (eos) outputDone = true;
                 } finally {
-                    if (release) decoder.releaseOutputBuffer(outIdx, false);
+                    decoder.releaseOutputBuffer(outIdx, false);
                 }
-            } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                // Keep pumping until deadline.
             }
         }
 
-        if (bestMetrics == null) {
-            throw new IOException("No decoded image frame available at " + requestedGlobalMs + "ms (sync=" + lastSeekSyncUs + ")");
+        if (bestYuv == null) {
+            throw new IOException("No decoded image frame available at " + requestedGlobalMs
+                + "ms (sync=" + lastSeekSyncUs + ")");
         }
         long actualGlobalPtsUs = bestPtsUs + globalOffsetMs * 1000L;
         long actualGlobalMs = Math.round(actualGlobalPtsUs / 1000.0);
         boolean acceptable = Sample4EncodedVisualVerifier.isPtsAcceptable(
             requestedGlobalMs, actualGlobalPtsUs, sceneStartMs, scrollStartMs
         );
+        String metaSummary = effectiveColorMeta.summary();
+        if (bestYuv.hasLayoutError()) {
+            return new Sample4EncodedVisualVerifier.FrameSampleResult(
+                requestedGlobalMs, actualGlobalMs, true, acceptable, bestYuv.metrics,
+                false, false, metaSummary + " | " + bestYuv.layoutError,
+                Sample4EncodedVisualVerifier.FAIL_CLASS_PLANE_LAYOUT, -1.0
+            );
+        }
+        boolean colorCalibrated = effectiveColorMeta.isExplicitlyVerified();
         return new Sample4EncodedVisualVerifier.FrameSampleResult(
-            requestedGlobalMs, actualGlobalMs, true, acceptable, bestMetrics
+            requestedGlobalMs, actualGlobalMs, true, acceptable, bestYuv.metrics,
+            true, colorCalibrated, metaSummary,
+            Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, -1.0
         );
+    }
+
+    private void onOutputFormatChanged() {
+        if (decoder == null) return;
+        try {
+            decoderOutputFormat = decoder.getOutputFormat();
+            decoderColorMeta = extractColorMeta(
+                decoderOutputFormat,
+                Sample4YuvColorConverter.BASIS_DECODER_OUTPUT_FORMAT,
+                decoderName
+            );
+            effectiveColorMeta = Sample4YuvColorConverter.resolveEffectiveMetadata(
+                trackColorMeta, decoderColorMeta, calibratedMeta
+            );
+        } catch (Throwable ignored) {}
     }
 
     private void ensureDecoder() throws IOException {
@@ -178,69 +356,180 @@ final class AndroidDecodedFrameReader implements Closeable {
         if (mime == null) throw new IOException("Missing video MIME");
         MediaCodec codec = MediaCodec.createDecoderByType(mime);
         try {
-            // Request flexible YUV420 output so getOutputImage() works reliably without a Surface.
+            decoderName = codec.getName() == null ? "" : codec.getName();
             trackFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
             codec.configure(trackFormat, null, null, 0);
             codec.start();
             decoder = codec;
+            trackColorMeta = trackColorMeta.withDecoderInfo(decoderName, formatSummary(trackFormat), "");
+            effectiveColorMeta = Sample4YuvColorConverter.resolveEffectiveMetadata(
+                trackColorMeta, decoderColorMeta, calibratedMeta
+            );
         } catch (Throwable t) {
             try { codec.release(); } catch (Throwable ignored) {}
             throw new IOException("Unable to start H.264 decoder: " + t.getMessage(), t);
         }
     }
 
-    /** Direct YUV_420_888 -> content-aware navy/cyan/foreground/white-bg metrics (zero full-frame ARGB alloc). */
-    private static Sample4EncodedVisualVerifier.PixelMetrics analyzeYuvImage(Image img, int stride) {
-        int w = img.getWidth();
-        int h = img.getHeight();
+    private Sample4YuvColorConverter.YuvAnalysisResult analyzeImageSafe(Image img, int stride) {
         Image.Plane[] planes = img.getPlanes();
-        if (planes == null || planes.length < 3 || w <= 0 || h <= 0) {
-            return new Sample4EncodedVisualVerifier.PixelMetrics(0, 0, 0.0, 0.0, 0.0, 0.0);
+        if (planes == null || planes.length < 3) {
+            return new Sample4YuvColorConverter.YuvAnalysisResult(
+                new Sample4EncodedVisualVerifier.PixelMetrics(0, 0, 0, 0, 0, 0, 0, 0),
+                "DECODER_PLANE_LAYOUT_INVALID: expected >=3 planes, got " + (planes == null ? 0 : planes.length),
+                -1, -1, -1, 0, 0, 0
+            );
         }
+        Rect crop = effectiveCropRect(img);
         ByteBuffer yBuf = planes[0].getBuffer();
         ByteBuffer uBuf = planes[1].getBuffer();
         ByteBuffer vBuf = planes[2].getBuffer();
+        int yLen = copyRemaining(yBuf, 0);
+        int uLen = copyRemaining(uBuf, 1);
+        int vLen = copyRemaining(vBuf, 2);
+
+        int range = effectiveColorMeta.effectiveRangeForConversion();
+        int std = effectiveColorMeta.effectiveStandardForConversion(crop.height());
+        return Sample4YuvColorConverter.analyzeYuvPlanes(
+            yScratch, 0, yLen, planes[0].getRowStride(), planes[0].getPixelStride(),
+            uScratch, 0, uLen, planes[1].getRowStride(), planes[1].getPixelStride(),
+            vScratch, 0, vLen, planes[2].getRowStride(), planes[2].getPixelStride(),
+            img.getWidth(), img.getHeight(),
+            crop.left, crop.top, crop.right, crop.bottom,
+            stride, range, std
+        );
+    }
+
+    private int[][] sampleRawYuvCoords(Image img, Rect crop, float[][] normCoords) {
+        Image.Plane[] planes = img.getPlanes();
+        int yLen = copyRemaining(planes[0].getBuffer(), 0);
+        int uLen = copyRemaining(planes[1].getBuffer(), 1);
+        int vLen = copyRemaining(planes[2].getBuffer(), 2);
         int yRow = planes[0].getRowStride(), yPix = planes[0].getPixelStride();
         int uRow = planes[1].getRowStride(), uPix = planes[1].getPixelStride();
         int vRow = planes[2].getRowStride(), vPix = planes[2].getPixelStride();
-        int step = Math.max(1, stride);
+        int cw = Math.max(1, crop.width());
+        int ch = Math.max(1, crop.height());
 
-        int total = 0, fg = 0, navy = 0, cyan = 0, whiteBg = 0;
-        int yLimit = yBuf.limit(), uLimit = uBuf.limit(), vLimit = vBuf.limit();
-        for (int y = 0; y < h; y += step) {
-            int cy = y >> 1;
-            int yBase = y * yRow;
-            int uBase = cy * uRow;
-            int vBase = cy * vRow;
-            for (int x = 0; x < w; x += step) {
-                int cx = x >> 1;
-                int yi = yBase + x * yPix;
-                int ui = uBase + cx * uPix;
-                int vi = vBase + cx * vPix;
-                if (yi >= yLimit || ui >= uLimit || vi >= vLimit) continue;
-                int Y = yBuf.get(yi) & 0xFF;
-                int U = (uBuf.get(ui) & 0xFF) - 128;
-                int V = (vBuf.get(vi) & 0xFF) - 128;
-                // Integer BT.601 YUV -> RGB clamped to [0, 255].
-                int r = clampByte(Y + ((359 * V) >> 8));
-                int g = clampByte(Y - ((88 * U + 183 * V) >> 8));
-                int b = clampByte(Y + ((454 * U) >> 8));
-                int max = Math.max(r, Math.max(g, b));
-                int min = Math.min(r, Math.min(g, b));
-                int lum = (r * 77 + g * 150 + b * 29) >> 8;
-                total++;
-                if (r >= 236 && g >= 236 && b >= 236) whiteBg++;
-                boolean isCyan = (b - r) >= 14 && b >= 115 && g >= 95 && min < 245;
-                boolean isNavy = lum < 155 || (min < 130 && b >= r);
-                boolean isFg = isNavy || isCyan || (max - min) >= 14 || lum < 228;
-                if (isNavy) navy++;
-                if (isCyan) cyan++;
-                if (isFg) fg++;
-            }
+        int[][] out = new int[normCoords.length][3];
+        for (int i = 0; i < normCoords.length; i++) {
+            int x = crop.left + Math.min(cw - 1, Math.max(0, Math.round(normCoords[i][0] * (cw - 1))));
+            int y = crop.top + Math.min(ch - 1, Math.max(0, Math.round(normCoords[i][1] * (ch - 1))));
+            int cx = x >> 1, cy = y >> 1;
+            int yi = y * yRow + x * yPix;
+            int ui = cy * uRow + cx * uPix;
+            int vi = cy * vRow + cx * vPix;
+            out[i][0] = (yi >= 0 && yi < yLen) ? (yScratch[yi] & 0xFF) : -1;
+            out[i][1] = (ui >= 0 && ui < uLen) ? (uScratch[ui] & 0xFF) : -1;
+            out[i][2] = (vi >= 0 && vi < vLen) ? (vScratch[vi] & 0xFF) : -1;
         }
-        double denom = Math.max(1, total);
-        return new Sample4EncodedVisualVerifier.PixelMetrics(total, fg, fg / denom, navy / denom, cyan / denom, whiteBg / denom);
+        return out;
+    }
+
+    private int copyRemaining(ByteBuffer buf, int planeIndex) {
+        if (buf == null) return 0;
+        ByteBuffer dup = buf.duplicate();
+        int len = dup.remaining();
+        if (len <= 0) return 0;
+        byte[] target;
+        if (planeIndex == 0) {
+            if (yScratch.length < len) yScratch = new byte[len];
+            target = yScratch;
+        } else if (planeIndex == 1) {
+            if (uScratch.length < len) uScratch = new byte[len];
+            target = uScratch;
+        } else {
+            if (vScratch.length < len) vScratch = new byte[len];
+            target = vScratch;
+        }
+        dup.get(target, 0, len);
+        return len;
+    }
+
+    private static Rect effectiveCropRect(Image img) {
+        Rect crop = img.getCropRect();
+        if (crop == null || crop.width() <= 0 || crop.height() <= 0) {
+            return new Rect(0, 0, img.getWidth(), img.getHeight());
+        }
+        int l = Math.max(0, crop.left);
+        int t = Math.max(0, crop.top);
+        int r = Math.min(img.getWidth(), crop.right);
+        int b = Math.min(img.getHeight(), crop.bottom);
+        if (r <= l || b <= t) return new Rect(0, 0, img.getWidth(), img.getHeight());
+        return new Rect(l, t, r, b);
+    }
+
+    /**
+     * Independent color-reference comparison via MediaMetadataRetriever.
+     * STRICTLY flagged ptsVerified=false because MediaMetadataRetriever does not guarantee
+     * frame-exact PTS on transmuxed long MP4 files.
+     */
+    Sample4EncodedVisualVerifier.FrameSampleResult readIndependentBitmapReference(long requestedGlobalMs) {
+        long localTargetMs = Math.max(0L, requestedGlobalMs - globalOffsetMs);
+        try {
+            if (fallbackRetriever == null) {
+                fallbackRetriever = new MediaMetadataRetriever();
+                fallbackRetriever.setDataSource(mp4File.getAbsolutePath());
+            }
+            Bitmap b = fallbackRetriever.getFrameAtTime(localTargetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (b == null) return null;
+            try {
+                int w = b.getWidth(), h = b.getHeight();
+                int stride = Sample4EncodedVisualVerifier.recommendedStride(w, h);
+                int[] px = new int[w * h];
+                b.getPixels(px, 0, w, 0, 0, w, h);
+                Sample4EncodedVisualVerifier.PixelMetrics m =
+                    Sample4EncodedVisualVerifier.analyzeArgbPixels(px, w, h, stride);
+                return new Sample4EncodedVisualVerifier.FrameSampleResult(
+                    requestedGlobalMs, requestedGlobalMs, false, false, m,
+                    true, false, "RETRIEVER_COLOR_REFERENCE_ONLY(ptsUnverified)",
+                    Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, m.whiteBgFraction
+                );
+            } finally {
+                b.recycle();
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Optional diagnostic PNG + JSON sidecar export for Scene 1, Scene 11, Scene 43, or first fail. */
+    boolean exportDiagnosticPng(File destPng, long requestedGlobalMs, String label,
+                                Sample4EncodedVisualVerifier.PixelMetrics primaryMetrics) {
+        long localTargetMs = Math.max(0L, requestedGlobalMs - globalOffsetMs);
+        try {
+            File parent = destPng.getParentFile();
+            if (parent != null && !parent.isDirectory()) parent.mkdirs();
+            if (fallbackRetriever == null) {
+                fallbackRetriever = new MediaMetadataRetriever();
+                fallbackRetriever.setDataSource(mp4File.getAbsolutePath());
+            }
+            Bitmap b = fallbackRetriever.getFrameAtTime(localTargetMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (b == null) return false;
+            try (FileOutputStream out = new FileOutputStream(destPng)) {
+                b.compress(Bitmap.CompressFormat.PNG, 95, out);
+            } finally {
+                b.recycle();
+            }
+            File sidecar = new File(destPng.getAbsolutePath() + ".json");
+            JSONObject j = new JSONObject();
+            j.put("label", label == null ? "" : label);
+            j.put("requestedGlobalMs", requestedGlobalMs);
+            j.put("localTargetMs", localTargetMs);
+            j.put("pngSource", "MediaMetadataRetriever_COLOR_REFERENCE_PTS_UNVERIFIED");
+            j.put("colorMetadata", effectiveColorMeta.summary());
+            j.put("decoderName", decoderName);
+            j.put("trackFormat", formatSummary(trackFormat));
+            j.put("decoderOutputFormat", formatSummary(decoderOutputFormat));
+            j.put("primaryMetrics", primaryMetrics == null ? "none" : primaryMetrics.summary());
+            try (FileOutputStream out = new FileOutputStream(sidecar)) {
+                out.write(j.toString(2).getBytes(StandardCharsets.UTF_8));
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private Sample4EncodedVisualVerifier.FrameSampleResult readFallbackRetriever(
@@ -261,17 +550,52 @@ final class AndroidDecodedFrameReader implements Closeable {
             b.getPixels(px, 0, w, 0, 0, w, h);
             Sample4EncodedVisualVerifier.PixelMetrics metrics =
                 Sample4EncodedVisualVerifier.analyzeArgbPixels(px, w, h, stride);
-            // Explicitly mark ptsVerified = false when retriever fallback is used.
+            // Explicitly mark ptsVerified = false AND colorCalibrated = false for retriever fallback.
             return new Sample4EncodedVisualVerifier.FrameSampleResult(
-                requestedGlobalMs, requestedGlobalMs, false, true, metrics
+                requestedGlobalMs, requestedGlobalMs, false, true, metrics,
+                true, false, "RETRIEVER_FALLBACK(ptsUnverified,colorUnverified)",
+                Sample4EncodedVisualVerifier.FAIL_CLASS_NONE, metrics.whiteBgFraction
             );
         } finally {
             b.recycle();
         }
     }
 
-    private static int clampByte(int v) {
-        return v < 0 ? 0 : (v > 255 ? 255 : v);
+    static Sample4YuvColorConverter.ColorMetadata extractColorMeta(MediaFormat fmt, String basis, String decName) {
+        if (fmt == null) return Sample4YuvColorConverter.ColorMetadata.unknown();
+        int range = fmt.containsKey(MediaFormat.KEY_COLOR_RANGE)
+            ? fmt.getInteger(MediaFormat.KEY_COLOR_RANGE) : Sample4YuvColorConverter.RANGE_UNKNOWN;
+        int std = fmt.containsKey(MediaFormat.KEY_COLOR_STANDARD)
+            ? fmt.getInteger(MediaFormat.KEY_COLOR_STANDARD) : Sample4YuvColorConverter.STD_UNKNOWN;
+        int xfer = fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+            ? fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : Sample4YuvColorConverter.TRANSFER_UNKNOWN;
+        String sum = formatSummary(fmt);
+        return new Sample4YuvColorConverter.ColorMetadata(
+            range, std, xfer,
+            Sample4YuvColorConverter.isKnownRange(range) ? basis : Sample4YuvColorConverter.BASIS_ASSUMED_UNVERIFIED,
+            Sample4YuvColorConverter.isKnownStandard(std) ? basis : Sample4YuvColorConverter.BASIS_ASSUMED_UNVERIFIED,
+            decName,
+            Sample4YuvColorConverter.BASIS_TRACK_FORMAT.equals(basis) ? sum : "",
+            Sample4YuvColorConverter.BASIS_DECODER_OUTPUT_FORMAT.equals(basis) ? sum : "",
+            false
+        );
+    }
+
+    static String formatSummary(MediaFormat fmt) {
+        if (fmt == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try {
+            if (fmt.containsKey(MediaFormat.KEY_WIDTH)) sb.append(fmt.getInteger(MediaFormat.KEY_WIDTH));
+            sb.append("x");
+            if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) sb.append(fmt.getInteger(MediaFormat.KEY_HEIGHT));
+            if (fmt.containsKey(MediaFormat.KEY_COLOR_FORMAT)) sb.append(" cf=").append(fmt.getInteger(MediaFormat.KEY_COLOR_FORMAT));
+            if (fmt.containsKey(MediaFormat.KEY_COLOR_RANGE)) sb.append(" range=").append(fmt.getInteger(MediaFormat.KEY_COLOR_RANGE));
+            if (fmt.containsKey(MediaFormat.KEY_COLOR_STANDARD)) sb.append(" std=").append(fmt.getInteger(MediaFormat.KEY_COLOR_STANDARD));
+            if (fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) sb.append(" xfer=").append(fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER));
+            if (fmt.containsKey(MediaFormat.KEY_STRIDE)) sb.append(" stride=").append(fmt.getInteger(MediaFormat.KEY_STRIDE));
+            if (fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) sb.append(" slice=").append(fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT));
+        } catch (Throwable ignored) {}
+        return sb.toString();
     }
 
     private void releaseDecoder() {

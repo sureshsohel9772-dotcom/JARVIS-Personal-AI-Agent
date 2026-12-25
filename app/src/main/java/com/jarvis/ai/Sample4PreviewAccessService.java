@@ -153,7 +153,7 @@ final class Sample4PreviewAccessService {
                         String fname = out.optString("fileName", file.getName());
                         int verCode = out.optInt("previewVersionCode", extractPreviewVersionCode(fname));
                         if (verCode <= 0) verCode = extractPreviewVersionCode(fname);
-                        boolean legacy = verCode > 0 && verCode < 1018;
+                        boolean legacy = verCode > 0 && verCode < 1019;
                         out.put("ok", true);
                         out.put("verified", true);
                         out.put("recoveredFromRestart", true);
@@ -167,9 +167,9 @@ final class Sample4PreviewAccessService {
                             out.put("rendererVersion", out.optString("renderMode", legacy ? "LEGACY_PREVIEW" : "unknown"));
                         }
                         if (legacy) {
-                            out.put("originLabel", "Restored old V" + verCode + " preview (not V1018)");
+                            out.put("originLabel", "Restored old V" + verCode + " preview (not V1019)");
                         } else if (!out.has("originLabel")) {
-                            out.put("originLabel", verCode == 1018 ? "V1018 preview" : "Restored preview");
+                            out.put("originLabel", verCode == 1019 ? "V1019 preview" : "Restored preview");
                         }
                         out.put("fileSizeBytes", file.length());
                         out.put("durationMs", check.durationMs > 0 ? check.durationMs : out.optLong("durationMs"));
@@ -196,7 +196,7 @@ final class Sample4PreviewAccessService {
                 ArtifactVerifier.ArtifactCheckResult check = verifier.verifyFinalMp4Output(candidate, sha);
                 if (!check.verified) continue;
                 int verCode = extractPreviewVersionCode(candidate.getName());
-                boolean legacy = verCode > 0 && verCode < 1018;
+                boolean legacy = verCode > 0 && verCode < 1019;
                 String verLabel = verCode > 0 ? ("V" + verCode) : "older";
                 JSONObject recovered = new JSONObject();
                 recovered.put("ok", true);
@@ -219,14 +219,14 @@ final class Sample4PreviewAccessService {
                 recovered.put("apkVersion", verCode > 0 ? ("1.0." + verCode) : "unknown");
                 recovered.put("isRestoredLegacy", legacy || verCode <= 0);
                 recovered.put("isLegacyRenderer", legacy || verCode <= 0);
-                recovered.put("rendererVersion", verCode == 1018 ? Sample4PagePlan.MODE : "LEGACY_PREVIEW_" + verLabel);
-                recovered.put("renderMode", verCode == 1018 ? Sample4PagePlan.MODE : "LEGACY_PREVIEW_" + verLabel);
+                recovered.put("rendererVersion", verCode == 1019 ? Sample4PagePlan.MODE : "LEGACY_PREVIEW_" + verLabel);
+                recovered.put("renderMode", verCode == 1019 ? Sample4PagePlan.MODE : "LEGACY_PREVIEW_" + verLabel);
                 recovered.put("originLabel", (legacy || verCode <= 0)
-                    ? ("Restored old " + verLabel + " preview (not V1018)")
-                    : "Recovered V1018 preview from disk");
+                    ? ("Restored old " + verLabel + " preview (not V1019)")
+                    : "Recovered V1019 preview from disk");
                 recovered.put("selectedScenes", new JSONArray());
                 recovered.put("detail", "Recovered existing " + verLabel + " preview video from disk: "
-                    + candidate.getName() + ((legacy || verCode <= 0) ? " (NOT a V1018 render)." : " (no rerender performed)."));
+                    + candidate.getName() + ((legacy || verCode <= 0) ? " (NOT a V1019 render)." : " (no rerender performed)."));
                 persistPreviewMetadata(repo, projectId, recovered);
                 return recovered;
             } catch (Exception ignored) {

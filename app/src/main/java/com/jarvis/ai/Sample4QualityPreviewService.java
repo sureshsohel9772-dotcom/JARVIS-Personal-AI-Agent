@@ -147,13 +147,13 @@ final class Sample4QualityPreviewService {
                 o.put("nonDestructive", true);
                 o.put("projectId", projectId);
                 o.put("jobId", jobId);
-                o.put("apkVersion", "1.0.1018");
-                o.put("apkVersionCode", 1018);
-                o.put("previewVersionCode", 1018);
+                o.put("apkVersion", "1.0.1019");
+                o.put("apkVersionCode", 1019);
+                o.put("previewVersionCode", 1019);
                 o.put("rendererVersion", Sample4PagePlan.MODE);
                 o.put("isRestoredLegacy", false);
                 o.put("isLegacyRenderer", false);
-                o.put("originLabel", "V1018 fresh preview (" + Sample4PagePlan.MODE + ")");
+                o.put("originLabel", "V1019 fresh preview (" + Sample4PagePlan.MODE + ")");
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
@@ -517,13 +517,19 @@ final class Sample4QualityPreviewService {
             peakHeapMb = Math.max(peakHeapMb, Math.max(heapNowMb, overlay.getPeakBitmapBytes() / (1024L * 1024L)));
             long freeStorageMb = cacheDir.getUsableSpace() / (1024L * 1024L);
             long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
-            qReport = qReport.withSyncAndAlignmentMetrics(
-                peakHeapMb, freeStorageMb, elapsedMs, syncReport,
-                alignModelUsed, alignCacheHit, cacheReason, alignAvgConf, alignExactRatio,
-                finalHoldMs, thermalStatus
-            );
+            qReport = qReport
+                .withRenderedFrameTraces(overlay.getRenderedTraces())
+                .withWordCounts(
+                    alignCacheHit ? loadedAlign.totalWordCount : 0,
+                    alignCacheHit ? loadedAlign.exactWordCount : 0
+                )
+                .withSyncAndAlignmentMetrics(
+                    peakHeapMb, freeStorageMb, elapsedMs, syncReport,
+                    alignModelUsed, alignCacheHit, cacheReason, alignAvgConf, alignExactRatio,
+                    finalHoldMs, thermalStatus
+                );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1018_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1019_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }

@@ -66,6 +66,66 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private Sample4WordSyncPlan headingSync;
     private int loaded = -1;
     private long peakBitmapBytes = 0L;
+    private final Map<Integer, SceneTrace> renderedTraces = new java.util.TreeMap<>();
+
+    /** Bounded per-scene record of timestamps ACTUALLY rendered by getBitmap(timeUs). */
+    static final class SceneTrace {
+        final int sceneNumber;
+        final long[] iconFirstVisibleMs;
+        final long[] iconLastVisibleMs;
+        final long[] textFirstVisibleMs;
+        long transitionStartMs = -1L;
+        long transitionEndMs = -1L;
+        long lastRenderedMs = -1L;
+        long settledFrameStartMs = -1L;
+        int framesRendered = 0;
+
+        SceneTrace(int sceneNumber, int beatCount) {
+            this.sceneNumber = sceneNumber;
+            this.iconFirstVisibleMs = new long[beatCount];
+            this.iconLastVisibleMs = new long[beatCount];
+            this.textFirstVisibleMs = new long[beatCount];
+            java.util.Arrays.fill(this.iconFirstVisibleMs, -1L);
+            java.util.Arrays.fill(this.iconLastVisibleMs, -1L);
+            java.util.Arrays.fill(this.textFirstVisibleMs, -1L);
+        }
+
+        void recordIcon(int beatIdx, long ms) {
+            if (beatIdx < 0 || beatIdx >= iconFirstVisibleMs.length) return;
+            if (iconFirstVisibleMs[beatIdx] < 0L || ms < iconFirstVisibleMs[beatIdx]) {
+                iconFirstVisibleMs[beatIdx] = ms;
+            }
+            if (ms > iconLastVisibleMs[beatIdx]) {
+                iconLastVisibleMs[beatIdx] = ms;
+            }
+        }
+
+        void recordText(int beatIdx, long ms) {
+            if (beatIdx < 0 || beatIdx >= textFirstVisibleMs.length) return;
+            if (textFirstVisibleMs[beatIdx] < 0L || ms < textFirstVisibleMs[beatIdx]) {
+                textFirstVisibleMs[beatIdx] = ms;
+            }
+        }
+
+        long iconVisibilityMs(int beatIdx) {
+            if (beatIdx < 0 || beatIdx >= iconFirstVisibleMs.length) return 0L;
+            if (iconFirstVisibleMs[beatIdx] < 0L || iconLastVisibleMs[beatIdx] < 0L) return 0L;
+            return Math.max(0L, iconLastVisibleMs[beatIdx] - iconFirstVisibleMs[beatIdx]);
+        }
+    }
+
+    Map<Integer, SceneTrace> getRenderedTraces() {
+        return Collections.unmodifiableMap(renderedTraces);
+    }
+
+    private SceneTrace traceFor(LocalFinalEditPlan.Scene scene, int beatCount) {
+        SceneTrace tr = renderedTraces.get(scene.number);
+        if (tr == null) {
+            tr = new SceneTrace(scene.number, beatCount);
+            renderedTraces.put(scene.number, tr);
+        }
+        return tr;
+    }
 
     long getPeakBitmapBytes() {
         return peakBitmapBytes;
@@ -536,7 +596,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
     }
 
-    private void drawSourcePage(Canvas c, Sample4MotionPlan.Page page, long ms) {
+    private void drawSourcePage(Canvas c, Sample4MotionPlan.Page page, long ms, SceneTrace trace) {
         int n = page.beats.size();
         Sample4ArtworkSlots.Bounds root = sourcePage.layout.canvas;
         List<Sample4ArtworkSlots.Part> parts = sourcePage.layout.parts;
@@ -544,6 +604,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             Sample4ArtworkSlots.Part part = parts.get(i);
             float progress = sourceTimeline.reveals.get(i).progress(ms);
             if (progress <= 0) continue;
+            if (trace != null) trace.recordIcon(part.beat, ms);
             Sample4ArtworkSlots.Bounds q = part.bounds;
             RectF d = new RectF(
                 artLeft + (q.l - root.l) * artScale,
@@ -564,10 +625,14 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for (int i = 0; i < n; i++) {
             WordBlock wb = labelBlocks.get(i);
             if (wb.isEmpty()) continue;
+            Sample4WordSyncPlan wp = wordPlans.get(i);
+            if (trace != null && wp != null && !wp.isEmpty() && wp.words.get(0).isVisible(ms)) {
+                trace.recordText(i, ms);
+            }
             float cx = sourceLabelCenters[i], y = sourceLabelTops[i];
             c.save();
             c.scale(sourceLabelScales[i], sourceLabelScales[i], cx, y);
-            drawWordBlock(c, wb, wordPlans.get(i), cx, y, ms);
+            drawWordBlock(c, wb, wp, cx, y, ms);
             c.restore();
         }
     }
@@ -592,8 +657,19 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         c.drawBitmap(backdrop, 0, 0, paint);
         LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
         boolean isFinalScene = index == plan.scenes.size() - 1;
+        Sample4MotionPlan.Page page = pages.get(index);
+        SceneTrace trace = traceFor(scene, page.beats.size());
+        trace.framesRendered++;
+        if (ms > trace.lastRenderedMs) trace.lastRenderedMs = ms;
         float scroll = Sample4PagePlan.scroll(scene, isFinalScene, ms);
-        if (scroll >= 1f) return frame;
+        if (scroll > 0f && trace.transitionStartMs < 0L) trace.transitionStartMs = ms;
+        if (scroll >= 1f) {
+            if (trace.transitionEndMs < 0L) trace.transitionEndMs = ms;
+            return frame;
+        }
+        if (isFinalScene && ms >= scene.speechEnd() && trace.settledFrameStartMs < 0L) {
+            trace.settledFrameStartMs = ms;
+        }
 
         c.save();
         float[] offset = Sample4PagePlan.scrollOffset(scene, index, plan.scenes.size(), ms);
@@ -601,9 +677,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         if (headingBlock != null && !headingBlock.isEmpty()) {
             drawWordBlock(c, headingBlock, headingSync, W / 2f, Sample4Typography.SAFE_MARGIN_TOP + 8f, ms);
         }
-        Sample4MotionPlan.Page page = pages.get(index);
         if (sourcePage != null) {
-            drawSourcePage(c, page, ms);
+            drawSourcePage(c, page, ms, trace);
             c.restore();
             return frame;
         }
@@ -620,6 +695,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         for (int i = 0; i < n; i++) {
             Sample4MotionPlan.Beat beat = page.beats.get(i);
             if (ms < beat.start) continue;
+            trace.recordIcon(i, ms);
             int row = i / columns, col = i % columns;
             int count = Math.min(columns, n - row * columns);
             float cx = W / 2f + (col - (count - 1) / 2f) * cell;
@@ -645,9 +721,13 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 sketch.draw(c, dest, progress);
             }
             if (!wb.isEmpty()) {
+                Sample4WordSyncPlan wp = wordPlans.get(i);
+                if (wp != null && !wp.isEmpty() && wp.words.get(0).isVisible(ms)) {
+                    trace.recordText(i, ms);
+                }
                 float top = aspect <= 0 ? y + (rowH - wb.height) / 2f : baseline + Math.min(22f, rowH * 0.035f);
                 top = Math.min(top, y + rowH - wb.height - 35f);
-                drawWordBlock(c, wb, wordPlans.get(i), cx, top, ms);
+                drawWordBlock(c, wb, wp, cx, top, ms);
             }
         }
         c.restore();

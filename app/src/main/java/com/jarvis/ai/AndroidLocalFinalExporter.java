@@ -217,7 +217,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1018_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1019_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         for(int i=0;i<plan.scenes.size();i++){
@@ -239,10 +239,13 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         lastEncoderDelaySamples=0;
         lastEncoderPaddingSamples=0;
         MasterAudioVideoSync.MasterTimeline master=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
+        Sample4ArtworkOverlay singlePassOverlay=null;
         if(LongVideoExportPlan.segmented(info.duration)&&checkpoints!=null){
             exportLongArtwork(effectiveArtwork,scripts,voice,info,plan,output,checkpoints,cancel,progress,cues);
-        }else exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,
-            new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,0L),cues);
+        }else{
+            singlePassOverlay=new Sample4ArtworkOverlay(ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,wordAlignments,orderedWordAlignments,0L);
+            exportInternal(clips,voice,info,plan,output,cancel,progress,scripts,singlePassOverlay,cues);
+        }
         lastPeakHeapMb=Math.max(lastPeakHeapMb,currentHeapUsedMb());
         MasterAudioVideoSync.SyncReport syncReport=MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,output.getParentFile());
         lastMeasuredAvDriftMs=syncReport.driftMs;
@@ -257,6 +260,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         String thermal=HindiAlignmentModelManager.readThermalStatus(ctx);
         long finalHoldMs=Math.max(0L,plan.duration-info.duration);
         if(qualityReport!=null){
+            if(singlePassOverlay!=null){
+                qualityReport=qualityReport.withRenderedFrameTraces(singlePassOverlay.getRenderedTraces());
+            }else if(!lastLongRenderedTraces.isEmpty()){
+                qualityReport=qualityReport.withRenderedFrameTraces(lastLongRenderedTraces);
+            }
             qualityReport=qualityReport.withSyncAndAlignmentMetrics(
                 lastPeakHeapMb,freeMb,elapsedMs,syncReport,
                 lastAlignmentModel,lastAlignmentCacheHit,lastCacheValidationReason,
@@ -265,6 +273,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             );
         }
     }
+    private final Map<Integer,Sample4ArtworkOverlay.SceneTrace> lastLongRenderedTraces=new java.util.TreeMap<>();
     @Override public void export(List<File> clips,File voice,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception{
         exportInternal(clips,voice,info,plan,output,cancel,progress,Collections.emptyList(),new Captions(plan),LocalFinalVideoService.buildSample4SfxCues(plan));
     }
@@ -273,7 +282,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
      * cached video stream to the exact global native visual clock, Vosk alignment fingerprint,
      * APK version, typography spec, and encoder settings. */
     private String renderClockKey(LocalFinalEditPlan plan,List<String> scripts,List<LongVideoExportPlan.Part> parts){
-        StringBuilder key=new StringBuilder("sample4-long-global-v4-1018|").append(Sample4PagePlan.MODE)
+        StringBuilder key=new StringBuilder("sample4-long-global-v5-1019|").append(Sample4PagePlan.MODE)
             .append('|').append(Sample4Typography.checkpointFingerprint())
             .append('|').append(lastAlignmentFingerprint)
             .append('|').append(LongVideoExportPlan.VIDEO_BITRATE).append('|').append(plan.duration);
@@ -418,6 +427,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                         run(composition,pending,part.duration(),cancel,value->progress.report("PART_"+part.number+"_OF_"+parts.size()+"_"+value),
                             LongVideoExportPlan.VIDEO_BITRATE,false);
                         lastPeakHeapMb=Math.max(lastPeakHeapMb,Math.max(currentHeapUsedMb(),overlay.getPeakBitmapBytes()/(1024L*1024L)));
+                        lastLongRenderedTraces.putAll(overlay.getRenderedTraces());
                         overlay=null;
                         checkPart(pending,part,i==parts.size()-1,cancel);
                         commitPart(folder,part,pending,cancel);

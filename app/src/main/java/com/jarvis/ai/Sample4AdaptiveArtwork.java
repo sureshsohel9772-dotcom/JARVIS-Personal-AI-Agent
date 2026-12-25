@@ -182,9 +182,9 @@ final class Sample4AdaptiveArtwork {
                     int lum=luma(src);
                     int gx=Math.abs(luma(pixels[(q.t+y)*w+Math.min(w-1,q.l+x+1)])-luma(pixels[(q.t+y)*w+Math.max(0,q.l+x-1)]));
                     int gy=Math.abs(luma(pixels[Math.min(h-1,q.t+y+1)*w+q.l+x])-luma(pixels[Math.max(0,q.t+y-1)*w+q.l+x]));
-                    // V1018 crisp Navy #15365B contour layer for unmistakable sketch legibility on S1 and every scene.
-                    if(lum<155||gx+gy>36){
-                        int strokeAlpha=Math.min(255,Math.max(185,Math.max((210-lum)*4,(gx+gy)*3)));
+                    // V1019 crisp Navy #15365B contour layer: solid opaque ink for real strokes, clean white canvas.
+                    if(lum<160||gx+gy>42){
+                        int strokeAlpha=lum<115?255:Math.min(255,Math.max(220,Math.max((215-lum)*4,(gx+gy)*3)));
                         line[idx]=(strokeAlpha<<24)|0x0015365B;
                     }
                 }
@@ -202,21 +202,40 @@ final class Sample4AdaptiveArtwork {
     private static int luma(int c){return (((c>>>16)&255)*77+((c>>>8)&255)*150+(c&255)*29)>>8;}
     static final class Illustration {
         final Bitmap outline,filled;
+        private static final PorterDuffXfermode MASK_MODE=new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
+        private final Paint maskPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         Illustration(Bitmap a,Bitmap b){outline=a;filled=b;}
         float aspect(){return filled.getWidth()/(float)filled.getHeight();}
         void draw(Canvas c,RectF d,float q,Paint p){
             if(q<=0)return;
             p.setAlpha(255);p.setStyle(Paint.Style.FILL);
-            // Crisp Navy #15365B sketch first, then smooth cross-fade to exact original artwork pixels.
-            // Zero clipping/slicing so faces and characters stay complete and undistorted.
+            // V1019: Progressive crisp Navy #15365B stroke trace reveal first (0..TRACE_FRACTION),
+            // then smooth reveal of exact original cyan/light-blue fills. Zero distortion or harsh clipping.
             float scale=Sample4PagePlan.popScale(q);
             float alpha=Sample4PagePlan.popOpacity(q),fill=Sample4PagePlan.popFill(q);
             float dx=d.width()*(1-scale)/2f,dy=d.height()*(1-scale)/2f;
             RectF pop=new RectF(d.left+dx,d.top+dy,d.right-dx,d.bottom-dy);
             if(fill<1){
-                int outlineAlpha=Math.min(255,Math.round(255*alpha*(1-fill*0.85f)));
+                int outlineAlpha=Math.min(255,Math.round(255*alpha*(1-fill*0.88f)));
                 p.setAlpha(outlineAlpha);
-                c.drawBitmap(outline,null,pop,p);
+                float traceP=Math.max(0f,Math.min(1f,q/Math.max(0.05f,Sample4PagePlan.TRACE_FRACTION)));
+                if(traceP<0.995f&&pop.width()>4f&&pop.height()>4f){
+                    float sweep=Sample4PagePlan.easeOutCubic(traceP);
+                    float feather=Math.max(24f,pop.width()*0.20f);
+                    float front=pop.left+(pop.width()+feather)*sweep;
+                    int saved=c.saveLayer(pop,null);
+                    c.drawBitmap(outline,null,pop,p);
+                    maskPaint.setXfermode(MASK_MODE);
+                    maskPaint.setShader(new LinearGradient(
+                        front-feather,pop.top,front,pop.top+pop.height()*0.22f,
+                        Color.WHITE,Color.TRANSPARENT,Shader.TileMode.CLAMP));
+                    c.drawRect(pop,maskPaint);
+                    maskPaint.setShader(null);
+                    maskPaint.setXfermode(null);
+                    c.restoreToCount(saved);
+                }else{
+                    c.drawBitmap(outline,null,pop,p);
+                }
             }
             if(fill>0){
                 p.setAlpha(Math.min(255,Math.round(255*fill)));

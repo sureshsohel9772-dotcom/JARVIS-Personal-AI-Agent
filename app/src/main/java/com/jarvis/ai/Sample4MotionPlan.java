@@ -13,6 +13,7 @@ final class Sample4MotionPlan {
         final long start, fillEnd, labelAt, phraseEnd;
         final String alignmentSource;
         final long spokenStartMs, spokenEndMs, syncErrorMs;
+        final double matchConfidence;
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
             this(i,l,o,s,f,t,false);
         }
@@ -20,13 +21,18 @@ final class Sample4MotionPlan {
             this(i,l,o,s,f,t,a,f);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe){
-            this(i,l,o,s,f,t,a,pe,Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED,s,pe,0L);
+            this(i,l,o,s,f,t,a,pe,Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED,s,pe,0L,0.0);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
              String alignSrc,long spokenStart,long spokenEnd,long syncErr){
+            this(i,l,o,s,f,t,a,pe,alignSrc,spokenStart,spokenEnd,syncErr,0.0);
+        }
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
+             String alignSrc,long spokenStart,long spokenEnd,long syncErr,double conf){
             icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;phraseEnd=pe;
             alignmentSource=alignSrc==null?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:alignSrc;
             spokenStartMs=spokenStart;spokenEndMs=Math.max(spokenStart,spokenEnd);syncErrorMs=Math.max(0L,syncErr);
+            matchConfidence=Math.max(0.0,Math.min(1.0,Double.isFinite(conf)?conf:0.0));
         }
         boolean usesVoskTiming(){
             return Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(alignmentSource)
@@ -170,7 +176,7 @@ final class Sample4MotionPlan {
         }
         return result;
     }
-    /** Resolves a beat's actual spoken Vosk phrase span [startMs, endMs] if present. Returns null if no Vosk match. */
+    /** Resolves a beat's actual spoken Vosk phrase span [startMs, endMs, matched, total, confMilli] if present. Returns null if no Vosk match. */
     private static long[] findBeatVoskSpan(
         String label,
         long estStartMs,
@@ -188,17 +194,20 @@ final class Sample4MotionPlan {
             Sample4WordSyncPlan.matchOrderedSpans(tokens, orderedWords, sceneWords, estStartMs);
         long minS = Long.MAX_VALUE, maxE = -1L;
         int matched = 0;
+        double confSum = 0.0;
         for (Sample4WordSyncPlan.AlignedSpan sp : spans) {
             if (sp != null && sp.exactWord) {
                 long s = Math.max(sceneStart, Math.min(sp.startMs, sceneEnd));
                 long e = Math.max(s + 40L, Math.min(sp.endMs, sceneEnd));
                 minS = Math.min(minS, s);
                 maxE = Math.max(maxE, e);
+                confSum += sp.confidence;
                 matched++;
             }
         }
         if (matched == 0 || minS == Long.MAX_VALUE) return null;
-        return new long[]{minS, maxE, matched, tokens.size()};
+        long confMilli = Math.round((confSum / matched) * 1000.0);
+        return new long[]{minS, maxE, matched, tokens.size(), confMilli};
     }
 
     static Page create(LocalFinalEditPlan.Scene scene,String original){
@@ -313,30 +322,40 @@ final class Sample4MotionPlan {
         // Do not pull the final keywords forward by an entire animation window.
         long finishReserve=Math.min(240,Math.max(100,step/5));
         long last=Math.max(first,scroll-finishReserve);
-        // V1018 fix for S100/S30: allow natural inter-group gap (>=380ms when span permits) instead of 160ms clustering!
-        long maxNaturalGap = hasVosk ? Math.max(Sample4StyleProfile.MIN_REVEAL_GAP_MS, 420L) : Sample4StyleProfile.MIN_REVEAL_GAP_MS;
-        long gap=n<=1?0:Math.min(maxNaturalGap,(last-first)/(n-1));
-        List<Long> starts=new ArrayList<>();
+        // V1019: resolve Vosk spans first so we never pull earlier beats backwards or delay genuine spoken onsets!
         List<long[]> voskSpans=new ArrayList<>(n);
+        int voskBeatCount=0;
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
             long estSpeech=phraseTarget(scene,s,match.start);
             long[] vSpan=findBeatVoskSpan(match.label,estSpeech,scene.start,scroll,sceneWords,orderedWords);
             voskSpans.add(vSpan);
+            if(vSpan!=null)voskBeatCount++;
+        }
+        boolean allBeatsVosk=n>0&&voskBeatCount==n;
+        long maxNaturalGap = allBeatsVosk
+            ? Math.min(120L, (last-first)/Math.max(1,n-1))
+            : (hasVosk ? Math.max(Sample4StyleProfile.MIN_REVEAL_GAP_MS, 420L) : Sample4StyleProfile.MIN_REVEAL_GAP_MS);
+        long gap=n<=1?0:Math.min(maxNaturalGap,(last-first)/(n-1));
+        List<Long> starts=new ArrayList<>();
+        for(int j=0;j<n;j++){
+            Match match=matches.get(j);
+            long estSpeech=phraseTarget(scene,s,match.start);
+            long[] vSpan=voskSpans.get(j);
             long speech=vSpan!=null?vSpan[0]:estSpeech;
-            // Start the crisp sketch just ahead of its spoken phrase so outline & label align naturally.
-            long lead=vSpan!=null?Math.min(45L,Math.max(15L,step/12)):Math.min(65,Math.max(20,step/9));
+            // Start crisp sketch gently ahead of spoken phrase (<=35ms with Vosk) so icon & label stay within 100-150ms.
+            long lead=vSpan!=null?Math.min(35L,Math.max(0L,step/14)):Math.min(65,Math.max(20,step/9));
             long ideal=speech-(match.icon==null?0:lead);
-            long lower=j==0?first:starts.get(j-1)+gap;
-            long upper=last-(n-1-j)*gap;
+            long minStep=(vSpan!=null&&j>0&&voskSpans.get(j-1)!=null)?Math.min(gap,120L):gap;
+            long lower=j==0?first:starts.get(j-1)+minStep;
+            long upper=allBeatsVosk?Math.max(lower,last-(n-1-j)*Math.min(gap,80L)):last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
-            // Only pull Beat 0 to `first` when there is NO late Vosk spoken span!
-            // If Beat 0 actually starts later (e.g., S100), respect the real spoken onset (capped at <=750ms intro).
+            // Never drag a late Vosk-anchored Beat 0 prematurely back to `first` (fixes S100 premature reveal!).
             if(j==0&&heading.isEmpty()){
                 if(vSpan==null&&(scene.clock==null||match.start==0)){
                     ts=first;
-                }else if(vSpan!=null&&vSpan[0]<=first+450L){
-                    ts=Math.min(ts,Math.max(first,vSpan[0]-30L));
+                }else if(vSpan!=null){
+                    ts=Math.max(first,Math.min(last,vSpan[0]-lead));
                 }
             }
             starts.add(ts);
@@ -371,8 +390,9 @@ final class Sample4MotionPlan {
                     :Sample4WordSyncPlan.MODE_PHRASE_FALLBACK;
             }
             long syncErr=vSpan!=null?Math.abs(label-vSpan[0]):0L;
+            double beatConf=vSpan!=null?(vSpan[4]/1000.0):0.0;
             beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd,
-                beatSrc,vSpan!=null?vSpan[0]:label,phraseEnd,syncErr));
+                beatSrc,vSpan!=null?vSpan[0]:label,phraseEnd,syncErr,beatConf));
         }
         return new Page(heading,first,beats);
     }

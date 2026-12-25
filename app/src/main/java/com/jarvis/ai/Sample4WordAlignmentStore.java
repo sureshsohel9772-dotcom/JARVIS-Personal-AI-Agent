@@ -97,6 +97,8 @@ final class Sample4WordAlignmentStore {
         final String scriptSha256;
         final double exactWordRatio;
         final double avgConfidence;
+        final int exactWordCount;
+        final int totalWordCount;
         final long elapsedMs;
         final long peakHeapMb;
         final String thermalStatus;
@@ -111,7 +113,7 @@ final class Sample4WordAlignmentStore {
                         Map<Integer, SceneBoundary> sceneBoundaries) {
             this(schemaVersion, modelId, alignmentMethod, sourceAudioSha256, scriptSha256,
                 exactWordRatio, avgConfidence, elapsedMs, peakHeapMb, thermalStatus,
-                wordSpans, Collections.emptyMap(), sceneBoundaries);
+                wordSpans, Collections.emptyMap(), sceneBoundaries, 0, 0);
         }
 
         LoadedAlignment(int schemaVersion, String modelId, String alignmentMethod,
@@ -120,6 +122,18 @@ final class Sample4WordAlignmentStore {
                         Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpans,
                         Map<Integer, List<AlignedWordEntry>> orderedWords,
                         Map<Integer, SceneBoundary> sceneBoundaries) {
+            this(schemaVersion, modelId, alignmentMethod, sourceAudioSha256, scriptSha256,
+                exactWordRatio, avgConfidence, elapsedMs, peakHeapMb, thermalStatus,
+                wordSpans, orderedWords, sceneBoundaries, 0, 0);
+        }
+
+        LoadedAlignment(int schemaVersion, String modelId, String alignmentMethod,
+                        String sourceAudioSha256, String scriptSha256, double exactWordRatio,
+                        double avgConfidence, long elapsedMs, long peakHeapMb, String thermalStatus,
+                        Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordSpans,
+                        Map<Integer, List<AlignedWordEntry>> orderedWords,
+                        Map<Integer, SceneBoundary> sceneBoundaries,
+                        int exactWordCount, int totalWordCount) {
             this.schemaVersion = schemaVersion;
             this.modelId = modelId == null ? "" : modelId;
             this.alignmentMethod = alignmentMethod == null ? "" : alignmentMethod;
@@ -133,6 +147,15 @@ final class Sample4WordAlignmentStore {
             this.wordSpans = Collections.unmodifiableMap(wordSpans);
             this.orderedWords = Collections.unmodifiableMap(orderedWords);
             this.sceneBoundaries = Collections.unmodifiableMap(sceneBoundaries);
+            int countedTotal = 0, countedExact = 0;
+            for (List<AlignedWordEntry> entries : orderedWords.values()) {
+                for (AlignedWordEntry e : entries) {
+                    countedTotal++;
+                    if (e != null && e.exactWord) countedExact++;
+                }
+            }
+            this.totalWordCount = totalWordCount > 0 ? totalWordCount : countedTotal;
+            this.exactWordCount = exactWordCount > 0 ? exactWordCount : countedExact;
         }
 
         /** Backward-compatible cache validation checking hashes & non-empty alignment spans. */
@@ -409,7 +432,9 @@ final class Sample4WordAlignmentStore {
             root.optString("thermalStatus", "UNKNOWN"),
             result,
             orderedResult,
-            boundsMap
+            boundsMap,
+            root.optInt("exactWordCount", 0),
+            root.optInt("totalWordCount", 0)
         );
     }
 

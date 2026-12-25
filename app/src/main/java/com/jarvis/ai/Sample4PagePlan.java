@@ -48,9 +48,12 @@ final class Sample4PagePlan {
         // Short-scene intelligent pacing: keep ~67-80% of the scene readable while guaranteeing
         // a real blank frame at 30 FPS (50ms tail for >=250ms scenes). Never cuts or stretches narration.
         if(span<SHORT_SCENE_THRESHOLD_MS){
-            long minTrans=span>=250L?83L:66L;
+            // V1019 (S65): prioritize illustration visibility; reduce or minimize scrolling on very short scenes.
+            long minTrans=span>=250L?66L:50L;
             long quietShort=scene.clock==null?0L:Math.max(0L,scene.end-scene.speechEnd());
-            long cap=Math.max(minTrans,Math.min(200L,span/5L));
+            long cap=span<650L
+                ? Math.max(minTrans,Math.min(115L,span/6L))
+                : Math.max(minTrans,Math.min(165L,span/5L));
             if(quietShort>=minTrans&&quietShort<cap)cap=quietShort;
             return Math.min(cap,Math.max(34L,span/2L));
         }
@@ -205,10 +208,10 @@ final class Sample4PagePlan {
     static float popScale(float q){
         return .93f+.07f*easeOutCubic(q/.68f);
     }
-    // Crisp fast onset (V1018): navy sketch reaches full clarity by 14% progress instead of looking faint/transparent.
+    // Crisp fast onset (V1019): navy sketch reaches full opacity by 12% progress with zero faded intro.
     static float popOpacity(float q){
         if(q<=0f)return 0f;
-        return Math.min(1f, 0.35f + 0.65f * ease(q/.14f));
+        return Math.min(1f, 0.55f + 0.45f * ease(q/.12f));
     }
     static float popFill(float q){return ease((q-TRACE_FRACTION)/(1-TRACE_FRACTION));}
     static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {

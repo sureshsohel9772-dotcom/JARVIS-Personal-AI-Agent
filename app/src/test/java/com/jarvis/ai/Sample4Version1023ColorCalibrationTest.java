@@ -378,16 +378,16 @@ public class Sample4Version1023ColorCalibrationTest {
         assertTrue(vr.toPlainTextSummary().contains("calibration=DECODER_CALIBRATION_PASS"));
 
         // Version, checkpoint preservation, exporter hooks & byte-identical HTML sync.
-        assertEquals("V1023", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1023, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1523, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1523", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1024", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1024, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1524, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1524", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
 
         File root = resolveProjectRoot();
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html files must stay byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1023"));
+        assertTrue(assetHtml.contains("V17 / 1024"));
         assertTrue(assetHtml.contains("ev.calibrationStatus"));
         assertTrue(assetHtml.contains("ev.colorRangeBasis"));
 

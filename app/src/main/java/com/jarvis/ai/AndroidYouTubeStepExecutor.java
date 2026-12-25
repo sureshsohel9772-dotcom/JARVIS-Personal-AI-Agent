@@ -599,32 +599,163 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         return true;
     }
 
-    private StepOutcome executeLocalFinalVerification(String id,long epoch,DiagnosticsSink sink){
-        JSONObject art=projectRepository.loadWorkflowArtifacts(id);
-        JSONObject meta=art==null?null:art.optJSONObject("finalExportedVideo");
-        // Upgrade an old Step 9 awaiting its manual export; regenerate invalid local outputs on Resume.
-        if(meta==null||LocalFinalVideoService.SOURCE.equals(meta.optString("source"))){
-            StepOutcome edit=executeLocalEditor(id,epoch,sink);
-            if(edit.type!=StepOutcome.Type.COMPLETED)return edit;
+    /** Structured Step 9 verification outcome carrying precise V1024 recovery flags. */
+    static final class FinalVerificationResult {
+        final StepOutcome outcome;
+        final String errorCode;
+        final boolean needsReverifyExistingMp4;
+        final boolean needsFreshRender;
+        final File resolvedFile;
+
+        FinalVerificationResult(StepOutcome outcome, String errorCode,
+                                boolean needsReverifyExistingMp4, boolean needsFreshRender,
+                                File resolvedFile) {
+            this.outcome = outcome;
+            this.errorCode = errorCode == null ? "" : errorCode;
+            this.needsReverifyExistingMp4 = needsReverifyExistingMp4;
+            this.needsFreshRender = needsFreshRender;
+            this.resolvedFile = resolvedFile;
         }
-        StepOutcome result=verifyFinalOutput(projectRepository,artifactVerifier,id);
-        if(result.type!=StepOutcome.Type.COMPLETED)return result;
-        art=projectRepository.loadWorkflowArtifacts(id);meta=art==null?null:art.optJSONObject("finalExportedVideo");
-        if(meta==null||!LocalFinalVideoService.SOURCE.equals(meta.optString("source")))return result;
-        String sha=meta.optString("sha256"),name=meta.optString("fileName");
-        File file=projectRepository.resolveArtifactFile(id,meta.optString("relativePath"));
-        try{
-            String uri=finalPublisher.publish(file,name,sha,()->editorEpoch.get()!=epoch);
-            boolean saved=projectRepository.updateWorkflowArtifacts(id,data->{
-                JSONObject cur=data.optJSONObject("finalExportedVideo");
-                if(cur==null||!sha.equals(cur.optString("sha256")))throw new org.json.JSONException("Final data changed");
-                cur.put("galleryUri",uri).put("galleryFolder",LocalFinalVideoPublisher.FOLDER).put("galleryVerified",true);
-                data.put("finalExportedVideo",cur);
+    }
+
+    private void emitStep9Diagnostic(String id, long epoch, DiagnosticsSink sink, String action,
+                                     String nextAction, String lastError, int scene, int total) {
+        if (sink == null || editorEpoch.get() != epoch) return;
+        TaskModels.LiveDiagnostics d = new TaskModels.LiveDiagnostics();
+        d.currentAction = action != null ? action : "STEP9_VERIFYING_FINAL_MP4";
+        d.currentUiScreen = "JARVIS_LOCAL_FINAL_VERIFY";
+        d.expectedTargetApp = "jarvis_local_editor";
+        d.currentScene = scene;
+        d.totalScenes = total;
+        d.lastError = lastError != null ? lastError : "";
+        d.nextAction = nextAction != null ? nextAction : "Verify existing final MP4 and publish to Gallery";
+        d.updatedAtMs = System.currentTimeMillis();
+        sink.onDiagnosticsUpdated(id, d);
+    }
+
+    private StepOutcome executeLocalFinalVerification(String id, long epoch, DiagnosticsSink sink) {
+        JSONObject art = projectRepository.loadWorkflowArtifacts(id);
+        JSONObject meta = art == null ? null : art.optJSONObject("finalExportedVideo");
+        int totalScenes = art == null ? 0 : art.optInt("sceneCount", 0);
+
+        // V1024: Always verify an existing local MP4 FIRST — NEVER unconditionally restart Step 8.
+        FinalVerificationResult result;
+        if (meta == null) {
+            emitStep9Diagnostic(id, epoch, sink, "STEP9_NO_EXISTING_FINAL_MP4_STARTING_LOCAL_EDIT",
+                "Render final 1080p MP4 from verified assets", "", 0, totalScenes);
+            StepOutcome edit = executeLocalEditor(id, epoch, sink);
+            if (edit.type != StepOutcome.Type.COMPLETED) return edit;
+            result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+        } else {
+            emitStep9Diagnostic(id, epoch, sink, "STEP9_VERIFYING_EXISTING_MP4",
+                "Validate SHA-256, input signature, scenes, encoded report, text evidence, and audio",
+                "", 0, totalScenes);
+            result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+
+            if (result.outcome.type != StepOutcome.Type.COMPLETED
+                && LocalFinalVideoService.SOURCE.equals(meta.optString("source"))) {
+                if (result.needsReverifyExistingMp4 && result.resolvedFile != null && result.resolvedFile.isFile()) {
+                    // Zero re-encode recovery: re-verify the existing V1023/V1024 MP4 in place and migrate metadata.
+                    emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFYING_EXISTING_MP4_NO_RERENDER",
+                        "Re-verifying existing MP4 in place (" + result.errorCode + ") without re-encoding",
+                        "", 0, totalScenes);
+                    try {
+                        finalEditor.reverifyExistingFinal(
+                            id, result.resolvedFile, meta,
+                            () -> editorEpoch.get() != epoch,
+                            action -> emitStep9Diagnostic(id, epoch, sink, action,
+                                "In-place encoded verification (no re-render)", "", 0, totalScenes)
+                        );
+                        result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+                    } catch (InterruptedException e) {
+                        return StepOutcome.waitingUser(
+                            "Existing MP4 in-place re-verification paused; original MP4 preserved.",
+                            "LOCAL_FINAL_REVERIFY_INTERRUPTED",
+                            "Resume दबाएँ।"
+                        );
+                    } catch (Exception e) {
+                        String msg = e.getMessage() != null ? e.getMessage() : result.errorCode;
+                        String code = msg.contains(Sample4FinalVerificationContract.CODE_ENCODED_REPORT_INCOMPLETE)
+                            ? Sample4FinalVerificationContract.CODE_ENCODED_REPORT_INCOMPLETE
+                            : (msg.contains(Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID)
+                                ? Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID
+                                : result.errorCode);
+                        emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_FAILED",
+                            "Inspect verification failure; existing MP4 preserved", msg, 0, totalScenes);
+                        return StepOutcome.waitingUser(
+                            "Existing MP4 re-verification failed (no re-render performed): " + msg,
+                            code,
+                            "पुरानी final MP4 सुरक्षित है। समस्या जाँचें या Resume दबाएँ।"
+                        );
+                    }
+                } else if (result.needsFreshRender) {
+                    // Only invoke Step 8 when NO MP4 file exists on disk to preserve.
+                    emitStep9Diagnostic(id, epoch, sink, "STEP9_MP4_MISSING_STARTING_LOCAL_EDIT",
+                        "Final MP4 file missing on disk; rebuilding via Step 8", "", 0, totalScenes);
+                    StepOutcome edit = executeLocalEditor(id, epoch, sink);
+                    if (edit.type != StepOutcome.Type.COMPLETED) return edit;
+                    result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+                }
+            }
+        }
+
+        if (result.outcome.type != StepOutcome.Type.COMPLETED) {
+            emitStep9Diagnostic(id, epoch, sink, "STEP9_VERIFICATION_BLOCKED_" + result.errorCode,
+                "Review reported verification code; existing MP4 preserved",
+                result.outcome.detail, 0, totalScenes);
+            return result.outcome;
+        }
+
+        art = projectRepository.loadWorkflowArtifacts(id);
+        meta = art == null ? null : art.optJSONObject("finalExportedVideo");
+        if (meta == null || !LocalFinalVideoService.SOURCE.equals(meta.optString("source"))) {
+            return result.outcome;
+        }
+        String sha = meta.optString("sha256");
+        String name = meta.optString("fileName");
+        File file = projectRepository.resolveArtifactFile(id, meta.optString("relativePath"));
+        try {
+            LocalFinalVideoPublisher.PublishVerification published = finalPublisher.publishVerified(
+                file, name, sha,
+                () -> editorEpoch.get() != epoch,
+                action -> emitStep9Diagnostic(id, epoch, sink, action,
+                    "Publishing verified MP4 to " + LocalFinalVideoPublisher.FOLDER, "", totalScenes, totalScenes)
+            );
+            boolean saved = projectRepository.updateWorkflowArtifacts(id, data -> {
+                JSONObject cur = data.optJSONObject("finalExportedVideo");
+                if (cur == null || !sha.equalsIgnoreCase(cur.optString("sha256"))) {
+                    throw new org.json.JSONException("Final data changed");
+                }
+                cur.put("galleryUri", published.uri)
+                    .put("galleryFolder", published.folder)
+                    .put("galleryDisplayName", published.displayName)
+                    .put("galleryVerified", true)
+                    .put("gallerySizeBytes", published.sizeBytes)
+                    .put("gallerySha256", published.sha256)
+                    .put("galleryPendingCleared", published.isPendingCleared)
+                    .put("galleryPlaybackAccessible", published.playbackAccessible)
+                    .put("galleryReusedExisting", published.reusedExisting);
+                data.put("finalExportedVideo", cur);
             });
-            if(!saved)throw new java.io.IOException("Could not save Gallery metadata");
-            return StepOutcome.completed(result.detail+" Gallery: "+LocalFinalVideoPublisher.FOLDER+name);
-        }catch(Exception e){
-            return StepOutcome.waitingUser("Final MP4 सुरक्षित है; Gallery export: "+e.getMessage(),"LOCAL_FINAL_PUBLISH_FAILED","Resume दबाएँ।");
+            if (!saved) {
+                throw new java.io.IOException(Sample4FinalVerificationContract.CODE_GALLERY_PUBLISH_FAILED
+                    + ": Could not save Gallery metadata");
+            }
+            String modeNote = published.reusedExisting ? " (existing verified entry reused, no duplicate)" : " (newly published & verified)";
+            emitStep9Diagnostic(id, epoch, sink,
+                published.reusedExisting ? "GALLERY_REUSED_VERIFIED" : "GALLERY_PUBLISHED_VERIFIED",
+                "Step 9 complete — video available in " + published.folder + published.displayName,
+                "", totalScenes, totalScenes);
+            return StepOutcome.completed(result.outcome.detail + " Gallery: " + published.folder + published.displayName + modeNote);
+        } catch (Exception e) {
+            String errMsg = e.getMessage() != null ? e.getMessage() : "Unknown Gallery error";
+            emitStep9Diagnostic(id, epoch, sink, "GALLERY_PUBLISH_FAILED",
+                "Tap Resume to retry Gallery publish (verified MP4 preserved)", errMsg, totalScenes, totalScenes);
+            return StepOutcome.waitingUser(
+                "Final MP4 सुरक्षित व verified है; Gallery export विफल (" + errMsg + ")",
+                Sample4FinalVerificationContract.CODE_GALLERY_PUBLISH_FAILED,
+                "Resume दबाएँ ताकि बिना re-render के Gallery publish दोबारा प्रयास हो।"
+            );
         }
     }
 
@@ -633,22 +764,36 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         ArtifactVerifier artifactVerifier,
         String projectId
     ) {
+        return verifyFinalOutputDetailed(projectRepository, artifactVerifier, projectId).outcome;
+    }
+
+    static FinalVerificationResult verifyFinalOutputDetailed(
+        ProjectRepository projectRepository,
+        ArtifactVerifier artifactVerifier,
+        String projectId
+    ) {
         AudioVerificationResult audioCheck = projectRepository.verifyProjectAudio(projectId);
         if (!audioCheck.verified) {
-            return StepOutcome.waitingUser(
-                "Final Verification चेतावनी: मूल Voice-over audio integrity जाँच विफल (" + audioCheck.detail + ")।",
-                "VOICE_OVER_CHECKSUM_MISMATCH",
-                "कृपया मूल audio और final MP4 video जांचें, फिर Confirm Step दबाएँ।"
+            return new FinalVerificationResult(
+                StepOutcome.waitingUser(
+                    "Final Verification चेतावनी: मूल Voice-over audio integrity जाँच विफल (" + audioCheck.detail + ")।",
+                    "VOICE_OVER_CHECKSUM_MISMATCH",
+                    "कृपया मूल audio और final MP4 video जांचें, फिर Confirm Step दबाएँ।"
+                ),
+                "VOICE_OVER_CHECKSUM_MISMATCH", false, false, null
             );
         }
 
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
         JSONObject finalVid = artifacts != null ? artifacts.optJSONObject("finalExportedVideo") : null;
         if (finalVid == null) {
-            return StepOutcome.waitingUser(
-                "Final Output Verification: अभी कोई exported MP4 फ़ाइल सत्यापित नहीं है।",
-                "FINAL_MP4_MISSING",
-                "Resume दबाएँ ताकि JARVIS final MP4 बनाए और verify करे।"
+            return new FinalVerificationResult(
+                StepOutcome.waitingUser(
+                    "Final Output Verification: अभी कोई exported MP4 फ़ाइल सत्यापित नहीं है।",
+                    "FINAL_MP4_MISSING",
+                    "Resume दबाएँ ताकि JARVIS final MP4 बनाए और verify करे।"
+                ),
+                "FINAL_MP4_MISSING", false, true, null
             );
         }
 
@@ -663,44 +808,149 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         }
         File resolved = projectRepository.resolveArtifactFile(projectId, path);
         ArtifactCheckResult videoCheck = artifactVerifier.verifyFinalSample4Mp4Output(resolved, expectedSha, expectedVoMs);
-        if(LocalFinalVideoService.SOURCE.equals(finalVid.optString("source"))){
-            try{
-                ProjectResult p=projectRepository.loadProject(projectId);
-                if(!p.ok||p.project==null||expectedSha.length()!=64
-                    ||finalVid.optString("inputSignature").isEmpty()
-                    ||!LocalFinalVideoService.outputSignature(p.project,artifacts,finalVid).equals(finalVid.optString("inputSignature"))
-                    ||!audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256")))
-                    throw new java.io.IOException("Local output inputs changed");
-                LocalFinalVideoService.verify(artifactVerifier,resolved,expectedSha,finalVid.optLong("narrationDurationMs",0));
-                if(Sample4PagePlan.isNativeMode(finalVid.optString("renderMode"))){
-                    boolean v4=Sample4PagePlan.isSketchMode(finalVid.optString("renderMode"));
-                    boolean textVerified=v4?"NATIVE_SCRIPT_KEY_PHRASES".equals(finalVid.optString("visualTextSource"))
-                        &&validSketchTextEvidence(finalVid,artifacts.optJSONArray("generatedImages"))
-                        :"NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
-                        &&validArtworkRecovery(finalVid,artifacts.optJSONArray("generatedImages"));
-                    String visualCheck=(Sample4PagePlan.MODE.equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V16".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V15".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V14".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V13".equals(finalVid.optString("renderMode")))
-                        ?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES"
-                        :("SAMPLE4_NATIVE_SKETCH_V12".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V9".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V10".equals(finalVid.optString("renderMode"))||"SAMPLE4_NATIVE_SKETCH_V11".equals(finalVid.optString("renderMode")))
-                        ?"BLANK_START_END_AND_EARLY_MID_LATE_VISIBLE_SCENES":"BLANK_START_END_AND_VISIBLE_SCENES";
-                    if(!textVerified||!visualCheck.equals(finalVid.optString("encodedVisualCheck")))
-                        throw new java.io.IOException("Sample 4 visual verification missing");
-                    JSONArray images=artifacts.optJSONArray("generatedImages");
-                    if(images==null)throw new java.io.IOException("Sample 4 artwork missing");
-                    for(int i=0;i<images.length();i++){
-                        JSONObject image=images.optJSONObject(i);
-                        if(image==null||!artifactVerifier.verifyImageFile(projectRepository.resolveArtifactFile(projectId,image.optString("relativePath")),image.optString("sha256")).verified)
-                            throw new java.io.IOException("Sample 4 source artwork changed");
+        boolean mp4FileExists = resolved != null && resolved.isFile();
+        if (mp4FileExists && ("SHA256_MISMATCH".equals(videoCheck.status)
+            || (!expectedSha.isEmpty() && !videoCheck.sha256.isEmpty()
+                && !expectedSha.equalsIgnoreCase(videoCheck.sha256)))) {
+            String actualHint = !videoCheck.sha256.isEmpty() ? shortSha(videoCheck.sha256) : "mismatch";
+            return new FinalVerificationResult(
+                StepOutcome.waitingUser(
+                    "Final MP4 SHA-256 mismatch: expected=" + shortSha(expectedSha)
+                        + " actual=" + actualHint,
+                    Sample4FinalVerificationContract.CODE_FINAL_MP4_HASH_MISMATCH,
+                    "मौजूदा MP4 को overwrite नहीं किया गया। कृपया फ़ाइल integrity जाँचें।"
+                ),
+                Sample4FinalVerificationContract.CODE_FINAL_MP4_HASH_MISMATCH, false, false, resolved
+            );
+        }
+
+        Sample4FinalVerificationContract.VisualContractVerdict pendingContract = null;
+        String renderMode = finalVid.optString("renderMode", "");
+        if (LocalFinalVideoService.SOURCE.equals(finalVid.optString("source"))) {
+            if (!mp4FileExists && !videoCheck.verified) {
+                return new FinalVerificationResult(
+                    StepOutcome.waitingUser(
+                        "Final MP4 file missing on disk: " + path,
+                        "FINAL_MP4_MISSING",
+                        "Resume दबाएँ ताकि JARVIS final MP4 दोबारा बनाए।"
+                    ),
+                    "FINAL_MP4_MISSING", false, true, resolved
+                );
+            }
+            if (expectedSha.length() != 64) {
+                return new FinalVerificationResult(
+                    StepOutcome.waitingUser(
+                        "Final MP4 metadata SHA-256 invalid.",
+                        Sample4FinalVerificationContract.CODE_FINAL_MP4_HASH_MISMATCH,
+                        "कृपया final MP4 metadata जाँचें।"
+                    ),
+                    Sample4FinalVerificationContract.CODE_FINAL_MP4_HASH_MISMATCH, false, false, resolved
+                );
+            }
+            ProjectResult p = projectRepository.loadProject(projectId);
+            if (!p.ok || p.project == null
+                || finalVid.optString("inputSignature").isEmpty()
+                || !LocalFinalVideoService.outputSignature(p.project, artifacts, finalVid)
+                    .equals(finalVid.optString("inputSignature"))
+                || !audioCheck.actualSha256.equalsIgnoreCase(finalVid.optString("originalVoiceOverSha256"))) {
+                return new FinalVerificationResult(
+                    StepOutcome.waitingUser(
+                        "Local Final verification: input signature or original voice-over SHA-256 mismatch.",
+                        Sample4FinalVerificationContract.CODE_INPUT_SIGNATURE_MISMATCH,
+                        "Project inputs बदल गए हैं; मौजूदा MP4 को सुरक्षित रखा गया है।"
+                    ),
+                    Sample4FinalVerificationContract.CODE_INPUT_SIGNATURE_MISMATCH, false, false, resolved
+                );
+            }
+            try {
+                LocalFinalVideoService.verify(artifactVerifier, resolved, expectedSha,
+                    finalVid.optLong("narrationDurationMs", 0L));
+            } catch (java.io.IOException e) {
+                String msg = e.getMessage() != null ? e.getMessage() : "MP4 validation failed";
+                return new FinalVerificationResult(
+                    StepOutcome.waitingUser(
+                        "Local Final verification: " + msg,
+                        "FINAL_MP4_VERIFICATION_FAILED",
+                        "मौजूदा MP4 सुरक्षित है; resolution/duration/audio/SHA जाँचें।"
+                    ),
+                    "FINAL_MP4_VERIFICATION_FAILED", false, false, resolved
+                );
+            }
+
+            if (Sample4PagePlan.isNativeMode(renderMode)) {
+                JSONArray images = artifacts.optJSONArray("generatedImages");
+                if (images == null || images.length() == 0) {
+                    return new FinalVerificationResult(
+                        StepOutcome.waitingUser(
+                            "Sample 4 source artwork missing.",
+                            Sample4FinalVerificationContract.CODE_SOURCE_ARTWORK_CHANGED,
+                            "Original generated images की जाँच करें।"
+                        ),
+                        Sample4FinalVerificationContract.CODE_SOURCE_ARTWORK_CHANGED, false, false, resolved
+                    );
+                }
+                if (!Sample4FinalVerificationContract.validateSceneOrder(artifacts, images.length())) {
+                    return new FinalVerificationResult(
+                        StepOutcome.waitingUser(
+                            "Scene IDs or contiguous scene order invalid for " + images.length() + " scenes.",
+                            Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID,
+                            "Project scene order की जाँच करें।"
+                        ),
+                        Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID, false, false, resolved
+                    );
+                }
+                for (int i = 0; i < images.length(); i++) {
+                    JSONObject image = images.optJSONObject(i);
+                    if (image == null || !artifactVerifier.verifyImageFile(
+                        projectRepository.resolveArtifactFile(projectId, image.optString("relativePath")),
+                        image.optString("sha256")).verified) {
+                        return new FinalVerificationResult(
+                            StepOutcome.waitingUser(
+                                "Sample 4 source artwork hash mismatch at Scene " + (i + 1) + ".",
+                                Sample4FinalVerificationContract.CODE_SOURCE_ARTWORK_CHANGED,
+                                "Source image बदल गई है; मौजूदा MP4 सुरक्षित रखा गया है।"
+                            ),
+                            Sample4FinalVerificationContract.CODE_SOURCE_ARTWORK_CHANGED, false, false, resolved
+                        );
                     }
                 }
-            }catch(java.io.IOException e){
-                return StepOutcome.waitingUser("Local Final verification: "+e.getMessage(),"LOCAL_FINAL_STALE_OR_INVALID","Resume दबाएँ।");
+
+                boolean v4 = Sample4PagePlan.isSketchMode(renderMode);
+                boolean textVerified = v4
+                    ? "NATIVE_SCRIPT_KEY_PHRASES".equals(finalVid.optString("visualTextSource"))
+                        && validSketchTextEvidence(finalVid, images)
+                    : "NATIVE_EXACT_SCRIPT".equals(finalVid.optString("visualTextSource"))
+                        && validArtworkRecovery(finalVid, images);
+
+                pendingContract = Sample4FinalVerificationContract.evaluateVisualContract(
+                    finalVid, textVerified, images.length());
+                if (!pendingContract.valid) {
+                    String action = pendingContract.needsReverifyExistingMp4
+                        ? "Resume दबाएँ — मौजूदा MP4 को बिना re-render किए re-verify किया जाएगा।"
+                        : "Text/OCR evidence जाँचें; मौजूदा MP4 सुरक्षित है।";
+                    return new FinalVerificationResult(
+                        StepOutcome.waitingUser(
+                            "Local Final verification (" + pendingContract.errorCode + "): " + pendingContract.detail,
+                            pendingContract.errorCode,
+                            action
+                        ),
+                        pendingContract.errorCode,
+                        pendingContract.needsReverifyExistingMp4,
+                        false,
+                        resolved
+                    );
+                }
             }
         }
+
         if (!videoCheck.verified) {
-            return StepOutcome.waitingUser(
-                "Final MP4 Verification विफल: " + videoCheck.detail,
-                "FINAL_MP4_VERIFICATION_FAILED",
-                "कृपया valid audio track वाली 1080p MP4 फ़ाइल '🎬 Import Final MP4' से दोबारा चुनें।"
+            return new FinalVerificationResult(
+                StepOutcome.waitingUser(
+                    "Final MP4 Verification विफल: " + videoCheck.detail,
+                    "FINAL_MP4_VERIFICATION_FAILED",
+                    "कृपया valid audio track वाली 1080p MP4 फ़ाइल '🎬 Import Final MP4' से दोबारा चुनें।"
+                ),
+                "FINAL_MP4_VERIFICATION_FAILED", false, false, resolved
             );
         }
         if (finalVid.has("sample4Profile") || finalVid.optBoolean("autoRendered", false)) {
@@ -712,19 +962,27 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 || bgmAllowed
                 || !voUnchanged
                 || !orderOk) {
-                return StepOutcome.waitingUser(
-                    "Sample 4 Verification विफल: sfx=" + sfxPct + "%, bgm=" + bgmAllowed
-                        + ", voUnchanged=" + voUnchanged + ", orderOk=" + orderOk,
-                    "SAMPLE_4_METADATA_VERIFICATION_FAILED",
-                    "कृपया Sample 4 profile (15% SFX, नो BGM, मूल Hindi VO सुरक्षित, सही scene order) के साथ final MP4 दोबारा render करें।"
+                return new FinalVerificationResult(
+                    StepOutcome.waitingUser(
+                        "Sample 4 Verification विफल: sfx=" + sfxPct + "%, bgm=" + bgmAllowed
+                            + ", voUnchanged=" + voUnchanged + ", orderOk=" + orderOk,
+                        Sample4FinalVerificationContract.CODE_METADATA_INVALID,
+                        "कृपया Sample 4 profile (15% SFX, नो BGM, मूल Hindi VO सुरक्षित, सही scene order) के साथ final MP4 दोबारा render करें।"
+                    ),
+                    Sample4FinalVerificationContract.CODE_METADATA_INVALID, false, false, resolved
                 );
             }
         }
 
-        boolean persisted=projectRepository.updateWorkflowArtifacts(projectId, art -> {
+        final Sample4FinalVerificationContract.VisualContractVerdict contractToMigrate = pendingContract;
+        boolean persisted = projectRepository.updateWorkflowArtifacts(projectId, art -> {
             JSONObject updatedMeta = art.optJSONObject("finalExportedVideo");
             if (updatedMeta == null) {
                 updatedMeta = new JSONObject();
+            }
+            if (contractToMigrate != null && contractToMigrate.needsMetadataMigration) {
+                Sample4FinalVerificationContract.applyVerifiedContractMigration(
+                    updatedMeta, contractToMigrate.validatedReport, renderMode);
             }
             updatedMeta.put("verified", true);
             updatedMeta.put("status", videoCheck.status);
@@ -740,17 +998,29 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             art.put("finalExportedVideo", updatedMeta);
         });
 
-        if(!persisted)return StepOutcome.retryableError("Final verification metadata not saved");
-        return StepOutcome.completed(
-            String.format(
-                Locale.US,
-                "Final MP4 verified (%dx%d, %.1fs, audio=%s, sha256=%s) + original voice-over SHA-256 intact.",
-                videoCheck.width,
-                videoCheck.height,
-                videoCheck.durationMs / 1000.0,
-                videoCheck.hasAudioTrack ? "present" : "missing",
-                shortSha(videoCheck.sha256)
-            )
+        if (!persisted) {
+            return new FinalVerificationResult(
+                StepOutcome.retryableError("Final verification metadata not saved"),
+                "METADATA_SAVE_FAILED", false, false, resolved
+            );
+        }
+        String migrationNote = (contractToMigrate != null && contractToMigrate.needsMetadataMigration)
+            ? " [metadata migrated to V1024 contract; MP4 untouched]"
+            : "";
+        return new FinalVerificationResult(
+            StepOutcome.completed(
+                String.format(
+                    Locale.US,
+                    "Final MP4 verified (%dx%d, %.1fs, audio=%s, sha256=%s) + original voice-over SHA-256 intact%s.",
+                    videoCheck.width,
+                    videoCheck.height,
+                    videoCheck.durationMs / 1000.0,
+                    videoCheck.hasAudioTrack ? "present" : "missing",
+                    shortSha(videoCheck.sha256),
+                    migrationNote
+                )
+            ),
+            Sample4FinalVerificationContract.CODE_OK, false, false, resolved
         );
     }
 

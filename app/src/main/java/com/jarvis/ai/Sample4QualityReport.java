@@ -468,7 +468,7 @@ final class Sample4QualityReport {
                                              long measuredAvDriftMs, long renderDurationMs,
                                              long audioDurationMs, long videoDurationMs) {
         double fps = LongVideoExportPlan.renderSpeedFps(videoDurationMs > 0L ? videoDurationMs : audioDurationMs, renderDurationMs);
-        return new Sample4QualityReport(
+        Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
@@ -481,6 +481,9 @@ final class Sample4QualityReport {
             timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
             packageVersionCode, packageVersionName
         );
+        copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = this.encodedVerificationReport;
+        return copy;
     }
 
     Sample4QualityReport withSyncAndAlignmentMetrics(long peakHeapMb, long freeStorageMb,
@@ -507,7 +510,7 @@ final class Sample4QualityReport {
         int delay = sync != null ? sync.encoderDelaySamples : encoderDelaySamples;
         int pad = sync != null ? sync.encoderPaddingSamples : encoderPaddingSamples;
         double fps = LongVideoExportPlan.renderSpeedFps(videoMs > 0L ? videoMs : audioMs, renderDurationMs);
-        return new Sample4QualityReport(
+        Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, driftMs, renderDurationMs,
@@ -519,6 +522,13 @@ final class Sample4QualityReport {
             timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
             packageVersionCode, packageVersionName
         );
+        copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = this.encodedVerificationReport;
+        return copy;
+    }
+
+    Sample4EncodedVisualVerifier.VerificationReport getEncodedVerificationReport() {
+        return this.encodedVerificationReport;
     }
 
     /** Attaches full-project preflight validation & auto-recovery report (V1021). */
@@ -577,7 +587,7 @@ final class Sample4QualityReport {
 
     /** Enriches the report with honest, separately tracked script-word and ASR-word denominators. */
     Sample4QualityReport withWordCoverage(int totalScriptWords, int recognizedWords, int matchedScriptWords) {
-        return new Sample4QualityReport(
+        Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedScenes, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, scenes, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
@@ -590,6 +600,9 @@ final class Sample4QualityReport {
             timingBasis, Math.max(0, totalScriptWords), recognizedWords >= 0 ? recognizedWords : -1, Math.max(0, matchedScriptWords),
             packageVersionCode, packageVersionName
         );
+        copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = this.encodedVerificationReport;
+        return copy;
     }
 
     /** Updates reveal timestamps, sync errors, visibility durations, transitions, and final hold from actual getBitmap(timeUs) callbacks. */
@@ -666,7 +679,7 @@ final class Sample4QualityReport {
             ));
         }
         long[] stats = computeErrorStats(updated);
-        return new Sample4QualityReport(
+        Sample4QualityReport copy = new Sample4QualityReport(
             renderMode, typographySpecId, checkpointFingerprint, primaryAlignmentMode,
             totalScenes, passedCount, scenesWithWarnings, suppressedDuplicateScenes,
             marginCleanedScenes, updated, peakHeapMb, freeStorageMb, measuredAvDriftMs, renderDurationMs,
@@ -681,6 +694,9 @@ final class Sample4QualityReport {
             anyVerified ? TIMING_BASIS_RENDERED : timingBasis, totalScriptWords, recognizedWordCount, matchedWordCount,
             packageVersionCode, packageVersionName
         );
+        copy.preflightReport = this.preflightReport;
+        copy.encodedVerificationReport = this.encodedVerificationReport;
+        return copy;
     }
 
     /** Evaluates all scenes in a render plan and returns an honest, structured quality report. */

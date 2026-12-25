@@ -53,6 +53,12 @@ final class LocalFinalVideoService {
             exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
         default int verifiedRenderParts(){return 0;}
+        default Sample4EncodedVisualVerifier.VerificationReport reverifyExistingMp4(
+            File mp4,File voice,AudioInfo info,LocalFinalEditPlan plan,List<String> scripts,
+            File diagnosticsDir,Cancellation cancel,Progress progress
+        )throws Exception {
+            throw new IOException("Re-verification of existing MP4 unavailable");
+        }
         void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
     }
     private final ProjectRepository repo; private final ArtifactVerifier verifier;private final Exporter exporter;private final File cache;
@@ -147,6 +153,89 @@ final class LocalFinalVideoService {
             Math.abs(a.durationMs-duration)>Math.max(600,Math.min(1200,duration/100)))
             throw new IOException("Final MP4 not verified: "+a.detail+"; expected 1920x1080, audio, "+duration+"ms");
         return a;
+    }
+    /** Re-verifies an already-rendered valid MP4 in place (zero re-encode) and persists structured
+     * encodedVerification + canonical contract fields without touching the MP4 file. */
+    JSONObject reverifyExistingFinal(String id,File existingMp4,JSONObject finalVid,Cancellation cancel,Progress progress)throws Exception{
+        check(cancel);
+        ProjectRepository.ProjectResult p=repo.loadProject(id);
+        if(!p.ok||p.project==null||!repo.verifyProjectAudio(id).verified)
+            throw new IOException("Original voice-over not verified");
+        JSONObject art=repo.loadWorkflowArtifacts(id);
+        if(art==null)throw new IOException("Workflow artifacts missing");
+        JSONArray rows=art.optJSONArray("scenes");
+        int n=art.optInt("sceneCount",0);
+        if(n<1||rows==null||rows.length()!=n)
+            throw new IOException(Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID+": Scene artifacts incomplete");
+        List<String> scripts=new ArrayList<>(n);
+        List<Integer> orderedSceneNums=new ArrayList<>(n);
+        for(int i=0;i<n;i++){
+            check(cancel);
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||row.optInt("sceneNumber",-1)!=i+1)
+                throw new IOException(Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID+": Scene order mismatch at "+(i+1));
+            scripts.add(row.optString("scriptExcerpt"));
+            orderedSceneNums.add(i+1);
+        }
+        File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
+        if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
+        AudioInfo info=exporter.inspect(voice);
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign=Sample4WordAlignmentStore.loadFullForProject(repo,id);
+        String alignCacheReason=loadedAlign==null?"NO_CACHE"
+            :loadedAlign.cacheValidationReason(p.project.voiceOverSha256,p.project.scriptSha256,orderedSceneNums);
+        boolean alignCacheHit="VALID".equals(alignCacheReason);
+        exporter.setWordAlignments(alignCacheHit?loadedAlign.wordSpans:Collections.emptyMap());
+        exporter.setOrderedWordAlignments(alignCacheHit?loadedAlign.orderedWords:Collections.emptyMap());
+        exporter.setAlignmentMetadata(
+            alignCacheHit?loadedAlign.modelId:"",alignCacheHit,alignCacheReason,
+            alignCacheHit?loadedAlign.fingerprint():"none",
+            alignCacheHit?loadedAlign.avgConfidence:0.0,alignCacheHit?loadedAlign.exactWordRatio:0.0
+        );
+        // Prefer exact scene timeline persisted with the existing MP4 so timestamps match frame-for-frame.
+        LocalFinalEditPlan plan=planFromPersistedOrAlign(finalVid,orderedSceneNums,scripts,loadedAlign,alignCacheHit,info);
+        File diagDir=repo.resolveArtifactFile(id,"artifacts/verifier_diagnostics");
+        Sample4EncodedVisualVerifier.VerificationReport report=
+            exporter.reverifyExistingMp4(existingMp4,voice,info,plan,scripts,diagDir,cancel,progress);
+        JSONObject reportJson=report.toJson();
+        Sample4FinalVerificationContract.ReportCheck rc=
+            Sample4FinalVerificationContract.validateEncodedReport(reportJson,n);
+        if(!rc.valid)throw new IOException(rc.code+": "+rc.detail);
+        boolean saved=repo.updateWorkflowArtifacts(id,data->{
+            JSONObject cur=data.optJSONObject("finalExportedVideo");
+            if(cur==null||!finalVid.optString("sha256").equalsIgnoreCase(cur.optString("sha256")))
+                throw new JSONException("Final MP4 changed during re-verification");
+            Sample4FinalVerificationContract.applyVerifiedContractMigration(cur,reportJson,cur.optString("renderMode"));
+            data.put("finalExportedVideo",cur);
+        });
+        if(!saved)throw new IOException("Could not persist re-verified metadata");
+        return reportJson;
+    }
+    private static LocalFinalEditPlan planFromPersistedOrAlign(
+        JSONObject finalVid,List<Integer> orderedSceneNums,List<String> scripts,
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign,boolean alignCacheHit,AudioInfo info
+    ){
+        JSONArray tl=finalVid!=null?finalVid.optJSONArray("sceneTimeline"):null;
+        if(tl!=null&&tl.length()==orderedSceneNums.size()){
+            List<Long> durs=new ArrayList<>(tl.length());
+            boolean valid=true;
+            for(int i=0;i<tl.length();i++){
+                JSONObject row=tl.optJSONObject(i);
+                if(row==null||row.optInt("sceneNumber",-1)!=i+1){valid=false;break;}
+                long d=row.optLong("sourceDurationMs",row.optLong("endMs",0L)-row.optLong("startMs",0L));
+                if(d<=0L){valid=false;break;}
+                durs.add(d);
+            }
+            if(valid){
+                return LocalFinalEditPlan.createWithExactSegments(orderedSceneNums,scripts,durs,null);
+            }
+        }
+        List<Long> alignedDurations=(alignCacheHit
+            &&!HindiScriptForcedAligner.METHOD_ACOUSTIC_FALLBACK.equals(loadedAlign.alignmentMethod))
+            ?loadedAlign.orderedDurationsFor(orderedSceneNums):null;
+        if(alignedDurations!=null){
+            return LocalFinalEditPlan.createWithExactSegments(orderedSceneNums,scripts,alignedDurations,null);
+        }
+        return LocalFinalEditPlan.createNative(scripts,info.duration,null);
     }
     /**
      * Builds a disciplined, non-overlapping Sample 4 SFX cue list (SOFT_POP, CLICK, WHOOSH, SWIPE)
@@ -419,7 +508,7 @@ final class LocalFinalVideoService {
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("inputRoute",direct?NATIVE_ROUTE:"VERIFIED_CLIPS")
                 .put("visualCheckTiming",pages?"SETTLED_LABEL_AND_ARTWORK_FRAMES":"NOT_RUN")
-                .put("encodedVisualCheck",pages?"BLANK_TAIL_NON_FINAL_AND_FINAL_HOLD_VISIBLE_SCENES":"NOT_RUN")
+                .put("encodedVisualCheck",Sample4FinalVerificationContract.canonicalVisualCheck(pages))
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
                 .put("nativeRecoveryScenes",recoveryJson)
@@ -466,6 +555,8 @@ final class LocalFinalVideoService {
                 .put("embeddedTextScenes",embeddedScenesJson)
                 .put("embeddedTextHandling",embeddedHandlingJson)
                 .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
+                .put("encodedVerification",qReport!=null&&qReport.getEncodedVerificationReport()!=null?qReport.getEncodedVerificationReport().toJson():new JSONObject())
+                .put("verificationContractVersion","V1024")
                 .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
                 .put("peakHeapMb",pages?exporter.peakHeapMb():0L)
                 .put("measuredAvDriftMs",pages?exporter.measuredAvDriftMs():-1L)

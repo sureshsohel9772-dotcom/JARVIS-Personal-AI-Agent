@@ -24,6 +24,41 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private final Context ctx;
     private int verifiedParts;
     @Override public int verifiedRenderParts(){return verifiedParts;}
+    @Override public Sample4EncodedVisualVerifier.VerificationReport reverifyExistingMp4(
+        File mp4,File voice,AudioInfo info,LocalFinalEditPlan plan,List<String> scripts,
+        File diagnosticsDir,Cancellation cancel,Progress progress
+    )throws Exception{
+        LocalFinalVideoService.check(cancel);
+        File calDir=diagnosticsDir!=null?diagnosticsDir:(mp4!=null?mp4.getParentFile():ctx.getFilesDir());
+        if(progress!=null)progress.report("STEP9_REVERIFYING_EXISTING_MP4_NO_RERENDER");
+        AndroidDecoderCalibrator.CalibrationResult calRes=
+            AndroidDecoderCalibrator.ensureCalibrated(ctx,calDir,cancel,progress);
+        lastCalibrationStatus=calRes.status;
+        lastCalibrationPassed=calRes.passed;
+        lastCalibratedColorMeta=calRes.colorMetadata;
+        lastVerificationNotes.clear();
+        lastVerificationNotes.add("Re-verify existing MP4 (zero re-encode): "+calRes.status
+            +(calRes.fromCache?" (CACHED)":"")+" "+calRes.diagnostic);
+        if(!calRes.passed){
+            throw new IOException(Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION
+                +": Existing MP4 preserved; calibration failed: "+calRes.diagnostic);
+        }
+        Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
+            plan,scripts,wordAlignments,orderedWordAlignments,timelines);
+        lastPreflightReport=preflight;
+        lastResolvedPages=preflight.resolvedPages;
+        lastResolvedScrollStarts=preflight.resolvedScrollStarts;
+        timelines=preflight.resolvedTimelines;
+        checkTracks(mp4,plan.duration);
+        checkJoinedFrameClock(mp4,plan.duration,cancel);
+        File ckStub=diagnosticsDir!=null?new File(diagnosticsDir,"existing"):null;
+        List<LongVideoExportPlan.Part> parts=LongVideoExportPlan.segmented(plan.duration)
+            ?LongVideoExportPlan.parts(plan):null;
+        Sample4EncodedVisualVerifier.VerificationReport vr=checkNativeVisuals(
+            mp4,plan,scripts,timelines,cancel,progress!=null?progress:s->{},parts,ckStub,null,Collections.emptyList());
+        lastEncodedVerificationReport=vr;
+        return vr;
+    }
     private List<Integer> fallbackScenes=Collections.emptyList();
     private Set<Integer> adaptiveScenes=Collections.emptySet();
     private Map<Integer,String> ocrWarnings=Collections.emptyMap();
@@ -217,7 +252,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1023_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1024_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(

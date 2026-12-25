@@ -49,15 +49,24 @@ final class HindiScriptForcedAligner {
         final double confidence;
         final boolean exactWord;
         final boolean interpolated;
+        final String matchType;
 
         AlignedWord(String originalWord, long startMs, long endMs, double confidence,
                     boolean exactWord, boolean interpolated) {
+            this(originalWord, startMs, endMs, confidence, exactWord, interpolated,
+                exactWord ? "EXACT" : (interpolated ? "INTERPOLATED" : "ESTIMATED"));
+        }
+
+        AlignedWord(String originalWord, long startMs, long endMs, double confidence,
+                    boolean exactWord, boolean interpolated, String matchType) {
             this.originalWord = originalWord;
             this.startMs = Math.max(0L, startMs);
             this.endMs = Math.max(this.startMs + 20L, endMs);
             this.confidence = Math.max(0.0, Math.min(1.0, confidence));
             this.exactWord = exactWord;
             this.interpolated = interpolated;
+            this.matchType = matchType == null || matchType.isEmpty()
+                ? (exactWord ? "EXACT" : "INTERPOLATED") : matchType;
         }
     }
 
@@ -390,7 +399,17 @@ final class HindiScriptForcedAligner {
             int mj = matchAsr[i];
             if (mj >= 0) {
                 RecognizedWord rw = asrWords.get(mj);
-                alignedAll[i] = new AlignedWord(flatOrig.get(i), rw.startMs, rw.endMs, rw.confidence, true, false);
+                String rawOrig = stripEdgePunctuation(flatOrig.get(i));
+                String rawAsr = stripEdgePunctuation(rw.word);
+                String mType;
+                if (!rawOrig.isEmpty() && rawOrig.equalsIgnoreCase(rawAsr)) {
+                    mType = "EXACT";
+                } else if (!origNorm[i].isEmpty() && origNorm[i].equals(asrNorm[mj])) {
+                    mType = "NORMALIZED";
+                } else {
+                    mType = "FUZZY";
+                }
+                alignedAll[i] = new AlignedWord(flatOrig.get(i), rw.startMs, rw.endMs, rw.confidence, true, false, mType);
                 exactCount++;
                 confSum += rw.confidence;
             }
@@ -412,7 +431,7 @@ final class HindiScriptForcedAligner {
                 long ws = leftMs + ((rightMs - leftMs) * k) / gapCount;
                 long we = leftMs + ((rightMs - leftMs) * (k + 1)) / gapCount;
                 if (we <= ws) we = ws + 20L;
-                alignedAll[gStart + k] = new AlignedWord(flatOrig.get(gStart + k), ws, we, 0.0, false, true);
+                alignedAll[gStart + k] = new AlignedWord(flatOrig.get(gStart + k), ws, we, 0.0, false, true, "INTERPOLATED");
             }
         }
 
@@ -470,11 +489,14 @@ final class HindiScriptForcedAligner {
                     scExact++;
                     scConfSum += aw.confidence;
                 }
-                // Register both exact display word and punctuation-stripped lookup key.
-                Sample4WordSyncPlan.AlignedSpan span = new Sample4WordSyncPlan.AlignedSpan(aw.startMs, aw.endMs, aw.exactWord);
+                // Register exact display word, punctuation-stripped key, and normalized token key.
+                Sample4WordSyncPlan.AlignedSpan span = new Sample4WordSyncPlan.AlignedSpan(
+                    aw.startMs, aw.endMs, aw.exactWord, aw.confidence, aw.interpolated, aw.matchType);
                 wordLookup.putIfAbsent(aw.originalWord, span);
                 String stripped = stripEdgePunctuation(aw.originalWord);
                 if (!stripped.isEmpty()) wordLookup.putIfAbsent(stripped, span);
+                String norm = normalizeToken(aw.originalWord);
+                if (!norm.isEmpty()) wordLookup.putIfAbsent(norm, span);
             }
             double scRatio = count == 0 ? 0.0 : scExact / (double) count;
             double scAvgConf = scExact == 0 ? 0.0 : scConfSum / scExact;

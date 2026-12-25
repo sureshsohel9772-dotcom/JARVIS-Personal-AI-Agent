@@ -53,6 +53,12 @@ final class Sample4AdaptiveArtwork {
     }
     static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,File derivativeDir,
                             LocalFinalVideoService.Cancellation cancel,LocalFinalVideoService.Progress progress)throws InterruptedException,IOException{
+        return prepare(images,scripts,plan,derivativeDir,cancel,progress,Collections.emptyMap(),Collections.emptyMap());
+    }
+    static Prepared prepare(List<File> images,List<String> scripts,LocalFinalEditPlan plan,File derivativeDir,
+                            LocalFinalVideoService.Cancellation cancel,LocalFinalVideoService.Progress progress,
+                            Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments,
+                            Map<Integer,List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWords)throws InterruptedException,IOException{
         Set<Integer> accepted=new HashSet<>(),rejected=new HashSet<>();
         Map<Integer,String> warnings=new TreeMap<>();
         Map<Integer,Sample4SourceTimeline> clocks=new TreeMap<>();
@@ -67,7 +73,10 @@ final class Sample4AdaptiveArtwork {
                 File original=images.get(i);
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
                 int sceneNum=scene.number;
-                Sample4MotionPlan.Page p=Sample4MotionPlan.create(scene,scripts.get(i));
+                boolean isFinal=i==total-1;
+                Map<String,Sample4WordSyncPlan.AlignedSpan> sw=wordAlignments!=null?wordAlignments.get(sceneNum):null;
+                List<Sample4WordAlignmentStore.AlignedWordEntry> ow=orderedWords!=null?orderedWords.get(sceneNum):null;
+                Sample4MotionPlan.Page p=Sample4MotionPlan.create(scene,scripts.get(i),sw,ow,isFinal);
                 if(!Sample4ArtworkSlots.needsArtwork(p)){
                     effective.add(original);
                     continue;
@@ -125,7 +134,7 @@ final class Sample4AdaptiveArtwork {
                     }
                     effective.add(sceneEffective);
                     if(!warning.isEmpty())warnings.put(sceneNum,warning);
-                    clocks.put(sceneNum,Sample4SourceTimeline.create(scene,p,layout));
+                    clocks.put(sceneNum,Sample4SourceTimeline.create(scene,p,layout,isFinal));
                     accepted.add(sceneNum);
                 }catch(InterruptedException e){throw e;}
                 catch(IOException e){
@@ -173,8 +182,11 @@ final class Sample4AdaptiveArtwork {
                     int lum=luma(src);
                     int gx=Math.abs(luma(pixels[(q.t+y)*w+Math.min(w-1,q.l+x+1)])-luma(pixels[(q.t+y)*w+Math.max(0,q.l+x-1)]));
                     int gy=Math.abs(luma(pixels[Math.min(h-1,q.t+y+1)*w+q.l+x])-luma(pixels[Math.max(0,q.t+y-1)*w+q.l+x]));
-                    // Dark original strokes plus detected edges make a native-coloured contour layer.
-                    if(lum<132||gx+gy>50)line[idx]=((Math.min(255,Math.max(100,Math.max((180-lum)*3,(gx+gy)*2))))<<24)|0x00264767;
+                    // V1018 crisp Navy #15365B contour layer for unmistakable sketch legibility on S1 and every scene.
+                    if(lum<155||gx+gy>36){
+                        int strokeAlpha=Math.min(255,Math.max(185,Math.max((210-lum)*4,(gx+gy)*3)));
+                        line[idx]=(strokeAlpha<<24)|0x0015365B;
+                    }
                 }
                 Bitmap filled=Bitmap.createBitmap(color,cw,ch,Bitmap.Config.ARGB_8888);
                 Bitmap outline=null;
@@ -195,18 +207,19 @@ final class Sample4AdaptiveArtwork {
         void draw(Canvas c,RectF d,float q,Paint p){
             if(q<=0)return;
             p.setAlpha(255);p.setStyle(Paint.Style.FILL);
-            // Fade the complete outline into view, then the complete original artwork.
-            // No clipRect/wipe: a character or object is never sliced in half.
+            // Crisp Navy #15365B sketch first, then smooth cross-fade to exact original artwork pixels.
+            // Zero clipping/slicing so faces and characters stay complete and undistorted.
             float scale=Sample4PagePlan.popScale(q);
             float alpha=Sample4PagePlan.popOpacity(q),fill=Sample4PagePlan.popFill(q);
             float dx=d.width()*(1-scale)/2f,dy=d.height()*(1-scale)/2f;
             RectF pop=new RectF(d.left+dx,d.top+dy,d.right-dx,d.bottom-dy);
             if(fill<1){
-                p.setAlpha(Math.round(255*alpha*(1-fill)));
+                int outlineAlpha=Math.min(255,Math.round(255*alpha*(1-fill*0.85f)));
+                p.setAlpha(outlineAlpha);
                 c.drawBitmap(outline,null,pop,p);
             }
             if(fill>0){
-                p.setAlpha(Math.round(255*fill));
+                p.setAlpha(Math.min(255,Math.round(255*fill)));
                 c.drawBitmap(filled,null,pop,p);
             }
             p.setAlpha(255);

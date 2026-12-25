@@ -54,5 +54,18 @@ final class LongVideoExportPlan {
     /** Rough disk planning at the requested quality, accounting for AAC and
      * container overhead; this is not a promise of the encoder's actual size. */
     static long estimatedMp4Bytes(long ms){return (ms*(VIDEO_BITRATE+256_000L)+7999)/8000+8L*1024*1024;}
+    /** Returns measured render throughput in frames/sec (0 if unavailable). */
+    static double renderSpeedFps(long completedDurationMs, long elapsedMs) {
+        if (completedDurationMs <= 0L || elapsedMs <= 0L) return 0.0;
+        double renderedFrames = (completedDurationMs * 30.0) / 1000.0;
+        return Math.round((renderedFrames * 1000.0 / elapsedMs) * 10.0) / 10.0;
+    }
+    /** Returns estimated remaining seconds for long-video export (-1 if insufficient data). */
+    static long estimateRemainingSec(long completedDurationMs, long totalDurationMs, long elapsedMs) {
+        if (completedDurationMs <= 0L || totalDurationMs <= completedDurationMs || elapsedMs <= 0L) return -1L;
+        double msPerMediaMs = elapsedMs / (double) completedDurationMs;
+        long remainingMediaMs = totalDurationMs - completedDurationMs;
+        return Math.max(0L, Math.round((remainingMediaMs * msPerMediaMs) / 1000.0));
+    }
     private LongVideoExportPlan(){}
 }

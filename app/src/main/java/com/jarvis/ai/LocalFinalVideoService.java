@@ -35,7 +35,11 @@ final class LocalFinalVideoService {
         default int encoderDelaySamples(){return 0;}
         default int encoderPaddingSamples(){return 0;}
         default void setWordAlignments(Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> alignments){}
+        default void setOrderedWordAlignments(Map<Integer,List<Sample4WordAlignmentStore.AlignedWordEntry>> ordered){}
         default void setAlignmentMetadata(String modelId,boolean cacheHit,double avgConfidence,double exactRatio){}
+        default void setAlignmentMetadata(String modelId,boolean cacheHit,String validationReason,String fingerprint,double avgConfidence,double exactRatio){
+            setAlignmentMetadata(modelId,cacheHit,avgConfidence,exactRatio);
+        }
         default void exportArtwork(List<File> clips,List<File> artwork,List<String> scripts,File audio,AudioInfo info,
                                    LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception {
             throw new IOException("Native Sample 4 pages unavailable");
@@ -310,10 +314,12 @@ final class LocalFinalVideoService {
             catch(InterruptedException interrupted){throw interrupted;}
             catch(Exception unsupported){progress.report("SAMPLE4_SCRIPT_TIMING_FALLBACK");}
         }
-        Sample4WordAlignmentStore.LoadedAlignment loadedAlign=pages?Sample4WordAlignmentStore.loadFullForProject(repo,id):null;
-        boolean alignCacheHit=loadedAlign!=null&&loadedAlign.isCacheValid(p.project.voiceOverSha256,p.project.scriptSha256);
         List<Integer> orderedSceneNums=new ArrayList<>(n);
         for(int i=0;i<n;i++)orderedSceneNums.add(i+1);
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign=pages?Sample4WordAlignmentStore.loadFullForProject(repo,id):null;
+        String alignCacheReason=loadedAlign==null?"NO_CACHE"
+            :loadedAlign.cacheValidationReason(p.project.voiceOverSha256,p.project.scriptSha256,orderedSceneNums);
+        boolean alignCacheHit="VALID".equals(alignCacheReason);
         List<Long> alignedDurations=(direct&&alignCacheHit
             &&!HindiScriptForcedAligner.METHOD_ACOUSTIC_FALLBACK.equals(loadedAlign.alignmentMethod))
             ?loadedAlign.orderedDurationsFor(orderedSceneNums):null;
@@ -343,11 +349,15 @@ final class LocalFinalVideoService {
         File normalizedDir=pages?repo.resolveArtifactFile(id,"artifacts/native_normalized"):null;
         File temp=File.createTempFile("jarvis-final-",".mp4",cache),saved=null;boolean committed=false;
         Map<Integer,Map<String,Sample4WordSyncPlan.AlignedSpan>> wordAlignments=(pages&&alignCacheHit)?loadedAlign.wordSpans:Collections.emptyMap();
+        Map<Integer,List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments=(pages&&alignCacheHit)?loadedAlign.orderedWords:Collections.emptyMap();
         if(pages){
             exporter.setWordAlignments(wordAlignments);
+            exporter.setOrderedWordAlignments(orderedWordAlignments);
             exporter.setAlignmentMetadata(
                 alignCacheHit?loadedAlign.modelId:"",
                 alignCacheHit,
+                alignCacheReason,
+                alignCacheHit?loadedAlign.fingerprint():"none",
                 alignCacheHit?loadedAlign.avgConfidence:0.0,
                 alignCacheHit?loadedAlign.exactWordRatio:0.0
             );
@@ -400,14 +410,14 @@ final class LocalFinalVideoService {
                 .put("voiceOverUnchanged",true)
                 .put("sceneOrderVerified",true)
                 .put("targetAvSyncDriftMs",Sample4StyleProfile.TARGET_AV_SYNC_DRIFT_MS)
-                .put("apkVersion","1.0.1017")
-                .put("apkVersionCode",1017)
+                .put("apkVersion","1.0.1018")
+                .put("apkVersionCode",1018)
                 .put("rendererVersion",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("isLegacyRenderer",false)
                 .put("renderMode",pages?Sample4PagePlan.MODE:"LEGACY_CLIP_EDITOR")
                 .put("inputRoute",direct?NATIVE_ROUTE:"VERIFIED_CLIPS")
                 .put("visualCheckTiming",pages?"SETTLED_LABEL_AND_ARTWORK_FRAMES":"NOT_RUN")
-                .put("encodedVisualCheck",pages?"BLANK_TAIL_EVERY_SCENE_AND_EARLY_MID_LATE_VISIBLE_SCENES":"NOT_RUN")
+                .put("encodedVisualCheck",pages?"BLANK_TAIL_NON_FINAL_AND_FINAL_HOLD_VISIBLE_SCENES":"NOT_RUN")
                 .put("visualTextSource",pages?"NATIVE_SCRIPT_KEY_PHRASES":"AI_CLIP_WITH_SUBTITLES")
                 .put("sourceArtworkPolicy",pages?"ALL_SOURCE_PARTS_RETAINED_SUPPLEMENT_ONLY_EMPTY_ALIGNED_CELL":"NOT_RUN")
                 .put("nativeRecoveryScenes",recoveryJson)
@@ -431,7 +441,7 @@ final class LocalFinalVideoService {
             }
             Sample4QualityReport qReport=pages?exporter.qualityReport():null;
             if(pages&&qReport==null){
-                qReport=Sample4QualityReport.evaluate(plan,scripts,exporter.artworkOcrWarnings(),exporter.embeddedTextResults(),exporter.sourceTimelines(),wordAlignments);
+                qReport=Sample4QualityReport.evaluate(plan,scripts,exporter.artworkOcrWarnings(),exporter.embeddedTextResults(),exporter.sourceTimelines(),wordAlignments,orderedWordAlignments);
             }
             JSONArray embeddedHandlingJson=new JSONArray();
             if(pages)for(Sample4EmbeddedTextHandler.HandlingResult hr:new TreeMap<>(exporter.embeddedTextResults()).values()){
@@ -444,9 +454,10 @@ final class LocalFinalVideoService {
                 .put("keywordPolicy","MEANING_BASED_CONTIGUOUS_HINDI_PHRASE_MAX_5_WORDS")
                 .put("wordSyncAlignmentMode",qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK))
                 .put("wordSyncDescription",Sample4WordSyncPlan.describeMode(qReport!=null?qReport.primaryAlignmentMode:(plan.pauseAssisted?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:Sample4WordSyncPlan.MODE_PHRASE_FALLBACK)))
-                .put("exactWordSyncClaimed",qReport!=null&&(Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING.equals(qReport.primaryAlignmentMode)||HindiScriptForcedAligner.METHOD_VOSK_EXACT.equals(qReport.primaryAlignmentMode)))
+                .put("exactWordSyncClaimed",qReport!=null&&Sample4WordSyncPlan.isExactMode(qReport.primaryAlignmentMode))
                 .put("alignmentModel",alignCacheHit?loadedAlign.modelId:"")
                 .put("alignmentCacheHit",alignCacheHit)
+                .put("cacheValidationReason",alignCacheReason)
                 .put("avgAlignmentConfidence",alignCacheHit?loadedAlign.avgConfidence:0.0)
                 .put("exactWordRatio",alignCacheHit?loadedAlign.exactWordRatio:0.0)
                 .put("embeddedTextPolicy","PRESERVE_ORIGINAL_SAFE_MARGIN_CLEAN_OR_SUPPRESS_DUPLICATE")

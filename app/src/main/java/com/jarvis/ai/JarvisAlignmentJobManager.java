@@ -112,8 +112,8 @@ final class JarvisAlignmentJobManager {
                 o.put("createdAtMs", createdAtMs);
                 o.put("updatedAtMs", updatedAtMs);
                 o.put("terminal", isTerminal());
-                o.put("apkVersion", "1.0.1017");
-                o.put("apkVersionCode", 1017);
+                o.put("apkVersion", "1.0.1018");
+                o.put("apkVersionCode", 1018);
                 o.put("rendererVersion", Sample4PagePlan.MODE);
                 JSONArray arr = new JSONArray();
                 for (int s : sceneNumbers) arr.put(s);
@@ -367,8 +367,8 @@ final class JarvisAlignmentJobManager {
     JSONObject buildStatusSnapshot(String projectId, String jobId) {
         JSONObject root = new JSONObject();
         try {
-            root.put("apkVersion", "1.0.1017");
-            root.put("apkVersionCode", 1017);
+            root.put("apkVersion", "1.0.1018");
+            root.put("apkVersionCode", 1018);
             root.put("rendererVersion", Sample4PagePlan.MODE);
             root.put("model", HindiAlignmentModelManager.inspect(appContext).toJson());
             root.put("thermalStatus", HindiAlignmentModelManager.readThermalStatus(appContext));

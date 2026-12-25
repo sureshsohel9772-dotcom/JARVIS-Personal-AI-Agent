@@ -45,6 +45,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final Map<Integer, String> ocrWarnings;
     private final Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults;
     private final Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments;
+    private final Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments;
     private final Typeface poppinsBold;
     private Sample4SourceTimeline sourceTimeline;
     private float artLeft, artTop, artScale;
@@ -157,6 +158,17 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                           Map<Integer, String> ocrWarnings,
                           Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
                           Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments, long offsetMs) {
+        this(context, p, images, scripts, approved, clocks, ocrWarnings, embeddedResults, wordAlignments, Collections.emptyMap(), offsetMs);
+    }
+
+    /** Version 1018 Sample 3D constructor consuming ordered Vosk word entries for exact repeated-word & phrase sync. */
+    Sample4ArtworkOverlay(Context context, LocalFinalEditPlan p, List<File> images, List<String> scripts,
+                          Set<Integer> approved, Map<Integer, Sample4SourceTimeline> clocks,
+                          Map<Integer, String> ocrWarnings,
+                          Map<Integer, Sample4EmbeddedTextHandler.HandlingResult> embeddedResults,
+                          Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> wordAlignments,
+                          Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> orderedWordAlignments,
+                          long offsetMs) {
         this.plan = p;
         this.sources = images;
         this.scripts = scripts;
@@ -165,10 +177,15 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         this.ocrWarnings = ocrWarnings != null ? ocrWarnings : Collections.emptyMap();
         this.embeddedResults = embeddedResults != null ? embeddedResults : Collections.emptyMap();
         this.wordAlignments = wordAlignments != null ? wordAlignments : Collections.emptyMap();
+        this.orderedWordAlignments = orderedWordAlignments != null ? orderedWordAlignments : Collections.emptyMap();
         this.timeOffsetUs = offsetMs * 1000L;
         this.poppinsBold = Sample4Typography.loadPoppinsBold(context);
-        for (int i = 0; i < scripts.size(); i++) {
-            pages.add(Sample4MotionPlan.create(p.scenes.get(i), scripts.get(i)));
+        int totalScenes = scripts.size();
+        for (int i = 0; i < totalScenes; i++) {
+            LocalFinalEditPlan.Scene sc = p.scenes.get(i);
+            boolean isFinal = i == totalScenes - 1;
+            pages.add(Sample4MotionPlan.create(sc, scripts.get(i),
+                this.wordAlignments.get(sc.number), this.orderedWordAlignments.get(sc.number), isFinal));
         }
         Canvas bg = new Canvas(backdrop);
         bg.drawColor(BG);
@@ -284,8 +301,9 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
 
         Sample4MotionPlan.Page page = pages.get(index);
         LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
+        boolean isFinalScene = index == plan.scenes.size() - 1;
         String script = scripts.get(index);
-        long scroll = Sample4PagePlan.scrollStart(scene);
+        long scroll = Sample4PagePlan.scrollStart(scene, isFinalScene);
         boolean embeddedText = sceneHasEmbeddedText(scene.number);
 
         if (adaptiveScenes.contains(scene.number)) {
@@ -293,7 +311,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 sourceTimeline = timelines.get(scene.number);
                 sourcePage = Sample4AdaptiveArtwork.load(sources.get(index), page, sourceTimeline);
                 if (sourceTimeline == null) {
-                    sourceTimeline = Sample4SourceTimeline.create(scene, page, sourcePage.layout);
+                    sourceTimeline = Sample4SourceTimeline.create(scene, page, sourcePage.layout, isFinalScene);
                 }
                 for (Sample4ArtworkSlots.Part p : sourcePage.layout.parts) {
                     Sample4MotionPlan.Beat b = page.beats.get(p.beat);
@@ -306,6 +324,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
 
         // Heading: max 5 essential words, Poppins Bold V2 (+17% readability), #15365B -> #008EAF.
         Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWordTimestamps = wordAlignments.get(scene.number);
+        List<Sample4WordAlignmentStore.AlignedWordEntry> sceneOrderedWords = orderedWordAlignments.get(scene.number);
         Sample4KeywordSelector.Selection headingSel = Sample4KeywordSelector.selectHeading(page.heading, embeddedText);
         if (!headingSel.suppressed && !headingSel.words.isEmpty()) {
             int hFont = Sample4Typography.desiredHeadingFontSize(headingSel.hasNumericFact());
@@ -313,7 +332,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             headingSync = Sample4WordSyncPlan.buildForPhrase(
                 headingSel.words, scene, page.headingAt,
                 Math.min(scroll - 45L, page.headingAt + Math.max(400L, headingSel.words.size() * 280L)),
-                scroll, script, 0, true, headingSel.verbatimSpoken, sceneWordTimestamps
+                scroll, script, 0, true, headingSel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords
             );
         } else {
             headingBlock = null;
@@ -363,7 +382,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 labelBlocks.add(layoutWords(sel.words, width, font, Math.max(54, Math.round(rowH * 0.36f)), n <= 3 && b.highlighted()));
                 wordPlans.add(Sample4WordSyncPlan.buildForPhrase(
                     sel.words, scene, startAt, b.phraseEnd, scroll, script, b.offset, b.highlighted(),
-                    sel.verbatimSpoken, sceneWordTimestamps
+                    sel.verbatimSpoken, sceneWordTimestamps, sceneOrderedWords
                 ));
             }
         }
@@ -572,7 +591,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         paint.setStyle(Paint.Style.FILL);
         c.drawBitmap(backdrop, 0, 0, paint);
         LocalFinalEditPlan.Scene scene = plan.scenes.get(index);
-        float scroll = Sample4PagePlan.scroll(scene, ms);
+        boolean isFinalScene = index == plan.scenes.size() - 1;
+        float scroll = Sample4PagePlan.scroll(scene, isFinalScene, ms);
         if (scroll >= 1f) return frame;
 
         c.save();

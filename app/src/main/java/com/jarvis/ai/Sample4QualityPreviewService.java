@@ -147,13 +147,13 @@ final class Sample4QualityPreviewService {
                 o.put("nonDestructive", true);
                 o.put("projectId", projectId);
                 o.put("jobId", jobId);
-                o.put("apkVersion", "1.0.1017");
-                o.put("apkVersionCode", 1017);
-                o.put("previewVersionCode", 1017);
+                o.put("apkVersion", "1.0.1018");
+                o.put("apkVersionCode", 1018);
+                o.put("previewVersionCode", 1018);
                 o.put("rendererVersion", Sample4PagePlan.MODE);
                 o.put("isRestoredLegacy", false);
                 o.put("isLegacyRenderer", false);
-                o.put("originLabel", "V1017 fresh preview (" + Sample4PagePlan.MODE + ")");
+                o.put("originLabel", "V1018 fresh preview (" + Sample4PagePlan.MODE + ")");
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
@@ -347,7 +347,10 @@ final class Sample4QualityPreviewService {
             ? pr.project.scriptSha256 : "";
         Sample4WordAlignmentStore.LoadedAlignment loadedAlign =
             Sample4WordAlignmentStore.loadFullForProject(repo, projectId);
-        boolean alignCacheHit = loadedAlign != null && loadedAlign.isCacheValid(voiceSha, scriptSha);
+        String cacheReason = loadedAlign == null
+            ? "NO_CACHE"
+            : loadedAlign.cacheValidationReason(voiceSha, scriptSha, fullSceneNumbers);
+        boolean alignCacheHit = "VALID".equals(cacheReason);
         List<Long> alignedSceneDurations = (alignCacheHit
             && !HindiScriptForcedAligner.METHOD_ACOUSTIC_FALLBACK.equals(loadedAlign.alignmentMethod))
             ? loadedAlign.orderedDurationsFor(fullSceneNumbers) : null;
@@ -388,6 +391,8 @@ final class Sample4QualityPreviewService {
         }
         Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> fullWordAlignments =
             alignCacheHit ? loadedAlign.wordSpans : Collections.emptyMap();
+        Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> fullOrderedWords =
+            alignCacheHit ? loadedAlign.orderedWords : Collections.emptyMap();
         String alignModelUsed = alignCacheHit ? loadedAlign.modelId : "";
         double alignAvgConf = alignCacheHit ? loadedAlign.avgConfidence : 0.0;
         double alignExactRatio = alignCacheHit ? loadedAlign.exactWordRatio : 0.0;
@@ -441,14 +446,17 @@ final class Sample4QualityPreviewService {
             );
             Map<Integer, Map<String, Sample4WordSyncPlan.AlignedSpan>> previewWordAlignments =
                 Sample4WordAlignmentStore.rebaseForPreview(fullWordAlignments, fullPlan, previewPlan);
+            Map<Integer, List<Sample4WordAlignmentStore.AlignedWordEntry>> previewOrderedWords =
+                Sample4WordAlignmentStore.rebaseOrderedForPreview(fullOrderedWords, fullPlan, previewPlan);
 
             File normDir = new File(tempDir, "norm");
             Sample4AdaptiveArtwork.Prepared prepared = Sample4AdaptiveArtwork.prepare(
-                previewImages, previewScripts, previewPlan, normDir, neverCancel, v -> {}
+                previewImages, previewScripts, previewPlan, normDir, neverCancel, v -> {},
+                previewWordAlignments, previewOrderedWords
             );
             Sample4QualityReport qReport = Sample4QualityReport.evaluate(
                 previewPlan, previewScripts, prepared.ocrWarnings, prepared.embeddedResults,
-                prepared.timelines, previewWordAlignments
+                prepared.timelines, previewWordAlignments, previewOrderedWords
             );
             List<File> effectiveArt = prepared.effectiveImages.size() == previewImages.size()
                 ? prepared.effectiveImages : previewImages;
@@ -477,7 +485,8 @@ final class Sample4QualityPreviewService {
 
             Sample4ArtworkOverlay overlay = new Sample4ArtworkOverlay(
                 context, previewPlan, effectiveArt, previewScripts, prepared.accepted,
-                prepared.timelines, prepared.ocrWarnings, prepared.embeddedResults, previewWordAlignments, 0L
+                prepared.timelines, prepared.ocrWarnings, prepared.embeddedResults,
+                previewWordAlignments, previewOrderedWords, 0L
             );
             MediaItem imageItem = new MediaItem.Builder()
                 .setUri(Uri.fromFile(clockPng))
@@ -510,11 +519,11 @@ final class Sample4QualityPreviewService {
             long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - renderStartMs);
             qReport = qReport.withSyncAndAlignmentMetrics(
                 peakHeapMb, freeStorageMb, elapsedMs, syncReport,
-                alignModelUsed, alignCacheHit, alignAvgConf, alignExactRatio,
+                alignModelUsed, alignCacheHit, cacheReason, alignAvgConf, alignExactRatio,
                 finalHoldMs, thermalStatus
             );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1017_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1018_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }

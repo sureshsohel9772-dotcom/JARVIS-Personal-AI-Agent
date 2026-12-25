@@ -113,7 +113,7 @@ public class Sample4Version1015TimingFixTest {
         assertEquals("WHOLE_PAGE_SCROLL_UP", arr.getJSONObject(1).getString("transitionDirection"));
         assertEquals("WHOLE_PAGE_SCROLL_LEFT", arr.getJSONObject(2).getString("transitionDirection"));
         assertEquals("WHOLE_PAGE_SCROLL_UP", arr.getJSONObject(3).getString("transitionDirection"));
-        assertEquals("NONE", arr.getJSONObject(4).getString("transitionDirection"));
+        assertEquals("FINAL_HOLD", arr.getJSONObject(4).getString("transitionDirection"));
     }
 
     @Test
@@ -212,7 +212,7 @@ public class Sample4Version1015TimingFixTest {
             Collections.emptyMap(),
             Collections.singletonMap(65, parsed.get(65))
         );
-        assertEquals(Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING, exactReport.primaryAlignmentMode);
+        assertEquals(Sample4WordSyncPlan.MODE_VOSK_EXACT, exactReport.primaryAlignmentMode);
         assertEquals(Sample4WordSyncPlan.CONFIDENCE_HIGH, exactReport.scenes.get(0).alignmentConfidence);
         assertTrue(exactReport.toJson().getBoolean("exactWordSyncClaimed"));
     }
@@ -240,7 +240,7 @@ public class Sample4Version1015TimingFixTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1017"));
+        assertTrue(assetHtml.contains("V17 / 1018"));
         assertTrue(assetHtml.contains("Scene Timings (Original IDs):"));
         assertTrue(assetHtml.contains("1-frame PASS"));
         assertTrue(assetHtml.contains("▶ Play Preview"));

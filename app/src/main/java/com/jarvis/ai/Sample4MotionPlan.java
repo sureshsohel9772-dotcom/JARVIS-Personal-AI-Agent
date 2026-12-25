@@ -11,6 +11,8 @@ final class Sample4MotionPlan {
         final int offset;
         final boolean adaptive;
         final long start, fillEnd, labelAt, phraseEnd;
+        final String alignmentSource;
+        final long spokenStartMs, spokenEndMs, syncErrorMs;
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t){
             this(i,l,o,s,f,t,false);
         }
@@ -18,7 +20,17 @@ final class Sample4MotionPlan {
             this(i,l,o,s,f,t,a,f);
         }
         Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe){
+            this(i,l,o,s,f,t,a,pe,Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED,s,pe,0L);
+        }
+        Beat(Sample4RecoveryPlan.Icon i,String l,int o,long s,long f,long t,boolean a,long pe,
+             String alignSrc,long spokenStart,long spokenEnd,long syncErr){
             icon=i;label=l;offset=o;start=s;fillEnd=f;labelAt=t;adaptive=a&&i==null;phraseEnd=pe;
+            alignmentSource=alignSrc==null?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED:alignSrc;
+            spokenStartMs=spokenStart;spokenEndMs=Math.max(spokenStart,spokenEnd);syncErrorMs=Math.max(0L,syncErr);
+        }
+        boolean usesVoskTiming(){
+            return Sample4WordSyncPlan.MODE_VOSK_EXACT.equals(alignmentSource)
+                || Sample4WordSyncPlan.MODE_HYBRID.equals(alignmentSource);
         }
         boolean illustrationEligible(){return icon!=null||adaptive;}
         boolean numeric(){return label.codePoints().anyMatch(Character::isDigit);}
@@ -158,11 +170,54 @@ final class Sample4MotionPlan {
         }
         return result;
     }
+    /** Resolves a beat's actual spoken Vosk phrase span [startMs, endMs] if present. Returns null if no Vosk match. */
+    private static long[] findBeatVoskSpan(
+        String label,
+        long estStartMs,
+        long sceneStart,
+        long sceneEnd,
+        Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWords,
+        List<Sample4WordAlignmentStore.AlignedWordEntry> orderedWords
+    ) {
+        if ((sceneWords == null || sceneWords.isEmpty()) && (orderedWords == null || orderedWords.isEmpty())) {
+            return null;
+        }
+        List<String> tokens = HindiScriptForcedAligner.tokenizeOriginal(label);
+        if (tokens.isEmpty()) return null;
+        List<Sample4WordSyncPlan.AlignedSpan> spans =
+            Sample4WordSyncPlan.matchOrderedSpans(tokens, orderedWords, sceneWords, estStartMs);
+        long minS = Long.MAX_VALUE, maxE = -1L;
+        int matched = 0;
+        for (Sample4WordSyncPlan.AlignedSpan sp : spans) {
+            if (sp != null && sp.exactWord) {
+                long s = Math.max(sceneStart, Math.min(sp.startMs, sceneEnd));
+                long e = Math.max(s + 40L, Math.min(sp.endMs, sceneEnd));
+                minS = Math.min(minS, s);
+                maxE = Math.max(maxE, e);
+                matched++;
+            }
+        }
+        if (matched == 0 || minS == Long.MAX_VALUE) return null;
+        return new long[]{minS, maxE, matched, tokens.size()};
+    }
+
     static Page create(LocalFinalEditPlan.Scene scene,String original){
+        return create(scene, original, null, null, false);
+    }
+
+    static Page create(LocalFinalEditPlan.Scene scene,String original,
+                       Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWords){
+        return create(scene, original, sceneWords, null, false);
+    }
+
+    static Page create(LocalFinalEditPlan.Scene scene,String original,
+                       Map<String, Sample4WordSyncPlan.AlignedSpan> sceneWords,
+                       List<Sample4WordAlignmentStore.AlignedWordEntry> orderedWords,
+                       boolean isFinalScene){
         String s=LocalFinalEditPlan.normalize(original);
         long span=scene.end-scene.start;
         long first=Sample4PagePlan.firstReveal(scene);
-        long scroll=Sample4PagePlan.scrollStart(scene);
+        long scroll=Sample4PagePlan.scrollStart(scene, isFinalScene);
         List<Match> matches=new ArrayList<>();
         String heading="";
         Matcher h=HEADING.matcher(s);
@@ -249,33 +304,47 @@ final class Sample4MotionPlan {
         }
         heading=completeLead(heading);
         int n=matches.size();
-        // Give each topic its own speech-proportional onset; reserve room for a readable hold.
-        // The acoustic clock nudges estimates around pauses, never claims word recognition.
+        boolean hasVosk = (sceneWords != null && !sceneWords.isEmpty())
+            || (orderedWords != null && !orderedWords.isEmpty());
+        // Give each topic its own speech-proportional (or EXACT Vosk-anchored) onset; reserve room for a readable hold.
         long usable=Math.max(1,scroll-first);
         long step=Math.max(1,Math.min(1500,usable/Math.max(1,n)));
         long hold=Math.min(460,Math.max(45,step/3));
         // Do not pull the final keywords forward by an entire animation window.
-        // The drawing adapts to the remaining time, not the spoken phrase.
         long finishReserve=Math.min(240,Math.max(100,step/5));
         long last=Math.max(first,scroll-finishReserve);
-        long gap=n<=1?0:Math.min(160,(last-first)/(n-1));
+        // V1018 fix for S100/S30: allow natural inter-group gap (>=380ms when span permits) instead of 160ms clustering!
+        long maxNaturalGap = hasVosk ? Math.max(Sample4StyleProfile.MIN_REVEAL_GAP_MS, 420L) : Sample4StyleProfile.MIN_REVEAL_GAP_MS;
+        long gap=n<=1?0:Math.min(maxNaturalGap,(last-first)/(n-1));
         List<Long> starts=new ArrayList<>();
+        List<long[]> voskSpans=new ArrayList<>(n);
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
-            long speech=phraseTarget(scene,s,match.start);
-            // Start the sketch just ahead of its phrase, so the full label can arrive on speech.
-            long lead=Math.min(65,Math.max(20,step/9));
+            long estSpeech=phraseTarget(scene,s,match.start);
+            long[] vSpan=findBeatVoskSpan(match.label,estSpeech,scene.start,scroll,sceneWords,orderedWords);
+            voskSpans.add(vSpan);
+            long speech=vSpan!=null?vSpan[0]:estSpeech;
+            // Start the crisp sketch just ahead of its spoken phrase so outline & label align naturally.
+            long lead=vSpan!=null?Math.min(45L,Math.max(15L,step/12)):Math.min(65,Math.max(20,step/9));
             long ideal=speech-(match.icon==null?0:lead);
             long lower=j==0?first:starts.get(j-1)+gap;
             long upper=last-(n-1-j)*gap;
             long ts=Math.max(lower,Math.min(ideal,upper));
-            // A late keyword must not leave the entire first half of a page blank.
-            if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))ts=first;
+            // Only pull Beat 0 to `first` when there is NO late Vosk spoken span!
+            // If Beat 0 actually starts later (e.g., S100), respect the real spoken onset (capped at <=750ms intro).
+            if(j==0&&heading.isEmpty()){
+                if(vSpan==null&&(scene.clock==null||match.start==0)){
+                    ts=first;
+                }else if(vSpan!=null&&vSpan[0]<=first+450L){
+                    ts=Math.min(ts,Math.max(first,vSpan[0]-30L));
+                }
+            }
             starts.add(ts);
         }
         List<Beat> beats=new ArrayList<>();
         for(int j=0;j<n;j++){
             Match match=matches.get(j);
+            long[] vSpan=voskSpans.get(j);
             long ts=starts.get(j),next=j+1<n?starts.get(j+1):scroll;
             long available=Math.max(1,next-ts-Math.min(hold,Math.max(25,(next-ts)/4)));
             boolean adaptive=match.icon==null&&!Sample4PagePlan.textOnly(s)&&n<=Sample4ArtworkSlots.MAX_SLOTS
@@ -283,19 +352,27 @@ final class Sample4MotionPlan {
             int components=new Beat(match.icon,match.label,match.start,ts,ts,ts,adaptive).componentCount();
             long desired=components==0?0:Math.min(1460,410+components*325L);
             long end=Math.min(Math.max(ts,scroll-45),ts+Math.min(available,desired));
-            // Bring the exact complete phrase into view near its estimated onset; do not wait
-            // until every small illustration detail has finished colouring.
-            long target=phraseTarget(scene,s,match.start);
+            long target=vSpan!=null?vSpan[0]:phraseTarget(scene,s,match.start);
             long label=Math.max(ts,Math.min(target,end));
-            // Render the first complete native label promptly even if drawing an intricate object.
-            // Keep the initial brief blank frame and later speech-proportional cues.
-            if(j==0&&heading.isEmpty()&&(scene.clock==null||match.start==0))label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+            if(j==0&&heading.isEmpty()&&vSpan==null&&(scene.clock==null||match.start==0)){
+                label=Math.min(label,ts+Math.min(220,Math.max(0,(next-ts)/3)));
+            }
             label=Math.min(label,Sample4PagePlan.labelLatest(scroll,ts));
             double endFraction=speechWeight(s.substring(0,match.end))/Math.max(1,speechWeight(s));
-            long rawPhraseEnd=scene.phraseTime(endFraction);
+            long rawPhraseEnd=vSpan!=null?vSpan[1]:scene.phraseTime(endFraction);
             long phraseCeiling=Math.max(ts,scroll-20L);
             long phraseEnd=Math.max(Math.min(phraseCeiling,ts+60L),Math.min(phraseCeiling,rawPhraseEnd));
-            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd));
+            String beatSrc;
+            if(vSpan!=null){
+                beatSrc=(vSpan[2]>=vSpan[3])?Sample4WordSyncPlan.MODE_VOSK_EXACT:Sample4WordSyncPlan.MODE_HYBRID;
+            }else{
+                beatSrc=(scene.clock!=null&&scene.clock.usable())
+                    ?Sample4WordSyncPlan.MODE_ACOUSTIC_PAUSE_ASSISTED
+                    :Sample4WordSyncPlan.MODE_PHRASE_FALLBACK;
+            }
+            long syncErr=vSpan!=null?Math.abs(label-vSpan[0]):0L;
+            beats.add(new Beat(match.icon,match.label,match.start,ts,end,label,adaptive,phraseEnd,
+                beatSrc,vSpan!=null?vSpan[0]:label,phraseEnd,syncErr));
         }
         return new Page(heading,first,beats);
     }

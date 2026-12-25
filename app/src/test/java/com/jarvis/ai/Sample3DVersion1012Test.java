@@ -126,7 +126,7 @@ public class Sample3DVersion1012Test {
         Sample4WordSyncPlan exact = Sample4WordSyncPlan.buildForPhrase(
             Arrays.asList("बदलाव", "की", "दिशा"), scene, 400, 4200, 7400, script, 0, true, true, ext
         );
-        assertEquals(Sample4WordSyncPlan.MODE_EXACT_WORD_TIMING, exact.alignmentMode);
+        assertEquals(Sample4WordSyncPlan.MODE_VOSK_EXACT, exact.alignmentMode);
         assertTrue(exact.exactWordAligned);
         assertEquals(Sample4WordSyncPlan.CONFIDENCE_HIGH, exact.confidence);
         assertEquals(500, exact.words.get(0).startMs);

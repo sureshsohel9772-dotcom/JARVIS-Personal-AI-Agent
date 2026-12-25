@@ -39,6 +39,11 @@ final class Sample4PagePlan {
     }
 
     static long transitionMs(LocalFinalEditPlan.Scene scene) {
+        return transitionMs(scene, false);
+    }
+    static long transitionMs(LocalFinalEditPlan.Scene scene, boolean isFinalScene) {
+        // V1018: Hold the final scene (e.g., S133) cleanly instead of scrolling off to blank white.
+        if (isFinalScene) return 0L;
         long span=scene.end-scene.start;
         // Short-scene intelligent pacing: keep ~67-80% of the scene readable while guaranteeing
         // a real blank frame at 30 FPS (50ms tail for >=250ms scenes). Never cuts or stretches narration.
@@ -68,7 +73,10 @@ final class Sample4PagePlan {
         return Math.min(90,Math.max(50,trans/5));
     }
     static long scrollStart(LocalFinalEditPlan.Scene scene) {
-        return scene.end-transitionMs(scene);
+        return scene.end-transitionMs(scene, false);
+    }
+    static long scrollStart(LocalFinalEditPlan.Scene scene, boolean isFinalScene) {
+        return scene.end-transitionMs(scene, isFinalScene);
     }
     static List<Long> revealTimes(LocalFinalEditPlan.Scene scene, List<String> groups) {
         List<Long> result = new ArrayList<>();
@@ -135,7 +143,10 @@ final class Sample4PagePlan {
         return ((ms*30+999)/1000)*1000/30;
     }
     static long firstSettledText(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        long scroll=scrollStart(scene),first=Long.MAX_VALUE;
+        return firstSettledText(scene,page,source,false);
+    }
+    static long firstSettledText(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
+        long scroll=scrollStart(scene,isFinalScene),first=Long.MAX_VALUE;
         if(!page.heading.isEmpty())first=page.headingAt+labelFadeMs(scroll,page.headingAt);
         for(int i=0;i<page.beats.size();i++){
             long at=source==null?page.beats.get(i).labelAt:source.labelAt[i];
@@ -144,7 +155,10 @@ final class Sample4PagePlan {
         return first;
     }
     static long lastSettledContent(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        long scroll=scrollStart(scene),last=scene.start;
+        return lastSettledContent(scene,page,source,false);
+    }
+    static long lastSettledContent(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
+        long scroll=scrollStart(scene,isFinalScene),last=scene.start;
         if(!page.heading.isEmpty())last=Math.max(last,page.headingAt+labelFadeMs(scroll,page.headingAt));
         for(int i=0;i<page.beats.size();i++){
             Sample4MotionPlan.Beat b=page.beats.get(i);
@@ -158,10 +172,13 @@ final class Sample4PagePlan {
     /** Early, middle, and final checkpoints calculated from fully opaque label
      * timing and completed artwork, including scenes shorter than 400ms. */
     static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source){
-        long scroll=scrollStart(scene);
-        long first=frameAtOrAfter(firstSettledText(scene,page,source));
+        return visibleCheckTimes(scene,page,source,false);
+    }
+    static List<Long> visibleCheckTimes(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,Sample4SourceTimeline source,boolean isFinalScene){
+        long scroll=scrollStart(scene,isFinalScene);
+        long first=frameAtOrAfter(firstSettledText(scene,page,source,isFinalScene));
         long late=frameAtOrBefore(scroll-1);
-        long settled=lastSettledContent(scene,page,source);
+        long settled=lastSettledContent(scene,page,source,isFinalScene);
         if(first>late||settled>late)throw new IllegalArgumentException("No settled pre-scroll frame at Scene "+scene.number+" (first="+first+", settled="+settled+", scroll="+scroll+")");
         long desiredEarly=scene.start+Math.min(700,Math.max(180,(scene.end-scene.start)/4));
         long early=Math.min(late,Math.max(first,frameAtOrAfter(desiredEarly)));
@@ -188,19 +205,28 @@ final class Sample4PagePlan {
     static float popScale(float q){
         return .93f+.07f*easeOutCubic(q/.68f);
     }
-    static float popOpacity(float q){return ease(q/.40f);}
+    // Crisp fast onset (V1018): navy sketch reaches full clarity by 14% progress instead of looking faint/transparent.
+    static float popOpacity(float q){
+        if(q<=0f)return 0f;
+        return Math.min(1f, 0.35f + 0.65f * ease(q/.14f));
+    }
     static float popFill(float q){return ease((q-TRACE_FRACTION)/(1-TRACE_FRACTION));}
     static float scroll(LocalFinalEditPlan.Scene scene,long timeMs) {
-        // Reach a genuinely blank frame before the next scene, including the final scene.
-        return ease((timeMs-scrollStart(scene))/(float)Math.max(1,transitionMs(scene)-blankTailMs(scene)));
+        return scroll(scene, false, timeMs);
+    }
+    /** Final-scene-aware scroll curve: holds S133 cleanly at 0f instead of scrolling off to blank white. */
+    static float scroll(LocalFinalEditPlan.Scene scene,boolean isFinalScene,long timeMs) {
+        if (isFinalScene) return 0f;
+        return ease((timeMs-scrollStart(scene,false))/(float)Math.max(1,transitionMs(scene,false)-blankTailMs(scene)));
     }
     /** Whole-page scroll-off displacement {dx, dy} so the entire composition moves together. */
     static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int totalScenes,long timeMs){
         return scrollOffset(scene,scene.number-1,totalScenes,timeMs);
     }
-    /** Position-aware overload so non-consecutive previews (e.g., S1, S30, S65, S100, S133) alternate LEFT/UP properly. */
+    /** Position-aware overload so non-consecutive previews (e.g., S1, S30, S65, S100, S133) alternate LEFT/UP properly and hold the final scene. */
     static float[] scrollOffset(LocalFinalEditPlan.Scene scene,int sceneIndex,int totalScenes,long timeMs){
-        float p=scroll(scene,timeMs);
+        boolean isFinal = totalScenes > 0 && sceneIndex >= totalScenes - 1;
+        float p=scroll(scene,isFinal,timeMs);
         if(p<=0f)return new float[]{0f,0f};
         Sample4StyleProfile.TransitionType dir=Sample4StyleProfile.transitionForSceneIndex(sceneIndex,Math.max(1,totalScenes));
         if(dir==Sample4StyleProfile.TransitionType.WHOLE_PAGE_SCROLL_UP){

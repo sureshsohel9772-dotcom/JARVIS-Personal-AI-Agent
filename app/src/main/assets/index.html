@@ -2152,7 +2152,7 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const resStr = (active.width || 1920) + "×" + (active.height || 1080);
       const fpsStr = (active.fps || 30) + " FPS";
       const verCode = Number(active.previewVersionCode || 0);
-      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1017);
+      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1018);
       const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
       const engineLine = "Engine: APK " + (active.apkVersion || (verCode > 0 ? ("1.0." + verCode) : "unknown"))
         + " · Renderer " + (active.rendererVersion || active.renderMode || "unknown")
@@ -2163,8 +2163,8 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const lines = [];
       if (isLegacyPreview) {
         const legacyLabel = verCode > 0 ? ("V" + verCode) : "older";
-        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1017 render");
-        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1017 preview.");
+        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1018 render");
+        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1018 preview.");
       }
       lines.push(
         (isError ? "⚠ " : (isLegacyPreview ? "ℹ " : "✅ ")) + (note || ("Quality Preview Ready: " + active.fileName)),
@@ -2176,13 +2176,24 @@ function renderSample3DPreviewCard(preview, note, isError) {
       );
       const qr = active.qualityReport;
       if (qr) {
-        const alignDesc = qr.alignmentDescription || qr.primaryAlignmentMode || "—";
-        const exactTag = qr.exactWordSyncClaimed ? "Exact word alignment" : "Estimated / pause-assisted (honest fallback)";
+        const modeId = qr.primaryAlignmentMode || "—";
+        const alignDesc = qr.alignmentDescription || modeId;
+        const exactTag = qr.exactWordSyncClaimed
+          ? "Vosk Exact Alignment"
+          : (modeId === "HYBRID_ALIGNMENT" ? "Hybrid (Vosk + fallback)" : "Estimated / pause-assisted (honest fallback)");
         const modelStr = qr.alignmentModel ? ("Model=" + qr.alignmentModel) : "Model=None (acoustic fallback)";
-        const cacheTag = qr.alignmentCacheHit ? "CACHE HIT" : (qr.alignmentModel ? "NEW" : "FALLBACK");
+        const cacheReason = qr.cacheValidationReason || (qr.alignmentCacheHit ? "VALID" : "FALLBACK");
+        const cacheTag = qr.cacheValidated ? "CACHE VALID" : (qr.alignmentCacheHit ? ("CACHE=" + cacheReason) : cacheReason);
+        const exactWords = Number(qr.exactWordCount || 0);
+        const estWords = Number(qr.estimatedWordCount || 0);
+        const wordBreakdown = (exactWords + estWords > 0)
+          ? (exactWords + " exact (" + (qr.exactWordPercent || 0) + "%) / " + estWords + " est (" + (qr.estimatedWordPercent || 0) + "%)")
+          : "";
+        const syncErrStr = (typeof qr.avgRevealSyncErrorMs === "number" && qr.usesVoskTimestamps)
+          ? ("avg sync err=" + qr.avgRevealSyncErrorMs + "ms (max " + (qr.maxRevealSyncErrorMs || 0) + "ms)") : "";
         const exactPct = (typeof qr.exactWordRatio === "number" && qr.exactWordRatio > 0) ? (Math.round(qr.exactWordRatio * 100) + "% exact") : "";
         const confPct = (typeof qr.avgAlignmentConfidence === "number" && qr.avgAlignmentConfidence > 0) ? (Math.round(qr.avgAlignmentConfidence * 100) + "% conf") : "";
-        const qualMeta = [modelStr, cacheTag, exactPct, confPct].filter(Boolean).join(" · ");
+        const qualMeta = [modelStr, cacheTag, exactPct, confPct, wordBreakdown, syncErrStr].filter(Boolean).join(" · ");
         const driftVal = (typeof qr.measuredAvDriftMs === "number" && qr.measuredAvDriftMs >= 0) ? qr.measuredAvDriftMs : -1;
         const driftBadge = driftVal >= 0 ? (driftVal <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
         const driftStr = driftVal >= 0 ? (driftVal + "ms" + driftBadge) : "—";
@@ -2196,22 +2207,28 @@ function renderSample3DPreviewCard(preview, note, isError) {
         const thermStr = (qr.thermalStatus && qr.thermalStatus !== "UNKNOWN") ? (" | Thermal=" + qr.thermalStatus) : "";
         const memStr = (typeof qr.peakHeapMb === "number" && qr.peakHeapMb > 0) ? (qr.peakHeapMb + " MB") : "—";
         const timeStr = (typeof qr.renderDurationMs === "number" && qr.renderDurationMs > 0) ? ((qr.renderDurationMs / 1000).toFixed(1) + "s") : "—";
+        const fpsPerf = (typeof qr.renderSpeedFps === "number" && qr.renderSpeedFps > 0) ? (" | Speed=" + qr.renderSpeedFps + " fps") : "";
+        const etaStr = (typeof qr.estimatedRemainingSec === "number" && qr.estimatedRemainingSec > 0) ? (" | ETA=" + qr.estimatedRemainingSec + "s") : "";
         const freeStr = (typeof qr.freeStorageMb === "number" && qr.freeStorageMb > 0) ? (qr.freeStorageMb + " MB free") : "";
         const shortStr = (typeof qr.shortSceneCount === "number" && qr.shortSceneCount > 0) ? (" | Short=" + qr.shortSceneCount) : "";
-        lines.push("Alignment: " + alignDesc + " · " + exactTag);
+        lines.push("Alignment: " + modeId + " — " + alignDesc + " · " + exactTag);
         lines.push("Align Engine: " + qualMeta);
-        lines.push("Diagnostics: A/V drift=" + driftStr + preTrimStr + trackStr + encStr + holdStr + " | Peak mem=" + memStr + " | Render=" + timeStr + shortStr + thermStr + (freeStr ? " | " + freeStr : ""));
+        lines.push("Diagnostics: A/V drift=" + driftStr + preTrimStr + trackStr + encStr + holdStr + " | Peak mem=" + memStr + " | Render=" + timeStr + fpsPerf + etaStr + shortStr + thermStr + (freeStr ? " | " + freeStr : ""));
         if (Array.isArray(qr.scenes) && qr.scenes.length) {
           lines.push("Scene Timings (Original IDs):");
           qr.scenes.slice(0, 5).forEach(function(sc) {
             const durMs = Math.max(0, Number(sc.sceneEndMs || 0) - Number(sc.sceneStartMs || 0));
             const vo = sc.sceneStartMs + "–" + sc.sceneEndMs + "ms (" + durMs + "ms)";
+            const spoken = (sc.spokenPhraseEndMs > sc.spokenPhraseStartMs)
+              ? (" | Spoken " + sc.spokenPhraseStartMs + "–" + sc.spokenPhraseEndMs + "ms") : "";
             const icons = Array.isArray(sc.iconRevealTimestampsMs) && sc.iconRevealTimestampsMs.length
               ? sc.iconRevealTimestampsMs.join(",") + "ms" : "—";
             const texts = Array.isArray(sc.textRevealTimestampsMs) && sc.textRevealTimestampsMs.length
               ? sc.textRevealTimestampsMs.join(",") + "ms" : "—";
-            const tr = sc.transitionStartMs + "–" + sc.transitionEndMs + "ms (" + (sc.transitionDirection || "NONE") + ")";
-            lines.push("  • S" + sc.sceneNumber + " [" + (sc.alignmentConfidence || "LOW") + "] VO " + vo + " | Icons " + icons + " | Text " + texts + " | Scroll " + tr);
+            const trLabel = sc.isFinalSceneHeld ? "FINAL_HOLD" : (sc.transitionStartMs + "–" + sc.transitionEndMs + "ms (" + (sc.transitionDirection || "NONE") + ")");
+            const srcTag = sc.alignmentSource || sc.alignmentMode || "—";
+            const errTag = sc.revealSyncErrorMs > 0 ? (" err=" + sc.revealSyncErrorMs + "ms") : "";
+            lines.push("  • S" + sc.sceneNumber + " [" + srcTag + "/" + (sc.alignmentConfidence || "LOW") + errTag + "] VO " + vo + spoken + " | Icons " + icons + " | Text " + texts + " | Scroll " + trLabel);
           });
         }
       }
@@ -2319,7 +2336,7 @@ function scheduleJarvisJobPoll(projectId, jobId) {
           if (job.terminal) {
             if (job.state === "COMPLETED" && job.result && job.result.fileName) {
               const p = job.result;
-              renderSample3DPreviewCard(p, "Quality Preview Ready (V1017)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
+              renderSample3DPreviewCard(p, "Quality Preview Ready (V1018)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
             } else if (job.state === "FAILED") {
               renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + (job.error || job.detail || "Unknown error"), true);
             } else if (job.state === "CANCELLED") {
@@ -2367,10 +2384,10 @@ async function loadLatestPreviewFromDashboard(projectId) {
     }
     if (res && res.ok && res.preview && res.preview.fileName) {
       const p = res.preview;
-      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1017);
+      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1018);
       const recoveredNote = isLegacy
-        ? (p.originLabel || "Restored older preview video (not V1017)")
-        : (p.recoveredFromDisk ? "Recovered existing V1017 preview video (no rerender performed)" : "Verified V1017 Quality Preview ready");
+        ? (p.originLabel || "Restored older preview video (not V1018)")
+        : (p.recoveredFromDisk ? "Recovered existing V1018 preview video (no rerender performed)" : "Verified V1018 Quality Preview ready");
       if (!(activeJob && activeJob.jobType === "PREVIEW_SAMPLE3D")) {
         renderSample3DPreviewCard(p, recoveredNote, false);
       } else {
@@ -2671,11 +2688,11 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
         const legacyV16Note = isV17 ? "" : " (Legacy V16 — tap \"Sample 4 · सिर्फ Final Video दोबारा\" to upgrade to V17)";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1017" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1018" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
           const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
           const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";
-          const expAlign = finalVid.alignmentModel ? (" · Align=" + escapeHtmlSafe(finalVid.alignmentModel) + (finalVid.alignmentCacheHit ? " (CACHE HIT)" : "")) : "";
+          const expAlign = finalVid.alignmentModel ? (" · Align=" + escapeHtmlSafe(finalVid.alignmentModel) + (finalVid.alignmentCacheHit ? " (CACHE VALID)" : (finalVid.cacheValidationReason ? " (" + escapeHtmlSafe(finalVid.cacheValidationReason) + ")" : ""))) : "";
           lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms" + expDriftTag + expPreTrim) : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—") + expAlign);
         }
         if (isV17 && finalVid.qualitySummary) {

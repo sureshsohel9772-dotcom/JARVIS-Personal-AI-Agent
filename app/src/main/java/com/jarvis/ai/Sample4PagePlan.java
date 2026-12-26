@@ -241,13 +241,78 @@ final class Sample4PagePlan {
         return firstSettledText(scene, page, source, isFinalScene, -1L);
     }
 
+    /**
+     * Single source of truth for a beat's effective label reveal timestamp (ms),
+     * shared identically by Sample4ArtworkOverlay, Sample4PreflightScheduler,
+     * Sample4PagePlan, and Sample4EncodedVisualVerifier.
+     *
+     * Matches renderer precedence: authoritative Vosk beat timing always wins
+     * over estimated source-artwork label timings.
+     */
+    static long effectiveLabelAt(Sample4MotionPlan.Beat beat, Sample4SourceTimeline source, int beatIndex) {
+        if (beat == null) return 0L;
+        if (beat.usesVoskTiming()) return beat.labelAt;
+        if (source != null && source.labelAt != null && beatIndex >= 0 && beatIndex < source.labelAt.length) {
+            return source.labelAt[beatIndex];
+        }
+        return beat.labelAt;
+    }
+
+    /**
+     * Computes the earliest timestamp (ms) at which ANY rendered visual element
+     * (unsuppressed heading, illustration reveal, or label) can appear in a scene.
+     */
+    static long firstVisualOnsetMs(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
+                                   Sample4SourceTimeline source, long scrollMs,
+                                   boolean headingSuppressed, long[] persistedSourceRevealStarts,
+                                   long[] persistedSourceLabelAt) {
+        long effectiveScroll = Math.max(scene.start + 1L, Math.min(scene.end, scrollMs));
+        long raw = Long.MAX_VALUE;
+        if (page != null && page.heading != null && !page.heading.isEmpty() && !headingSuppressed) {
+            Sample4KeywordSelector.Selection hSel = Sample4KeywordSelector.selectHeading(page.heading, false);
+            if (!hSel.suppressed && !hSel.words.isEmpty()) {
+                raw = Math.min(raw, page.headingAt);
+            }
+        }
+        if (page != null) {
+            for (int i = 0; i < page.beats.size(); i++) {
+                Sample4MotionPlan.Beat b = page.beats.get(i);
+                long lblAt;
+                if (b.usesVoskTiming()) {
+                    lblAt = b.labelAt;
+                } else if (source != null && source.labelAt != null && i < source.labelAt.length) {
+                    lblAt = source.labelAt[i];
+                } else if (persistedSourceLabelAt != null && i < persistedSourceLabelAt.length) {
+                    lblAt = persistedSourceLabelAt[i];
+                } else {
+                    lblAt = b.labelAt;
+                }
+                raw = Math.min(raw, lblAt);
+                if (source == null && (persistedSourceRevealStarts == null || persistedSourceRevealStarts.length == 0)) {
+                    raw = Math.min(raw, b.start);
+                }
+            }
+        }
+        if (source != null && source.reveals != null) {
+            for (Sample4SourceTimeline.Reveal r : source.reveals) {
+                if (r != null) raw = Math.min(raw, r.start);
+            }
+        } else if (persistedSourceRevealStarts != null) {
+            for (long s : persistedSourceRevealStarts) {
+                if (s < Long.MAX_VALUE) raw = Math.min(raw, s);
+            }
+        }
+        if (raw == Long.MAX_VALUE) return Math.min(scene.start, lastPreScrollFrameMs(effectiveScroll));
+        return Math.max(scene.start, Math.min(raw, lastPreScrollFrameMs(effectiveScroll)));
+    }
+
     static long firstSettledText(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page, Sample4SourceTimeline source,
                                  boolean isFinalScene, long authoritativeSpeechEndMs) {
         long scroll = scrollStart(scene, isFinalScene, authoritativeSpeechEndMs);
         long first = Long.MAX_VALUE;
         if (!page.heading.isEmpty()) first = page.headingAt + labelFadeMs(scroll, page.headingAt);
         for (int i = 0; i < page.beats.size(); i++) {
-            long at = source == null ? page.beats.get(i).labelAt : source.labelAt[i];
+            long at = effectiveLabelAt(page.beats.get(i), source, i);
             first = Math.min(first, at + labelFadeMs(scroll, at));
         }
         return first;
@@ -268,7 +333,7 @@ final class Sample4PagePlan {
         if (!page.heading.isEmpty()) last = Math.max(last, page.headingAt + labelFadeMs(scroll, page.headingAt));
         for (int i = 0; i < page.beats.size(); i++) {
             Sample4MotionPlan.Beat b = page.beats.get(i);
-            long at = source == null ? b.labelAt : source.labelAt[i];
+            long at = effectiveLabelAt(b, source, i);
             last = Math.max(last, at + labelFadeMs(scroll, at));
             if (source == null) last = Math.max(last, b.fillEnd);
         }
@@ -299,18 +364,51 @@ final class Sample4PagePlan {
     /** Explicit-scroll overload shared by preflight recovery, renderer checks, and post-encode verification. */
     static List<Long> visibleCheckTimesForScroll(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
                                                  Sample4SourceTimeline source, long scrollMs) {
+        return visibleCheckTimesForScroll(scene, page, source, scrollMs, false, null);
+    }
+
+    /** Explicit-scroll overload aware of heading suppression and persisted source label timings. */
+    static List<Long> visibleCheckTimesForScroll(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
+                                                 Sample4SourceTimeline source, long scrollMs,
+                                                 boolean headingSuppressed, long[] persistedSourceLabelAt) {
         long effectiveScroll = Math.max(scene.start + 1L, Math.min(scene.end, scrollMs));
         long rawFirst = Long.MAX_VALUE;
-        if (!page.heading.isEmpty()) rawFirst = page.headingAt + labelFadeMs(effectiveScroll, page.headingAt);
+        if (!page.heading.isEmpty() && !headingSuppressed) {
+            Sample4KeywordSelector.Selection hSel = Sample4KeywordSelector.selectHeading(page.heading, false);
+            if (!hSel.suppressed && !hSel.words.isEmpty()) {
+                rawFirst = page.headingAt + labelFadeMs(effectiveScroll, page.headingAt);
+            }
+        }
         for (int i = 0; i < page.beats.size(); i++) {
-            long at = source == null ? page.beats.get(i).labelAt : source.labelAt[i];
+            Sample4MotionPlan.Beat b = page.beats.get(i);
+            long at;
+            if (b.usesVoskTiming()) {
+                at = b.labelAt;
+            } else if (source != null && source.labelAt != null && i < source.labelAt.length) {
+                at = source.labelAt[i];
+            } else if (persistedSourceLabelAt != null && i < persistedSourceLabelAt.length) {
+                at = persistedSourceLabelAt[i];
+            } else {
+                at = b.labelAt;
+            }
             rawFirst = Math.min(rawFirst, at + labelFadeMs(effectiveScroll, at));
         }
         long rawSettled = scene.start;
-        if (!page.heading.isEmpty()) rawSettled = Math.max(rawSettled, page.headingAt + labelFadeMs(effectiveScroll, page.headingAt));
+        if (!page.heading.isEmpty() && !headingSuppressed) {
+            rawSettled = Math.max(rawSettled, page.headingAt + labelFadeMs(effectiveScroll, page.headingAt));
+        }
         for (int i = 0; i < page.beats.size(); i++) {
             Sample4MotionPlan.Beat b = page.beats.get(i);
-            long at = source == null ? b.labelAt : source.labelAt[i];
+            long at;
+            if (b.usesVoskTiming()) {
+                at = b.labelAt;
+            } else if (source != null && source.labelAt != null && i < source.labelAt.length) {
+                at = source.labelAt[i];
+            } else if (persistedSourceLabelAt != null && i < persistedSourceLabelAt.length) {
+                at = persistedSourceLabelAt[i];
+            } else {
+                at = b.labelAt;
+            }
             rawSettled = Math.max(rawSettled, at + labelFadeMs(effectiveScroll, at));
             if (source == null) rawSettled = Math.max(rawSettled, b.fillEnd);
         }
@@ -319,7 +417,7 @@ final class Sample4PagePlan {
                 if (reveal != null) rawSettled = Math.max(rawSettled, reveal.end);
             }
         }
-        long first = frameAtOrAfter(rawFirst);
+        long first = rawFirst == Long.MAX_VALUE ? frameAtOrAfter(scene.start) : frameAtOrAfter(rawFirst);
         long late = frameAtOrBefore(effectiveScroll - 1L);
         if (first > late || rawSettled > late) {
             throw new IllegalArgumentException("No settled pre-scroll frame at Scene " + scene.number

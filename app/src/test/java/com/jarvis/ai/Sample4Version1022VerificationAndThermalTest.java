@@ -266,12 +266,12 @@ public class Sample4Version1022VerificationAndThermalTest {
             plan,
             Collections.singletonList("मेहनत और सही योजना से सफलता मिलती है।"),
             Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap()
-        ).withEncodedVerificationReport(vr).withPackageVersion(1524, "1.0.1524");
+        ).withEncodedVerificationReport(vr).withPackageVersion(1525, "1.0.1525");
 
         JSONObject j = qr.toJson();
-        assertEquals("V1024", j.getString("engineVersion"));
-        assertEquals(1524, j.getInt("packageVersionCode"));
-        assertEquals("1.0.1524", j.getString("packageVersionName"));
+        assertEquals("V1025", j.getString("engineVersion"));
+        assertEquals(1525, j.getInt("packageVersionCode"));
+        assertEquals("1.0.1525", j.getString("packageVersionName"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL, j.getString("timingBasis"));
         assertTrue(j.getString("verificationNote").contains("Decoded MP4 pixel inspection"));
         assertTrue(j.has("encodedVerification"));
@@ -283,9 +283,9 @@ public class Sample4Version1022VerificationAndThermalTest {
         assertTrue(j.getString("copyableReport").contains("Encoded Verify: basis=ENCODED_PIXEL_VERIFIED"));
 
         // Version, dashboard sync, V1021 render-part reuse compatibility, and selective recovery hooks.
-        assertEquals("V1024", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1024, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1524, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("V1025", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1025, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1525, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
         assertTrue(JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
         assertEquals(1024, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1024_1806000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1024_1806000000000.mp4"));
@@ -294,7 +294,7 @@ public class Sample4Version1022VerificationAndThermalTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html files must stay byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1024"));
+        assertTrue(assetHtml.contains("V17 / 1025"));
         assertTrue(assetHtml.contains("qr.encodedVerification"));
 
         String exporter = new String(Files.readAllBytes(

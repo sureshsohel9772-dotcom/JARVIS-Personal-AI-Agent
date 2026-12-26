@@ -254,7 +254,7 @@ public class Sample4Version1017AutomationAndReliabilityTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html copies must be byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1024"));
+        assertTrue(assetHtml.contains("V17 / 1025"));
         assertTrue(assetHtml.contains("getJobStatus"));
         assertTrue(assetHtml.contains("cancelJob"));
         assertTrue(assetHtml.contains("Hindi Alignment Manager"));
@@ -272,8 +272,8 @@ public class Sample4Version1017AutomationAndReliabilityTest {
             Collections.emptyMap()
         );
         JSONObject qrJson = qr.toJson();
-        assertEquals("1.0.1524", qrJson.getString("apkVersion"));
-        assertEquals(1524, qrJson.getInt("apkVersionCode"));
+        assertEquals("1.0.1525", qrJson.getString("apkVersion"));
+        assertEquals(1525, qrJson.getInt("apkVersionCode"));
         assertEquals(Sample4PagePlan.MODE, qrJson.getString("rendererVersion"));
     }
 }

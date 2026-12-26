@@ -24,6 +24,12 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private final Context ctx;
     private int verifiedParts;
     @Override public int verifiedRenderParts(){return verifiedParts;}
+    private Sample4AuthoritativeTimeline.LoadedTimeline loadedAuthTimeline=Sample4AuthoritativeTimeline.LoadedTimeline.empty();
+    private org.json.JSONObject lastAuthoritativeTimelineJson;
+    @Override public void setAuthoritativeTimeline(Sample4AuthoritativeTimeline.LoadedTimeline timeline){
+        loadedAuthTimeline=timeline!=null?timeline:Sample4AuthoritativeTimeline.LoadedTimeline.empty();
+    }
+    @Override public org.json.JSONObject authoritativeTimelineJson(){return lastAuthoritativeTimelineJson;}
     @Override public Sample4EncodedVisualVerifier.VerificationReport reverifyExistingMp4(
         File mp4,File voice,AudioInfo info,LocalFinalEditPlan plan,List<String> scripts,
         File diagnosticsDir,Cancellation cancel,Progress progress
@@ -38,17 +44,25 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         lastCalibratedColorMeta=calRes.colorMetadata;
         lastVerificationNotes.clear();
         lastVerificationNotes.add("Re-verify existing MP4 (zero re-encode): "+calRes.status
-            +(calRes.fromCache?" (CACHED)":"")+" "+calRes.diagnostic);
+            +(calRes.fromCache?" (CACHED)":"")+" "+calRes.diagnostic
+            +" | timeline="+loadedAuthTimeline.source);
         if(!calRes.passed){
             throw new IOException(Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION
                 +": Existing MP4 preserved; calibration failed: "+calRes.diagnostic);
         }
-        Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
-            plan,scripts,wordAlignments,orderedWordAlignments,timelines);
-        lastPreflightReport=preflight;
-        lastResolvedPages=preflight.resolvedPages;
-        lastResolvedScrollStarts=preflight.resolvedScrollStarts;
-        timelines=preflight.resolvedTimelines;
+        if(loadedAuthTimeline.isAuthoritative()){
+            // V1025: Consume exact Step 8 persisted schedule without re-deriving drifting cues.
+            lastResolvedPages=loadedAuthTimeline.resolvedPages;
+            lastResolvedScrollStarts=loadedAuthTimeline.resolvedScrollStarts;
+            lastPreflightReport=null;
+        }else{
+            Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
+                plan,scripts,wordAlignments,orderedWordAlignments,timelines);
+            lastPreflightReport=preflight;
+            lastResolvedPages=preflight.resolvedPages;
+            lastResolvedScrollStarts=preflight.resolvedScrollStarts;
+            timelines=preflight.resolvedTimelines;
+        }
         checkTracks(mp4,plan.duration);
         checkJoinedFrameClock(mp4,plan.duration,cancel);
         File ckStub=diagnosticsDir!=null?new File(diagnosticsDir,"existing"):null;
@@ -58,6 +72,170 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             mp4,plan,scripts,timelines,cancel,progress!=null?progress:s->{},parts,ckStub,null,Collections.emptyList());
         lastEncodedVerificationReport=vr;
         return vr;
+    }
+    @Override public Sample4EncodedVisualVerifier.VerificationReport repairAffectedParts(
+        File existingMp4,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+        LocalFinalEditPlan plan,List<Integer> affectedParts,File output,File checkpoints,
+        File normalizedDir,Cancellation cancel,Progress progress
+    )throws Exception{
+        LocalFinalVideoService.check(cancel);
+        Set<Integer> affectedSet=new TreeSet<>(affectedParts!=null?affectedParts:Collections.emptyList());
+        if(affectedSet.isEmpty())throw new IOException("No affected parts specified for selective repair");
+        File normDir=normalizedDir!=null?normalizedDir
+            :(checkpoints!=null&&checkpoints.getParentFile()!=null?new File(checkpoints.getParentFile(),"native_normalized")
+            :new File(output.getParentFile(),"native_normalized"));
+        Sample4AdaptiveArtwork.Prepared prepared=Sample4AdaptiveArtwork.prepare(
+            artwork,scripts,plan,normDir,cancel,progress,wordAlignments,orderedWordAlignments);
+        adaptiveScenes=prepared.accepted;
+        ocrWarnings=prepared.ocrWarnings;timelines=prepared.timelines;normalizations=prepared.normalizations;embeddedResults=prepared.embeddedResults;
+        Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
+            plan,scripts,wordAlignments,orderedWordAlignments,timelines);
+        lastPreflightReport=preflight;
+        lastResolvedPages=preflight.resolvedPages;
+        lastResolvedScrollStarts=preflight.resolvedScrollStarts;
+        timelines=preflight.resolvedTimelines;
+        if(!preflight.isReadyToEncode()){
+            throw new IOException("PREFLIGHT_TIMELINE_ERROR: "+preflight.remainingUnresolvedErrors+" unresolved errors: "+preflight.unresolvedDetails);
+        }
+        loadedAuthTimeline=Sample4AuthoritativeTimeline.loadFromFinalMeta(
+            new org.json.JSONObject().put("authoritativeTimeline",
+                Sample4AuthoritativeTimeline.buildJson(plan,scripts,preflight,timelines,embeddedResults,
+                    Sample4PagePlan.MODE,lastAlignmentFingerprint,
+                    qualityReport!=null?qualityReport.primaryAlignmentMode:"")),
+            sceneNumbersOf(plan));
+        lastAuthoritativeTimelineJson=Sample4AuthoritativeTimeline.buildJson(
+            plan,scripts,preflight,timelines,embeddedResults,
+            Sample4PagePlan.MODE,lastAlignmentFingerprint,
+            qualityReport!=null?qualityReport.primaryAlignmentMode:"");
+        List<File> effectiveArtwork=prepared.effectiveImages.size()==artwork.size()?prepared.effectiveImages:artwork;
+        List<SoundEffectSynthesizer.SfxCue> cues=LocalFinalVideoService.nativePageSfxCues(plan,scripts,adaptiveScenes,timelines);
+        File workDir=checkpoints!=null?checkpoints:(new File(output.getParentFile(),"selective_repair_parts"));
+        if(!workDir.isDirectory()&&!workDir.mkdirs())throw new IOException("Repair checkpoint directory unavailable");
+        AndroidDecoderCalibrator.CalibrationResult calRes=
+            AndroidDecoderCalibrator.ensureCalibrated(ctx,workDir,cancel,progress);
+        lastCalibrationStatus=calRes.status;
+        lastCalibrationPassed=calRes.passed;
+        lastCalibratedColorMeta=calRes.colorMetadata;
+        lastVerificationNotes.clear();
+        lastVerificationNotes.add("Selective repair parts="+affectedSet+" | cal="+calRes.status);
+        if(!calRes.passed){
+            throw new IOException(Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION+": "+calRes.diagnostic);
+        }
+        List<LongVideoExportPlan.Part> parts=LongVideoExportPlan.segmented(plan.duration)
+            ?LongVideoExportPlan.parts(plan)
+            :Collections.singletonList(new LongVideoExportPlan.Part(1,0L,plan.duration));
+        File folder=new File(workDir,renderClockKey(plan,scripts,parts));
+        if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("Selective repair folder unavailable");
+        File clock=makeClock(output.getParentFile()),sound=null;
+        List<EditedMediaItem> video=new ArrayList<>(parts.size());
+        lastPartsReused=0;
+        lastPartsRegenerated=0;
+        lastRecoveredScenes.clear();
+        boolean canSliceExisting=existingMp4!=null&&existingMp4.isFile()&&existingMp4.length()>0L;
+        try{
+            for(int i=0;i<parts.size();i++){
+                LongVideoExportPlan.Part part=parts.get(i);
+                boolean isLastPart=(i==parts.size()-1);
+                LocalFinalVideoService.check(cancel);
+                File cachedDest=partFile(folder,part,"mp4");
+                if(!affectedSet.contains(part.number)){
+                    if(verifiedPart(folder,part,isLastPart,cancel)){
+                        lastPartsReused++;
+                        video.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(cachedDest)))
+                            .setRemoveAudio(true).setDurationUs(part.duration()*1000L).build());
+                        progress.report("SELECTIVE_REUSED_CHECKPOINT_PART_"+part.number+"_OF_"+parts.size());
+                        continue;
+                    }
+                    if(canSliceExisting){
+                        lastPartsReused++;
+                        MediaItem slice=new MediaItem.Builder()
+                            .setUri(Uri.fromFile(existingMp4))
+                            .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(part.start)
+                                .setEndPositionMs(part.end)
+                                .build())
+                            .build();
+                        video.add(new EditedMediaItem.Builder(slice)
+                            .setRemoveAudio(true).setDurationUs(part.duration()*1000L).build());
+                        progress.report("SELECTIVE_REUSED_EXISTING_MP4_PART_"+part.number+"_OF_"+parts.size());
+                        continue;
+                    }
+                }
+                // Re-render ONLY affected (or missing unaffected) part using safe deterministic fallback.
+                thermalController.awaitSafeThermal("REPAIR_PART_"+part.number,()->LocalFinalVideoService.check(cancel),progress::report);
+                File pending=partFile(folder,part,"pending.mp4");
+                progress.report("SELECTIVE_RENDERING_PART_"+part.number+"_OF_"+parts.size());
+                try{
+                    MediaItem image=new MediaItem.Builder().setUri(Uri.fromFile(clock)).setImageDurationMs(part.duration()).build();
+                    EditedMediaItem item=new EditedMediaItem.Builder(image).setFrameRate(30).build();
+                    Sample4ArtworkOverlay overlay=new Sample4ArtworkOverlay(
+                        ctx,plan,effectiveArtwork,scripts,adaptiveScenes,timelines,ocrWarnings,embeddedResults,
+                        wordAlignments,orderedWordAlignments,lastResolvedPages,lastResolvedScrollStarts,part.start,true);
+                    Composition composition=new Composition.Builder(new EditedMediaItemSequence.Builder(Collections.singletonList(item)).build())
+                        .setEffects(new Effects(Collections.emptyList(),Collections.singletonList(new OverlayEffect(
+                            Collections.<TextureOverlay>singletonList(overlay))))).build();
+                    run(composition,pending,part.duration(),cancel,
+                        value->progress.report("REPAIR_PART_"+part.number+"_OF_"+parts.size()+"_"+value),
+                        LongVideoExportPlan.VIDEO_BITRATE,false);
+                    checkPart(pending,part,isLastPart,cancel);
+                    List<Sample4EncodedVisualVerifier.SceneVerificationResult> partRes=verifyPartScenes(pending,part,plan,scripts,timelines,cancel);
+                    if(!allScenesPassed(partRes)){
+                        throw new IOException("SELECTIVE_REPAIR_PART_FAILED: Part "+part.number+" "+summarizeFailures(partRes));
+                    }
+                    commitPart(folder,part,pending,cancel);
+                    lastPartsRegenerated++;
+                    for(Sample4EncodedVisualVerifier.SceneVerificationResult sr:partRes)lastRecoveredScenes.add(sr.sceneNumber);
+                    video.add(new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(cachedDest)))
+                        .setRemoveAudio(true).setDurationUs(part.duration()*1000L).build());
+                }finally{pending.delete();}
+                verifiedParts=i+1;
+                progress.report("LONG_VIDEO_VERIFIED_PARTS_"+verifiedParts+"_OF_"+parts.size());
+            }
+            LocalFinalVideoService.check(cancel);
+            progress.report("SELECTIVE_STITCHING_REPAIRED_MP4");
+            sound=File.createTempFile("jarvis-sfx-",".wav",output.getParentFile());
+            File masterAudio=File.createTempFile("jarvis-master-",".wav",output.getParentFile());
+            MasterAudioVideoSync.MasterTimeline master=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
+            AudioInfo sfxInfo=new AudioInfo(Math.max(info.duration,master.masterDurationMs),info.rate,info.channels);
+            try{
+                sfx(sound,plan,sfxInfo,cancel,cues);
+                MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,sfxInfo,master,cancel);
+                MediaItem masterMedia=new MediaItem.Builder()
+                    .setUri(Uri.fromFile(masterAudio))
+                    .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                        .setEndPositionMs(master.masterDurationMs).build())
+                    .build();
+                EditedMediaItem masterItem=new EditedMediaItem.Builder(masterMedia)
+                    .setRemoveVideo(true).setDurationUs(master.masterDurationUs).build();
+                boolean canTransmux=!canSliceExisting||parts.size()==1;
+                if(canSliceExisting){
+                    // Check whether all unaffected parts came from existing cached files vs clipped MP4 slices.
+                    boolean usedSlice=false;
+                    for(int i=0;i<parts.size();i++){
+                        LongVideoExportPlan.Part p=parts.get(i);
+                        if(!affectedSet.contains(p.number)&&!partFile(folder,p,"mp4").isFile()){usedSlice=true;break;}
+                    }
+                    canTransmux=!usedSlice;
+                }
+                Composition merge=new Composition.Builder(new EditedMediaItemSequence.Builder(video).build(),
+                    new EditedMediaItemSequence.Builder(masterItem).build())
+                    .setTransmuxVideo(canTransmux).build();
+                if(output.exists()&&!output.delete())throw new IOException("Cannot prepare repaired output MP4");
+                run(merge,output,plan.duration,cancel,value->progress.report("SELECTIVE_JOIN_"+value),LongVideoExportPlan.VIDEO_BITRATE,canTransmux);
+            }finally{masterAudio.delete();}
+            MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,output.getParentFile());
+            checkTracks(output,plan.duration);
+            checkJoinedFrameClock(output,plan.duration,cancel);
+            progress.report("LONG_VIDEO_VERIFYING_EVERY_ENCODED_SCENE");
+            Sample4EncodedVisualVerifier.VerificationReport vr=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,parts,folder,effectiveArtwork,cues);
+            lastEncodedVerificationReport=vr;
+            return vr;
+        }finally{clock.delete();if(sound!=null)sound.delete();}
+    }
+    private static List<Integer> sceneNumbersOf(LocalFinalEditPlan plan){
+        List<Integer> nums=new ArrayList<>(plan.scenes.size());
+        for(LocalFinalEditPlan.Scene s:plan.scenes)nums.add(s.number);
+        return nums;
     }
     private List<Integer> fallbackScenes=Collections.emptyList();
     private Set<Integer> adaptiveScenes=Collections.emptySet();
@@ -252,7 +430,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1024_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1025_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
@@ -267,6 +445,13 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         if(!preflight.isReadyToEncode()){
             throw new IOException("PREFLIGHT_TIMELINE_ERROR: "+preflight.remainingUnresolvedErrors+" unresolved errors: "+preflight.unresolvedDetails);
         }
+        lastAuthoritativeTimelineJson=Sample4AuthoritativeTimeline.buildJson(
+            plan,scripts,preflight,timelines,embeddedResults,
+            Sample4PagePlan.MODE,lastAlignmentFingerprint,
+            qualityReport!=null?qualityReport.primaryAlignmentMode:"");
+        loadedAuthTimeline=Sample4AuthoritativeTimeline.loadFromFinalMeta(
+            new org.json.JSONObject().put("authoritativeTimeline",lastAuthoritativeTimelineJson),
+            sceneNumbersOf(plan));
         progress.report("SAMPLE4_PREFLIGHT_OK_"+preflight.totalScenesValidated
             +"_CORRECTED_"+preflight.automaticallyCorrectedScenes
             +"_CLEANCUT_"+preflight.cleanCutFallbackCount);
@@ -634,6 +819,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             progress.report("LONG_VIDEO_VERIFYING_EVERY_ENCODED_SCENE");
             Sample4EncodedVisualVerifier.VerificationReport vr=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,parts,folder,artwork,cues);
             lastEncodedVerificationReport=vr;
+            if(!vr.finalMp4Verified){
+                throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK["+vr.failureClass+"]: "+vr.failedScenes.size()
+                    +" failed scene(s) across parts "+vr.affectedParts+": "+summarizeFailures(vr.failedScenes));
+            }
             progress.report("SAMPLE4_ENCODED_VERIFY_OK_"+vr.encodedPixelVerifiedScenes+"_OF_"+vr.totalScenesValidated
                 +"_REUSED_"+vr.verifiedPartsReused+"_REGEN_"+vr.partsRegenerated+"_THERMAL_"+vr.thermalPauses);
         }finally{clock.delete();if(sound!=null)sound.delete();}
@@ -723,7 +912,12 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             MasterAudioVideoSync.inspectAndAlignMp4Sync(output,master,parent);
             checkTracks(output,plan.duration);
             if(overlay instanceof Sample4ArtworkOverlay){
-                lastEncodedVerificationReport=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,null,null,null,cues);
+                Sample4EncodedVisualVerifier.VerificationReport vr=checkNativeVisuals(output,plan,scripts,timelines,cancel,progress,null,null,null,cues);
+                lastEncodedVerificationReport=vr;
+                if(!vr.finalMp4Verified){
+                    throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK["+vr.failureClass+"]: "+vr.failedScenes.size()
+                        +" failed scene(s) across parts "+vr.affectedParts+": "+summarizeFailures(vr.failedScenes));
+                }
             }
         }finally{sound.delete();masterAudio.delete();if(clock!=null)clock.delete();}
     }
@@ -801,7 +995,11 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
                 Long resScroll=lastResolvedScrollStarts.get(scene.number);
                 long scroll=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,authEnd);
-                List<Long> planned=Sample4EncodedVisualVerifier.sampleTimestampsForScene(scene,page,clock,scroll);
+                Sample4AuthoritativeTimeline.SceneSchedule sched=loadedAuthTimeline.scene(scene.number);
+                boolean headingSuppressed=loadedAuthTimeline.isHeadingSuppressed(scene.number);
+                long[] persistedLabelAt=sched!=null?sched.sourceLabelAt:null;
+                List<Long> planned=Sample4EncodedVisualVerifier.sampleTimestampsForScene(
+                    scene,page,clock,scroll,headingSuppressed,persistedLabelAt);
                 List<Long> inPart=new ArrayList<>();
                 for(long t:planned){
                     if(t>=part.start&&t<part.end)inPart.add(t);
@@ -834,6 +1032,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         int reqTotal=0,decTotal=0,exactPtsTotal=0,accPtsTotal=0,calTotal=0,visTotal=0,failTotal=0;
         List<String> notes=new ArrayList<>(lastVerificationNotes);
         List<Sample4EncodedVisualVerifier.SceneVerificationResult> allResults=new ArrayList<>(total);
+        List<Sample4EncodedVisualVerifier.SceneVerificationResult> failedScenes=new ArrayList<>();
+        boolean systemicHalted=false;
+        String systemicFailClass=Sample4EncodedVisualVerifier.FAIL_CLASS_NONE;
         File diagDir=checkpointFolder!=null&&checkpointFolder.getParentFile()!=null
             ? new File(checkpointFolder.getParentFile(),"verifier_diagnostics") : null;
         try(AndroidDecodedFrameReader reader=new AndroidDecodedFrameReader(output,0L,lastCalibratedColorMeta)){
@@ -848,12 +1049,19 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 }
                 LocalFinalVideoService.check(cancel);
                 LocalFinalEditPlan.Scene scene=plan.scenes.get(i);
+                if(progress!=null){
+                    progress.report("VERIFY_SCENE_"+scene.number+"_OF_"+total);
+                }
                 boolean isFinal=(i==total-1);
+                Sample4AuthoritativeTimeline.SceneSchedule sched=loadedAuthTimeline.scene(scene.number);
+                boolean headingSuppressed=loadedAuthTimeline.isHeadingSuppressed(scene.number);
+                long[] persistedLabelAt=sched!=null?sched.sourceLabelAt:null;
+                long[] persistedRevStarts=sched!=null?sched.sourceRevealStarts():null;
                 Sample4MotionPlan.Page preResolved=lastResolvedPages.get(scene.number);
                 Sample4MotionPlan.Page page=preResolved!=null?preResolved:Sample4MotionPlan.create(scene,scripts.get(i),
                     wordAlignments.get(scene.number),orderedWordAlignments.get(scene.number),isFinal);
                 Sample4SourceTimeline clock=clocks.get(scene.number);
-                long authEnd=Sample4PagePlan.authoritativeSpeechEnd(scene,page);
+                long authEnd=sched!=null?sched.speechEndMs:Sample4PagePlan.authoritativeSpeechEnd(scene,page);
                 Long resScroll=lastResolvedScrollStarts.get(scene.number);
                 long scroll=resScroll!=null?resScroll:Sample4PagePlan.scrollStart(scene,isFinal,authEnd);
                 boolean cleanCut=!isFinal&&scroll>=scene.end;
@@ -870,15 +1078,40 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     }
                 }
 
-                List<Long> checks=Sample4EncodedVisualVerifier.sampleTimestampsForScene(scene,page,clock,scroll);
+                long plannedOnsetMs=Sample4PagePlan.firstVisualOnsetMs(
+                    scene,page,clock,scroll,headingSuppressed,persistedRevStarts,persistedLabelAt);
+                List<Long> checks=Sample4EncodedVisualVerifier.sampleTimestampsForScene(
+                    scene,page,clock,scroll,headingSuppressed,persistedLabelAt);
                 long first=checks.isEmpty()?scene.start:checks.get(0);
                 List<Sample4EncodedVisualVerifier.FrameSampleResult> samples=new ArrayList<>(checks.size());
                 for(long t:checks){
                     LocalFinalVideoService.check(cancel);
                     samples.add(reader.readAndAnalyze(t,scene.start,scroll,cancel));
                 }
-                Sample4EncodedVisualVerifier.SceneVerificationResult res=
+                Sample4EncodedVisualVerifier.SceneVerificationResult preliminary=
                     Sample4EncodedVisualVerifier.evaluateSceneSamples(scene.number,partNum,first,scroll,samples);
+                Sample4EncodedVisualVerifier.SceneVerificationResult res;
+                if(!preliminary.passed()
+                    &&!Sample4EncodedVisualVerifier.FAIL_CLASS_PLANE_LAYOUT.equals(preliminary.failureClass)
+                    &&!Sample4EncodedVisualVerifier.STATUS_FAIL_CORRUPT_BG.equals(preliminary.status)){
+                    // V1025: Probe exact-PTS frames across [scene.start..lastPreScroll] (never MMR!)
+                    // to measure genuine visual onset vs planned reveal/narration timing.
+                    List<Long> probeTimes=Sample4EncodedVisualVerifier.onsetProbeTimestampsForScene(
+                        scene.start,scene.start,scroll,10);
+                    List<Sample4EncodedVisualVerifier.FrameSampleResult> probeSamples=new ArrayList<>(probeTimes.size());
+                    for(long pt:probeTimes){
+                        if(checks.contains(pt))continue;
+                        LocalFinalVideoService.check(cancel);
+                        probeSamples.add(reader.readAndAnalyze(pt,scene.start,scroll,cancel));
+                    }
+                    res=Sample4EncodedVisualVerifier.evaluateSceneWithOnsetAnalysis(
+                        scene.number,partNum,first,plannedOnsetMs,scroll,samples,probeSamples,
+                        loadedAuthTimeline.isAuthoritative());
+                }else{
+                    res=Sample4EncodedVisualVerifier.evaluateSceneWithOnsetAnalysis(
+                        scene.number,partNum,first,plannedOnsetMs,scroll,samples,Collections.emptyList(),
+                        loadedAuthTimeline.isAuthoritative());
+                }
                 allResults.add(res);
                 reqTotal+=res.requestedSamples;
                 decTotal+=res.decodedSamples;
@@ -892,31 +1125,52 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 }
                 if(!res.passed()){
                     unresolved++;
-                    notes.add("S"+scene.number+" ["+res.status+"/"+res.failureClass+"] "+res.diagnostic);
-                    String refNote=captureSystemicDiagnostics(output,0L,allResults,diagDir,progress);
+                    failedScenes.add(res);
+                    notes.add("S"+scene.number+" (P"+partNum+") ["+res.status+"/"+res.failureClass+"] "+res.diagnostic);
+                    // Circuit-breaker ONLY for proven systemic decoder/color-range faults (>=3 unrelated scenes).
                     Sample4EncodedVisualVerifier.SystemicFailureDiagnosis sys=
                         Sample4EncodedVisualVerifier.detectSystemicVerifierFailure(allResults);
-                    String failCode=sys.isSystemic?sys.failureClass:res.failureClass;
-                    throw new IOException("SAMPLE4_ENCODED_VISUAL_CHECK["+failCode+"]: "+res.status
-                        +" at Scene "+scene.number+" (first settled "+first+"ms; scroll "+scroll+"ms; part "+partNum
-                        +"; "+res.diagnostic+refNote+")");
-                }
-                if(Sample4EncodedVisualVerifier.STATUS_PASS_EDGE_TRANSIENT.equals(res.status)){
+                    if(sys.isSystemic){
+                        systemicHalted=true;
+                        systemicFailClass=sys.failureClass;
+                        notes.add("SYSTEMIC_HALT: "+sys.reason);
+                        break;
+                    }
+                    // Otherwise KEEP SCANNING all remaining scenes up to 133!
+                }else if(Sample4EncodedVisualVerifier.STATUS_PASS_EDGE_TRANSIENT.equals(res.status)){
                     notes.add("S"+scene.number+" [PASS_EDGE_TRANSIENT] "+res.diagnostic);
                 }
             }
         }
-        boolean fullyVerified=(unresolved==0&&total>0&&pixelVerified==total&&lastCalibrationPassed);
+        if(!failedScenes.isEmpty()){
+            String refNote=captureSystemicDiagnostics(output,0L,failedScenes,diagDir,progress);
+            if(!refNote.isEmpty())notes.add(refNote);
+        }
+        List<Integer> affectedParts=Sample4EncodedVisualVerifier.computeAffectedParts(failedScenes);
+        String topFailClass=Sample4EncodedVisualVerifier.FAIL_CLASS_NONE;
+        if(systemicHalted){
+            topFailClass=systemicFailClass;
+        }else if(!failedScenes.isEmpty()){
+            topFailClass=failedScenes.get(0).failureClass;
+            for(Sample4EncodedVisualVerifier.SceneVerificationResult fs:failedScenes){
+                if(Sample4EncodedVisualVerifier.isGenuineContentFailure(fs.failureClass)){
+                    topFailClass=fs.failureClass;
+                    break;
+                }
+            }
+        }
+        boolean fullyVerified=(unresolved==0&&total>0&&pixelVerified==total&&lastCalibrationPassed&&!systemicHalted);
         String basis=fullyVerified
             ? Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL
             : Sample4QualityReport.TIMING_BASIS_RENDERED;
         return new Sample4EncodedVisualVerifier.VerificationReport(
-            Sample4EncodedVisualVerifier.VERIFIER_VERSION,basis,total,pixelVerified,
+            Sample4EncodedVisualVerifier.VERIFIER_VERSION,basis,allResults.size(),pixelVerified,
             lastPartsReused,lastPartsRegenerated,lastRecoveredScenes.size(),
             thermalController.getPauseCount(),unresolved,fullyVerified,
             lastCalibrationStatus,lastCalibratedColorMeta.rangeBasis,
-            Sample4EncodedVisualVerifier.FAIL_CLASS_NONE,false,
-            reqTotal,decTotal,exactPtsTotal,accPtsTotal,calTotal,visTotal,failTotal,notes
+            topFailClass,systemicHalted,
+            reqTotal,decTotal,exactPtsTotal,accPtsTotal,calTotal,visTotal,failTotal,notes,
+            failedScenes,affectedParts,loadedAuthTimeline.source
         );
     }
     private static void checkTracks(File f,long duration)throws IOException{

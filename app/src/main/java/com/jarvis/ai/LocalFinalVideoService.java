@@ -53,11 +53,20 @@ final class LocalFinalVideoService {
             exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
         default int verifiedRenderParts(){return 0;}
+        default void setAuthoritativeTimeline(Sample4AuthoritativeTimeline.LoadedTimeline timeline){}
+        default JSONObject authoritativeTimelineJson(){return null;}
         default Sample4EncodedVisualVerifier.VerificationReport reverifyExistingMp4(
             File mp4,File voice,AudioInfo info,LocalFinalEditPlan plan,List<String> scripts,
             File diagnosticsDir,Cancellation cancel,Progress progress
         )throws Exception {
             throw new IOException("Re-verification of existing MP4 unavailable");
+        }
+        default Sample4EncodedVisualVerifier.VerificationReport repairAffectedParts(
+            File existingMp4,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
+            LocalFinalEditPlan plan,List<Integer> affectedParts,File output,File checkpoints,
+            File normalizedDir,Cancellation cancel,Progress progress
+        )throws Exception {
+            throw new IOException("Selective render-part recovery unavailable");
         }
         void export(List<File> clips,File audio,AudioInfo info,LocalFinalEditPlan plan,File output,Cancellation cancel,Progress progress)throws Exception;
     }
@@ -191,12 +200,29 @@ final class LocalFinalVideoService {
             alignCacheHit?loadedAlign.fingerprint():"none",
             alignCacheHit?loadedAlign.avgConfidence:0.0,alignCacheHit?loadedAlign.exactWordRatio:0.0
         );
+        // V1025: Load persisted authoritative render timeline (or honestly tag legacy V1023/V1024 reconstruction).
+        Sample4AuthoritativeTimeline.LoadedTimeline authTimeline=
+            Sample4AuthoritativeTimeline.loadFromFinalMeta(finalVid,orderedSceneNums);
+        exporter.setAuthoritativeTimeline(authTimeline);
         // Prefer exact scene timeline persisted with the existing MP4 so timestamps match frame-for-frame.
         LocalFinalEditPlan plan=planFromPersistedOrAlign(finalVid,orderedSceneNums,scripts,loadedAlign,alignCacheHit,info);
         File diagDir=repo.resolveArtifactFile(id,"artifacts/verifier_diagnostics");
         Sample4EncodedVisualVerifier.VerificationReport report=
             exporter.reverifyExistingMp4(existingMp4,voice,info,plan,scripts,diagDir,cancel,progress);
         JSONObject reportJson=report.toJson();
+        if(!report.finalMp4Verified){
+            // Persist full multi-scene diagnostic report without modifying the existing MP4 or claiming PASS.
+            repo.updateWorkflowArtifacts(id,data->{
+                JSONObject cur=data.optJSONObject("finalExportedVideo");
+                if(cur!=null&&finalVid.optString("sha256").equalsIgnoreCase(cur.optString("sha256"))){
+                    cur.put("lastReverifyReport",new JSONObject(reportJson.toString()));
+                    cur.put("lastReverifyTimelineSource",report.timelineSource);
+                    cur.put("lastReverifyAtMs",System.currentTimeMillis());
+                    data.put("finalExportedVideo",cur);
+                }
+            });
+            return reportJson;
+        }
         Sample4FinalVerificationContract.ReportCheck rc=
             Sample4FinalVerificationContract.validateEncodedReport(reportJson,n);
         if(!rc.valid)throw new IOException(rc.code+": "+rc.detail);
@@ -210,6 +236,135 @@ final class LocalFinalVideoService {
         if(!saved)throw new IOException("Could not persist re-verified metadata");
         return reportJson;
     }
+
+    /**
+     * V1025 selective render-part recovery: re-renders ONLY the affected render part(s)
+     * while preserving valid unaffected parts and keeping the existing MP4 intact until
+     * the newly stitched candidate MP4 passes ALL 133 scenes of ENCODED_PIXEL_VERIFIED.
+     */
+    JSONObject repairAffectedPartsForFinal(
+        String id,File existingMp4,JSONObject finalVid,List<Integer> affectedParts,
+        Cancellation cancel,Progress progress
+    )throws Exception{
+        check(cancel);
+        if(affectedParts==null||affectedParts.isEmpty())
+            throw new IOException("No affected render parts specified for selective recovery");
+        ProjectRepository.ProjectResult p=repo.loadProject(id);
+        if(!p.ok||p.project==null||!repo.verifyProjectAudio(id).verified)
+            throw new IOException("Original voice-over not verified");
+        JSONObject art=repo.loadWorkflowArtifacts(id);
+        if(art==null)throw new IOException("Workflow artifacts missing");
+        String sig=nativeSignature(p.project,art,Sample4PagePlan.MODE);
+        if(sig.isEmpty())throw new IOException("Missing native input signature or ordered source artwork");
+        List<File> artwork=verifiedArtwork(id,art,cancel);
+        JSONArray rows=art.optJSONArray("scenes");
+        int n=art.optInt("sceneCount",0);
+        if(n<1||rows==null||rows.length()!=n)
+            throw new IOException(Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID+": Scene artifacts incomplete");
+        List<String> scripts=new ArrayList<>(n);
+        List<Integer> orderedSceneNums=new ArrayList<>(n);
+        for(int i=0;i<n;i++){
+            check(cancel);
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||row.optInt("sceneNumber",-1)!=i+1)
+                throw new IOException(Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID+": Scene order mismatch at "+(i+1));
+            scripts.add(row.optString("scriptExcerpt"));
+            orderedSceneNums.add(i+1);
+        }
+        File voice=repo.resolveArtifactFile(id,p.project.voiceOverRelativePath);
+        if(voice==null||!voice.isFile())throw new IOException("Original voice-over missing");
+        AudioInfo info=exporter.inspect(voice);
+        Sample4WordAlignmentStore.LoadedAlignment loadedAlign=Sample4WordAlignmentStore.loadFullForProject(repo,id);
+        String alignCacheReason=loadedAlign==null?"NO_CACHE"
+            :loadedAlign.cacheValidationReason(p.project.voiceOverSha256,p.project.scriptSha256,orderedSceneNums);
+        boolean alignCacheHit="VALID".equals(alignCacheReason);
+        exporter.setWordAlignments(alignCacheHit?loadedAlign.wordSpans:Collections.emptyMap());
+        exporter.setOrderedWordAlignments(alignCacheHit?loadedAlign.orderedWords:Collections.emptyMap());
+        exporter.setAlignmentMetadata(
+            alignCacheHit?loadedAlign.modelId:"",alignCacheHit,alignCacheReason,
+            alignCacheHit?loadedAlign.fingerprint():"none",
+            alignCacheHit?loadedAlign.avgConfidence:0.0,alignCacheHit?loadedAlign.exactWordRatio:0.0
+        );
+        Sample4AuthoritativeTimeline.LoadedTimeline authTimeline=
+            Sample4AuthoritativeTimeline.loadFromFinalMeta(finalVid,orderedSceneNums);
+        exporter.setAuthoritativeTimeline(authTimeline);
+        LocalFinalEditPlan plan=planFromPersistedOrAlign(finalVid,orderedSceneNums,scripts,loadedAlign,alignCacheHit,info);
+        if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
+        File checkpoints=repo.resolveArtifactFile(id,"artifacts/native_render/"+sig);
+        File normalizedDir=repo.resolveArtifactFile(id,"artifacts/native_normalized");
+        File temp=File.createTempFile("jarvis-repair-",".mp4",cache);
+        File saved=null;
+        boolean committed=false;
+        try{
+            progress.report("SELECTIVE_REPAIR_PARTS_"+affectedParts);
+            Sample4EncodedVisualVerifier.VerificationReport report=exporter.repairAffectedParts(
+                existingMp4,artwork,scripts,voice,info,plan,affectedParts,temp,checkpoints,normalizedDir,cancel,progress);
+            JSONObject reportJson=report.toJson();
+            if(!report.finalMp4Verified){
+                return reportJson;
+            }
+            check(cancel);
+            String sha=ProjectRepository.computeSha256Hex(temp);
+            ArtifactVerifier.ArtifactCheckResult preCheck=verify(verifier,temp,sha,info.duration);
+            String name="JARVIS_Final_"+UUID.randomUUID()+".mp4";
+            try(FileInputStream in=new FileInputStream(temp)){saved=repo.saveArtifactFromStream(id,"final",name,in);}
+            ArtifactVerifier.ArtifactCheckResult savedCheck=verify(verifier,saved,sha,info.duration);
+            check(cancel);
+            JSONObject authJson=exporter.authoritativeTimelineJson();
+            JSONArray timeline=new JSONArray();
+            for(LocalFinalEditPlan.Scene scene:plan.scenes){
+                timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start)
+                    .put("endMs",scene.end).put("sourceDurationMs",scene.source)
+                    .put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
+            }
+            boolean ok=repo.updateWorkflowArtifacts(id,data->{
+                JSONObject prior=data.optJSONObject("finalExportedVideo");
+                if(prior!=null&&!name.equals(prior.optString("fileName"))){
+                    data.put("previousFinalExportedVideo",new JSONObject(prior.toString()));
+                    JSONArray history=data.optJSONArray("finalVideoHistory");
+                    if(history==null)history=new JSONArray();
+                    history.put(new JSONObject().put("fileName",prior.optString("fileName"))
+                        .put("relativePath",prior.optString("relativePath"))
+                        .put("sha256",prior.optString("sha256"))
+                        .put("renderMode",prior.optString("renderMode"))
+                        .put("durationMs",prior.optLong("durationMs"))
+                        .put("archivedAtMs",System.currentTimeMillis()));
+                    while(history.length()>5)history.remove(0);
+                    data.put("finalVideoHistory",history);
+                }
+                JSONObject meta=prior!=null?new JSONObject(prior.toString()):new JSONObject();
+                JSONObject verifiedFields=savedCheck.toJson();
+                Iterator<String> keys=verifiedFields.keys();
+                while(keys.hasNext()){String k=keys.next();meta.put(k,verifiedFields.get(k));}
+                meta.put("fileName",name)
+                    .put("relativePath","artifacts/final/"+name)
+                    .put("sha256",sha)
+                    .put("sizeBytes",savedCheck.sizeBytes)
+                    .put("width",preCheck.width)
+                    .put("height",preCheck.height)
+                    .put("durationMs",savedCheck.durationMs)
+                    .put("inputSignature",sig)
+                    .put("engineVersion",JarvisVersionInfo.ENGINE_VERSION)
+                    .put("engineVersionCode",JarvisVersionInfo.ENGINE_CODE)
+                    .put("verified",true)
+                    .put("sceneTimeline",timeline)
+                    .put("selectivelyRepairedParts",new JSONArray(affectedParts))
+                    .put("repairedFromSha256",finalVid!=null?finalVid.optString("sha256"):"")
+                    .put("verifiedAtMs",System.currentTimeMillis());
+                if(authJson!=null&&authJson.length()>0)meta.put("authoritativeTimeline",authJson);
+                Sample4FinalVerificationContract.applyVerifiedContractMigration(meta,reportJson,meta.optString("renderMode"));
+                data.put("finalExportedVideo",meta);
+            });
+            if(!ok)throw new IOException("Could not save selectively repaired final metadata");
+            committed=true;
+            if(checkpoints!=null)removeRenderCheckpoints(checkpoints);
+            return reportJson;
+        }finally{
+            temp.delete();
+            if(!committed&&saved!=null)saved.delete();
+        }
+    }
+
     private static LocalFinalEditPlan planFromPersistedOrAlign(
         JSONObject finalVid,List<Integer> orderedSceneNums,List<String> scripts,
         Sample4WordAlignmentStore.LoadedAlignment loadedAlign,boolean alignCacheHit,AudioInfo info
@@ -556,7 +711,7 @@ final class LocalFinalVideoService {
                 .put("embeddedTextHandling",embeddedHandlingJson)
                 .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
                 .put("encodedVerification",qReport!=null&&qReport.getEncodedVerificationReport()!=null?qReport.getEncodedVerificationReport().toJson():new JSONObject())
-                .put("verificationContractVersion","V1024")
+                .put("verificationContractVersion","V1025")
                 .put("qualitySummary",qReport!=null?qReport.compactSummary():"")
                 .put("peakHeapMb",pages?exporter.peakHeapMb():0L)
                 .put("measuredAvDriftMs",pages?exporter.measuredAvDriftMs():-1L)
@@ -573,6 +728,10 @@ final class LocalFinalVideoService {
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
+            if(pages){
+                JSONObject authJson=exporter.authoritativeTimelineJson();
+                if(authJson!=null&&authJson.length()>0)meta.put("authoritativeTimeline",authJson);
+            }
             boolean ok=repo.updateWorkflowArtifacts(id,data->{
                 if(cancel.cancelled()||!sig.equals(outputSignature(p.project,data,meta)))throw new JSONException("Inputs changed");
                 JSONObject prior=data.optJSONObject("finalExportedVideo");

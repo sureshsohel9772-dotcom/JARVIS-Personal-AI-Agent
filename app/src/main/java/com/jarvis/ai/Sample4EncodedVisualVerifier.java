@@ -41,10 +41,24 @@ final class Sample4EncodedVisualVerifier {
     static final String FAIL_CLASS_PLANE_LAYOUT = "DECODER_PLANE_LAYOUT_INVALID";
     static final String FAIL_CLASS_VERIFIER_SYSTEMIC = "VERIFIER_SYSTEMIC_FAILURE";
     static final String FAIL_CLASS_GENUINE_CONTENT = "GENUINE_RENDER_CONTENT_FAILURE";
+    static final String FAIL_CLASS_DELAYED_REVEAL = "DELAYED_REVEAL";
+    static final String FAIL_CLASS_TIMING_PLAN_MISMATCH = "TIMING_PLAN_MISMATCH";
 
     static final String CALIBRATION_PASS = "DECODER_CALIBRATION_PASS";
     static final String CALIBRATION_FAILED = "DECODER_CALIBRATION_FAILED";
     static final String CALIBRATION_NOT_RUN = "DECODER_CALIBRATION_NOT_RUN";
+
+    static final long DELAYED_REVEAL_TOLERANCE_MS = 180L;
+
+    static boolean isGenuineContentFailure(String failureClass) {
+        return FAIL_CLASS_GENUINE_CONTENT.equals(failureClass)
+            || FAIL_CLASS_DELAYED_REVEAL.equals(failureClass);
+    }
+
+    static boolean isRecoverableByPartRepair(String failureClass) {
+        return FAIL_CLASS_GENUINE_CONTENT.equals(failureClass)
+            || FAIL_CLASS_DELAYED_REVEAL.equals(failureClass);
+    }
 
     static final long MAX_PTS_TOLERANCE_MS = 50L; // 1.5 frames at 30 FPS
 
@@ -245,13 +259,18 @@ final class Sample4EncodedVisualVerifier {
         final int failedSamples;
         final String failureClass;
         final String colorMetadataSummary;
+        final long plannedOnsetMs;
+        final long actualOnsetMs;
+        final long onsetDelayMs;
+        final boolean usedAuthoritativeTimeline;
+        final int onsetProbeCount;
 
         SceneVerificationResult(int sceneNumber, int partNumber, long firstSettledMs, long scrollStartMs,
                                 String status, boolean pixelVerified, List<FrameSampleResult> samples,
                                 String diagnostic) {
             this(sceneNumber, partNumber, firstSettledMs, scrollStartMs, status, pixelVerified, samples,
                 diagnostic, samples == null ? 0 : samples.size(), 0, 0, 0, 0, 0, 0,
-                FAIL_CLASS_NONE, "");
+                FAIL_CLASS_NONE, "", -1L, -1L, -1L, false, 0);
         }
 
         SceneVerificationResult(int sceneNumber, int partNumber, long firstSettledMs, long scrollStartMs,
@@ -261,6 +280,21 @@ final class Sample4EncodedVisualVerifier {
                                 int acceptedPtsSamples, int colorCalibratedSamples,
                                 int visibleContentSamples, int failedSamples,
                                 String failureClass, String colorMetadataSummary) {
+            this(sceneNumber, partNumber, firstSettledMs, scrollStartMs, status, pixelVerified, samples,
+                diagnostic, requestedSamples, decodedSamples, exactPtsConfirmedSamples,
+                acceptedPtsSamples, colorCalibratedSamples, visibleContentSamples, failedSamples,
+                failureClass, colorMetadataSummary, -1L, -1L, -1L, false, 0);
+        }
+
+        SceneVerificationResult(int sceneNumber, int partNumber, long firstSettledMs, long scrollStartMs,
+                                String status, boolean pixelVerified, List<FrameSampleResult> samples,
+                                String diagnostic,
+                                int requestedSamples, int decodedSamples, int exactPtsConfirmedSamples,
+                                int acceptedPtsSamples, int colorCalibratedSamples,
+                                int visibleContentSamples, int failedSamples,
+                                String failureClass, String colorMetadataSummary,
+                                long plannedOnsetMs, long actualOnsetMs, long onsetDelayMs,
+                                boolean usedAuthoritativeTimeline, int onsetProbeCount) {
             this.sceneNumber = sceneNumber;
             this.partNumber = partNumber;
             this.firstSettledMs = firstSettledMs;
@@ -278,6 +312,51 @@ final class Sample4EncodedVisualVerifier {
             this.failedSamples = failedSamples;
             this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
             this.colorMetadataSummary = colorMetadataSummary == null ? "" : colorMetadataSummary;
+            this.plannedOnsetMs = plannedOnsetMs;
+            this.actualOnsetMs = actualOnsetMs;
+            this.onsetDelayMs = onsetDelayMs;
+            this.usedAuthoritativeTimeline = usedAuthoritativeTimeline;
+            this.onsetProbeCount = Math.max(0, onsetProbeCount);
+        }
+
+        JSONObject toFailedSceneJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("sceneNumber", sceneNumber);
+                o.put("partNumber", partNumber);
+                o.put("status", status);
+                o.put("failureClass", failureClass);
+                o.put("firstSettledMs", firstSettledMs);
+                o.put("scrollStartMs", scrollStartMs);
+                o.put("plannedOnsetMs", plannedOnsetMs);
+                o.put("actualOnsetMs", actualOnsetMs);
+                o.put("onsetDelayMs", onsetDelayMs);
+                o.put("usedAuthoritativeTimeline", usedAuthoritativeTimeline);
+                o.put("onsetProbeCount", onsetProbeCount);
+                o.put("requestedSamples", requestedSamples);
+                o.put("decodedSamples", decodedSamples);
+                o.put("exactPtsConfirmedSamples", exactPtsConfirmedSamples);
+                o.put("visibleContentSamples", visibleContentSamples);
+                o.put("diagnostic", diagnostic);
+                JSONArray sa = new JSONArray();
+                for (FrameSampleResult s : samples) {
+                    JSONObject so = new JSONObject();
+                    so.put("requestedMs", s.requestedGlobalMs);
+                    so.put("actualPtsMs", s.actualGlobalPtsMs);
+                    so.put("ptsVerified", s.ptsVerified);
+                    so.put("ptsAcceptable", s.ptsAcceptable);
+                    so.put("decoded", s.decoded);
+                    so.put("colorCalibrated", s.colorCalibrated);
+                    if (s.metrics != null) {
+                        so.put("fg", Math.round(s.metrics.foregroundFraction * 100000.0) / 100000.0);
+                        so.put("white", Math.round(s.metrics.whiteBgFraction * 10000.0) / 10000.0);
+                        so.put("visible", s.metrics.hasVisibleContent());
+                    }
+                    sa.put(so);
+                }
+                o.put("samples", sa);
+            } catch (JSONException ignored) {}
+            return o;
         }
 
         boolean passed() {
@@ -353,6 +432,9 @@ final class Sample4EncodedVisualVerifier {
         final int visibleContentSamplesTotal;
         final int failedSamplesTotal;
         final List<String> notes;
+        final List<SceneVerificationResult> failedScenes;
+        final List<Integer> affectedParts;
+        final String timelineSource;
 
         VerificationReport(String timingBasis, int totalScenesValidated, int encodedPixelVerifiedScenes,
                            int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
@@ -362,7 +444,8 @@ final class Sample4EncodedVisualVerifier {
                 verifiedPartsReused, partsRegenerated, automaticallyRecoveredScenes,
                 thermalPauses, remainingUnresolvedErrors, finalMp4Verified,
                 CALIBRATION_NOT_RUN, Sample4YuvColorConverter.BASIS_ASSUMED_UNVERIFIED,
-                FAIL_CLASS_NONE, false, 0, 0, 0, 0, 0, 0, 0, notes);
+                FAIL_CLASS_NONE, false, 0, 0, 0, 0, 0, 0, 0, notes,
+                Collections.emptyList(), Collections.emptyList(), Sample4AuthoritativeTimeline.SOURCE_MISSING);
         }
 
         VerificationReport(String verifierVersion, String timingBasis,
@@ -375,6 +458,29 @@ final class Sample4EncodedVisualVerifier {
                            int exactPtsConfirmedSamplesTotal, int acceptedPtsSamplesTotal,
                            int colorCalibratedSamplesTotal, int visibleContentSamplesTotal,
                            int failedSamplesTotal, List<String> notes) {
+            this(verifierVersion, timingBasis, totalScenesValidated, encodedPixelVerifiedScenes,
+                verifiedPartsReused, partsRegenerated, automaticallyRecoveredScenes,
+                thermalPauses, remainingUnresolvedErrors, finalMp4Verified,
+                calibrationStatus, colorRangeBasis, failureClass, systemicFailureDetected,
+                requestedSamplesTotal, decodedSamplesTotal, exactPtsConfirmedSamplesTotal,
+                acceptedPtsSamplesTotal, colorCalibratedSamplesTotal, visibleContentSamplesTotal,
+                failedSamplesTotal, notes, Collections.emptyList(), Collections.emptyList(),
+                Sample4AuthoritativeTimeline.SOURCE_MISSING);
+        }
+
+        VerificationReport(String verifierVersion, String timingBasis,
+                           int totalScenesValidated, int encodedPixelVerifiedScenes,
+                           int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
+                           int thermalPauses, int remainingUnresolvedErrors, boolean finalMp4Verified,
+                           String calibrationStatus, String colorRangeBasis,
+                           String failureClass, boolean systemicFailureDetected,
+                           int requestedSamplesTotal, int decodedSamplesTotal,
+                           int exactPtsConfirmedSamplesTotal, int acceptedPtsSamplesTotal,
+                           int colorCalibratedSamplesTotal, int visibleContentSamplesTotal,
+                           int failedSamplesTotal, List<String> notes,
+                           List<SceneVerificationResult> failedScenes,
+                           List<Integer> affectedParts,
+                           String timelineSource) {
             this.verifierVersion = verifierVersion == null ? VERIFIER_VERSION : verifierVersion;
             this.timingBasis = timingBasis == null ? Sample4QualityReport.TIMING_BASIS_PLANNED : timingBasis;
             this.totalScenesValidated = totalScenesValidated;
@@ -398,6 +504,11 @@ final class Sample4EncodedVisualVerifier {
             this.failedSamplesTotal = failedSamplesTotal;
             this.notes = notes == null ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(notes));
+            this.failedScenes = failedScenes == null ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(failedScenes));
+            this.affectedParts = affectedParts == null ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(affectedParts));
+            this.timelineSource = timelineSource == null ? Sample4AuthoritativeTimeline.SOURCE_MISSING : timelineSource;
         }
 
         JSONObject toJson() {
@@ -405,6 +516,7 @@ final class Sample4EncodedVisualVerifier {
             try {
                 o.put("verifierVersion", verifierVersion);
                 o.put("timingBasis", timingBasis);
+                o.put("timelineSource", timelineSource);
                 o.put("totalScenesValidated", totalScenesValidated);
                 o.put("encodedPixelVerifiedScenes", encodedPixelVerifiedScenes);
                 o.put("verifiedPartsReused", verifiedPartsReused);
@@ -424,6 +536,14 @@ final class Sample4EncodedVisualVerifier {
                 o.put("colorCalibratedSamples", colorCalibratedSamplesTotal);
                 o.put("visibleContentSamples", visibleContentSamplesTotal);
                 o.put("failedSamples", failedSamplesTotal);
+                o.put("failedSceneCount", failedScenes.size());
+                o.put("affectedPartCount", affectedParts.size());
+                JSONArray fArr = new JSONArray();
+                for (SceneVerificationResult fs : failedScenes) fArr.put(fs.toFailedSceneJson());
+                o.put("failedScenes", fArr);
+                JSONArray pArr = new JSONArray();
+                for (Integer pn : affectedParts) pArr.put(pn);
+                o.put("affectedParts", pArr);
                 JSONArray arr = new JSONArray();
                 for (String n : notes) arr.put(n);
                 o.put("notes", arr);
@@ -433,11 +553,14 @@ final class Sample4EncodedVisualVerifier {
 
         String toPlainTextSummary() {
             return "Encoded Verify: basis=" + timingBasis
+                + ", timeline=" + timelineSource
                 + ", verifier=" + verifierVersion
                 + ", calibration=" + calibrationStatus
                 + ", colorBasis=" + colorRangeBasis
                 + ", validated=" + totalScenesValidated
                 + ", pixelVerified=" + encodedPixelVerifiedScenes
+                + ", failedScenes=" + failedScenes.size()
+                + ", affectedParts=" + affectedParts
                 + ", samples(req=" + requestedSamplesTotal
                 + ",dec=" + decodedSamplesTotal
                 + ",ptsExact=" + exactPtsConfirmedSamplesTotal
@@ -454,6 +577,19 @@ final class Sample4EncodedVisualVerifier {
                 + ", unresolved=" + remainingUnresolvedErrors
                 + ", finalMp4=" + (finalMp4Verified ? "VERIFIED" : "UNVERIFIED");
         }
+    }
+
+    /** Returns sorted unique owning part numbers across all failed scenes. */
+    static List<Integer> computeAffectedParts(List<SceneVerificationResult> results) {
+        TreeSet<Integer> parts = new TreeSet<>();
+        if (results != null) {
+            for (SceneVerificationResult sr : results) {
+                if (sr != null && !sr.passed() && sr.partNumber > 0) {
+                    parts.add(sr.partNumber);
+                }
+            }
+        }
+        return new ArrayList<>(parts);
     }
 
     private Sample4EncodedVisualVerifier() {}
@@ -521,18 +657,43 @@ final class Sample4EncodedVisualVerifier {
      */
     static List<Long> sampleTimestampsForScene(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
                                                Sample4SourceTimeline source, long scrollMs) {
+        return sampleTimestampsForScene(scene, page, source, scrollMs, false, null);
+    }
+
+    /**
+     * Unified V1025 sampling helper aligned with Sample4ArtworkOverlay:
+     * respects heading suppression, uses Sample4PagePlan.effectiveLabelAt() so Vosk beat
+     * timing always takes precedence over estimated source-artwork label timing, and
+     * computes up to 4 settled frame-grid timestamps strictly before `scrollMs`.
+     */
+    static List<Long> sampleTimestampsForScene(LocalFinalEditPlan.Scene scene, Sample4MotionPlan.Page page,
+                                               Sample4SourceTimeline source, long scrollMs,
+                                               boolean headingSuppressed, long[] persistedSourceLabelAt) {
         long effectiveScroll = Math.max(scene.start + 1L, Math.min(scene.end, scrollMs));
-        List<Long> base = Sample4PagePlan.visibleCheckTimesForScroll(scene, page, source, effectiveScroll);
+        List<Long> base = Sample4PagePlan.visibleCheckTimesForScroll(
+            scene, page, source, effectiveScroll, headingSuppressed, persistedSourceLabelAt);
         long first = base.get(0);
         long late = Math.max(first, Sample4PagePlan.lastPreScrollFrameMs(effectiveScroll));
-        // Compute true earliest settled content frame (same math as visibleCheckTimesForScroll).
         long rawFirst = Long.MAX_VALUE;
-        if (page != null && !page.heading.isEmpty()) {
-            rawFirst = page.headingAt + Sample4PagePlan.labelFadeMs(effectiveScroll, page.headingAt);
+        if (page != null && page.heading != null && !page.heading.isEmpty() && !headingSuppressed) {
+            Sample4KeywordSelector.Selection hSel = Sample4KeywordSelector.selectHeading(page.heading, false);
+            if (!hSel.suppressed && !hSel.words.isEmpty()) {
+                rawFirst = page.headingAt + Sample4PagePlan.labelFadeMs(effectiveScroll, page.headingAt);
+            }
         }
         if (page != null) {
             for (int i = 0; i < page.beats.size(); i++) {
-                long at = source == null ? page.beats.get(i).labelAt : source.labelAt[i];
+                Sample4MotionPlan.Beat b = page.beats.get(i);
+                long at;
+                if (b.usesVoskTiming()) {
+                    at = b.labelAt;
+                } else if (source != null && source.labelAt != null && i < source.labelAt.length) {
+                    at = source.labelAt[i];
+                } else if (persistedSourceLabelAt != null && i < persistedSourceLabelAt.length) {
+                    at = persistedSourceLabelAt[i];
+                } else {
+                    at = b.labelAt;
+                }
                 rawFirst = Math.min(rawFirst, at + Sample4PagePlan.labelFadeMs(effectiveScroll, at));
             }
         }
@@ -550,6 +711,176 @@ final class Sample4EncodedVisualVerifier {
         }
         samples.add(late);
         return new ArrayList<>(samples);
+    }
+
+    /**
+     * Generates up to `maxProbes` exact 30 FPS frame timestamps spanning a scene's
+     * pre-scroll interval so exact-PTS onset probing can locate the real first visible frame.
+     */
+    static List<Long> onsetProbeTimestampsForScene(long sceneStartMs, long firstCheckMs,
+                                                   long scrollStartMs, int maxProbes) {
+        long late = Math.max(sceneStartMs, Sample4PagePlan.lastPreScrollFrameMs(scrollStartMs));
+        long start = Math.max(sceneStartMs, Math.min(firstCheckMs, late));
+        int cap = Math.max(2, Math.min(16, maxProbes));
+        TreeSet<Long> probes = new TreeSet<>();
+        if (late <= start) {
+            probes.add(late);
+            return new ArrayList<>(probes);
+        }
+        long span = late - start;
+        for (int i = 0; i < cap; i++) {
+            long raw = start + Math.round(span * (i / (double) (cap - 1)));
+            long frameAligned = Math.min(late, Math.max(sceneStartMs, Sample4PagePlan.frameAtOrAfter(raw)));
+            probes.add(frameAligned);
+        }
+        probes.add(late);
+        return new ArrayList<>(probes);
+    }
+
+    /**
+     * Evaluates a scene using initial samples plus optional exact-PTS onset probe frames.
+     * Never accepts unverified MMR timestamps (`ptsVerified == false`) as exact evidence.
+     * Distinguishes `TIMING_PLAN_MISMATCH`, `DELAYED_REVEAL`, and `GENUINE_RENDER_CONTENT_FAILURE`.
+     */
+    static SceneVerificationResult evaluateSceneWithOnsetAnalysis(
+        int sceneNumber, int partNumber,
+        long firstSettledMs, long plannedOnsetMs, long scrollStartMs,
+        List<FrameSampleResult> initialSamples,
+        List<FrameSampleResult> onsetProbeSamples,
+        boolean usedAuthoritativeTimeline
+    ) {
+        SceneVerificationResult base = evaluateSceneSamples(
+            sceneNumber, partNumber, firstSettledMs, scrollStartMs, initialSamples);
+        if (base.passed()) {
+            long firstVis = findEarliestExactVisiblePtsMs(initialSamples);
+            long delay = (firstVis >= 0L && plannedOnsetMs >= 0L) ? (firstVis - plannedOnsetMs) : -1L;
+            return new SceneVerificationResult(
+                sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+                base.status, base.pixelVerified, base.samples, base.diagnostic,
+                base.requestedSamples, base.decodedSamples, base.exactPtsConfirmedSamples,
+                base.acceptedPtsSamples, base.colorCalibratedSamples, base.visibleContentSamples,
+                base.failedSamples, base.failureClass, base.colorMetadataSummary,
+                plannedOnsetMs, firstVis, delay, usedAuthoritativeTimeline, 0
+            );
+        }
+
+        // Only analyze onset using strictly exact-PTS, calibrated decoded frames (never MMR!).
+        List<FrameSampleResult> combined = new ArrayList<>();
+        if (initialSamples != null) combined.addAll(initialSamples);
+        int probeCount = 0;
+        if (onsetProbeSamples != null) {
+            for (FrameSampleResult p : onsetProbeSamples) {
+                if (p != null) {
+                    combined.add(p);
+                    probeCount++;
+                }
+            }
+        }
+        long actualOnsetMs = findEarliestExactVisiblePtsMs(combined);
+        boolean lastPreScrollVisible = hasVisibleExactSampleNearEnd(combined, scrollStartMs);
+        long delayMs = (actualOnsetMs >= 0L && plannedOnsetMs >= 0L)
+            ? (actualOnsetMs - plannedOnsetMs) : -1L;
+
+        // If plane layout or corrupt-background systemic fault occurred, keep that classification untouched.
+        if (FAIL_CLASS_PLANE_LAYOUT.equals(base.failureClass)
+            || FAIL_CLASS_COLOR_RANGE_MISMATCH.equals(base.failureClass)
+            || STATUS_FAIL_CORRUPT_BG.equals(base.status)) {
+            return new SceneVerificationResult(
+                sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+                base.status, false, base.samples, base.diagnostic,
+                base.requestedSamples, base.decodedSamples, base.exactPtsConfirmedSamples,
+                base.acceptedPtsSamples, base.colorCalibratedSamples, base.visibleContentSamples,
+                base.failedSamples, base.failureClass, base.colorMetadataSummary,
+                plannedOnsetMs, actualOnsetMs, delayMs, usedAuthoritativeTimeline, probeCount
+            );
+        }
+
+        if (actualOnsetMs >= 0L && lastPreScrollVisible) {
+            // Later exact-PTS frames genuinely contain visible content!
+            if (!usedAuthoritativeTimeline) {
+                String diag = "TIMING_PLAN_MISMATCH: early reconstructed checks blank, exact-PTS onset="
+                    + actualOnsetMs + "ms (planned=" + plannedOnsetMs + "ms, delta=" + delayMs + "ms); "
+                    + base.diagnostic;
+                return new SceneVerificationResult(
+                    sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+                    STATUS_FAIL_MISSING_REVEAL, false, combined, diag,
+                    combined.size(), countDecoded(combined), countExactPts(combined),
+                    countAcceptedPts(combined), countCalibrated(combined), countVisible(combined),
+                    base.failedSamples, FAIL_CLASS_TIMING_PLAN_MISMATCH, base.colorMetadataSummary,
+                    plannedOnsetMs, actualOnsetMs, delayMs, false, probeCount
+                );
+            }
+            if (plannedOnsetMs >= 0L && actualOnsetMs > plannedOnsetMs + DELAYED_REVEAL_TOLERANCE_MS) {
+                String diag = "DELAYED_REVEAL: plannedOnset=" + plannedOnsetMs
+                    + "ms, actualExactOnset=" + actualOnsetMs + "ms (delay=+" + delayMs + "ms); "
+                    + base.diagnostic;
+                return new SceneVerificationResult(
+                    sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+                    STATUS_FAIL_MISSING_REVEAL, false, combined, diag,
+                    combined.size(), countDecoded(combined), countExactPts(combined),
+                    countAcceptedPts(combined), countCalibrated(combined), countVisible(combined),
+                    base.failedSamples, FAIL_CLASS_DELAYED_REVEAL, base.colorMetadataSummary,
+                    plannedOnsetMs, actualOnsetMs, delayMs, true, probeCount
+                );
+            }
+        }
+
+        String diag = base.diagnostic
+            + (actualOnsetMs >= 0L
+                ? " | actualExactOnset=" + actualOnsetMs + "ms (planned=" + plannedOnsetMs + "ms, delay=" + delayMs + "ms)"
+                : " | noVisibleExactPtsFrameInScene(probes=" + probeCount + ")");
+        return new SceneVerificationResult(
+            sceneNumber, partNumber, firstSettledMs, scrollStartMs,
+            base.status, false, combined, diag,
+            combined.size(), countDecoded(combined), countExactPts(combined),
+            countAcceptedPts(combined), countCalibrated(combined), countVisible(combined),
+            base.failedSamples, base.failureClass, base.colorMetadataSummary,
+            plannedOnsetMs, actualOnsetMs, delayMs, usedAuthoritativeTimeline, probeCount
+        );
+    }
+
+    private static long findEarliestExactVisiblePtsMs(List<FrameSampleResult> samples) {
+        long min = Long.MAX_VALUE;
+        if (samples == null) return -1L;
+        for (FrameSampleResult s : samples) {
+            if (s != null && s.decoded && s.ptsVerified && s.ptsAcceptable
+                && s.colorCalibrated && s.metrics != null
+                && s.metrics.hasValidWhiteBackground() && s.metrics.hasVisibleContent()) {
+                if (s.actualGlobalPtsMs < min) min = s.actualGlobalPtsMs;
+            }
+        }
+        return min == Long.MAX_VALUE ? -1L : min;
+    }
+
+    private static boolean hasVisibleExactSampleNearEnd(List<FrameSampleResult> samples, long scrollStartMs) {
+        if (samples == null || samples.isEmpty()) return false;
+        long late = Sample4PagePlan.lastPreScrollFrameMs(scrollStartMs);
+        long threshold = Math.max(0L, late - 600L);
+        for (FrameSampleResult s : samples) {
+            if (s != null && s.decoded && s.ptsVerified && s.ptsAcceptable
+                && s.colorCalibrated && s.actualGlobalPtsMs >= threshold
+                && s.metrics != null && s.metrics.hasValidWhiteBackground()
+                && s.metrics.hasVisibleContent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int countDecoded(List<FrameSampleResult> samples) {
+        int c = 0; for (FrameSampleResult s : samples) if (s != null && s.decoded) c++; return c;
+    }
+    private static int countExactPts(List<FrameSampleResult> samples) {
+        int c = 0; for (FrameSampleResult s : samples) if (s != null && s.decoded && s.ptsVerified) c++; return c;
+    }
+    private static int countAcceptedPts(List<FrameSampleResult> samples) {
+        int c = 0; for (FrameSampleResult s : samples) if (s != null && s.decoded && s.ptsAcceptable) c++; return c;
+    }
+    private static int countCalibrated(List<FrameSampleResult> samples) {
+        int c = 0; for (FrameSampleResult s : samples) if (s != null && s.decoded && s.colorCalibrated) c++; return c;
+    }
+    private static int countVisible(List<FrameSampleResult> samples) {
+        int c = 0; for (FrameSampleResult s : samples) if (s != null && s.decoded && s.ptsAcceptable && s.metrics != null && s.metrics.hasVisibleContent()) c++; return c;
     }
 
     /**

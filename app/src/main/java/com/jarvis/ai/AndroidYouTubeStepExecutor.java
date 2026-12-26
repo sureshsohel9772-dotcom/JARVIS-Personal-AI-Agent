@@ -618,15 +618,54 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         }
     }
 
+    static int countVerifiedImages(JSONObject art) {
+        if (art == null) return 0;
+        JSONArray images = art.optJSONArray("generatedImages");
+        if (images == null) return 0;
+        int count = 0;
+        for (int i = 0; i < images.length(); i++) {
+            JSONObject row = images.optJSONObject(i);
+            if (row != null && row.optString("sha256").matches("[0-9a-fA-F]{64}")
+                && !row.optString("relativePath").isEmpty()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    static int parseVerifySceneNumber(String action) {
+        if (action == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("VERIFY_SCENE_(\\d+)_OF_(\\d+)").matcher(action);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
+    }
+
+    static int parseVerifiedPartsCount(String action) {
+        if (action == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("VERIFIED_PARTS_(\\d+)_OF_(\\d+)").matcher(action);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
+    }
+
     private void emitStep9Diagnostic(String id, long epoch, DiagnosticsSink sink, String action,
                                      String nextAction, String lastError, int scene, int total) {
+        emitStep9Diagnostic(id, epoch, sink, action, nextAction, lastError, scene, total, -1, -1);
+    }
+
+    private void emitStep9Diagnostic(String id, long epoch, DiagnosticsSink sink, String action,
+                                     String nextAction, String lastError, int scene, int total,
+                                     int verifiedImages, int verifiedParts) {
         if (sink == null || editorEpoch.get() != epoch) return;
         TaskModels.LiveDiagnostics d = new TaskModels.LiveDiagnostics();
         d.currentAction = action != null ? action : "STEP9_VERIFYING_FINAL_MP4";
         d.currentUiScreen = "JARVIS_LOCAL_FINAL_VERIFY";
         d.expectedTargetApp = "jarvis_local_editor";
-        d.currentScene = scene;
-        d.totalScenes = total;
+        d.currentScene = Math.max(0, scene);
+        d.totalScenes = Math.max(0, total);
+        if (verifiedImages >= 0) {
+            d.verifiedImageCount = verifiedImages;
+        }
+        if (verifiedParts >= 0) {
+            d.verifiedClipCount = verifiedParts;
+        }
         d.lastError = lastError != null ? lastError : "";
         d.nextAction = nextAction != null ? nextAction : "Verify existing final MP4 and publish to Gallery";
         d.updatedAtMs = System.currentTimeMillis();
@@ -637,36 +676,109 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         JSONObject art = projectRepository.loadWorkflowArtifacts(id);
         JSONObject meta = art == null ? null : art.optJSONObject("finalExportedVideo");
         int totalScenes = art == null ? 0 : art.optInt("sceneCount", 0);
+        int verifiedImgs = countVerifiedImages(art);
+        int[] liveScene = new int[]{0};
+        int[] liveParts = new int[]{meta != null ? Math.max(0, meta.optInt("verifiedRenderParts", 0)) : 0};
 
-        // V1024: Always verify an existing local MP4 FIRST — NEVER unconditionally restart Step 8.
+        // V1025: Always verify an existing local MP4 FIRST — NEVER unconditionally restart Step 8.
         FinalVerificationResult result;
         if (meta == null) {
             emitStep9Diagnostic(id, epoch, sink, "STEP9_NO_EXISTING_FINAL_MP4_STARTING_LOCAL_EDIT",
-                "Render final 1080p MP4 from verified assets", "", 0, totalScenes);
+                "Render final 1080p MP4 from verified assets", "", 0, totalScenes, verifiedImgs, liveParts[0]);
             StepOutcome edit = executeLocalEditor(id, epoch, sink);
             if (edit.type != StepOutcome.Type.COMPLETED) return edit;
+            art = projectRepository.loadWorkflowArtifacts(id);
+            verifiedImgs = countVerifiedImages(art);
             result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
         } else {
             emitStep9Diagnostic(id, epoch, sink, "STEP9_VERIFYING_EXISTING_MP4",
                 "Validate SHA-256, input signature, scenes, encoded report, text evidence, and audio",
-                "", 0, totalScenes);
+                "", liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
             result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
 
             if (result.outcome.type != StepOutcome.Type.COMPLETED
                 && LocalFinalVideoService.SOURCE.equals(meta.optString("source"))) {
                 if (result.needsReverifyExistingMp4 && result.resolvedFile != null && result.resolvedFile.isFile()) {
-                    // Zero re-encode recovery: re-verify the existing V1023/V1024 MP4 in place and migrate metadata.
+                    // Zero re-encode recovery: re-verify ALL 133 scenes of the existing MP4 in place first.
                     emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFYING_EXISTING_MP4_NO_RERENDER",
                         "Re-verifying existing MP4 in place (" + result.errorCode + ") without re-encoding",
-                        "", 0, totalScenes);
+                        "", liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                     try {
-                        finalEditor.reverifyExistingFinal(
+                        final int fixedVerifiedImgs = verifiedImgs;
+                        JSONObject reverifyReport = finalEditor.reverifyExistingFinal(
                             id, result.resolvedFile, meta,
                             () -> editorEpoch.get() != epoch,
-                            action -> emitStep9Diagnostic(id, epoch, sink, action,
-                                "In-place encoded verification (no re-render)", "", 0, totalScenes)
+                            action -> {
+                                int sc = parseVerifySceneNumber(action);
+                                if (sc > 0) liveScene[0] = sc;
+                                int vp = parseVerifiedPartsCount(action);
+                                if (vp >= 0) liveParts[0] = vp;
+                                String nextMsg = sc > 0
+                                    ? ("Verifying Scene " + sc + "/" + totalScenes + " (no re-render)")
+                                    : "In-place encoded verification (no re-render)";
+                                emitStep9Diagnostic(id, epoch, sink, action, nextMsg, "",
+                                    liveScene[0], totalScenes, fixedVerifiedImgs, liveParts[0]);
+                            }
                         );
-                        result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+                        boolean reverifyOk = reverifyReport != null && reverifyReport.optBoolean("finalMp4Verified", false);
+                        if (reverifyOk) {
+                            liveScene[0] = totalScenes;
+                            result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+                        } else {
+                            java.util.List<Integer> affectedParts = Sample4FinalVerificationContract.extractAffectedParts(reverifyReport);
+                            String summary = Sample4FinalVerificationContract.summarizeFailedScenes(reverifyReport);
+                            String timelineSrc = reverifyReport != null ? reverifyReport.optString("timelineSource", "UNKNOWN") : "UNKNOWN";
+                            String topClass = reverifyReport != null ? reverifyReport.optString("failureClass", result.errorCode) : result.errorCode;
+                            int failedCount = reverifyReport != null ? reverifyReport.optInt("failedSceneCount", 0) : 0;
+
+                            if (Sample4FinalVerificationContract.allFailuresRecoverable(reverifyReport)) {
+                                // V1025 selective recovery: re-render ONLY confirmed affected part(s), preserving valid parts!
+                                emitStep9Diagnostic(id, epoch, sink, "STEP9_SELECTIVE_REPAIR_PARTS_" + affectedParts,
+                                    "Repairing only affected part(s) " + affectedParts + " (" + failedCount + " scene(s): " + summary + ")",
+                                    "", liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                JSONObject repairReport = finalEditor.repairAffectedPartsForFinal(
+                                    id, result.resolvedFile, meta, affectedParts,
+                                    () -> editorEpoch.get() != epoch,
+                                    action -> {
+                                        int sc = parseVerifySceneNumber(action);
+                                        if (sc > 0) liveScene[0] = sc;
+                                        int vp = parseVerifiedPartsCount(action);
+                                        if (vp >= 0) liveParts[0] = vp;
+                                        emitStep9Diagnostic(id, epoch, sink, action,
+                                            "Selective repair of part(s) " + affectedParts, "",
+                                            liveScene[0], totalScenes, fixedVerifiedImgs, liveParts[0]);
+                                    }
+                                );
+                                if (repairReport != null && repairReport.optBoolean("finalMp4Verified", false)) {
+                                    liveScene[0] = totalScenes;
+                                    result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
+                                } else {
+                                    String repairSummary = Sample4FinalVerificationContract.summarizeFailedScenes(repairReport);
+                                    String detail = "Selective repair did not verify all scenes (" + repairSummary + "); old MP4 preserved.";
+                                    emitStep9Diagnostic(id, epoch, sink, "STEP9_SELECTIVE_REPAIR_FAILED",
+                                        "Review remaining scene defects; original MP4 preserved", detail,
+                                        liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                    return StepOutcome.waitingUser(
+                                        detail,
+                                        topClass,
+                                        "पुरानी final MP4 सुरक्षित है। रिपोर्ट की गई Scenes जाँचें।"
+                                    );
+                                }
+                            } else {
+                                // Do NOT falsely re-render on TIMING_PLAN_MISMATCH or systemic decoder faults!
+                                String detail = "In-place scan checked " + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
+                                    + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc + "] "
+                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary;
+                                emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_FAILED_" + topClass,
+                                    "Inspect reported scenes/parts; existing MP4 preserved (no destructive re-render)",
+                                    detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                return StepOutcome.waitingUser(
+                                    detail,
+                                    topClass,
+                                    "पुरानी final MP4 सुरक्षित है। सभी " + failedCount + " प्रभावित Scenes की रिपोर्ट जाँचें।"
+                                );
+                            }
+                        }
                     } catch (InterruptedException e) {
                         return StepOutcome.waitingUser(
                             "Existing MP4 in-place re-verification paused; original MP4 preserved.",
@@ -681,7 +793,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                                 ? Sample4FinalVerificationContract.CODE_SCENE_ORDER_INVALID
                                 : result.errorCode);
                         emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_FAILED",
-                            "Inspect verification failure; existing MP4 preserved", msg, 0, totalScenes);
+                            "Inspect verification failure; existing MP4 preserved", msg,
+                            liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                         return StepOutcome.waitingUser(
                             "Existing MP4 re-verification failed (no re-render performed): " + msg,
                             code,
@@ -691,9 +804,11 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 } else if (result.needsFreshRender) {
                     // Only invoke Step 8 when NO MP4 file exists on disk to preserve.
                     emitStep9Diagnostic(id, epoch, sink, "STEP9_MP4_MISSING_STARTING_LOCAL_EDIT",
-                        "Final MP4 file missing on disk; rebuilding via Step 8", "", 0, totalScenes);
+                        "Final MP4 file missing on disk; rebuilding via Step 8", "", 0, totalScenes, verifiedImgs, liveParts[0]);
                     StepOutcome edit = executeLocalEditor(id, epoch, sink);
                     if (edit.type != StepOutcome.Type.COMPLETED) return edit;
+                    art = projectRepository.loadWorkflowArtifacts(id);
+                    verifiedImgs = countVerifiedImages(art);
                     result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
                 }
             }
@@ -702,7 +817,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         if (result.outcome.type != StepOutcome.Type.COMPLETED) {
             emitStep9Diagnostic(id, epoch, sink, "STEP9_VERIFICATION_BLOCKED_" + result.errorCode,
                 "Review reported verification code; existing MP4 preserved",
-                result.outcome.detail, 0, totalScenes);
+                result.outcome.detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
             return result.outcome;
         }
 
@@ -715,11 +830,14 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         String name = meta.optString("fileName");
         File file = projectRepository.resolveArtifactFile(id, meta.optString("relativePath"));
         try {
+            final int finalVerifiedImgs = verifiedImgs;
+            final int finalVerifiedParts = liveParts[0];
             LocalFinalVideoPublisher.PublishVerification published = finalPublisher.publishVerified(
                 file, name, sha,
                 () -> editorEpoch.get() != epoch,
                 action -> emitStep9Diagnostic(id, epoch, sink, action,
-                    "Publishing verified MP4 to " + LocalFinalVideoPublisher.FOLDER, "", totalScenes, totalScenes)
+                    "Publishing verified MP4 to " + LocalFinalVideoPublisher.FOLDER, "",
+                    totalScenes, totalScenes, finalVerifiedImgs, finalVerifiedParts)
             );
             boolean saved = projectRepository.updateWorkflowArtifacts(id, data -> {
                 JSONObject cur = data.optJSONObject("finalExportedVideo");
@@ -745,12 +863,13 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             emitStep9Diagnostic(id, epoch, sink,
                 published.reusedExisting ? "GALLERY_REUSED_VERIFIED" : "GALLERY_PUBLISHED_VERIFIED",
                 "Step 9 complete — video available in " + published.folder + published.displayName,
-                "", totalScenes, totalScenes);
+                "", totalScenes, totalScenes, finalVerifiedImgs, finalVerifiedParts);
             return StepOutcome.completed(result.outcome.detail + " Gallery: " + published.folder + published.displayName + modeNote);
         } catch (Exception e) {
             String errMsg = e.getMessage() != null ? e.getMessage() : "Unknown Gallery error";
             emitStep9Diagnostic(id, epoch, sink, "GALLERY_PUBLISH_FAILED",
-                "Tap Resume to retry Gallery publish (verified MP4 preserved)", errMsg, totalScenes, totalScenes);
+                "Tap Resume to retry Gallery publish (verified MP4 preserved)", errMsg,
+                totalScenes, totalScenes, verifiedImgs, liveParts[0]);
             return StepOutcome.waitingUser(
                 "Final MP4 सुरक्षित व verified है; Gallery export विफल (" + errMsg + ")",
                 Sample4FinalVerificationContract.CODE_GALLERY_PUBLISH_FAILED,
@@ -1005,7 +1124,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             );
         }
         String migrationNote = (contractToMigrate != null && contractToMigrate.needsMetadataMigration)
-            ? " [metadata migrated to V1024 contract; MP4 untouched]"
+            ? " [metadata migrated to V1025 contract; MP4 untouched]"
             : "";
         return new FinalVerificationResult(
             StepOutcome.completed(

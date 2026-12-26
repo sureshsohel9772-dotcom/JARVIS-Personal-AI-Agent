@@ -478,7 +478,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                     Collections.emptyList(), scene, b.labelAt, b.phraseEnd, scroll, script, b.offset, false, false, null
                 ));
             } else {
-                long startAt = b.usesVoskTiming() ? b.labelAt : (sourceTimeline != null ? sourceTimeline.labelAt[i] : b.labelAt);
+                long startAt = Sample4PagePlan.effectiveLabelAt(b, sourceTimeline, i);
                 prefixBlocks.add(null);
                 labelBlocks.add(layoutWords(sel.words, width, font, Math.max(54, Math.round(rowH * 0.36f)), n <= 3 && b.highlighted()));
                 wordPlans.add(Sample4WordSyncPlan.buildForPhraseWithAnchor(

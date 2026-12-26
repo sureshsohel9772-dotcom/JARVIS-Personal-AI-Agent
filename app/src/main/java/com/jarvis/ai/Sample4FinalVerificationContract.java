@@ -126,7 +126,7 @@ final class Sample4FinalVerificationContract {
         String eng = finalVid.optString("engineVersion", "");
         if ("V1023".equalsIgnoreCase(eng) || "V1024".equalsIgnoreCase(eng)
             || "V1025".equalsIgnoreCase(eng) || "V1026".equalsIgnoreCase(eng)
-            || "V1027".equalsIgnoreCase(eng)) return true;
+            || "V1027".equalsIgnoreCase(eng) || "V1028".equalsIgnoreCase(eng)) return true;
         if (finalVid.has("encodedVerification")) return true;
         JSONObject qr = finalVid.optJSONObject("sample3dQualityReport");
         if (qr != null) {
@@ -137,7 +137,8 @@ final class Sample4FinalVerificationContract {
                 || "V1024".equalsIgnoreCase(qVer)
                 || "V1025".equalsIgnoreCase(qVer)
                 || "V1026".equalsIgnoreCase(qVer)
-                || "V1027".equalsIgnoreCase(qVer)) return true;
+                || "V1027".equalsIgnoreCase(qVer)
+                || "V1028".equalsIgnoreCase(qVer)) return true;
         }
         return false;
     }
@@ -187,7 +188,8 @@ final class Sample4FinalVerificationContract {
             || verifierVer.startsWith("V1024")
             || verifierVer.startsWith("V1025")
             || verifierVer.startsWith("V1026")
-            || verifierVer.startsWith("V1027");
+            || verifierVer.startsWith("V1027")
+            || verifierVer.startsWith("V1028");
         if (strictCalibrated) {
             String cal = report.optString("calibrationStatus", "");
             if (!Sample4EncodedVisualVerifier.CALIBRATION_PASS.equals(cal)) {
@@ -300,7 +302,7 @@ final class Sample4FinalVerificationContract {
                     meta.put("sample3dQualityReport", qr);
                 }
             }
-            meta.put("verificationContractVersion", "V1027");
+            meta.put("verificationContractVersion", "V1028");
         } catch (Exception ignored) {}
     }
 

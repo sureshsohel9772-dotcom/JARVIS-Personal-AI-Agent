@@ -342,10 +342,10 @@ public class Sample4Version1026LegacyRecoveryTest {
 
     @Test
     public void versionConstantsGalleryPublisherHtmlSyncAndCheckpointsMatchV1026() throws Exception {
-        assertEquals("V1027", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1027, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1527, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1527", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1528, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1528", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals("Movies/JARVIS/", LocalFinalVideoPublisher.FOLDER);
 
@@ -353,7 +353,7 @@ public class Sample4Version1026LegacyRecoveryTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1027"));
+        assertTrue(assetHtml.contains("V17 / 1028"));
         assertTrue(assetHtml.contains("Current Verification ("));
         assertTrue(assetHtml.contains("Historical Report (superseded by "));
         assertTrue(assetHtml.contains("legacyTimelineMigration"));
@@ -362,7 +362,7 @@ public class Sample4Version1026LegacyRecoveryTest {
             new File(root, "app/src/main/java/com/jarvis/ai/AndroidLocalFinalExporter.java").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(exporterSrc.contains("sample4-long-global-v7-1021"));
-        assertTrue(exporterSrc.contains("SAMPLE3D_V17_1027_READY_"));
+        assertTrue(exporterSrc.contains("SAMPLE3D_V17_1028_READY_"));
         assertTrue(exporterSrc.contains("findReusableVerifiedPart("));
 
         String executorSrc = new String(Files.readAllBytes(

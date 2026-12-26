@@ -220,22 +220,31 @@ final class LocalFinalVideoService {
         Sample4FinalVerificationContract.ReverifyDecision decision=
             Sample4FinalVerificationContract.evaluateStep9ReverifyDecision(reportJson,n);
         if(!decision.isVerified()){
-            // Archive any stale historical PASS report (e.g. V1023) and expose current honest V1027 scan results
+            // Archive any stale historical PASS report (e.g. V1023) and expose current honest V1028 scan results
             // without modifying or deleting the existing MP4 file. Never store failureClass="NONE".
             String honestCode=decision.code;
             reportJson.put("failureClass",honestCode);
             reportJson.put("finalMp4Verified",false);
+            String ckptTag="";
+            if(report.checkpointStats!=null){
+                ckptTag=" · ckptReused="+report.checkpointStats.optInt("reusedStrictScenes",0)
+                    +" · batches="+report.checkpointStats.optInt("batchesCompleted",0);
+            }
             String currentSummary=report.encodedPixelVerifiedScenes+"/"+report.totalScenesValidated
                 +" pixelVerified · "+report.failedScenes.size()+" failed"
                 +(report.evidenceGapScenes.isEmpty()?"":(" · evidenceGaps="+report.evidenceGapScenes.size()))
                 +" · parts="+report.affectedParts+" · "+honestCode
+                +ckptTag
                 +" · timeline="+report.timelineSource;
             repo.updateWorkflowArtifacts(id,data->{
                 JSONObject cur=data.optJSONObject("finalExportedVideo");
                 if(cur!=null&&finalVid.optString("sha256").equalsIgnoreCase(cur.optString("sha256"))){
                     Sample4FinalVerificationContract.archiveHistoricalVerificationReport(
-                        cur,reportJson,JarvisVersionInfo.ENGINE_VERSION,"SUPERSEDED_BY_V1027_REVERIFY_SCAN");
+                        cur,reportJson,JarvisVersionInfo.ENGINE_VERSION,"SUPERSEDED_BY_V1028_REVERIFY_SCAN");
                     cur.put("lastReverifyReport",new JSONObject(reportJson.toString()));
+                    if(report.checkpointStats!=null){
+                        cur.put("verificationCheckpointStats",new JSONObject(report.checkpointStats.toString()));
+                    }
                     cur.put("lastReverifyTimelineSource",report.timelineSource);
                     cur.put("lastReverifyAtMs",System.currentTimeMillis());
                     cur.put("currentVerificationEngine",JarvisVersionInfo.ENGINE_VERSION);
@@ -283,12 +292,16 @@ final class LocalFinalVideoService {
             cur.put("currentVerificationFailureReason","");
             cur.put("currentVerificationSummary",currentPassSummary);
             cur.put("qualitySummary",currentPassSummary);
+            if(report.checkpointStats!=null){
+                cur.put("verificationCheckpointStats",new JSONObject(report.checkpointStats.toString()));
+            }
             cur.put("lastReverifyTimelineSource",report.timelineSource);
             cur.put("lastReverifyAtMs",System.currentTimeMillis());
             // Clear stale failure / recovery states ONLY after genuine verification success.
             cur.remove("lastReverifyReport");
             cur.remove("v1026RecoveryState");
             cur.remove("v1027RecoveryState");
+            cur.remove("v1028RecoveryState");
             cur.remove("lastVerificationError");
             cur.remove("lastVerificationErrorCode");
             Sample4FinalVerificationContract.applyVerifiedContractMigration(cur,reportJson,cur.optString("renderMode"));
@@ -809,7 +822,7 @@ final class LocalFinalVideoService {
                 .put("embeddedTextHandling",embeddedHandlingJson)
                 .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
                 .put("encodedVerification",qReport!=null&&qReport.getEncodedVerificationReport()!=null?qReport.getEncodedVerificationReport().toJson():new JSONObject())
-                .put("verificationContractVersion","V1027")
+                .put("verificationContractVersion","V1028")
                 .put("currentVerificationEngine",JarvisVersionInfo.ENGINE_VERSION)
                 .put("currentVerificationStatus",qReport!=null&&qReport.getEncodedVerificationReport()!=null&&qReport.getEncodedVerificationReport().finalMp4Verified?"VERIFIED":"UNVERIFIED")
                 .put("currentVerificationSummary",qReport!=null?qReport.compactSummary():"")

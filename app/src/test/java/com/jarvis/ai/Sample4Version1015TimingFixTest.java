@@ -240,7 +240,7 @@ public class Sample4Version1015TimingFixTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1027"));
+        assertTrue(assetHtml.contains("V17 / 1028"));
         assertTrue(assetHtml.contains("Scene Timings (Original IDs):"));
         assertTrue(assetHtml.contains("1-frame PASS"));
         assertTrue(assetHtml.contains("▶ Play Preview"));

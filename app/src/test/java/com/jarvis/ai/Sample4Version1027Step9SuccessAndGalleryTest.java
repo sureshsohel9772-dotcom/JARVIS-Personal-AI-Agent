@@ -235,10 +235,10 @@ public class Sample4Version1027Step9SuccessAndGalleryTest {
 
     @Test
     public void step9ExecutorGalleryPublisherDecoderRetryAndHtmlMatchV1027() throws Exception {
-        assertEquals("V1027", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1027, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1527, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1527", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1528, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1528", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals("Movies/JARVIS/", LocalFinalVideoPublisher.FOLDER);
 
@@ -246,7 +246,7 @@ public class Sample4Version1027Step9SuccessAndGalleryTest {
         String rootHtml = read(new File(root, "index.html"));
         String assetHtml = read(new File(root, "app/src/main/assets/index.html"));
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1027"));
+        assertTrue(assetHtml.contains("V17 / 1028"));
         assertTrue(assetHtml.contains("evCur.evidenceGapCount"));
         assertTrue(assetHtml.contains("finalVid.currentVerificationFailureReason"));
 
@@ -262,13 +262,13 @@ public class Sample4Version1027Step9SuccessAndGalleryTest {
 
         String serviceSrc = read(new File(root, "app/src/main/java/com/jarvis/ai/LocalFinalVideoService.java"));
         assertTrue(serviceSrc.contains("evaluateStep9ReverifyDecision("));
-        assertTrue(serviceSrc.contains("SUPERSEDED_BY_V1027_REVERIFY_SCAN"));
+        assertTrue(serviceSrc.contains("SUPERSEDED_BY_V1028_REVERIFY_SCAN"));
         assertTrue(serviceSrc.contains("currentVerificationFailureReason"));
         assertTrue(serviceSrc.contains("decision.normalizedPassFlag"));
 
         String readerSrc = read(new File(root, "app/src/main/java/com/jarvis/ai/AndroidDecodedFrameReader.java"));
         assertTrue("Decoder reader must retry once before falling back to MMR",
-            readerSrc.contains("releaseDecoder()") && readerSrc.contains("decodeExactFrame("));
+            readerSrc.contains("releaseDecoder()") && readerSrc.contains("decodeClusterExact("));
 
         String pubSrc = read(new File(root, "app/src/main/java/com/jarvis/ai/LocalFinalVideoPublisher.java"));
         assertTrue(pubSrc.contains("Movies/JARVIS/"));
@@ -280,7 +280,7 @@ public class Sample4Version1027Step9SuccessAndGalleryTest {
 
         String exporterSrc = read(new File(root, "app/src/main/java/com/jarvis/ai/AndroidLocalFinalExporter.java"));
         assertTrue(exporterSrc.contains("sample4-long-global-v7-1021"));
-        assertTrue(exporterSrc.contains("SAMPLE3D_V17_1027_READY_"));
+        assertTrue(exporterSrc.contains("SAMPLE3D_V17_1028_READY_"));
         assertTrue(exporterSrc.contains("evidenceGapScenes"));
 
         String taskEngineSrc = read(new File(root, "app/src/main/java/com/jarvis/ai/TaskEngine.java"));

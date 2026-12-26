@@ -231,17 +231,31 @@ final class Sample4EncodedVisualVerifier {
         final String colorMetadataSummary;
         final String failureClass;
         final double independentRefWhiteBg; // -1.0 when not sampled
+        final String decoderName;
+        final int attemptNumber;
+        final String errorDetail;
 
         FrameSampleResult(long requestedGlobalMs, long actualGlobalPtsMs,
                           boolean ptsVerified, boolean ptsAcceptable, PixelMetrics metrics) {
             this(requestedGlobalMs, actualGlobalPtsMs, ptsVerified, ptsAcceptable, metrics,
-                metrics != null && metrics.sampledPixels > 0, false, "", FAIL_CLASS_NONE, -1.0);
+                metrics != null && metrics.sampledPixels > 0, false, "", FAIL_CLASS_NONE, -1.0,
+                "", 1, "");
         }
 
         FrameSampleResult(long requestedGlobalMs, long actualGlobalPtsMs,
                           boolean ptsVerified, boolean ptsAcceptable, PixelMetrics metrics,
                           boolean decoded, boolean colorCalibrated, String colorMetadataSummary,
                           String failureClass, double independentRefWhiteBg) {
+            this(requestedGlobalMs, actualGlobalPtsMs, ptsVerified, ptsAcceptable, metrics,
+                decoded, colorCalibrated, colorMetadataSummary, failureClass, independentRefWhiteBg,
+                "", 1, "");
+        }
+
+        FrameSampleResult(long requestedGlobalMs, long actualGlobalPtsMs,
+                          boolean ptsVerified, boolean ptsAcceptable, PixelMetrics metrics,
+                          boolean decoded, boolean colorCalibrated, String colorMetadataSummary,
+                          String failureClass, double independentRefWhiteBg,
+                          String decoderName, int attemptNumber, String errorDetail) {
             this.requestedGlobalMs = requestedGlobalMs;
             this.actualGlobalPtsMs = actualGlobalPtsMs;
             this.ptsVerified = ptsVerified;
@@ -252,6 +266,9 @@ final class Sample4EncodedVisualVerifier {
             this.colorMetadataSummary = colorMetadataSummary == null ? "" : colorMetadataSummary;
             this.failureClass = failureClass == null ? FAIL_CLASS_NONE : failureClass;
             this.independentRefWhiteBg = independentRefWhiteBg;
+            this.decoderName = decoderName == null ? "" : decoderName;
+            this.attemptNumber = Math.max(1, attemptNumber);
+            this.errorDetail = errorDetail == null ? "" : errorDetail;
         }
     }
 
@@ -365,6 +382,9 @@ final class Sample4EncodedVisualVerifier {
                     so.put("ptsAcceptable", s.ptsAcceptable);
                     so.put("decoded", s.decoded);
                     so.put("colorCalibrated", s.colorCalibrated);
+                    if (!s.decoderName.isEmpty()) so.put("decoderName", s.decoderName);
+                    if (s.attemptNumber > 1) so.put("attemptNumber", s.attemptNumber);
+                    if (!s.errorDetail.isEmpty()) so.put("errorDetail", s.errorDetail);
                     if (s.metrics != null) {
                         so.put("fg", Math.round(s.metrics.foregroundFraction * 100000.0) / 100000.0);
                         so.put("white", Math.round(s.metrics.whiteBgFraction * 10000.0) / 10000.0);
@@ -375,6 +395,22 @@ final class Sample4EncodedVisualVerifier {
                 o.put("samples", sa);
             } catch (JSONException ignored) {}
             return o;
+        }
+
+        /** True iff every sample has verified exact PTS, accepted window, decoded pixels, and calibrated color. */
+        boolean hasCompleteStrictSamples() {
+            if (requestedSamples <= 0 || samples.isEmpty()) return false;
+            if (decodedSamples < requestedSamples) return false;
+            if (exactPtsConfirmedSamples < decodedSamples) return false;
+            if (acceptedPtsSamples < decodedSamples) return false;
+            if (colorCalibratedSamples < decodedSamples) return false;
+            if (failedSamples > 0) return false;
+            for (FrameSampleResult s : samples) {
+                if (!s.decoded || !s.ptsVerified || !s.ptsAcceptable || !s.colorCalibrated || s.metrics == null) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         boolean passed() {
@@ -481,6 +517,7 @@ final class Sample4EncodedVisualVerifier {
         final List<SceneVerificationResult> evidenceGapScenes;
         final List<Integer> affectedParts;
         final String timelineSource;
+        final JSONObject checkpointStats;
 
         VerificationReport(String timingBasis, int totalScenesValidated, int encodedPixelVerifiedScenes,
                            int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
@@ -551,6 +588,31 @@ final class Sample4EncodedVisualVerifier {
                            List<Integer> affectedParts,
                            String timelineSource,
                            List<SceneVerificationResult> evidenceGapScenes) {
+            this(verifierVersion, timingBasis, totalScenesValidated, encodedPixelVerifiedScenes,
+                verifiedPartsReused, partsRegenerated, automaticallyRecoveredScenes,
+                thermalPauses, remainingUnresolvedErrors, finalMp4Verified,
+                calibrationStatus, colorRangeBasis, failureClass, systemicFailureDetected,
+                requestedSamplesTotal, decodedSamplesTotal, exactPtsConfirmedSamplesTotal,
+                acceptedPtsSamplesTotal, colorCalibratedSamplesTotal, visibleContentSamplesTotal,
+                failedSamplesTotal, notes, failedScenes, affectedParts, timelineSource,
+                evidenceGapScenes, null);
+        }
+
+        VerificationReport(String verifierVersion, String timingBasis,
+                           int totalScenesValidated, int encodedPixelVerifiedScenes,
+                           int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
+                           int thermalPauses, int remainingUnresolvedErrors, boolean finalMp4Verified,
+                           String calibrationStatus, String colorRangeBasis,
+                           String failureClass, boolean systemicFailureDetected,
+                           int requestedSamplesTotal, int decodedSamplesTotal,
+                           int exactPtsConfirmedSamplesTotal, int acceptedPtsSamplesTotal,
+                           int colorCalibratedSamplesTotal, int visibleContentSamplesTotal,
+                           int failedSamplesTotal, List<String> notes,
+                           List<SceneVerificationResult> failedScenes,
+                           List<Integer> affectedParts,
+                           String timelineSource,
+                           List<SceneVerificationResult> evidenceGapScenes,
+                           JSONObject checkpointStats) {
             this.verifierVersion = verifierVersion == null ? VERIFIER_VERSION : verifierVersion;
             this.timingBasis = timingBasis == null ? Sample4QualityReport.TIMING_BASIS_PLANNED : timingBasis;
             this.totalScenesValidated = totalScenesValidated;
@@ -581,6 +643,7 @@ final class Sample4EncodedVisualVerifier {
             this.affectedParts = affectedParts == null ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(affectedParts));
             this.timelineSource = timelineSource == null ? Sample4AuthoritativeTimeline.SOURCE_MISSING : timelineSource;
+            this.checkpointStats = checkpointStats;
         }
 
         JSONObject toJson() {
@@ -623,6 +686,9 @@ final class Sample4EncodedVisualVerifier {
                 JSONArray arr = new JSONArray();
                 for (String n : notes) arr.put(n);
                 o.put("notes", arr);
+                if (checkpointStats != null && checkpointStats.length() > 0) {
+                    o.put("checkpointStats", checkpointStats);
+                }
             } catch (JSONException ignored) {}
             return o;
         }
@@ -666,6 +732,56 @@ final class Sample4EncodedVisualVerifier {
             }
         }
         return new ArrayList<>(parts);
+    }
+
+    /** V1028 adaptive batch sizing (5–10 scenes) reacting to thermal pressure and decoder recoveries. */
+    static int adaptiveBatchSize(boolean thermalElevatedOrSevere, boolean hadRecentDecoderRecovery, int cleanBatchStreak) {
+        if (thermalElevatedOrSevere || hadRecentDecoderRecovery) {
+            return Sample4VerificationCheckpointStore.MIN_BATCH_SIZE;
+        }
+        if (cleanBatchStreak >= 3) {
+            return Sample4VerificationCheckpointStore.MAX_BATCH_SIZE;
+        }
+        return Sample4VerificationCheckpointStore.DEFAULT_BATCH_SIZE;
+    }
+
+    /**
+     * Groups ascending target timestamps (ms) into sequential GOP-friendly clusters so the decoder
+     * seeks once per cluster and advances forward instead of issuing random seek+flush per sample.
+     */
+    static List<List<Long>> clusterSequentialDecodeTargets(List<Long> targetsMs, long maxGapMs) {
+        List<List<Long>> clusters = new ArrayList<>();
+        if (targetsMs == null || targetsMs.isEmpty()) return clusters;
+        TreeSet<Long> sorted = new TreeSet<>(targetsMs);
+        long gapLimit = Math.max(100L, maxGapMs);
+        List<Long> current = new ArrayList<>();
+        long prev = Long.MIN_VALUE;
+        for (long t : sorted) {
+            if (!current.isEmpty() && (t - prev) > gapLimit) {
+                clusters.add(current);
+                current = new ArrayList<>();
+            }
+            current.add(t);
+            prev = t;
+        }
+        if (!current.isEmpty()) clusters.add(current);
+        return clusters;
+    }
+
+    /** Formats a rich V1028 diagnostic line for device logs and verification reports. */
+    static String formatSampleDiagnostic(int sceneNumber, long requestedMs, long actualPtsMs,
+                                         String decoderName, int attemptNumber, String exceptionSummary,
+                                         String calibrationState, String gapReason,
+                                         int checkpointVerified, int totalScenes) {
+        return "S" + sceneNumber
+            + " req=" + requestedMs + "ms"
+            + " pts=" + actualPtsMs + "ms"
+            + " dec=" + (decoderName == null || decoderName.isEmpty() ? "unknown" : decoderName)
+            + " attempt=" + Math.max(1, attemptNumber)
+            + " cal=" + (calibrationState == null || calibrationState.isEmpty() ? "UNKNOWN" : calibrationState)
+            + " ckpt=" + checkpointVerified + "/" + totalScenes
+            + (exceptionSummary == null || exceptionSummary.isEmpty() ? "" : " err=" + exceptionSummary)
+            + (gapReason == null || gapReason.isEmpty() ? "" : " gap=" + gapReason);
     }
 
     private Sample4EncodedVisualVerifier() {}

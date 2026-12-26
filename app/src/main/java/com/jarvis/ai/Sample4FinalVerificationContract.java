@@ -124,7 +124,8 @@ final class Sample4FinalVerificationContract {
         if (finalVid == null) return false;
         if (finalVid.optInt("engineVersionCode", 0) >= 1023) return true;
         String eng = finalVid.optString("engineVersion", "");
-        if ("V1023".equalsIgnoreCase(eng) || "V1024".equalsIgnoreCase(eng) || "V1025".equalsIgnoreCase(eng)) return true;
+        if ("V1023".equalsIgnoreCase(eng) || "V1024".equalsIgnoreCase(eng)
+            || "V1025".equalsIgnoreCase(eng) || "V1026".equalsIgnoreCase(eng)) return true;
         if (finalVid.has("encodedVerification")) return true;
         JSONObject qr = finalVid.optJSONObject("sample3dQualityReport");
         if (qr != null) {
@@ -133,7 +134,8 @@ final class Sample4FinalVerificationContract {
             String qVer = qr.optString("engineVersion");
             if ("V1023".equalsIgnoreCase(qVer)
                 || "V1024".equalsIgnoreCase(qVer)
-                || "V1025".equalsIgnoreCase(qVer)) return true;
+                || "V1025".equalsIgnoreCase(qVer)
+                || "V1026".equalsIgnoreCase(qVer)) return true;
         }
         return false;
     }
@@ -181,7 +183,8 @@ final class Sample4FinalVerificationContract {
         String verifierVer = report.optString("verifierVersion", "");
         boolean strictCalibrated = verifierVer.startsWith("V1023")
             || verifierVer.startsWith("V1024")
-            || verifierVer.startsWith("V1025");
+            || verifierVer.startsWith("V1025")
+            || verifierVer.startsWith("V1026");
         if (strictCalibrated) {
             String cal = report.optString("calibrationStatus", "");
             if (!Sample4EncodedVisualVerifier.CALIBRATION_PASS.equals(cal)) {
@@ -294,7 +297,135 @@ final class Sample4FinalVerificationContract {
                     meta.put("sample3dQualityReport", qr);
                 }
             }
-            meta.put("verificationContractVersion", "V1025");
+            meta.put("verificationContractVersion", "V1026");
+        } catch (Exception ignored) {}
+    }
+
+    static final int LEGACY_TIMELINE_MAX_AUTO_RECOVERY_ATTEMPTS = 2;
+    static final String RECOVERY_ACTION_NONE = "NONE";
+    static final String RECOVERY_ACTION_REPAIR_GENUINE_DEFECT = "REPAIR_GENUINE_DEFECT";
+    static final String RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS = "REGEN_UNRESOLVED_LEGACY_PARTS";
+    static final String RECOVERY_ACTION_HALT_SYSTEMIC = "HALT_SYSTEMIC";
+
+    /**
+     * V1026 bounded automatic recovery classifier:
+     * - Returns `HALT_SYSTEMIC` on any decoder/color-range/plane-layout/systemic fault.
+     * - Returns `REPAIR_GENUINE_DEFECT` when every failed scene is confirmed genuine/delayed reveal.
+     * - Returns `REGEN_UNRESOLVED_LEGACY_PARTS` when legacy trace migration still leaves
+     *   TIMING_PLAN_MISMATCH on a non-authoritative timeline so Step 9 regenerates ONLY the
+     *   affected render parts instead of looping forever.
+     */
+    static String classifyRecoveryAction(JSONObject report) {
+        if (report == null) return RECOVERY_ACTION_NONE;
+        if (report.optBoolean("systemicFailureDetected", false)) {
+            return RECOVERY_ACTION_HALT_SYSTEMIC;
+        }
+        String topClass = report.optString("failureClass", "");
+        if (Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_COLOR_RANGE_MISMATCH.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_PLANE_LAYOUT.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_VERIFIER_SYSTEMIC.equals(topClass)) {
+            return RECOVERY_ACTION_HALT_SYSTEMIC;
+        }
+        JSONArray fs = report.optJSONArray("failedScenes");
+        if (fs == null || fs.length() == 0) return RECOVERY_ACTION_NONE;
+        if (extractAffectedParts(report).isEmpty()) return RECOVERY_ACTION_NONE;
+
+        String tlSrc = report.optString("timelineSource", Sample4AuthoritativeTimeline.SOURCE_MISSING);
+        boolean hasLegacyMismatch = false;
+        for (int i = 0; i < fs.length(); i++) {
+            JSONObject row = fs.optJSONObject(i);
+            if (row == null) return RECOVERY_ACTION_HALT_SYSTEMIC;
+            String fc = row.optString("failureClass", "");
+            if (Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION.equals(fc)
+                || Sample4EncodedVisualVerifier.FAIL_CLASS_COLOR_RANGE_MISMATCH.equals(fc)
+                || Sample4EncodedVisualVerifier.FAIL_CLASS_PLANE_LAYOUT.equals(fc)
+                || Sample4EncodedVisualVerifier.FAIL_CLASS_VERIFIER_SYSTEMIC.equals(fc)) {
+                return RECOVERY_ACTION_HALT_SYSTEMIC;
+            }
+            if (!Sample4EncodedVisualVerifier.isAutoResolvableByV1026PartRegen(fc, tlSrc)) {
+                return RECOVERY_ACTION_NONE;
+            }
+            if (Sample4EncodedVisualVerifier.FAIL_CLASS_TIMING_PLAN_MISMATCH.equals(fc)) {
+                hasLegacyMismatch = true;
+            }
+        }
+        return hasLegacyMismatch ? RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS : RECOVERY_ACTION_REPAIR_GENUINE_DEFECT;
+    }
+
+    static boolean canAutoResolveBySelectiveRegen(JSONObject report) {
+        String action = classifyRecoveryAction(report);
+        return RECOVERY_ACTION_REPAIR_GENUINE_DEFECT.equals(action)
+            || RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS.equals(action);
+    }
+
+    /**
+     * Archives an older verification report (e.g. V1023 PASS) into `historicalVerificationReports[]`
+     * before replacing top-level verification state with current V1026 evidence so stale PASS
+     * summaries are never shown as current.
+     */
+    static void archiveHistoricalVerificationReport(JSONObject meta, JSONObject currentReportToReplace,
+                                                    String supersededByVersion, String reason) {
+        if (meta == null) return;
+        try {
+            JSONObject prior = meta.optJSONObject("encodedVerification");
+            if (prior == null || prior.length() == 0) {
+                JSONObject qr = meta.optJSONObject("sample3dQualityReport");
+                prior = qr != null ? qr.optJSONObject("encodedVerification") : null;
+            }
+            if (prior == null || prior.length() == 0) return;
+            String priorVer = prior.optString("verifierVersion", meta.optString("engineVersion", "LEGACY"));
+            String priorBasis = prior.optString("timingBasis", "");
+            int priorVerified = prior.optInt("encodedPixelVerifiedScenes", -1);
+            int priorTotal = prior.optInt("totalScenesValidated", -1);
+            int priorUnresolved = prior.optInt("remainingUnresolvedErrors", -1);
+            boolean priorFinal = prior.optBoolean("finalMp4Verified", false);
+
+            JSONObject entry = new JSONObject();
+            entry.put("engineVersion", meta.optString("engineVersion", "LEGACY"));
+            entry.put("verifierVersion", priorVer);
+            entry.put("timingBasis", priorBasis);
+            entry.put("totalScenesValidated", priorTotal);
+            entry.put("encodedPixelVerifiedScenes", priorVerified);
+            entry.put("remainingUnresolvedErrors", priorUnresolved);
+            entry.put("finalMp4Verified", priorFinal);
+            entry.put("calibrationStatus", prior.optString("calibrationStatus", ""));
+            entry.put("mp4Sha256", meta.optString("sha256", ""));
+            entry.put("supersededBy", supersededByVersion != null ? supersededByVersion : JarvisVersionInfo.ENGINE_VERSION);
+            entry.put("supersededReason", reason != null ? reason : "REPLACED_BY_CURRENT_VERIFICATION");
+            entry.put("supersededAtMs", System.currentTimeMillis());
+
+            JSONArray history = meta.optJSONArray("historicalVerificationReports");
+            if (history == null) history = new JSONArray();
+            // Avoid duplicating identical archived snapshots across consecutive runs.
+            boolean dup = false;
+            if (history.length() > 0) {
+                JSONObject last = history.optJSONObject(history.length() - 1);
+                if (last != null
+                    && priorVer.equals(last.optString("verifierVersion"))
+                    && priorVerified == last.optInt("encodedPixelVerifiedScenes", -2)
+                    && priorUnresolved == last.optInt("remainingUnresolvedErrors", -2)
+                    && priorFinal == last.optBoolean("finalMp4Verified", !priorFinal)
+                    && meta.optString("sha256", "").equals(last.optString("mp4Sha256"))) {
+                    dup = true;
+                }
+            }
+            if (!dup) {
+                history.put(entry);
+                while (history.length() > 6) history.remove(0);
+                meta.put("historicalVerificationReports", history);
+            }
+            if (currentReportToReplace != null && currentReportToReplace.length() > 0) {
+                meta.put("encodedVerification", new JSONObject(currentReportToReplace.toString()));
+                meta.put("currentVerificationEngine", JarvisVersionInfo.ENGINE_VERSION);
+                meta.put("currentVerificationAtMs", System.currentTimeMillis());
+                JSONObject qr = meta.optJSONObject("sample3dQualityReport");
+                if (qr != null) {
+                    qr.put("encodedVerification", new JSONObject(currentReportToReplace.toString()));
+                    qr.put("supersededEngineVersion", meta.optString("engineVersion", "LEGACY"));
+                    meta.put("sample3dQualityReport", qr);
+                }
+            }
         } catch (Exception ignored) {}
     }
 

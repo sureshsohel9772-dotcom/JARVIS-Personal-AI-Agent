@@ -2153,11 +2153,11 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const resStr = (active.width || 1920) + "×" + (active.height || 1080);
       const fpsStr = (active.fps || 30) + " FPS";
       const verCode = Number(active.previewVersionCode || 0);
-      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1025);
+      const isLegacyPreview = Boolean(active.isRestoredLegacy) || (verCode > 0 && verCode < 1026);
       const verifyLabel = active.verified === false ? "Unverified" : (active.recoveredFromDisk ? "Verified (Recovered from disk)" : (active.recoveredFromRestart ? "Verified (Restored)" : "Verified"));
       const pkgVer = active.packageVersionName || active.apkVersion || (verCode > 0 ? ("1.0." + verCode) : "unknown");
       const pkgCode = active.packageVersionCode || active.apkVersionCode || "";
-      const engVer = active.engineVersion || (verCode >= 1025 ? "V1025" : (verCode > 0 ? ("V" + verCode) : "unknown"));
+      const engVer = active.engineVersion || (verCode >= 1026 ? "V1026" : (verCode > 0 ? ("V" + verCode) : "unknown"));
       const engineLine = "Engine: " + engVer + " · Package: " + pkgVer + (pkgCode ? (" (code " + pkgCode + ")") : "")
         + " · Renderer " + (active.rendererVersion || active.renderMode || "unknown")
         + (active.jobId ? (" · Job " + active.jobId) : "");
@@ -2167,8 +2167,8 @@ function renderSample3DPreviewCard(preview, note, isError) {
       const lines = [];
       if (isLegacyPreview) {
         const legacyLabel = verCode > 0 ? ("V" + verCode) : "older";
-        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1025 render");
-        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1025 preview.");
+        lines.push("⚠ Restored old " + legacyLabel + " preview — NOT a V1026 render");
+        lines.push("Tap \"Sample 3D · Quality Preview\" above to render a fresh V1026 preview.");
       }
       lines.push(
         (isError ? "⚠ " : (isLegacyPreview ? "ℹ " : "✅ ")) + (note || ("Quality Preview Ready: " + active.fileName)),
@@ -2240,7 +2240,9 @@ function renderSample3DPreviewCard(preview, note, isError) {
           lines.push("Encoded Verify: basis=" + (ev.timingBasis || "PLANNED_TIMELINE_ONLY")
             + " · cal=" + (ev.calibrationStatus || "NOT_RUN")
             + " · color=" + (ev.colorRangeBasis || "UNVERIFIED")
+            + " · timeline=" + (ev.timelineSource || "UNKNOWN")
             + " · pixelVerified=" + (ev.encodedPixelVerifiedScenes || 0) + "/" + ev.totalScenesValidated
+            + (ev.failedSceneCount > 0 ? (" · failed=" + ev.failedSceneCount + (Array.isArray(ev.affectedParts) && ev.affectedParts.length ? (" (parts=" + ev.affectedParts.join(",") + ")") : "")) : "")
             + " · reusedParts=" + (ev.verifiedPartsReused || 0)
             + " · regenParts=" + (ev.partsRegenerated || 0)
             + " · autoRecovered=" + (ev.automaticallyRecoveredScenes || 0)
@@ -2380,7 +2382,7 @@ function scheduleJarvisJobPoll(projectId, jobId) {
           if (job.terminal) {
             if (job.state === "COMPLETED" && job.result && job.result.fileName) {
               const p = job.result;
-              renderSample3DPreviewCard(p, "Quality Preview Ready (V1025)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
+              renderSample3DPreviewCard(p, "Quality Preview Ready (V1026)" + (p.qualitySummary ? " · " + p.qualitySummary : ""), false);
             } else if (job.state === "FAILED") {
               renderSample3DPreviewCard(window.__jarvisLastPreview, "Preview विफल: " + (job.error || job.detail || "Unknown error"), true);
             } else if (job.state === "CANCELLED") {
@@ -2428,10 +2430,10 @@ async function loadLatestPreviewFromDashboard(projectId) {
     }
     if (res && res.ok && res.preview && res.preview.fileName) {
       const p = res.preview;
-      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1025);
+      const isLegacy = Boolean(p.isRestoredLegacy) || (Number(p.previewVersionCode || 0) > 0 && Number(p.previewVersionCode) < 1026);
       const recoveredNote = isLegacy
-        ? (p.originLabel || "Restored older preview video (not V1025)")
-        : (p.recoveredFromDisk ? "Recovered existing V1025 preview video (no rerender performed)" : "Verified V1025 Quality Preview ready");
+        ? (p.originLabel || "Restored older preview video (not V1026)")
+        : (p.recoveredFromDisk ? "Recovered existing V1026 preview video (no rerender performed)" : "Verified V1026 Quality Preview ready");
       if (!(activeJob && activeJob.jobType === "PREVIEW_SAMPLE3D")) {
         renderSample3DPreviewCard(p, recoveredNote, false);
       } else {
@@ -2764,15 +2766,44 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
       if (finalVid && ["SAMPLE4_NATIVE_SKETCH_V16", "SAMPLE4_NATIVE_SKETCH_V17"].includes(finalVid.renderMode)) {
         const isV17 = finalVid.renderMode === "SAMPLE4_NATIVE_SKETCH_V17";
         const legacyV16Note = isV17 ? "" : " (Legacy V16 — tap \"Sample 4 · सिर्फ Final Video दोबारा\" to upgrade to V17)";
-        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1025" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
+        lines.push("• Sample 3D (" + (isV17 ? "V17 / 1026" : "V16") + "): Poppins Bold 700 · Navy #15365B → Cyan #008EAF · " + (isV17 ? "semantic Hindi phrases (+15–20% scale, content-aware layout)" : "max 5 Hindi words") + " · L→R word scroll-in · whole-page L/Up transitions + final hold · " + escapeHtmlSafe(finalVid.wordSyncAlignmentMode || "ACOUSTIC_PAUSE_ASSISTED_WORD_TIMING") + legacyV16Note);
         if (isV17 && (finalVid.measuredAvDriftMs >= 0 || finalVid.peakHeapMb > 0 || finalVid.alignmentModel)) {
           const expDriftTag = finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs <= 34 ? " (1-frame PASS ≤33ms)" : " (target ≤33ms WARN)") : "";
           const expPreTrim = (finalVid.rawPreTrimDriftMs >= 0 && finalVid.aacTrimmedPackets > 0) ? (" [pre-trim " + finalVid.rawPreTrimDriftMs + "ms, trimmed " + finalVid.aacTrimmedPackets + " pkts]") : "";
           const expAlign = finalVid.alignmentModel ? (" · Align=" + escapeHtmlSafe(finalVid.alignmentModel) + (finalVid.alignmentCacheHit ? " (CACHE VALID)" : (finalVid.cacheValidationReason ? " (" + escapeHtmlSafe(finalVid.cacheValidationReason) + ")" : ""))) : "";
           lines.push("• Export Diagnostics: A/V drift=" + (finalVid.measuredAvDriftMs >= 0 ? (finalVid.measuredAvDriftMs + "ms" + expDriftTag + expPreTrim) : "—") + " · Peak mem=" + (finalVid.peakHeapMb > 0 ? (finalVid.peakHeapMb + " MB") : "—") + expAlign);
         }
-        if (isV17 && finalVid.qualitySummary) {
-          lines.push("• Quality Report: " + escapeHtmlSafe(finalVid.qualitySummary));
+        if (isV17) {
+          const curEng = finalVid.currentVerificationEngine || finalVid.engineVersion || "V1026";
+          const curStatus = finalVid.currentVerificationStatus || (finalVid.encodedVerification && finalVid.encodedVerification.finalMp4Verified ? "VERIFIED" : "");
+          const curSummary = finalVid.currentVerificationSummary || finalVid.qualitySummary || "";
+          if (curSummary) {
+            lines.push("• Current Verification (" + escapeHtmlSafe(curEng) + (curStatus ? (" · " + escapeHtmlSafe(curStatus)) : "") + "): " + escapeHtmlSafe(curSummary));
+          }
+          const evCur = finalVid.encodedVerification || (finalVid.sample3dQualityReport && finalVid.sample3dQualityReport.encodedVerification);
+          if (evCur && typeof evCur.totalScenesValidated === "number") {
+            lines.push("• Encoded Scan: basis=" + escapeHtmlSafe(evCur.timingBasis || "UNKNOWN")
+              + " · timeline=" + escapeHtmlSafe(evCur.timelineSource || "UNKNOWN")
+              + " · pixelVerified=" + escapeHtmlSafe(String(evCur.encodedPixelVerifiedScenes || 0)) + "/" + escapeHtmlSafe(String(evCur.totalScenesValidated))
+              + (evCur.failedSceneCount > 0 ? (" · failed=" + escapeHtmlSafe(String(evCur.failedSceneCount))) : "")
+              + (Array.isArray(evCur.affectedParts) && evCur.affectedParts.length ? (" · affectedParts=" + escapeHtmlSafe(evCur.affectedParts.join(","))) : "")
+              + " · reusedParts=" + escapeHtmlSafe(String(evCur.verifiedPartsReused || 0))
+              + " · regenParts=" + escapeHtmlSafe(String(evCur.partsRegenerated || 0)));
+          }
+          if (finalVid.legacyTimelineMigration && finalVid.legacyTimelineMigration.source) {
+            lines.push("• Legacy Timeline Migration: " + escapeHtmlSafe(finalVid.legacyTimelineMigration.source)
+              + " · tracedScenes=" + escapeHtmlSafe(String(finalVid.legacyTimelineMigration.tracedScenesCount || 0)));
+          }
+          if (Array.isArray(finalVid.historicalVerificationReports) && finalVid.historicalVerificationReports.length) {
+            const hist = finalVid.historicalVerificationReports[finalVid.historicalVerificationReports.length - 1];
+            const hVer = hist.verifierVersion || hist.engineVersion || "LEGACY";
+            const hStatus = hist.finalMp4Verified ? "PASS" : "FAIL";
+            lines.push("• Historical Report (superseded by " + escapeHtmlSafe(hist.supersededBy || curEng) + "): "
+              + escapeHtmlSafe(hVer) + " " + hStatus + " ("
+              + escapeHtmlSafe(String(hist.encodedPixelVerifiedScenes >= 0 ? hist.encodedPixelVerifiedScenes : "?")) + "/"
+              + escapeHtmlSafe(String(hist.totalScenesValidated >= 0 ? hist.totalScenesValidated : "?")) + " "
+              + escapeHtmlSafe(hist.timingBasis || "") + ")");
+          }
         }
         if (Array.isArray(finalVid.embeddedTextScenes) && finalVid.embeddedTextScenes.length) {
           lines.push("• Embedded-text scenes (duplicate native labels suppressed, originals preserved): S" + finalVid.embeddedTextScenes.map(s => escapeHtmlSafe(String(s))).join(", S"));

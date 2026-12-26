@@ -731,13 +731,48 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                             String topClass = reverifyReport != null ? reverifyReport.optString("failureClass", result.errorCode) : result.errorCode;
                             int failedCount = reverifyReport != null ? reverifyReport.optInt("failedSceneCount", 0) : 0;
 
-                            if (Sample4FinalVerificationContract.allFailuresRecoverable(reverifyReport)) {
-                                // V1025 selective recovery: re-render ONLY confirmed affected part(s), preserving valid parts!
-                                emitStep9Diagnostic(id, epoch, sink, "STEP9_SELECTIVE_REPAIR_PARTS_" + affectedParts,
-                                    "Repairing only affected part(s) " + affectedParts + " (" + failedCount + " scene(s): " + summary + ")",
+                            String recoveryAction = Sample4FinalVerificationContract.classifyRecoveryAction(reverifyReport);
+                            boolean canAutoRecover =
+                                Sample4FinalVerificationContract.RECOVERY_ACTION_REPAIR_GENUINE_DEFECT.equals(recoveryAction)
+                                    || Sample4FinalVerificationContract.RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS.equals(recoveryAction);
+                            String sourceSha = meta.optString("sha256", "");
+                            JSONObject prevRec = meta.optJSONObject("v1026RecoveryState");
+                            int priorAttempts = (prevRec != null && !sourceSha.isEmpty()
+                                && sourceSha.equalsIgnoreCase(prevRec.optString("sourceMp4Sha256", "")))
+                                ? Math.max(0, prevRec.optInt("attempts", 0)) : 0;
+                            int maxAttempts = Sample4FinalVerificationContract.LEGACY_TIMELINE_MAX_AUTO_RECOVERY_ATTEMPTS;
+
+                            if (canAutoRecover && priorAttempts < maxAttempts) {
+                                final int nextAttempt = priorAttempts + 1;
+                                final String fAction = recoveryAction;
+                                final String fSourceSha = sourceSha;
+                                final String fTimelineSrc = timelineSrc;
+                                final int fFailedCount = failedCount;
+                                final java.util.List<Integer> fParts = affectedParts;
+                                projectRepository.updateWorkflowArtifacts(id, data -> {
+                                    JSONObject cur = data.optJSONObject("finalExportedVideo");
+                                    if (cur != null && (fSourceSha.isEmpty() || fSourceSha.equalsIgnoreCase(cur.optString("sha256", "")))) {
+                                        JSONObject st = new JSONObject();
+                                        st.put("sourceMp4Sha256", fSourceSha);
+                                        st.put("attempts", nextAttempt);
+                                        st.put("maxAttempts", maxAttempts);
+                                        st.put("recoveryAction", fAction);
+                                        st.put("timelineSource", fTimelineSrc);
+                                        st.put("failedSceneCount", fFailedCount);
+                                        st.put("affectedParts", new JSONArray(fParts));
+                                        st.put("updatedAtMs", System.currentTimeMillis());
+                                        cur.put("v1026RecoveryState", st);
+                                        data.put("finalExportedVideo", cur);
+                                    }
+                                });
+                                // V1026 selective recovery: regenerate ONLY confirmed affected part(s), preserving valid parts (e.g. Part 5)!
+                                emitStep9Diagnostic(id, epoch, sink,
+                                    "STEP9_AUTO_RECOVERY_PARTS_" + affectedParts + "_ATTEMPT_" + nextAttempt + "_OF_" + maxAttempts,
+                                    "Regenerating only affected part(s) " + affectedParts + " [" + recoveryAction + "] ("
+                                        + failedCount + " scene(s): " + summary + ")",
                                     "", liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                                 JSONObject repairReport = finalEditor.repairAffectedPartsForFinal(
-                                    id, result.resolvedFile, meta, affectedParts,
+                                    id, result.resolvedFile, meta, affectedParts, recoveryAction,
                                     () -> editorEpoch.get() != epoch,
                                     action -> {
                                         int sc = parseVerifySceneNumber(action);
@@ -745,27 +780,57 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                                         int vp = parseVerifiedPartsCount(action);
                                         if (vp >= 0) liveParts[0] = vp;
                                         emitStep9Diagnostic(id, epoch, sink, action,
-                                            "Selective repair of part(s) " + affectedParts, "",
+                                            "Selective recovery (" + recoveryAction + ") part(s) " + affectedParts
+                                                + " [attempt " + nextAttempt + "/" + maxAttempts + "]", "",
                                             liveScene[0], totalScenes, fixedVerifiedImgs, liveParts[0]);
                                     }
                                 );
                                 if (repairReport != null && repairReport.optBoolean("finalMp4Verified", false)) {
                                     liveScene[0] = totalScenes;
+                                    art = projectRepository.loadWorkflowArtifacts(id);
+                                    verifiedImgs = countVerifiedImages(art);
                                     result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
                                 } else {
                                     String repairSummary = Sample4FinalVerificationContract.summarizeFailedScenes(repairReport);
-                                    String detail = "Selective repair did not verify all scenes (" + repairSummary + "); old MP4 preserved.";
+                                    String repairAction = Sample4FinalVerificationContract.classifyRecoveryAction(repairReport);
+                                    String detail = "Selective recovery (" + recoveryAction + ", attempt " + nextAttempt + "/" + maxAttempts
+                                        + ") did not verify all scenes [" + repairAction + "]: " + repairSummary + "; old MP4 preserved.";
                                     emitStep9Diagnostic(id, epoch, sink, "STEP9_SELECTIVE_REPAIR_FAILED",
-                                        "Review remaining scene defects; original MP4 preserved", detail,
+                                        "Review remaining scene defects; original MP4 and valid checkpoints preserved", detail,
                                         liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                                     return StepOutcome.waitingUser(
                                         detail,
-                                        topClass,
-                                        "पुरानी final MP4 सुरक्षित है। रिपोर्ट की गई Scenes जाँचें।"
+                                        repairReport != null ? repairReport.optString("failureClass", topClass) : topClass,
+                                        "पुरानी final MP4 और वैध parts सुरक्षित हैं। रिपोर्ट की गई Scenes जाँचें।"
                                     );
                                 }
+                            } else if (Sample4FinalVerificationContract.RECOVERY_ACTION_HALT_SYSTEMIC.equals(recoveryAction)) {
+                                String detail = "Systemic verifier/decoder fault halted without re-render: "
+                                    + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
+                                    + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc + "] "
+                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary;
+                                emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_HALTED_SYSTEMIC_" + topClass,
+                                    "Halted cleanly due to systemic decoder/color/plane fault; existing MP4 preserved",
+                                    detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                return StepOutcome.waitingUser(
+                                    detail,
+                                    topClass,
+                                    "Systemic decoder दोष पर सुरक्षित रूप से रोका गया। पुरानी final MP4 सुरक्षित है।"
+                                );
+                            } else if (canAutoRecover && priorAttempts >= maxAttempts) {
+                                String detail = "Automatic selective recovery budget exhausted (" + priorAttempts + "/" + maxAttempts
+                                    + ") for current MP4 [" + topClass + ", timeline=" + timelineSrc + "] "
+                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary
+                                    + "; old MP4 and valid checkpoints preserved.";
+                                emitStep9Diagnostic(id, epoch, sink, "STEP9_AUTO_RECOVERY_BUDGET_EXHAUSTED",
+                                    "Automatic recovery limit reached; existing MP4 and valid parts preserved",
+                                    detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                return StepOutcome.waitingUser(
+                                    detail,
+                                    "STEP9_AUTO_RECOVERY_BUDGET_EXHAUSTED",
+                                    "स्वचालित recovery सीमा पूरी हुई। पुरानी final MP4 और वैध parts सुरक्षित हैं।"
+                                );
                             } else {
-                                // Do NOT falsely re-render on TIMING_PLAN_MISMATCH or systemic decoder faults!
                                 String detail = "In-place scan checked " + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
                                     + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc + "] "
                                     + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary;
@@ -1124,7 +1189,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             );
         }
         String migrationNote = (contractToMigrate != null && contractToMigrate.needsMetadataMigration)
-            ? " [metadata migrated to V1025 contract; MP4 untouched]"
+            ? " [metadata migrated to V1026 contract; MP4 untouched]"
             : "";
         return new FinalVerificationResult(
             StepOutcome.completed(

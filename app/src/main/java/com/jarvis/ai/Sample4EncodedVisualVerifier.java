@@ -60,6 +60,20 @@ final class Sample4EncodedVisualVerifier {
             || FAIL_CLASS_DELAYED_REVEAL.equals(failureClass);
     }
 
+    /**
+     * V1026 selective-recovery policy: genuine content/delayed-reveal defects are always
+     * eligible for part repair. An unresolved TIMING_PLAN_MISMATCH on a non-authoritative
+     * legacy timeline (after deterministic trace recovery failed to verify the MP4) is
+     * eligible for bounded regeneration of ONLY the affected parts using the authoritative
+     * V1026 timeline — never looping forever and never halting unaffected valid parts.
+     * Systemic decoder/color/plane-layout faults MUST always halt without re-rendering.
+     */
+    static boolean isAutoResolvableByV1026PartRegen(String failureClass, String timelineSource) {
+        if (isRecoverableByPartRepair(failureClass)) return true;
+        return FAIL_CLASS_TIMING_PLAN_MISMATCH.equals(failureClass)
+            && !Sample4AuthoritativeTimeline.SOURCE_PERSISTED_AUTHORITATIVE.equals(timelineSource);
+    }
+
     static final long MAX_PTS_TOLERANCE_MS = 50L; // 1.5 frames at 30 FPS
 
     // Content-aware thresholds supporting sparse white-background editorial line-art.

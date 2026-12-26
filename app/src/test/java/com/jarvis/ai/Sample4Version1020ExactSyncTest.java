@@ -210,7 +210,7 @@ public class Sample4Version1020ExactSyncTest {
             .withPackageVersion(1520, "1.0.1520");
 
         JSONObject j = report.toJson();
-        assertEquals("V1025", j.getString("engineVersion"));
+        assertEquals("V1026", j.getString("engineVersion"));
         assertEquals(1520, j.getInt("packageVersionCode"));
         assertEquals("1.0.1520", j.getString("packageVersionName"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_RENDERED, j.getString("timingBasis"));
@@ -281,12 +281,12 @@ public class Sample4Version1020ExactSyncTest {
     /** Version info separation, preview naming, and byte-identical HTML dashboard contracts. */
     @Test
     public void versionInfoPreviewNamingAndDashboardHtmlMatchV1020() throws Exception {
-        assertEquals("V1025", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1025, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals("V1026", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1026, JarvisVersionInfo.ENGINE_CODE);
         assertTrue("Local default package code must exceed distributed V1021 Build #515 (1515)",
             JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
-        assertEquals(1525, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1525", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1526, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1526", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1020, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1020_1804000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1020_1804000000000.mp4"));
 
@@ -294,7 +294,7 @@ public class Sample4Version1020ExactSyncTest {
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1025"));
+        assertTrue(assetHtml.contains("V17 / 1026"));
         assertTrue(assetHtml.contains("exactScriptWordCoveragePercent"));
         assertTrue(assetHtml.contains("CLEAN_CUT"));
         assertTrue(assetHtml.contains("CALLBACK_VERIFIED"));

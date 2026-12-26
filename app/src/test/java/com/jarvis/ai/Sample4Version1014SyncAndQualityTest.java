@@ -261,7 +261,7 @@ public class Sample4Version1014SyncAndQualityTest {
         assertTrue(assetHtml.contains("▶ Play Preview"));
         assertTrue(assetHtml.contains("📤 Share Preview"));
         assertTrue(assetHtml.contains("💾 Save to Gallery"));
-        assertTrue(assetHtml.contains("V17 / 1025"));
+        assertTrue(assetHtml.contains("V17 / 1026"));
         assertTrue(assetHtml.contains("Diagnostics: A/V drift="));
     }
 }

@@ -195,7 +195,7 @@ public class Sample4Version1024FinalVerificationAndGalleryTest {
         Sample4FinalVerificationContract.applyVerifiedContractMigration(meta, v.validatedReport, Sample4PagePlan.MODE);
         assertEquals(Sample4FinalVerificationContract.VISUAL_CHECK_CURRENT, meta.getString("encodedVisualCheck"));
         assertEquals(Sample4FinalVerificationContract.VISUAL_CHECK_LEGACY_V13_V17, meta.getString("legacyEncodedVisualCheck"));
-        assertEquals("V1026", meta.getString("verificationContractVersion"));
+        assertEquals("V1027", meta.getString("verificationContractVersion"));
         assertTrue(meta.has("encodedVerification"));
     }
 
@@ -437,16 +437,16 @@ public class Sample4Version1024FinalVerificationAndGalleryTest {
         assertTrue(exporterSrc.contains("sample4-long-global-v7-1021"));
 
         // Version constants and byte-identical HTML sync.
-        assertEquals("V1026", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1026, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1526, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1526", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1027", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1027, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1527, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1527", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertTrue(JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1517);
 
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1026"));
+        assertTrue(assetHtml.contains("V17 / 1027"));
     }
 
     private static File resolveProjectRoot() throws Exception {

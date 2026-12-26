@@ -43,6 +43,7 @@ final class Sample4EncodedVisualVerifier {
     static final String FAIL_CLASS_GENUINE_CONTENT = "GENUINE_RENDER_CONTENT_FAILURE";
     static final String FAIL_CLASS_DELAYED_REVEAL = "DELAYED_REVEAL";
     static final String FAIL_CLASS_TIMING_PLAN_MISMATCH = "TIMING_PLAN_MISMATCH";
+    static final String FAIL_CLASS_EVIDENCE_INCOMPLETE = "SAMPLE_EVIDENCE_INCOMPLETE";
 
     static final String CALIBRATION_PASS = "DECODER_CALIBRATION_PASS";
     static final String CALIBRATION_FAILED = "DECODER_CALIBRATION_FAILED";
@@ -352,6 +353,9 @@ final class Sample4EncodedVisualVerifier {
                 o.put("exactPtsConfirmedSamples", exactPtsConfirmedSamples);
                 o.put("visibleContentSamples", visibleContentSamples);
                 o.put("diagnostic", diagnostic);
+                if (!pixelVerified) {
+                    o.put("evidenceGapReason", evidenceGapReason());
+                }
                 JSONArray sa = new JSONArray();
                 for (FrameSampleResult s : samples) {
                     JSONObject so = new JSONObject();
@@ -375,6 +379,33 @@ final class Sample4EncodedVisualVerifier {
 
         boolean passed() {
             return STATUS_PASS.equals(status) || STATUS_PASS_EDGE_TRANSIENT.equals(status);
+        }
+
+        /** Explains specifically why a scene that visually passed did not achieve strict pixelVerified=true. */
+        String evidenceGapReason() {
+            if (pixelVerified) return "";
+            List<String> gaps = new ArrayList<>();
+            if (decodedSamples < requestedSamples) {
+                gaps.add("decoded=" + decodedSamples + "/" + requestedSamples);
+            }
+            if (exactPtsConfirmedSamples < decodedSamples) {
+                gaps.add("exactPts=" + exactPtsConfirmedSamples + "/" + decodedSamples);
+            }
+            if (acceptedPtsSamples < decodedSamples) {
+                gaps.add("acceptedPts=" + acceptedPtsSamples + "/" + decodedSamples);
+            }
+            if (colorCalibratedSamples < decodedSamples) {
+                gaps.add("calibrated=" + colorCalibratedSamples + "/" + decodedSamples);
+            }
+            if (failedSamples > 0) {
+                gaps.add("failedSamples=" + failedSamples);
+            }
+            if (gaps.isEmpty()) {
+                gaps.add("unverifiedEvidence");
+            }
+            return "S" + sceneNumber + "(P" + partNumber + "," + status + "): "
+                + String.join(",", gaps)
+                + (diagnostic.isEmpty() ? "" : " [" + diagnostic + "]");
         }
 
         boolean suggestsColorRangeMismatch() {
@@ -447,6 +478,7 @@ final class Sample4EncodedVisualVerifier {
         final int failedSamplesTotal;
         final List<String> notes;
         final List<SceneVerificationResult> failedScenes;
+        final List<SceneVerificationResult> evidenceGapScenes;
         final List<Integer> affectedParts;
         final String timelineSource;
 
@@ -495,6 +527,30 @@ final class Sample4EncodedVisualVerifier {
                            List<SceneVerificationResult> failedScenes,
                            List<Integer> affectedParts,
                            String timelineSource) {
+            this(verifierVersion, timingBasis, totalScenesValidated, encodedPixelVerifiedScenes,
+                verifiedPartsReused, partsRegenerated, automaticallyRecoveredScenes,
+                thermalPauses, remainingUnresolvedErrors, finalMp4Verified,
+                calibrationStatus, colorRangeBasis, failureClass, systemicFailureDetected,
+                requestedSamplesTotal, decodedSamplesTotal, exactPtsConfirmedSamplesTotal,
+                acceptedPtsSamplesTotal, colorCalibratedSamplesTotal, visibleContentSamplesTotal,
+                failedSamplesTotal, notes, failedScenes, affectedParts, timelineSource,
+                Collections.emptyList());
+        }
+
+        VerificationReport(String verifierVersion, String timingBasis,
+                           int totalScenesValidated, int encodedPixelVerifiedScenes,
+                           int verifiedPartsReused, int partsRegenerated, int automaticallyRecoveredScenes,
+                           int thermalPauses, int remainingUnresolvedErrors, boolean finalMp4Verified,
+                           String calibrationStatus, String colorRangeBasis,
+                           String failureClass, boolean systemicFailureDetected,
+                           int requestedSamplesTotal, int decodedSamplesTotal,
+                           int exactPtsConfirmedSamplesTotal, int acceptedPtsSamplesTotal,
+                           int colorCalibratedSamplesTotal, int visibleContentSamplesTotal,
+                           int failedSamplesTotal, List<String> notes,
+                           List<SceneVerificationResult> failedScenes,
+                           List<Integer> affectedParts,
+                           String timelineSource,
+                           List<SceneVerificationResult> evidenceGapScenes) {
             this.verifierVersion = verifierVersion == null ? VERIFIER_VERSION : verifierVersion;
             this.timingBasis = timingBasis == null ? Sample4QualityReport.TIMING_BASIS_PLANNED : timingBasis;
             this.totalScenesValidated = totalScenesValidated;
@@ -520,6 +576,8 @@ final class Sample4EncodedVisualVerifier {
                 : Collections.unmodifiableList(new ArrayList<>(notes));
             this.failedScenes = failedScenes == null ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(failedScenes));
+            this.evidenceGapScenes = evidenceGapScenes == null ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(evidenceGapScenes));
             this.affectedParts = affectedParts == null ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(affectedParts));
             this.timelineSource = timelineSource == null ? Sample4AuthoritativeTimeline.SOURCE_MISSING : timelineSource;
@@ -551,10 +609,14 @@ final class Sample4EncodedVisualVerifier {
                 o.put("visibleContentSamples", visibleContentSamplesTotal);
                 o.put("failedSamples", failedSamplesTotal);
                 o.put("failedSceneCount", failedScenes.size());
+                o.put("evidenceGapCount", evidenceGapScenes.size());
                 o.put("affectedPartCount", affectedParts.size());
                 JSONArray fArr = new JSONArray();
                 for (SceneVerificationResult fs : failedScenes) fArr.put(fs.toFailedSceneJson());
                 o.put("failedScenes", fArr);
+                JSONArray gArr = new JSONArray();
+                for (SceneVerificationResult gs : evidenceGapScenes) gArr.put(gs.toFailedSceneJson());
+                o.put("evidenceGapScenes", gArr);
                 JSONArray pArr = new JSONArray();
                 for (Integer pn : affectedParts) pArr.put(pn);
                 o.put("affectedParts", pArr);

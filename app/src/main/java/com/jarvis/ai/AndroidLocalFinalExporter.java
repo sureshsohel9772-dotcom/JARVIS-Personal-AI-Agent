@@ -454,7 +454,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         }
         if(cleanedCount>0)progress.report("SAMPLE3D_SAFE_MARGIN_CLEANED_DERIVATIVES_"+cleanedCount);
         if(!embeddedScenes.isEmpty())progress.report("SAMPLE3D_EMBEDDED_TEXT_SUPPRESSED_DUPLICATE_LABELS_SCENES_"+embeddedScenes);
-        progress.report("SAMPLE3D_V17_1026_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
+        progress.report("SAMPLE3D_V17_1027_READY_"+qualityReport.passedScenes+"_OF_"+qualityReport.totalScenes+"_"+qualityReport.primaryAlignmentMode);
         fallbackScenes=Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(prepared.rejected)));
         LocalFinalVideoService.check(cancel);
         Sample4PreflightScheduler.PreflightReport preflight=Sample4PreflightScheduler.validateAndResolve(
@@ -1076,6 +1076,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         List<String> notes=new ArrayList<>(lastVerificationNotes);
         List<Sample4EncodedVisualVerifier.SceneVerificationResult> allResults=new ArrayList<>(total);
         List<Sample4EncodedVisualVerifier.SceneVerificationResult> failedScenes=new ArrayList<>();
+        List<Sample4EncodedVisualVerifier.SceneVerificationResult> evidenceGapScenes=new ArrayList<>();
         boolean systemicHalted=false;
         String systemicFailClass=Sample4EncodedVisualVerifier.FAIL_CLASS_NONE;
         File diagDir=checkpointFolder!=null&&checkpointFolder.getParentFile()!=null
@@ -1165,6 +1166,10 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 failTotal+=res.failedSamples;
                 if(res.pixelVerified){
                     pixelVerified++;
+                }else if(res.passed()){
+                    // V1027: Never silently drop a visually-passing scene that lacked strict pixel/PTS/calibration evidence!
+                    evidenceGapScenes.add(res);
+                    notes.add("EVIDENCE_GAP: "+res.evidenceGapReason());
                 }
                 if(!res.passed()){
                     unresolved++;
@@ -1201,6 +1206,15 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     break;
                 }
             }
+        }else if(!evidenceGapScenes.isEmpty()){
+            topFailClass=Sample4EncodedVisualVerifier.FAIL_CLASS_EVIDENCE_INCOMPLETE;
+            TreeSet<Integer> gapParts=new TreeSet<>(affectedParts);
+            for(Sample4EncodedVisualVerifier.SceneVerificationResult gs:evidenceGapScenes){
+                if(gs.partNumber>0)gapParts.add(gs.partNumber);
+            }
+            affectedParts=new ArrayList<>(gapParts);
+        }else if(!lastCalibrationPassed){
+            topFailClass=Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION;
         }
         boolean fullyVerified=(unresolved==0&&total>0&&pixelVerified==total&&lastCalibrationPassed&&!systemicHalted);
         String basis=fullyVerified
@@ -1213,7 +1227,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             lastCalibrationStatus,lastCalibratedColorMeta.rangeBasis,
             topFailClass,systemicHalted,
             reqTotal,decTotal,exactPtsTotal,accPtsTotal,calTotal,visTotal,failTotal,notes,
-            failedScenes,affectedParts,loadedAuthTimeline.source
+            failedScenes,affectedParts,loadedAuthTimeline.source,evidenceGapScenes
         );
     }
     private static void checkTracks(File f,long duration)throws IOException{

@@ -110,13 +110,17 @@ final class AndroidDecodedFrameReader implements Closeable {
         long targetPtsUs = localTargetMs * 1000L;
 
         if (!decoderUnavailable) {
-            try {
-                return decodeExactFrame(requestedGlobalMs, targetPtsUs, sceneStartMs, scrollStartMs, cancel);
-            } catch (InterruptedException e) {
-                throw e;
-            } catch (Throwable decodeErr) {
-                releaseDecoder();
-                decoderUnavailable = true;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    return decodeExactFrame(requestedGlobalMs, targetPtsUs, sceneStartMs, scrollStartMs, cancel);
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Throwable decodeErr) {
+                    releaseDecoder();
+                    if (attempt == 1) {
+                        decoderUnavailable = true;
+                    }
+                }
             }
         }
         return readFallbackRetriever(requestedGlobalMs, localTargetMs, sceneStartMs, scrollStartMs);

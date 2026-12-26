@@ -217,29 +217,45 @@ final class LocalFinalVideoService {
         Sample4EncodedVisualVerifier.VerificationReport report=
             exporter.reverifyExistingMp4(existingMp4,voice,info,plan,scripts,diagDir,cancel,progress);
         JSONObject reportJson=report.toJson();
-        if(!report.finalMp4Verified){
-            // Archive any stale historical PASS report (e.g. V1023) and expose current honest V1026 scan results
-            // without modifying or deleting the existing MP4 file.
+        Sample4FinalVerificationContract.ReverifyDecision decision=
+            Sample4FinalVerificationContract.evaluateStep9ReverifyDecision(reportJson,n);
+        if(!decision.isVerified()){
+            // Archive any stale historical PASS report (e.g. V1023) and expose current honest V1027 scan results
+            // without modifying or deleting the existing MP4 file. Never store failureClass="NONE".
+            String honestCode=decision.code;
+            reportJson.put("failureClass",honestCode);
+            reportJson.put("finalMp4Verified",false);
             String currentSummary=report.encodedPixelVerifiedScenes+"/"+report.totalScenesValidated
                 +" pixelVerified · "+report.failedScenes.size()+" failed"
-                +" · parts="+report.affectedParts+" · "+report.failureClass
+                +(report.evidenceGapScenes.isEmpty()?"":(" · evidenceGaps="+report.evidenceGapScenes.size()))
+                +" · parts="+report.affectedParts+" · "+honestCode
                 +" · timeline="+report.timelineSource;
             repo.updateWorkflowArtifacts(id,data->{
                 JSONObject cur=data.optJSONObject("finalExportedVideo");
                 if(cur!=null&&finalVid.optString("sha256").equalsIgnoreCase(cur.optString("sha256"))){
                     Sample4FinalVerificationContract.archiveHistoricalVerificationReport(
-                        cur,reportJson,JarvisVersionInfo.ENGINE_VERSION,"SUPERSEDED_BY_V1026_REVERIFY_SCAN");
+                        cur,reportJson,JarvisVersionInfo.ENGINE_VERSION,"SUPERSEDED_BY_V1027_REVERIFY_SCAN");
                     cur.put("lastReverifyReport",new JSONObject(reportJson.toString()));
                     cur.put("lastReverifyTimelineSource",report.timelineSource);
                     cur.put("lastReverifyAtMs",System.currentTimeMillis());
                     cur.put("currentVerificationEngine",JarvisVersionInfo.ENGINE_VERSION);
                     cur.put("currentVerificationStatus","UNVERIFIED");
+                    cur.put("currentVerificationFailureReason",decision.detail);
+                    cur.put("lastVerificationErrorCode",honestCode);
+                    cur.put("lastVerificationError",decision.detail);
                     cur.put("currentVerificationSummary",currentSummary);
                     cur.put("qualitySummary",currentSummary);
                     data.put("finalExportedVideo",cur);
                 }
             });
             return reportJson;
+        }
+        // All real pixel, PTS, calibration, coverage, and error checks genuinely passed — normalize stale flags if needed.
+        if(decision.normalizedPassFlag){
+            reportJson.put("finalMp4Verified",true);
+            reportJson.put("timingBasis",Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL);
+            reportJson.put("failureClass",Sample4EncodedVisualVerifier.FAIL_CLASS_NONE);
+            reportJson.put("remainingUnresolvedErrors",0);
         }
         Sample4FinalVerificationContract.ReportCheck rc=
             Sample4FinalVerificationContract.validateEncodedReport(reportJson,n);
@@ -264,8 +280,17 @@ final class LocalFinalVideoService {
             }
             cur.put("currentVerificationEngine",JarvisVersionInfo.ENGINE_VERSION);
             cur.put("currentVerificationStatus","VERIFIED");
+            cur.put("currentVerificationFailureReason","");
             cur.put("currentVerificationSummary",currentPassSummary);
             cur.put("qualitySummary",currentPassSummary);
+            cur.put("lastReverifyTimelineSource",report.timelineSource);
+            cur.put("lastReverifyAtMs",System.currentTimeMillis());
+            // Clear stale failure / recovery states ONLY after genuine verification success.
+            cur.remove("lastReverifyReport");
+            cur.remove("v1026RecoveryState");
+            cur.remove("v1027RecoveryState");
+            cur.remove("lastVerificationError");
+            cur.remove("lastVerificationErrorCode");
             Sample4FinalVerificationContract.applyVerifiedContractMigration(cur,reportJson,cur.optString("renderMode"));
             data.put("finalExportedVideo",cur);
         });
@@ -784,7 +809,7 @@ final class LocalFinalVideoService {
                 .put("embeddedTextHandling",embeddedHandlingJson)
                 .put("sample3dQualityReport",qReport!=null?qReport.toJson():new JSONObject())
                 .put("encodedVerification",qReport!=null&&qReport.getEncodedVerificationReport()!=null?qReport.getEncodedVerificationReport().toJson():new JSONObject())
-                .put("verificationContractVersion","V1026")
+                .put("verificationContractVersion","V1027")
                 .put("currentVerificationEngine",JarvisVersionInfo.ENGINE_VERSION)
                 .put("currentVerificationStatus",qReport!=null&&qReport.getEncodedVerificationReport()!=null&&qReport.getEncodedVerificationReport().finalMp4Verified?"VERIFIED":"UNVERIFIED")
                 .put("currentVerificationSummary",qReport!=null?qReport.compactSummary():"")

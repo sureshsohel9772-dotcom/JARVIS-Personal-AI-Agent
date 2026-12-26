@@ -157,7 +157,7 @@ final class Sample4QualityPreviewService {
                 o.put("rendererVersion", Sample4PagePlan.MODE);
                 o.put("isRestoredLegacy", false);
                 o.put("isLegacyRenderer", false);
-                o.put("originLabel", "V1026 fresh preview (" + Sample4PagePlan.MODE + ")");
+                o.put("originLabel", "V1027 fresh preview (" + Sample4PagePlan.MODE + ")");
                 o.put("renderMode", Sample4PagePlan.MODE);
                 o.put("typographySpecId", Sample4Typography.SPEC_ID);
                 o.put("fileName", fileName);
@@ -538,7 +538,7 @@ final class Sample4QualityPreviewService {
                     finalHoldMs, thermalStatus
                 );
             String sha = ProjectRepository.computeSha256Hex(previewOut);
-            String name = "JARVIS_Preview_V1026_" + System.currentTimeMillis() + ".mp4";
+            String name = "JARVIS_Preview_V1027_" + System.currentTimeMillis() + ".mp4";
             try (FileInputStream in = new FileInputStream(previewOut)) {
                 saved = repo.saveArtifactFromStream(projectId, "previews", name, in);
             }

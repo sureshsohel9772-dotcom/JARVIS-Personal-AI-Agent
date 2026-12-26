@@ -125,7 +125,8 @@ final class Sample4FinalVerificationContract {
         if (finalVid.optInt("engineVersionCode", 0) >= 1023) return true;
         String eng = finalVid.optString("engineVersion", "");
         if ("V1023".equalsIgnoreCase(eng) || "V1024".equalsIgnoreCase(eng)
-            || "V1025".equalsIgnoreCase(eng) || "V1026".equalsIgnoreCase(eng)) return true;
+            || "V1025".equalsIgnoreCase(eng) || "V1026".equalsIgnoreCase(eng)
+            || "V1027".equalsIgnoreCase(eng)) return true;
         if (finalVid.has("encodedVerification")) return true;
         JSONObject qr = finalVid.optJSONObject("sample3dQualityReport");
         if (qr != null) {
@@ -135,7 +136,8 @@ final class Sample4FinalVerificationContract {
             if ("V1023".equalsIgnoreCase(qVer)
                 || "V1024".equalsIgnoreCase(qVer)
                 || "V1025".equalsIgnoreCase(qVer)
-                || "V1026".equalsIgnoreCase(qVer)) return true;
+                || "V1026".equalsIgnoreCase(qVer)
+                || "V1027".equalsIgnoreCase(qVer)) return true;
         }
         return false;
     }
@@ -184,7 +186,8 @@ final class Sample4FinalVerificationContract {
         boolean strictCalibrated = verifierVer.startsWith("V1023")
             || verifierVer.startsWith("V1024")
             || verifierVer.startsWith("V1025")
-            || verifierVer.startsWith("V1026");
+            || verifierVer.startsWith("V1026")
+            || verifierVer.startsWith("V1027");
         if (strictCalibrated) {
             String cal = report.optString("calibrationStatus", "");
             if (!Sample4EncodedVisualVerifier.CALIBRATION_PASS.equals(cal)) {
@@ -297,7 +300,7 @@ final class Sample4FinalVerificationContract {
                     meta.put("sample3dQualityReport", qr);
                 }
             }
-            meta.put("verificationContractVersion", "V1026");
+            meta.put("verificationContractVersion", "V1027");
         } catch (Exception ignored) {}
     }
 
@@ -357,6 +360,184 @@ final class Sample4FinalVerificationContract {
         String action = classifyRecoveryAction(report);
         return RECOVERY_ACTION_REPAIR_GENUINE_DEFECT.equals(action)
             || RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS.equals(action);
+    }
+
+    // V1027 Step 9 re-verification routing outcomes — eliminates false STEP9_REVERIFY_FAILED_NONE.
+    static final String REVERIFY_VERIFIED = "VERIFIED";
+    static final String REVERIFY_EVIDENCE_INCOMPLETE = "EVIDENCE_INCOMPLETE";
+    static final String REVERIFY_RETRYABLE_RECOVERY = "RETRYABLE_RECOVERY";
+    static final String REVERIFY_HALT_SYSTEMIC = "HALT_SYSTEMIC";
+    static final String REVERIFY_FAILED_WITH_REASON = "FAILED_WITH_REASON";
+
+    static final class ReverifyDecision {
+        final String status;
+        final String code;
+        final String recoveryAction;
+        final String detail;
+        final boolean normalizedPassFlag;
+
+        ReverifyDecision(String status, String code, String recoveryAction, String detail, boolean normalizedPassFlag) {
+            this.status = status == null ? REVERIFY_FAILED_WITH_REASON : status;
+            this.code = (code == null || code.isEmpty() || Sample4EncodedVisualVerifier.FAIL_CLASS_NONE.equals(code))
+                ? (REVERIFY_VERIFIED.equals(this.status) ? CODE_OK : CODE_ENCODED_REPORT_INCOMPLETE)
+                : code;
+            this.recoveryAction = recoveryAction == null ? RECOVERY_ACTION_NONE : recoveryAction;
+            this.detail = detail == null ? "" : detail;
+            this.normalizedPassFlag = normalizedPassFlag;
+        }
+
+        boolean isVerified() {
+            return REVERIFY_VERIFIED.equals(status);
+        }
+    }
+
+    /**
+     * V1027 single authoritative Step 9 re-verification decision router.
+     * - Returns VERIFIED iff ALL mandatory pixel, PTS, calibration, coverage, and error checks genuinely pass
+     *   (normalizing a stale finalMp4Verified=false flag ONLY when every underlying counter is 100% clean).
+     * - Returns EVIDENCE_INCOMPLETE with explicit sample/scene gap counts when failedScenes==0 but
+     *   encodedPixelVerifiedScenes < expectedSceneCount (never reports NONE!).
+     * - Never fabricates PASS and never triggers blind re-rendering on incomplete decoder evidence.
+     */
+    static ReverifyDecision evaluateStep9ReverifyDecision(JSONObject report, int expectedSceneCount) {
+        if (report == null || report.length() == 0) {
+            return new ReverifyDecision(REVERIFY_FAILED_WITH_REASON, CODE_ENCODED_REPORT_MISSING,
+                RECOVERY_ACTION_NONE, "Re-verification report missing or empty", false);
+        }
+        if (expectedSceneCount <= 0) {
+            return new ReverifyDecision(REVERIFY_FAILED_WITH_REASON, CODE_ENCODED_REPORT_INCOMPLETE,
+                RECOVERY_ACTION_NONE, "Expected scene count invalid (" + expectedSceneCount + ")", false);
+        }
+        if (report.optBoolean("systemicFailureDetected", false)) {
+            String sc = nonNoneCode(report.optString("failureClass", ""),
+                Sample4EncodedVisualVerifier.FAIL_CLASS_VERIFIER_SYSTEMIC);
+            return new ReverifyDecision(REVERIFY_HALT_SYSTEMIC, sc, RECOVERY_ACTION_HALT_SYSTEMIC,
+                "Systemic verification failure detected (" + sc + ")", false);
+        }
+        String topClass = report.optString("failureClass", "");
+        if (Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_COLOR_RANGE_MISMATCH.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_PLANE_LAYOUT.equals(topClass)
+            || Sample4EncodedVisualVerifier.FAIL_CLASS_VERIFIER_SYSTEMIC.equals(topClass)) {
+            return new ReverifyDecision(REVERIFY_HALT_SYSTEMIC, topClass, RECOVERY_ACTION_HALT_SYSTEMIC,
+                "Systemic decoder/color/plane fault (" + topClass + ")", false);
+        }
+
+        int totalValidated = report.optInt("totalScenesValidated", 0);
+        int pixelVerified = report.optInt("encodedPixelVerifiedScenes", 0);
+        int failedSceneCount = report.optInt("failedSceneCount",
+            report.optJSONArray("failedScenes") != null ? report.optJSONArray("failedScenes").length() : 0);
+        int unresolved = report.optInt("remainingUnresolvedErrors", -1);
+        int evidenceGapCount = report.optInt("evidenceGapCount",
+            report.optJSONArray("evidenceGapScenes") != null ? report.optJSONArray("evidenceGapScenes").length() : 0);
+        String cal = report.optString("calibrationStatus", "");
+        int decoded = report.optInt("decodedSamples", 0);
+        int exactPts = report.optInt("exactPtsConfirmedSamples", 0);
+        int acceptedPts = report.optInt("acceptedPtsSamples", 0);
+        int calibrated = report.optInt("colorCalibratedSamples", 0);
+        int failedSamples = report.optInt("failedSamples", -1);
+        boolean noFailClass = topClass.isEmpty() || Sample4EncodedVisualVerifier.FAIL_CLASS_NONE.equals(topClass);
+
+        boolean allCoreChecksClean =
+            totalValidated == expectedSceneCount
+                && pixelVerified == expectedSceneCount
+                && failedSceneCount == 0
+                && unresolved == 0
+                && evidenceGapCount == 0
+                && noFailClass
+                && Sample4EncodedVisualVerifier.CALIBRATION_PASS.equals(cal)
+                && decoded > 0
+                && exactPts == decoded
+                && acceptedPts == decoded
+                && calibrated == decoded
+                && failedSamples == 0;
+
+        if (allCoreChecksClean) {
+            boolean flagWasFalse = !report.optBoolean("finalMp4Verified", false)
+                || !Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL.equals(report.optString("timingBasis", ""));
+            return new ReverifyDecision(
+                REVERIFY_VERIFIED, CODE_OK, RECOVERY_ACTION_NONE,
+                "All " + pixelVerified + "/" + expectedSceneCount + " scenes verified ("
+                    + "decoded=" + decoded + ", exactPts=" + exactPts + ", cal=" + calibrated
+                    + ", timeline=" + report.optString("timelineSource", "UNKNOWN") + ")",
+                flagWasFalse
+            );
+        }
+
+        // Never mask missing/failed decoder calibration behind a generic finalMp4Verified=false message.
+        if (!Sample4EncodedVisualVerifier.CALIBRATION_PASS.equals(cal)
+            && (failedSceneCount == 0 || !cal.isEmpty())) {
+            return new ReverifyDecision(
+                REVERIFY_HALT_SYSTEMIC,
+                Sample4EncodedVisualVerifier.FAIL_CLASS_DECODER_CALIBRATION,
+                RECOVERY_ACTION_HALT_SYSTEMIC,
+                "calibrationStatus=" + (cal.isEmpty() ? "MISSING" : cal)
+                    + " (expected " + Sample4EncodedVisualVerifier.CALIBRATION_PASS + ")"
+                    + ", validated=" + totalValidated + "/" + expectedSceneCount
+                    + ", pixelVerified=" + pixelVerified + "/" + expectedSceneCount,
+                false
+            );
+        }
+
+        // Exact Moto G96 V1026 scenario: 0 failed scenes, 0 unresolved, failureClass=NONE, but incomplete pixel/sample evidence.
+        if (failedSceneCount == 0 && (unresolved == 0 || unresolved < 0)
+            && (pixelVerified < expectedSceneCount
+                || evidenceGapCount > 0
+                || exactPts != decoded
+                || acceptedPts != decoded
+                || calibrated != decoded
+                || failedSamples > 0
+                || decoded <= 0)) {
+            String gapDetail = "Incomplete encoded sample evidence: pixelVerified=" + pixelVerified + "/" + expectedSceneCount
+                + ", validated=" + totalValidated + "/" + expectedSceneCount
+                + ", evidenceGapScenes=" + evidenceGapCount
+                + ", decoded=" + decoded + ", exactPts=" + exactPts
+                + ", acceptedPts=" + acceptedPts + ", colorCalibrated=" + calibrated
+                + ", failedSamples=" + failedSamples
+                + ", cal=" + (cal.isEmpty() ? "MISSING" : cal)
+                + ", timeline=" + report.optString("timelineSource", "UNKNOWN");
+            return new ReverifyDecision(
+                REVERIFY_EVIDENCE_INCOMPLETE,
+                Sample4EncodedVisualVerifier.FAIL_CLASS_EVIDENCE_INCOMPLETE,
+                RECOVERY_ACTION_NONE,
+                gapDetail,
+                false
+            );
+        }
+
+        String recoveryAction = classifyRecoveryAction(report);
+        if (RECOVERY_ACTION_HALT_SYSTEMIC.equals(recoveryAction)) {
+            String code = nonNoneCode(topClass, Sample4EncodedVisualVerifier.FAIL_CLASS_VERIFIER_SYSTEMIC);
+            return new ReverifyDecision(REVERIFY_HALT_SYSTEMIC, code, recoveryAction,
+                "Systemic failure across failed scenes: " + summarizeFailedScenes(report), false);
+        }
+        if (RECOVERY_ACTION_REPAIR_GENUINE_DEFECT.equals(recoveryAction)
+            || RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS.equals(recoveryAction)) {
+            String code = nonNoneCode(topClass, CODE_ENCODED_REPORT_INCOMPLETE);
+            return new ReverifyDecision(REVERIFY_RETRYABLE_RECOVERY, code, recoveryAction,
+                failedSceneCount + " failed scene(s), parts=" + extractAffectedParts(report)
+                    + ": " + summarizeFailedScenes(report), false);
+        }
+
+        String code = nonNoneCode(topClass, CODE_ENCODED_REPORT_INCOMPLETE);
+        ReportCheck rc = validateEncodedReport(report, expectedSceneCount);
+        return new ReverifyDecision(
+            REVERIFY_FAILED_WITH_REASON,
+            code,
+            RECOVERY_ACTION_NONE,
+            rc.detail + " (validated=" + totalValidated + "/" + expectedSceneCount
+                + ", pixelVerified=" + pixelVerified + ", failed=" + failedSceneCount
+                + ", unresolved=" + unresolved + ")",
+            false
+        );
+    }
+
+    private static String nonNoneCode(String candidate, String fallback) {
+        if (candidate != null && !candidate.isEmpty()
+            && !Sample4EncodedVisualVerifier.FAIL_CLASS_NONE.equals(candidate)) {
+            return candidate;
+        }
+        return fallback;
     }
 
     /**

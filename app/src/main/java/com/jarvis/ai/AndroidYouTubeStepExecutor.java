@@ -720,23 +720,29 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                                     liveScene[0], totalScenes, fixedVerifiedImgs, liveParts[0]);
                             }
                         );
-                        boolean reverifyOk = reverifyReport != null && reverifyReport.optBoolean("finalMp4Verified", false);
-                        if (reverifyOk) {
+                        Sample4FinalVerificationContract.ReverifyDecision decision =
+                            Sample4FinalVerificationContract.evaluateStep9ReverifyDecision(reverifyReport, totalScenes);
+                        if (decision.isVerified()) {
                             liveScene[0] = totalScenes;
+                            emitStep9Diagnostic(id, epoch, sink,
+                                "STEP9_REVERIFY_VERIFIED_" + totalScenes + "_OF_" + totalScenes,
+                                "All " + totalScenes + "/" + totalScenes + " scenes verified — publishing to " + LocalFinalVideoPublisher.FOLDER,
+                                "", totalScenes, totalScenes, verifiedImgs, liveParts[0]);
+                            art = projectRepository.loadWorkflowArtifacts(id);
+                            verifiedImgs = countVerifiedImages(art);
                             result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
                         } else {
                             java.util.List<Integer> affectedParts = Sample4FinalVerificationContract.extractAffectedParts(reverifyReport);
                             String summary = Sample4FinalVerificationContract.summarizeFailedScenes(reverifyReport);
                             String timelineSrc = reverifyReport != null ? reverifyReport.optString("timelineSource", "UNKNOWN") : "UNKNOWN";
-                            String topClass = reverifyReport != null ? reverifyReport.optString("failureClass", result.errorCode) : result.errorCode;
+                            String topClass = decision.code;
                             int failedCount = reverifyReport != null ? reverifyReport.optInt("failedSceneCount", 0) : 0;
-
-                            String recoveryAction = Sample4FinalVerificationContract.classifyRecoveryAction(reverifyReport);
+                            String recoveryAction = decision.recoveryAction;
                             boolean canAutoRecover =
-                                Sample4FinalVerificationContract.RECOVERY_ACTION_REPAIR_GENUINE_DEFECT.equals(recoveryAction)
-                                    || Sample4FinalVerificationContract.RECOVERY_ACTION_REGEN_UNRESOLVED_LEGACY_PARTS.equals(recoveryAction);
+                                Sample4FinalVerificationContract.REVERIFY_RETRYABLE_RECOVERY.equals(decision.status);
                             String sourceSha = meta.optString("sha256", "");
-                            JSONObject prevRec = meta.optJSONObject("v1026RecoveryState");
+                            JSONObject prevRec = meta.optJSONObject("v1027RecoveryState");
+                            if (prevRec == null) prevRec = meta.optJSONObject("v1026RecoveryState");
                             int priorAttempts = (prevRec != null && !sourceSha.isEmpty()
                                 && sourceSha.equalsIgnoreCase(prevRec.optString("sourceMp4Sha256", "")))
                                 ? Math.max(0, prevRec.optInt("attempts", 0)) : 0;
@@ -761,11 +767,10 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                                         st.put("failedSceneCount", fFailedCount);
                                         st.put("affectedParts", new JSONArray(fParts));
                                         st.put("updatedAtMs", System.currentTimeMillis());
-                                        cur.put("v1026RecoveryState", st);
+                                        cur.put("v1027RecoveryState", st);
                                         data.put("finalExportedVideo", cur);
                                     }
                                 });
-                                // V1026 selective recovery: regenerate ONLY confirmed affected part(s), preserving valid parts (e.g. Part 5)!
                                 emitStep9Diagnostic(id, epoch, sink,
                                     "STEP9_AUTO_RECOVERY_PARTS_" + affectedParts + "_ATTEMPT_" + nextAttempt + "_OF_" + maxAttempts,
                                     "Regenerating only affected part(s) " + affectedParts + " [" + recoveryAction + "] ("
@@ -785,30 +790,46 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                                             liveScene[0], totalScenes, fixedVerifiedImgs, liveParts[0]);
                                     }
                                 );
-                                if (repairReport != null && repairReport.optBoolean("finalMp4Verified", false)) {
+                                Sample4FinalVerificationContract.ReverifyDecision repairDecision =
+                                    Sample4FinalVerificationContract.evaluateStep9ReverifyDecision(repairReport, totalScenes);
+                                if (repairDecision.isVerified()) {
                                     liveScene[0] = totalScenes;
                                     art = projectRepository.loadWorkflowArtifacts(id);
                                     verifiedImgs = countVerifiedImages(art);
                                     result = verifyFinalOutputDetailed(projectRepository, artifactVerifier, id);
                                 } else {
-                                    String repairSummary = Sample4FinalVerificationContract.summarizeFailedScenes(repairReport);
-                                    String repairAction = Sample4FinalVerificationContract.classifyRecoveryAction(repairReport);
                                     String detail = "Selective recovery (" + recoveryAction + ", attempt " + nextAttempt + "/" + maxAttempts
-                                        + ") did not verify all scenes [" + repairAction + "]: " + repairSummary + "; old MP4 preserved.";
+                                        + ") did not verify all scenes [" + repairDecision.code + "]: " + repairDecision.detail
+                                        + "; old MP4 preserved.";
                                     emitStep9Diagnostic(id, epoch, sink, "STEP9_SELECTIVE_REPAIR_FAILED",
                                         "Review remaining scene defects; original MP4 and valid checkpoints preserved", detail,
                                         liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                                     return StepOutcome.waitingUser(
                                         detail,
-                                        repairReport != null ? repairReport.optString("failureClass", topClass) : topClass,
+                                        repairDecision.code,
                                         "पुरानी final MP4 और वैध parts सुरक्षित हैं। रिपोर्ट की गई Scenes जाँचें।"
                                     );
                                 }
-                            } else if (Sample4FinalVerificationContract.RECOVERY_ACTION_HALT_SYSTEMIC.equals(recoveryAction)) {
+                            } else if (Sample4FinalVerificationContract.REVERIFY_EVIDENCE_INCOMPLETE.equals(decision.status)) {
+                                // V1027: Explicit sample/PTS/calibration gap report — NEVER emits NONE and never destroys valid parts!
+                                String detail = "In-place scan checked "
+                                    + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
+                                    + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc
+                                    + ", parts=" + affectedParts + "]: " + decision.detail
+                                    + "; existing MP4 preserved without re-render.";
+                                emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_EVIDENCE_INCOMPLETE",
+                                    "Sample evidence incomplete; existing MP4 preserved (tap Resume to retry scan)",
+                                    detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
+                                return StepOutcome.waitingUser(
+                                    detail,
+                                    topClass,
+                                    "पुरानी final MP4 सुरक्षित है। अपूर्ण sample evidence के कारण दोबारा scan के लिए Resume दबाएँ।"
+                                );
+                            } else if (Sample4FinalVerificationContract.REVERIFY_HALT_SYSTEMIC.equals(decision.status)) {
                                 String detail = "Systemic verifier/decoder fault halted without re-render: "
                                     + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
                                     + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc + "] "
-                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary;
+                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + decision.detail;
                                 emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_HALTED_SYSTEMIC_" + topClass,
                                     "Halted cleanly due to systemic decoder/color/plane fault; existing MP4 preserved",
                                     detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
@@ -833,14 +854,14 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                             } else {
                                 String detail = "In-place scan checked " + (reverifyReport != null ? reverifyReport.optInt("totalScenesValidated", 0) : 0)
                                     + "/" + totalScenes + " scenes [" + topClass + ", timeline=" + timelineSrc + "] "
-                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + summary;
+                                    + failedCount + " failed scene(s), parts=" + affectedParts + ": " + decision.detail;
                                 emitStep9Diagnostic(id, epoch, sink, "STEP9_REVERIFY_FAILED_" + topClass,
-                                    "Inspect reported scenes/parts; existing MP4 preserved (no destructive re-render)",
+                                    "Inspect reported verification reason; existing MP4 preserved (no destructive re-render)",
                                     detail, liveScene[0], totalScenes, verifiedImgs, liveParts[0]);
                                 return StepOutcome.waitingUser(
                                     detail,
                                     topClass,
-                                    "पुरानी final MP4 सुरक्षित है। सभी " + failedCount + " प्रभावित Scenes की रिपोर्ट जाँचें।"
+                                    "पुरानी final MP4 सुरक्षित है। रिपोर्ट किया गया कारण जाँचें।"
                                 );
                             }
                         }
@@ -917,7 +938,18 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     .put("gallerySha256", published.sha256)
                     .put("galleryPendingCleared", published.isPendingCleared)
                     .put("galleryPlaybackAccessible", published.playbackAccessible)
-                    .put("galleryReusedExisting", published.reusedExisting);
+                    .put("galleryReusedExisting", published.reusedExisting)
+                    .put("galleryPublishedAtMs", System.currentTimeMillis())
+                    .put("step9Status", "COMPLETED")
+                    .put("currentVerificationEngine", JarvisVersionInfo.ENGINE_VERSION)
+                    .put("currentVerificationStatus", "VERIFIED")
+                    .put("currentVerificationFailureReason", "");
+                // Clear obsolete failure / recovery markers only after BOTH verification and Gallery publish succeed.
+                cur.remove("lastReverifyReport");
+                cur.remove("v1026RecoveryState");
+                cur.remove("v1027RecoveryState");
+                cur.remove("lastVerificationError");
+                cur.remove("lastVerificationErrorCode");
                 data.put("finalExportedVideo", cur);
             });
             if (!saved) {
@@ -1189,7 +1221,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             );
         }
         String migrationNote = (contractToMigrate != null && contractToMigrate.needsMetadataMigration)
-            ? " [metadata migrated to V1026 contract; MP4 untouched]"
+            ? " [metadata migrated to V1027 contract; MP4 untouched]"
             : "";
         return new FinalVerificationResult(
             StepOutcome.completed(

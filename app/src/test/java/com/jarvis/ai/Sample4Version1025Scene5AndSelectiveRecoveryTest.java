@@ -341,25 +341,25 @@ public class Sample4Version1025Scene5AndSelectiveRecoveryTest {
 
     @Test
     public void versionConstantsHtmlSyncAndGradleHygieneMatchV1025() throws Exception {
-        assertEquals("V1026", JarvisVersionInfo.ENGINE_VERSION);
-        assertEquals(1026, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1526, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1526", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1027", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1027, JarvisVersionInfo.ENGINE_CODE);
+        assertEquals(1527, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1527", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
 
         File root = resolveProjectRoot();
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);
         String assetHtml = new String(Files.readAllBytes(new File(root, "app/src/main/assets/index.html").toPath()), StandardCharsets.UTF_8);
         assertEquals("index.html and assets copy must remain byte-identical", rootHtml, assetHtml);
-        assertTrue(assetHtml.contains("V17 / 1026"));
+        assertTrue(assetHtml.contains("V17 / 1027"));
 
         String exporterSrc = new String(Files.readAllBytes(
             new File(root, "app/src/main/java/com/jarvis/ai/AndroidLocalFinalExporter.java").toPath()),
             StandardCharsets.UTF_8);
         assertTrue("V1021 checkpoint key must remain preserved",
             exporterSrc.contains("sample4-long-global-v7-1021"));
-        assertTrue("Step 8 must emit V1026 ready action",
-            exporterSrc.contains("SAMPLE3D_V17_1026_READY_"));
+        assertTrue("Step 8 must emit V1027 ready action",
+            exporterSrc.contains("SAMPLE3D_V17_1027_READY_"));
         assertTrue("Exporter must implement selective part repair",
             exporterSrc.contains("repairAffectedParts("));
 

@@ -543,8 +543,25 @@ public class MetaAiStepAutomation {
             }
             diag.actualForegroundApp = fg.targetPackage;
             if (driver.isKeyboardVisible()) {
-                return StepOutcome.waitingUser("Meta AI का keyboard अभी भी खुला है; Send दोबारा नहीं किया गया।",
-                    "META_AI_SEND_NOT_CONFIRMED", "Keyboard बंद करें, इसी scene का prompt/image दिखाएँ और Resume दबाएँ।");
+                boolean exactDraft = MetaAiViewerControls.verifiedComposerDraft(fg.elements,currentPrompt,true)!=null;
+                boolean alreadySent=initialTurn.confirmed || nativeSubmissionEvidence(fg.elements,prompts,nextPromptIndex);
+                if ((!exactDraft || pending) && !alreadySent) {
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,
+                        unresolvedSend?CHECKPOINT_SEND_ATTEMPTED:CHECKPOINT_PROMPT_PENDING,
+                        "VERIFYING_KEYBOARD_COMPOSER","WAITING_FOR_SUBMISSION_EVIDENCE","IDLE",
+                        existingSummary.verifiedCount,"META_AI_SEND_NOT_CONFIRMED",
+                        "Keyboard visible; current draft fingerprint not confirmed");
+                    return StepOutcome.waitingUser("Meta AI keyboard खुला है और वर्तमान draft का पूरा प्रमाण नहीं मिला।",
+                        "META_AI_SEND_NOT_CONFIRMED","इसी scene का prompt/image दिखाएँ और Resume दबाएँ।");
+                }
+                // An exact, live unsent draft is safe to send with the keyboard open.
+                // The screenshot detector excludes the keyboard itself. A proven sent
+                // message follows recovery only; it is never sent again.
+                emitDiag(diagnosticsListener,diag,currentSceneNumber,
+                    alreadySent?CHECKPOINT_PROMPT_SUBMITTED:unresolvedSend?CHECKPOINT_SEND_ATTEMPTED:CHECKPOINT_PROMPT_PENDING,
+                    alreadySent?"KEYBOARD_VISIBLE_SENT_TURN":"KEYBOARD_VISIBLE_DRAFT_VERIFIED",
+                    alreadySent?"GENERATING_OR_READY":"COMPOSER_READY","IDLE",existingSummary.verifiedCount,"",
+                    alreadySent?"Recover current response":"Find unique Send arrow above keyboard");
             }
         }
         boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
@@ -586,6 +603,8 @@ public class MetaAiStepAutomation {
                         +" | node="+(candidate==null?"none":candidate.left+","+candidate.top+","+candidate.right+","+candidate.bottom)
                         +" | textLength="+(candidate==null?0:MetaAiViewerControls.verifiedTextLength(candidate))
                         +" | composer="+(reply==null?"none":reply.top)
+                        +" | draft="+(MetaAiViewerControls.verifiedComposerDraft(latestScreen.elements,currentPrompt,true)!=null?"EXACT":"UNVERIFIED")
+                        +" | keyboard="+driver.isKeyboardVisible()
                         +" | card="+(MetaAiViewerControls.imageCard(latestScreen.elements)!=null);
                 }
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_SEND_ATTEMPTED,
@@ -806,7 +825,12 @@ public class MetaAiStepAutomation {
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
                 "TYPING_SCENE_PROMPT", "COMPOSER_READY", "IDLE", existingSummary.verifiedCount,
                 "", "Submit Scene " + currentSceneNumber + " prompt");
-            ActionOutcome typed = driver.setText(
+            // Do not refocus or rewrite an exact existing native draft under the IME.
+            // That would move the Send toolbar and can reopen the keyboard on Resume.
+            boolean alreadyTyped=nativeRecovery && driver.isKeyboardVisible()
+                && MetaAiViewerControls.verifiedComposerDraft(fg.elements,firstPrompt,true)!=null;
+            ActionOutcome typed = alreadyTyped ? ActionOutcome.success("Existing draft verified",fg.targetPackage)
+                : driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
                 UiCheckHelper.resolveInputSelectorText(inputField),
@@ -874,7 +898,7 @@ public class MetaAiStepAutomation {
                             && !UiCheckHelper.isGenerationStillInProgress(postType.elements)) {
                             ActionOutcome visual=driver.findMetaAiVisualSend(currentPrompt);
                             submitBtn=verifiedNativeVisualSend(visual);
-                            if (submitBtn==null) submitBtn=MetaAiViewerControls.explicitComposerSend(postType.elements,draft);
+                            if (submitBtn==null && !driver.isKeyboardVisible()) submitBtn=MetaAiViewerControls.explicitComposerSend(postType.elements,draft);
                         }
                     } else if (driver.supportsAdaptiveUiActions()) {
                         // Prefer semantic Send/Submit/Generate/Ask Meta AI/भेजें button (resolved to clickable parent),
@@ -2047,10 +2071,26 @@ public class MetaAiStepAutomation {
             return new NativeTurnRecovery(screen, false, null, false);
         }
         if (driver.isKeyboardVisible()) {
+            // No Back gesture is needed to submit an exact current draft. Avoid
+            // dismiss/reopen cycles while the native Send arrow is already visible.
+            if (!needCard && MetaAiViewerControls.verifiedComposerDraft(screen.elements,prompts.get(index),true)!=null) {
+                boolean confirmed=nativeSubmissionEvidence(screen.elements,prompts,index);
+                return new NativeTurnRecovery(screen,confirmed,null,false);
+            }
             driver.dismissTargetKeyboard("meta_ai");
             screen = refreshNativeScreen();
-            if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) {
-                return new NativeTurnRecovery(screen, false, null, false);
+            if (!safeNativeScreen(screen)) return new NativeTurnRecovery(screen,false,null,false);
+            // Keyboard transitions can outlive a successful Back callback. Poll a
+            // bounded number of times, without issuing repeated Back presses.
+            for (int i=0;i<(pollIntervalMs<=0L?0:3) && driver.isKeyboardVisible();i++) {
+                if (Thread.currentThread().isInterrupted()) return new NativeTurnRecovery(screen,false,null,false);
+                screen=refreshNativeScreen();
+                if (!safeNativeScreen(screen)) return new NativeTurnRecovery(screen,false,null,false);
+            }
+            if (driver.isKeyboardVisible()) {
+                // Submission proof can be recovered without a gesture, but never
+                // expand, scroll or open a card while the keyboard obstructs it.
+                return new NativeTurnRecovery(screen,nativeSubmissionEvidence(screen.elements,prompts,index),null,false);
             }
         }
         UiElementInfo card = MetaAiViewerControls.currentSceneCard(screen.elements, prompts, index);
@@ -2179,8 +2219,8 @@ public class MetaAiStepAutomation {
         ActionOutcome live=driver.inspectScreen("meta_ai");
         if (!safeNativeScreen(live)) return false;
         if (nativeSubmissionEvidence(live.elements,prompts,index)) return true;
-        if (MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true)==null
-            || UiCheckHelper.isGenerationStillInProgress(live.elements)) return false;
+        UiElementInfo verifiedDraft=MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true);
+        if (verifiedDraft==null || UiCheckHelper.isGenerationStillInProgress(live.elements)) return false;
         UiElementInfo hit=verifiedNativeVisualSend(driver.findMetaAiVisualSend(prompt));
         if (hit==null || Thread.currentThread().isInterrupted()) return false;
         // The detector verifies the draft both before and after its live screenshot.
@@ -2188,7 +2228,8 @@ public class MetaAiStepAutomation {
         live=driver.inspectScreen("meta_ai");
         if (!safeNativeScreen(live)) return false;
         if (nativeSubmissionEvidence(live.elements,prompts,index)) return true;
-        if (MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true)==null
+        UiElementInfo currentDraft=MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true);
+        if (currentDraft==null || !MetaAiViewerControls.sameComposerGeometry(verifiedDraft,currentDraft)
             || UiCheckHelper.isGenerationStillInProgress(live.elements)) return false;
         java.util.concurrent.atomic.AtomicBoolean claimed=new java.util.concurrent.atomic.AtomicBoolean(false);
         boolean saved=projectRepository.updateWorkflowArtifacts(projectId,current->{

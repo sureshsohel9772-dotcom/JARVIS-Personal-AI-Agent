@@ -906,10 +906,13 @@ public class MetaAiBugFixTest {
     }
 
     private static UiElementInfo privateDraftNode(String raw) throws Exception {
+        return privateDraftNode(raw,1740,2240);
+    }
+    private static UiElementInfo privateDraftNode(String raw,int top,int bottom) throws Exception {
         JSONObject node=new JSONObject().put("viewId","reply").put("className","EditText")
             .put("hintText","Reply...").put("editable",true).put("enabled",true).put("clickable",true)
             .put("metaAiComposerHasText",true)
-            .put("left",40).put("top",1740).put("right",1040).put("bottom",2240);
+            .put("left",40).put("top",top).put("right",1040).put("bottom",bottom);
         MetaAiMessageReadback.capture(raw,null).writeTo(node);
         assertFalse(node.toString().contains(raw));
         return AccessibilityAutomationDriver.toElementsList(new JSONArray().put(node)).get(0);
@@ -1026,6 +1029,97 @@ public class MetaAiBugFixTest {
         JSONObject saved=repo.loadWorkflowArtifacts(projectId);
         assertEquals(2,saved.getJSONArray("generatedImages").length());
         assertFalse(saved.has("metaAiSendAttempt"));
+    }
+
+    @Test
+    public void nativeResumeSendsExactSceneTwoWithKeyboardStillOpenAndNeverTouchesOldImage() throws Exception {
+        String projectId="native-open-ime-current-scene";
+        ProjectRepository repo=setupTwoSceneProject(projectId,1);
+        ArtifactVerifier verifier=validImageVerifier();
+        String first="Scene 1 golden sunrise 16:9";
+        String expected="Create a professional text-free editorial infographic illustration. Successful interview selection and business agreement.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(first).put(expected));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",1).put("prompt",expected));
+        });
+        // Moto G96 Android 16: open IME begins below 1468px. The Send arrow
+        // moves upward with the composer; use the detector's live bounds, not old coordinates.
+        UiElementInfo draft=privateDraftNode(expected,935,1290);
+        UiElementInfo previous=nativeReadbackNode(first,160,466,1040,686);
+        UiElementInfo arrow=new UiElementInfo("","MetaAiVisualSend","","","",true,false,false,true,925,1314,1015,1404);
+        UiElementInfo sent=nativeReadbackNode(expected,160,390,1040,680);
+        UiElementInfo card=new UiElementInfo("current","ImageView","Generated image","","",true,false,false,true,40,790,1040,1350);
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final boolean[] keyboard={true};
+        final int[] dismisses={0},visualCalls={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public boolean isKeyboardVisible(){return keyboard[0];}
+            @Override public ActionOutcome dismissTargetKeyboard(String target){
+                dismisses[0]++;
+                return ActionOutcome.error("IME_STILL_OPEN","keyboard could not be dismissed",verifiedMetaPkg);
+            }
+            @Override public ActionOutcome findMetaAiVisualSend(String prompt){
+                assertEquals(expected,prompt);assertTrue(keyboard[0]);visualCalls[0]++;
+                return ActionOutcome.inspection("verified arrow above keyboard",verifiedMetaPkg,Collections.singletonList(arrow));
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                super.tapAt(x,y,target);
+                if(tapCoordinates.size()==1){
+                    assertEquals(970f,x,0.01f);assertEquals(1359f,y,0.01f);
+                    assertTrue(keyboard[0]);
+                    assertTrue(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt").optBoolean("visualRetryAttempted"));
+                    keyboard[0]=false;
+                    waitForegroundResult=ActionOutcome.inspection("submitted",verifiedMetaPkg,Arrays.asList(sent,card,reply));
+                } else {
+                    assertTrue(y>790 && y<1350);
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tap",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("keyboard and live draft",driver.verifiedMetaPkg,Arrays.asList(previous,draft));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(995L,"scene2.png","ime-open-scene-2-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        assertEquals(StepOutcome.Type.COMPLETED,auto.execute(projectId).type);
+        assertEquals(0,dismisses[0]);assertEquals(1,visualCalls[0]);assertEquals(2,driver.tapCoordinates.size());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(2,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
+    }
+
+    @Test
+    public void nativeOpenKeyboardWithDifferentDraftDoesNotOverwriteOrSend() throws Exception {
+        String projectId="native-ime-wrong-draft";
+        ProjectRepository repo=setupTwoSceneProject(projectId,1);
+        ArtifactVerifier verifier=validImageVerifier();
+        String expected="Scene 2 misty forest sunset 16:9";
+        repo.updateWorkflowArtifacts(projectId,art->art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",1).put("prompt",expected)));
+        UiElementInfo draft=privateDraftNode("Unrelated editable draft that must not be sent",935,1290);
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella"){
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public boolean isKeyboardVisible(){return true;}
+            @Override public ActionOutcome dismissTargetKeyboard(String target){
+                return ActionOutcome.error("IME_STILL_OPEN","keyboard could not be dismissed",verifiedMetaPkg);
+            }
+            @Override public ActionOutcome findMetaAiVisualSend(String prompt){
+                fail("Wrong draft must not reach the Send detector");
+                return ActionOutcome.error("wrong draft","wrong draft",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("keyboard",driver.verifiedMetaPkg,Collections.singletonList(draft));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
+        assertTrue(driver.tapCoordinates.isEmpty());assertTrue(driver.setTextValues.isEmpty());
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
+        assertTrue(repo.loadWorkflowArtifacts(projectId).has("metaAiSendAttempt"));
     }
 
     @Test

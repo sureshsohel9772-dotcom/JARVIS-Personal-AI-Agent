@@ -1785,6 +1785,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             AccessibilityAutomationDriver.toElementsList(before.elements), expected, nativeApp);
         if (composer == null)
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI current draft not verified.", pkg);
+        final int imeTop=nativeApp?inputMethodTopOnScreen():Integer.MAX_VALUE;
         Bitmap bitmap = captureEphemeralScreen();
         if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
         ChatGptSendIconDetector.Bounds hit;
@@ -1793,7 +1794,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             int searchL = Math.max(w*3/4, composer.right-w/4);
             int searchT = Math.max(composer.top, composer.bottom-w/5);
             int searchR = Math.min(w, composer.right+w/5);
-            int searchB = composer.bottom+w/4;
+            // Search only the live native target above the actual IME window.
+            int searchB = Math.min(composer.bottom+w/4,imeTop);
             hit = ChatGptSendIconDetector.findMeta(bitmap::getPixel, w, h,
                 searchL, searchT, searchR, searchB);
             if (hit == null && UiCheckHelper.isWhatsAppPackage(pkg)) {
@@ -1810,9 +1812,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!after.ok) return after;
         AutomationDriver.UiElementInfo current = matchingMetaAiDraft(
             AccessibilityAutomationDriver.toElementsList(after.elements), expected, nativeApp);
-        if (current == null || Math.abs(current.bottom-composer.bottom)>12
-            || Math.abs(current.right-composer.right)>12 || isAutomationOperationCancelled())
-            return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI draft/toolbar changed.", pkg);
+        if (current == null || !MetaAiViewerControls.sameComposerGeometry(composer,current)
+            || (nativeApp && (imeTop!=inputMethodTopOnScreen() || hit.bottom>=imeTop))
+            || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI draft/toolbar or keyboard changed.", pkg);
         try {
             JSONArray out = new JSONArray();
             JSONObject item = new JSONObject();
@@ -2645,6 +2648,28 @@ public class JarvisAccessibilityService extends AccessibilityService {
         } catch (RuntimeException ignored) {
             return false;
         }
+    }
+
+    /** Top edge of the actual keyboard, or MAX_VALUE when absent.
+     * Used only to exclude keyboard pixels/gestures from verified native Meta AI actions. */
+    private int inputMethodTopOnScreen() {
+        int top=Integer.MAX_VALUE;
+        try {
+            List<AccessibilityWindowInfo> windows=getWindows();
+            if (windows!=null) for (AccessibilityWindowInfo w:windows) {
+                if (w==null) continue;
+                try {
+                    if (w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                        Rect b=new Rect();
+                        w.getBoundsInScreen(b);
+                        if (!b.isEmpty()) top=Math.min(top,b.top);
+                    }
+                } finally { w.recycle(); }
+            }
+        } catch (RuntimeException ignored) {
+            return 0; // Fail closed if Android cannot report keyboard geometry.
+        }
+        return top;
     }
 
     /** Dismisses an open soft keyboard while inside Photo Picker without exiting the picker itself. */
@@ -3556,6 +3581,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     return;
                 }
 
+                // Never send native Meta AI coordinate taps into a visible keyboard.
+                // This also catches an IME reopening between visual detection and dispatch.
+                if ("com.facebook.stella".equals(activePkg)
+                    && Math.abs(coords[0]-coords[2])<2f && Math.abs(coords[1]-coords[3])<2f
+                    && coords[1]>=service.inputMethodTopOnScreen()) {
+                    deliverResult(callback,ActionResult.error(ResultCode.ACTION_FAILED,
+                        "Native Meta AI tap would intersect the keyboard.",activePkg));
+                    return;
+                }
                 int clampedDuration = clampDuration(durationMs);
                 Api24Gestures.dispatchSwipe(
                     service,

@@ -85,6 +85,13 @@ final class MetaAiViewerControls {
         return !requireFingerprint && normalized(expected).equals(normalized(composer.text)) ? composer : null;
     }
 
+    /** Do not use a screenshot hit after IME or composer geometry changes. */
+    static boolean sameComposerGeometry(UiElementInfo first,UiElementInfo current) {
+        return hasBounds(first) && hasBounds(current) && Math.abs(first.left-current.left)<=12
+            && Math.abs(first.top-current.top)<=12 && Math.abs(first.right-current.right)<=12
+            && Math.abs(first.bottom-current.bottom)<=12;
+    }
+
     /** Semantic fallback must be an explicit Send button next to the verified draft.
      * Do not choose generic "Generate", previous response controls, or microphone. */
     static UiElementInfo explicitComposerSend(List<UiElementInfo> nodes, UiElementInfo composer) {

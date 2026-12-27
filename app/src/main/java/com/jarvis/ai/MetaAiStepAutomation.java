@@ -2451,6 +2451,14 @@ public class MetaAiStepAutomation {
         if (allowSeek && safeNativeScreen(screen) && !driver.isKeyboardVisible()
             && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
             for (int i = 0; i < 4 && !Thread.currentThread().isInterrupted(); i++) {
+                // Do not scroll past a fully verified outgoing turn during resume.
+                // Its response may be outside the current viewport.
+                if (MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements, prompts, index) != null) {
+                    emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_COMPLETED, currentSceneNumber,
+                        checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                        "exact_current_turn_found=true; backward_search_stopped");
+                    break;
+                }
                 UiElementInfo historyList = MetaAiViewerControls.findConversationHistoryList(screen.elements);
                 UiElementInfo composer = MetaAiViewerControls.chatComposer(screen.elements);
                 boolean canSeek = MetaAiViewerControls.canSeekPreviousPrompt(screen.elements, prompts)

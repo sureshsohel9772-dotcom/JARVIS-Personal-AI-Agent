@@ -1108,7 +1108,7 @@ public class MetaAiBugFixTest {
                 return ActionOutcome.error("IME_STILL_OPEN","keyboard could not be dismissed",verifiedMetaPkg);
             }
             @Override public ActionOutcome findMetaAiVisualSend(String prompt){
-                fail("Wrong draft must not reach the Send detector");
+                org.junit.Assert.fail("Wrong draft must not reach the Send detector");
                 return ActionOutcome.error("wrong draft","wrong draft",verifiedMetaPkg);
             }
         };

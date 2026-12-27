@@ -285,8 +285,8 @@ public class Sample4Version1020ExactSyncTest {
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
         assertTrue("Local default package code must exceed distributed V1021 Build #515 (1515)",
             JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
-        assertEquals(1528, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1528", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1537, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1537", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1020, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1020_1804000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1020_1804000000000.mp4"));
 

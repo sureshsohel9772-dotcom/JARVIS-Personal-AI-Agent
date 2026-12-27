@@ -16,7 +16,7 @@ final class ChatGptSendIconDetector {
     private static boolean sendColor(int c, boolean meta) {
         if (!meta) return cyan(c);
         int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
-        return r<110 && g>30 && g<155 && b>165 && b>g+50 && b>r+65;
+        return r<125 && g>=25 && g<=190 && b>=150 && b>g+35 && b>r+55;
     }
     private static boolean white(int c) {
         return ((c>>16)&255)>220 && ((c>>8)&255)>220 && (c&255)>220;
@@ -121,14 +121,25 @@ final class ChatGptSendIconDetector {
             }
             int w=(maxX-minX+1)*step,h=(maxY-minY+1)*step;
             if(w<Math.max(22,width/35)||w>width/6||h<w*0.75||h>w*1.25
-                ||tail<0.45*(w/step)*(h/step)||tail>0.90*(w/step)*(h/step)) continue;
+                ||tail<0.45*(w/step)*(h/step)||tail>0.92*(w/step)*(h/step)) continue;
             // Reject cut-off shapes at search boundaries. Check upward arrow: tip,
-            // two sloping arms, and vertical stem. A cyan circle alone is not Send.
+            // two sloping arms, and vertical stem. A blue/cyan circle alone is not Send.
             if(minX==0||minY==0||maxX==cols-1||maxY==rows-1) continue;
             int cx=left+(minX+maxX)*step/2,cy=top+(minY+maxY)*step/2;
             int tol=Math.max(2,w/14);
-            if(!nearWhite(p,cx,cy-h/5,tol)||!nearWhite(p,cx-w/5,cy-h/20,tol)
-                ||!nearWhite(p,cx+w/5,cy-h/20,tol)||!nearWhite(p,cx,cy+h/6,tol)) continue;
+            boolean hasTip=meta
+                ? (nearLight(p,cx,cy-h/5,tol)||nearLight(p,cx,cy-h/6,tol))
+                : nearWhite(p,cx,cy-h/5,tol);
+            boolean hasLeftWing=meta
+                ? (nearLight(p,cx-w/5,cy-h/20,tol)||nearLight(p,cx-w/6,cy-h/10,tol))
+                : nearWhite(p,cx-w/5,cy-h/20,tol);
+            boolean hasRightWing=meta
+                ? (nearLight(p,cx+w/5,cy-h/20,tol)||nearLight(p,cx+w/6,cy-h/10,tol))
+                : nearWhite(p,cx+w/5,cy-h/20,tol);
+            boolean hasStem=meta
+                ? (nearLight(p,cx,cy+h/6,tol)||nearLight(p,cx,cy+h/8,tol))
+                : nearWhite(p,cx,cy+h/6,tol);
+            if(!hasTip||!hasLeftWing||!hasRightWing||!hasStem) continue;
             Bounds b=new Bounds(left+minX*step,top+minY*step,left+(maxX+1)*step,top+(maxY+1)*step);
             if(found!=null) return null;
             found=b;

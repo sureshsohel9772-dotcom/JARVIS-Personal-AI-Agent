@@ -2771,7 +2771,19 @@ public final class UiCheckHelper {
             || combined.contains("close")
             || combined.contains("cancel")
             || combined.contains("search")
-            || combined.contains("menu")) {
+            || combined.contains("menu")
+            || combined.contains("regenerate")
+            || combined.contains("retry")
+            || combined.contains("create another")
+            || combined.contains("create image")
+            || combined.contains("download")
+            || combined.contains("save")
+            || combined.contains("share")
+            || combined.contains("copy")
+            || combined.contains("delete")
+            || combined.contains("expand")
+            || combined.contains("collapse")
+            || combined.contains("fullscreen")) {
             return false;
         }
         String viewIdLower = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
@@ -2783,6 +2795,10 @@ public final class UiCheckHelper {
             || viewIdLower.contains("input_send")
             || viewIdLower.contains("msg_send")
             || viewIdLower.contains("send_container")
+            || combined.contains("send message")
+            || combined.contains("send prompt")
+            || combined.contains("send to meta ai")
+            || combined.contains("arrow up")
             || combined.contains("send")
             || combined.contains("submit")
             || combined.contains("भेजें")
@@ -2823,6 +2839,7 @@ public final class UiCheckHelper {
                 priority = 1;
             } else if (combined.contains("send")
                 || combined.contains("submit")
+                || combined.contains("arrow up")
                 || combined.contains("भेजें")
                 || combined.contains("सेंड")
                 || combined.contains("ask meta ai")) {
@@ -2842,27 +2859,114 @@ public final class UiCheckHelper {
     }
 
     /**
-     * Finds Meta AI's composer Send/Generate control. Some Meta AI and WhatsApp Clone builds expose
-     * the arrow icon as an unlabeled ImageButton/View/FrameLayout, so text-only selectors are insufficient.
-     * The geometric fallback is deliberately constrained to a small clickable control beside the verified
-     * composer; it never taps an arbitrary screen coordinate.
+     * Verifies that a candidate Send control has sane, non-empty, non-fullscreen screen bounds
+     * anchored near the verified composer when composer bounds are available. Never approves
+     * arbitrary hardcoded screen coordinates.
+     */
+    public static boolean isVerifiedSendButtonBounds(UiElementInfo btn, UiElementInfo composer) {
+        if (btn == null || !btn.enabled) {
+            return false;
+        }
+        if (btn.left < 0 || btn.top < 0 || btn.right <= btn.left || btn.bottom <= btn.top) {
+            return false;
+        }
+        int width = btn.right - btn.left;
+        int height = btn.bottom - btn.top;
+        if (width < 20 || height < 20 || width > 280 || height > 280) {
+            return false;
+        }
+        if (composer != null && composer.right > composer.left && composer.bottom > composer.top) {
+            double cx = (btn.left + btn.right) / 2.0;
+            double cy = (btn.top + btn.bottom) / 2.0;
+            if (cx < composer.right - 320 || cx > composer.right + 420) {
+                return false;
+            }
+            if (cy < composer.top - 100 || cy > composer.bottom + 240) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Finds Meta AI's composer Send/Generate control while keeping the soft keyboard open.
+     * Supports multiline expanded composers where the blue circular ↑ Send button sits at the
+     * bottom-right corner or inside a footer row directly beneath the text box.
      */
     public static UiElementInfo findEnabledSendButtonForComposer(
         List<UiElementInfo> elements,
         UiElementInfo composer
     ) {
+        boolean hasComposerBounds = composer != null
+            && composer.right > composer.left && composer.bottom > composer.top;
+        if (elements != null && hasComposerBounds) {
+            // Priority 1: labelled Send button anchored to the composer region (ignores distant chips).
+            UiElementInfo anchoredLabel = null;
+            int bestAnchoredPriority = Integer.MAX_VALUE;
+            double anchorY = Math.max(composer.top, composer.bottom - 48.0);
+            double bestAnchoredDist = Double.MAX_VALUE;
+            for (UiElementInfo el : elements) {
+                if (el == null || !el.enabled || el.editable || isDurationSelectorElement(el)) continue;
+                if (!isMetaAiSendLabelMatch(el)) continue;
+                boolean hasIdentity = el.clickable || !el.viewId.isEmpty() || !el.contentDesc.isEmpty();
+                if (!hasIdentity) continue;
+                UiElementInfo resolved = resolveClickableParentBounds(elements, el);
+                if (!isVerifiedSendButtonBounds(resolved, composer)) continue;
+                String viewIdLower = el.viewId == null ? "" : el.viewId.toLowerCase(Locale.ROOT);
+                String combined = combinedLower(el);
+                int priority;
+                if (viewIdLower.contains(":id/send")
+                    || viewIdLower.contains("send_button")
+                    || viewIdLower.contains("btn_send")
+                    || viewIdLower.contains("compose_send")
+                    || viewIdLower.contains("action_send")
+                    || viewIdLower.contains("input_send")
+                    || viewIdLower.contains("msg_send")
+                    || viewIdLower.contains("send_container")) {
+                    priority = 1;
+                } else if (combined.contains("send")
+                    || combined.contains("submit")
+                    || combined.contains("arrow up")
+                    || combined.contains("भेजें")
+                    || combined.contains("सेंड")
+                    || combined.contains("ask meta ai")) {
+                    priority = 2;
+                } else {
+                    priority = 3;
+                }
+                if (resolved.clickable) priority -= 1;
+                double cx = (resolved.left + resolved.right) / 2.0;
+                double cy = (resolved.top + resolved.bottom) / 2.0;
+                double dist = Math.abs(cy - anchorY) + Math.abs(cx - composer.right) * 0.25;
+                if (priority < bestAnchoredPriority || (priority == bestAnchoredPriority && dist < bestAnchoredDist)) {
+                    bestAnchoredPriority = priority;
+                    bestAnchoredDist = dist;
+                    anchoredLabel = resolved;
+                }
+            }
+            if (anchoredLabel != null) {
+                return anchoredLabel;
+            }
+        }
+
         UiElementInfo labelled = findEnabledSendButton(elements);
         if (labelled != null) {
-            return labelled;
+            if (!hasComposerBounds || isVerifiedSendButtonBounds(labelled, composer)
+                || labelled.viewId.toLowerCase(Locale.ROOT).contains("send")) {
+                return labelled;
+            }
         }
-        if (elements == null || composer == null
-            || composer.right <= composer.left || composer.bottom <= composer.top) {
+        if (elements == null || !hasComposerBounds) {
             return null;
         }
 
+        // Priority 2: unlabeled clickable icon anchored near the bottom-right / footer of the multiline composer.
         UiElementInfo best = null;
         double bestScore = Double.MAX_VALUE;
-        double composerCenterY = (composer.top + composer.bottom) / 2.0;
+        int composerHeight = composer.bottom - composer.top;
+        double anchorY = composerHeight > 140
+            ? (composer.bottom - Math.min(60.0, composerHeight * 0.25))
+            : ((composer.top + composer.bottom) / 2.0);
         for (UiElementInfo el : elements) {
             if (el == null || !el.enabled || el.editable
                 || el.left < 0 || el.top < 0 || el.right <= el.left || el.bottom <= el.top) {
@@ -2884,12 +2988,24 @@ public final class UiCheckHelper {
                 || identity.contains("emoji") || identity.contains("sticker")
                 || identity.contains("gif") || identity.contains("stop")
                 || identity.contains("close") || identity.contains("cancel")
-                || identity.contains("search") || identity.contains("menu")) {
+                || identity.contains("search") || identity.contains("menu")
+                || identity.contains("expand") || identity.contains("collapse")
+                || identity.contains("fullscreen") || identity.contains("clear")
+                || identity.contains("copy") || identity.contains("edit")
+                || identity.contains("back") || identity.contains("more")
+                || identity.contains("regenerate") || identity.contains("retry")
+                || identity.contains("create another") || identity.contains("download")
+                || identity.contains("save") || identity.contains("share")
+                || identity.contains("delete") || identity.contains("feedback")
+                || identity.contains("thumbs") || identity.contains("dislike")
+                || identity.contains("like")) {
                 continue;
             }
             String cls = el.className == null ? "" : el.className.toLowerCase(Locale.ROOT);
             if (!(cls.contains("button")
                 || cls.contains("imageview")
+                || cls.contains("composeview")
+                || cls.contains("icon")
                 || cls.endsWith(".view")
                 || cls.contains("framelayout")
                 || cls.contains("relativelayout")
@@ -2900,14 +3016,18 @@ public final class UiCheckHelper {
 
             double centerX = (el.left + el.right) / 2.0;
             double centerY = (el.top + el.bottom) / 2.0;
-            // Meta AI / WhatsApp submit icon sits beside the right edge of the prompt composer.
-            if (centerX < composer.right - 220
-                || centerX > composer.right + 320
+            // Meta AI's blue circular ↑ Send icon sits at the bottom-right corner or immediate footer row.
+            if (centerX < composer.right - 260
+                || centerX > composer.right + 360
                 || centerY < composer.top - 70
-                || centerY > composer.bottom + 85) {
+                || centerY > composer.bottom + 180) {
                 continue;
             }
-            double score = Math.abs(centerY - composerCenterY)
+            // Reject top-right icons inside tall multiline boxes unless they sit below the upper third.
+            if (composerHeight > 180 && centerY < composer.top + composerHeight * 0.45) {
+                continue;
+            }
+            double score = Math.abs(centerY - anchorY)
                 + Math.abs(centerX - (composer.right + width * 0.5)) * 0.25;
             if (score < bestScore) {
                 best = el;
@@ -2922,6 +3042,30 @@ public final class UiCheckHelper {
             return "";
         }
         return value.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Strictly verifies that the Meta AI multiline composer holds the COMPLETE expected prompt
+     * (normalized for CRLF/LF and collapsed whitespace, never accepting empty, hint, or truncated text).
+     */
+    public static boolean isExactMetaAiPromptInComposer(List<UiElementInfo> elements, String expectedPrompt) {
+        String normExpected = normalizeComparableText(expectedPrompt);
+        if (elements == null || elements.isEmpty() || normExpected.isEmpty()) {
+            return false;
+        }
+        UiElementInfo input = findPromptInputField(elements);
+        if (input == null) {
+            return false;
+        }
+        String normActual = normalizeComparableText(input.text);
+        if (normActual.isEmpty()) {
+            return false;
+        }
+        String normHint = normalizeComparableText(input.hintText);
+        if (!normHint.isEmpty() && normActual.equals(normHint)) {
+            return false;
+        }
+        return normActual.equals(normExpected);
     }
 
     /** Returns true when the live composer input still contains the expected prompt draft. */
@@ -2950,6 +3094,36 @@ public final class UiCheckHelper {
         }
         String probe = normExpected.length() > 42 ? normExpected.substring(0, 42) : normExpected;
         return normActual.contains(probe) || (normActual.length() >= 18 && normExpected.startsWith(normActual));
+    }
+
+    /**
+     * Post-click submission helper ONLY valid when the expected prompt was verified inside the composer
+     * immediately before clicking Send. Returns true if the composer has now cleared (empty or hint only)
+     * with no blocking error text on screen.
+     */
+    public static boolean isComposerClearedAfterVerifiedPrompt(
+        List<UiElementInfo> elements,
+        String expectedPrompt
+    ) {
+        if (elements == null || elements.isEmpty()) {
+            return false;
+        }
+        if (!detectBlockingErrorText(elements).isEmpty()) {
+            return false;
+        }
+        if (isComposerShowingPrompt(elements, expectedPrompt)) {
+            return false;
+        }
+        UiElementInfo input = findPromptInputField(elements);
+        if (input == null) {
+            return false;
+        }
+        String normActual = normalizeComparableText(input.text);
+        if (normActual.isEmpty()) {
+            return true;
+        }
+        String normHint = normalizeComparableText(input.hintText);
+        return !normHint.isEmpty() && normActual.equals(normHint);
     }
 
     /**

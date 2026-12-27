@@ -288,6 +288,7 @@ public final class TaskModels {
         public String freshBaselineStatus = "";
         public int downloadRetryCount;
         public String selectedCandidateEvidence = "";
+        public String diagnosticEventLog = "";
         public String lastError = "";
         public String nextAction = "";
         public long updatedAtMs;
@@ -396,6 +397,7 @@ public final class TaskModels {
             d.freshBaselineStatus = freshBaselineStatus != null ? freshBaselineStatus : "";
             d.downloadRetryCount = downloadRetryCount;
             d.selectedCandidateEvidence = selectedCandidateEvidence != null ? selectedCandidateEvidence : "";
+            d.diagnosticEventLog = diagnosticEventLog != null ? diagnosticEventLog : "";
             d.lastError = lastError != null ? lastError : "";
             d.nextAction = nextAction != null ? nextAction : "";
             d.updatedAtMs = updatedAtMs;
@@ -504,6 +506,7 @@ public final class TaskModels {
                 json.put("freshBaselineStatus", freshBaselineStatus != null ? freshBaselineStatus : "");
                 json.put("downloadRetryCount", downloadRetryCount);
                 json.put("selectedCandidateEvidence", selectedCandidateEvidence != null ? selectedCandidateEvidence : "");
+                json.put("diagnosticEventLog", diagnosticEventLog != null ? diagnosticEventLog : "");
                 json.put("lastError", lastError != null ? lastError : "");
                 json.put("nextAction", nextAction != null ? nextAction : "");
                 json.put("updatedAtMs", updatedAtMs);
@@ -616,6 +619,7 @@ public final class TaskModels {
             d.freshBaselineStatus = json.optString("freshBaselineStatus", "");
             d.downloadRetryCount = json.optInt("downloadRetryCount", 0);
             d.selectedCandidateEvidence = json.optString("selectedCandidateEvidence", "");
+            d.diagnosticEventLog = json.optString("diagnosticEventLog", "");
             d.lastError = json.optString("lastError", "");
             d.nextAction = json.optString("nextAction", "");
             d.updatedAtMs = json.optLong("updatedAtMs", 0L);

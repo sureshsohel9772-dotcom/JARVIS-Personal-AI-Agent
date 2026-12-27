@@ -76,7 +76,7 @@ final class MetaAiViewerControls {
      * Recover an offscreen sent bubble only while remaining in this chat. */
     static boolean canSeekPreviousPrompt(List<UiElementInfo> nodes, List<String> prompts) {
         UiElementInfo reply = chatComposer(nodes);
-        if (!hasBounds(reply) || !reply.editable || isViewer(nodes)
+        if (!hasBounds(reply) || !reply.editable || reply.metaAiComposerHasText || isViewer(nodes)
             || latestScenePrompt(nodes, prompts) != null) return false;
         String identity = (reply.hintText + " " + reply.contentDesc + " " + reply.viewId)
             .toLowerCase(Locale.ROOT);
@@ -105,8 +105,31 @@ final class MetaAiViewerControls {
 
     static boolean isCollapsedPrompt(UiElementInfo node) {
         if (node == null) return false;
+        if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.hasActualEllipsis();
         String text = promptText(node);
         return text.endsWith("...") || text.endsWith("…");
+    }
+
+    static int verifiedTextLength(UiElementInfo node) {
+        return node==null?0:node.metaAiMessageReadback!=null?node.metaAiMessageReadback.length():promptText(node).length();
+    }
+
+    private static boolean exactPrompt(UiElementInfo node,String expected) {
+        if (node==null) return false;
+        if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesExact(expected);
+        String value=normalized(expected);
+        return value.length()>=18 && !isCollapsedPrompt(node) && value.equals(promptText(node));
+    }
+
+    private static boolean partialPrompt(UiElementInfo node,String expected) {
+        if (node==null) return false;
+        if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesPrefix(expected);
+        String prefix=visiblePrefix(promptText(node)),target=normalized(expected);
+        return prefix.length()>=40 && prefix.length()<target.length() && target.startsWith(prefix);
+    }
+
+    private static boolean candidatePrompt(UiElementInfo node,String expected) {
+        return exactPrompt(node,expected)||partialPrompt(node,expected);
     }
 
     /** An expanded message can extend behind the fixed Reply composer. Only its exact
@@ -119,9 +142,8 @@ final class MetaAiViewerControls {
         if (node.bottom <= limit) return true;
         if (!hasBounds(composer) || beforeY != Integer.MAX_VALUE
             || node.top < composer.top * .06f || node.top + 48 >= composer.top
-            || node.left < composer.left || isCollapsedPrompt(node)) return false;
-        String full = promptText(node);
-        for (String expected : prompts) if (normalized(expected).equals(full)) return true;
+            || node.left < composer.left) return false;
+        for (String expected : prompts) if (exactPrompt(node,expected)) return true;
         return false;
     }
 
@@ -134,18 +156,10 @@ final class MetaAiViewerControls {
         UiElementInfo latest = null;
         for (UiElementInfo node : nodes) {
             if (!promptWithinViewport(node,composer,prompts,Integer.MAX_VALUE)) continue;
-            String value = visiblePrefix(promptText(node));
-            if (value.length() < 18) continue;
-            boolean matches = false;
-            for (String prompt : prompts) {
-                String expected = normalized(prompt);
-                if (expected.equals(value) || (value.length() >= 40 && expected.startsWith(value))) {
-                    matches = true;
-                    break;
-                }
-            }
+            boolean matches=false;
+            for (String prompt:prompts) if(candidatePrompt(node,prompt)){matches=true;break;}
             if (matches && (latest == null || node.bottom > latest.bottom
-                || (node.bottom == latest.bottom && promptText(node).length() > promptText(latest).length()))) {
+                || (node.bottom == latest.bottom && verifiedTextLength(node) > verifiedTextLength(latest)))) {
                 latest = node;
             }
         }
@@ -155,24 +169,29 @@ final class MetaAiViewerControls {
     static UiElementInfo collapsedCurrentCandidate(List<UiElementInfo> nodes, List<String> prompts, int index) {
         if (prompts == null || index < 0 || index >= prompts.size()) return null;
         UiElementInfo latest = latestScenePrompt(nodes, prompts);
-        if (!isCollapsedPrompt(latest)) return null;
-        String prefix = visiblePrefix(promptText(latest));
-        return prefix.length() >= 40 && normalized(prompts.get(index)).startsWith(prefix) ? latest : null;
+        if (!hasBounds(latest) || !partialPrompt(latest,prompts.get(index))) return null;
+        if (latest.metaAiMessageReadback==null) return isCollapsedPrompt(latest)?latest:null;
+        // A genuine ellipsis or short visible prefix can be expanded. Never
+        // toggle a long partially read expanded message as though it were collapsed.
+        UiElementInfo composer=chatComposer(nodes);
+        return hasBounds(composer) && latest.bottom<=composer.top
+            && (isCollapsedPrompt(latest) || latest.bottom-latest.top<=composer.top*.26f) ? latest:null;
     }
 
     static UiElementInfo exactCurrentPromptAnchor(List<UiElementInfo> nodes, List<String> prompts, int index) {
         UiElementInfo anchor = uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
-        if (anchor == null || isCollapsedPrompt(anchor)) return null;
-        return normalized(prompts.get(index)).equals(promptText(anchor)) ? anchor : null;
+        return exactPrompt(anchor,prompts.get(index))?anchor:null;
     }
 
     /** A collapsed message can only be reused as an identity in the same uninterrupted
      * expand/verify/collapse transaction, with the same text and position. */
     static boolean sameCollapsedPrompt(UiElementInfo before, UiElementInfo after) {
-        return hasBounds(before) && hasBounds(after) && isCollapsedPrompt(before) && isCollapsedPrompt(after)
-            && promptText(before).equals(promptText(after))
-            && Math.abs(before.left - after.left) <= 48 && Math.abs(before.right - after.right) <= 48
-            && Math.abs(before.top - after.top) <= 64;
+        if (!hasBounds(before) || !hasBounds(after)) return false;
+        boolean same=before.metaAiMessageReadback!=null || after.metaAiMessageReadback!=null
+            ? before.metaAiMessageReadback!=null && before.metaAiMessageReadback.sameIdentity(after.metaAiMessageReadback)
+            : isCollapsedPrompt(before) && isCollapsedPrompt(after) && promptText(before).equals(promptText(after));
+        return same && Math.abs(before.left-after.left)<=48 && Math.abs(before.right-after.right)<=48
+            && Math.abs(before.top-after.top)<=64;
     }
 
     /** Aim at the chevron inside the message, not at any composer or Send control.
@@ -258,26 +277,30 @@ final class MetaAiViewerControls {
         UiElementInfo composer = chatComposer(nodes);
         UiElementInfo latest = null;
         int latestIndex = -1;
+        boolean latestExact=false;
         for (UiElementInfo e : nodes) {
             if (!promptWithinViewport(e,composer,prompts,beforeY)) continue;
-            String prefix = visiblePrefix(e.text);
-            if (prefix.isEmpty()) prefix = visiblePrefix(e.contentDesc);
-            if (prefix.length() < 18) continue;
-            int count = 0, matched = -1;
-            for (int i = 0; i < prompts.size(); i++) {
-                String expected = normalized(prompts.get(i));
-                if (expected.equals(prefix) || (prefix.length() >= 40 && expected.startsWith(prefix))) {
-                    count++;
-                    matched = i;
-                }
+            int count=0,matched=-1,exactCount=0,exactIndex=-1;
+            for (int i=0;i<prompts.size();i++) {
+                String expected=prompts.get(i);
+                if (exactPrompt(e,expected)){exactCount++;exactIndex=i;count++;matched=i;}
+                else if (partialPrompt(e,expected)){count++;matched=i;}
             }
-            if (count == 0) continue;
-            int candidate = count == 1 ? matched : -1;
+            if(count==0)continue;
+            // Full fingerprint wins even when other saved prompts share the
+            // same prefix. A raw partial fingerprint is never submission evidence.
+            int candidate=exactCount==1?exactIndex:exactCount>1?-1
+                :e.metaAiMessageReadback==null && count==1?matched:-1;
+            boolean isExact=exactCount>0;
             if (latest == null || e.bottom > latest.bottom) {
-                latest = e;
-                latestIndex = candidate;
-            } else if (e.bottom == latest.bottom && candidate != latestIndex) {
-                latestIndex = -1;
+                latest=e;latestIndex=candidate;latestExact=isExact;
+            } else if(e.bottom==latest.bottom) {
+                // A parent may expose a shortened text/description and its child the
+                // full message at the same bounds. Prefer the proved full identity.
+                boolean sameBounds=Math.abs(e.left-latest.left)<=48 && Math.abs(e.right-latest.right)<=48
+                    && Math.abs(e.top-latest.top)<=48;
+                if(sameBounds && isExact && !latestExact){latest=e;latestIndex=candidate;latestExact=true;}
+                else if(!(sameBounds && latestExact && !isExact) && candidate!=latestIndex)latestIndex=-1;
             }
         }
         return latestIndex == index ? latest : null;

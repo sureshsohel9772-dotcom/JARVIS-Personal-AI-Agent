@@ -1585,6 +1585,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         runWorkerTask(context, callback, service -> service.performInspectVisibleElements("google_flow", true));
     }
 
+    // Internal native Meta AI workflow only; dashboard inspection remains redacted.
+    static void inspectNativeMetaAiAutomationElements(Context context, ActionCallback callback) {
+        runWorkerTask(context,callback,service->service.performInspectVisibleElements("meta_ai",false,true));
+    }
+
     public static void readApprovedResponseText(
         Context context,
         String targetApp,
@@ -1819,18 +1824,35 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static void findMetaAiVisualImage(Context context, String expected, ActionCallback callback) {
-        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualImage(expected));
+        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualImage(expected,null));
     }
 
-    private ActionResult performFindMetaAiVisualImage(String expected) {
+    static void findMetaAiVisualImageForVerifiedTurn(Context context,String expected,
+            AutomationDriver.UiElementInfo collapsedAnchor,ActionCallback callback) {
+        runWorkerTask(context,callback,service->service.performFindMetaAiVisualImage(expected,collapsedAnchor));
+    }
+
+    private AutomationDriver.UiElementInfo verifiedMetaAiVisualPrompt(List<AutomationDriver.UiElementInfo> nodes,
+            String expected,AutomationDriver.UiElementInfo collapsedAnchor,boolean nativeApp) {
+        if (!nativeApp) return MetaAiViewerControls.promptAnchor(nodes,expected);
+        List<String> single=java.util.Collections.singletonList(expected);
+        AutomationDriver.UiElementInfo exact=MetaAiViewerControls.exactCurrentPromptAnchor(nodes,single,0);
+        if (exact!=null) return exact;
+        if (collapsedAnchor==null || collapsedAnchor.metaAiMessageReadback==null) return null;
+        AutomationDriver.UiElementInfo current=MetaAiViewerControls.collapsedCurrentCandidate(nodes,single,0);
+        return MetaAiViewerControls.sameCollapsedPrompt(collapsedAnchor,current)?current:null;
+    }
+
+    private ActionResult performFindMetaAiVisualImage(String expected,AutomationDriver.UiElementInfo collapsedAnchor) {
         if (Build.VERSION.SDK_INT < 30) return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,
             "Visual image recognition requires Android 11+.", "");
         String pkg = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
         if (isBlank(pkg)) return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE,"Meta AI not verified.","");
-        ActionResult before = performInspectVisibleElements(pkg);
+        boolean nativeApp="com.facebook.stella".equals(pkg);
+        ActionResult before = performInspectVisibleElements(pkg,false,nativeApp);
         if (!before.ok) return before;
         List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(before.elements);
-        AutomationDriver.UiElementInfo prompt=MetaAiViewerControls.promptAnchor(nodes,expected);
+        AutomationDriver.UiElementInfo prompt=verifiedMetaAiVisualPrompt(nodes,expected,collapsedAnchor,nativeApp);
         AutomationDriver.UiElementInfo composer=MetaAiViewerControls.chatComposer(nodes);
         if (prompt==null || !MetaAiViewerControls.hasBounds(composer)
             || MetaAiViewerControls.hasImageEditComposer(nodes) || MetaAiViewerControls.shareAnchor(nodes)!=null
@@ -1846,10 +1868,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         } finally { bitmap.recycle(); }
         if(hit==null || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"No unique visible infographic.",pkg);
-        ActionResult after=performInspectVisibleElements(pkg);
+        ActionResult after=performInspectVisibleElements(pkg,false,nativeApp);
         if(!after.ok)return after;
         List<AutomationDriver.UiElementInfo> newNodes=AccessibilityAutomationDriver.toElementsList(after.elements);
-        AutomationDriver.UiElementInfo p=MetaAiViewerControls.promptAnchor(newNodes,expected);
+        AutomationDriver.UiElementInfo p=verifiedMetaAiVisualPrompt(newNodes,expected,collapsedAnchor,nativeApp);
         AutomationDriver.UiElementInfo c=MetaAiViewerControls.chatComposer(newNodes);
         if(p==null || !MetaAiViewerControls.hasBounds(c) || Math.abs(p.bottom-prompt.bottom)>12
             || Math.abs(c.top-composer.top)>12 || MetaAiViewerControls.hasImageEditComposer(newNodes)
@@ -3969,6 +3991,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private ActionResult performInspectVisibleElements(String targetApp, boolean includeFlowReadback) {
+        return performInspectVisibleElements(targetApp,includeFlowReadback,false);
+    }
+
+    private ActionResult performInspectVisibleElements(String targetApp, boolean includeFlowReadback,
+                                                       boolean includeNativeMetaAiReadback) {
         WindowValidation window = validateActiveTargetWindow(targetApp);
         if (!window.ok) {
             safeRecycle(window.root);
@@ -4038,6 +4065,26 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                     boolean showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText();
                                     CharSequence rawHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : "";
                                     FlowPromptReadback.capture(node.getText(), rawHint, showingHint).writeTo(item);
+                                }
+                                // Native automation must match the full outgoing message, not
+                                // the synthetic 60-character preview. Hash only visible enabled
+                                // nodes in the verified native app; never put raw message text here.
+                                if (includeNativeMetaAiReadback && "com.facebook.stella".equals(pkg)
+                                    && "com.facebook.stella".equals(safeString(node.getPackageName()))
+                                    && node.isEnabled()) {
+                                    if (!editable && !scrollable) {
+                                        MetaAiMessageReadback readback=MetaAiMessageReadback.capture(
+                                            node.getText(),node.getContentDescription());
+                                        if (readback!=null) readback.writeTo(item);
+                                    } else if (editable) {
+                                        String value=safeString(node.getText()).trim();
+                                        String hint=Build.VERSION.SDK_INT>=26?safeString(node.getHintText()).trim():"";
+                                        boolean showingHint=Build.VERSION.SDK_INT>=26 && node.isShowingHintText();
+                                        boolean empty=showingHint || value.isEmpty() || value.equals(hint)
+                                            || value.equalsIgnoreCase("Reply") || value.equalsIgnoreCase("Reply...")
+                                            || value.equalsIgnoreCase("Reply…") || value.equalsIgnoreCase("Ask Meta AI...");
+                                        item.put("metaAiComposerHasText",!empty);
+                                    }
                                 }
                                 if (!contentDesc.isEmpty()) {
                                     item.put("contentDesc", contentDesc);

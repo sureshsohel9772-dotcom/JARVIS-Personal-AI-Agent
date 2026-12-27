@@ -583,7 +583,7 @@ public class MetaAiStepAutomation {
                     recoveryDetail="Prompt="+(exact!=null?"EXACT":candidate==null?"NOT_VISIBLE"
                         :MetaAiViewerControls.isCollapsedPrompt(candidate)?"COLLAPSED":"OTHER_OR_PARTIAL")
                         +" | node="+(candidate==null?"none":candidate.left+","+candidate.top+","+candidate.right+","+candidate.bottom)
-                        +" | textLength="+(candidate==null?0:Math.max(candidate.text.length(),candidate.contentDesc.length()))
+                        +" | textLength="+(candidate==null?0:MetaAiViewerControls.verifiedTextLength(candidate))
                         +" | composer="+(reply==null?"none":reply.top)
                         +" | card="+(MetaAiViewerControls.imageCard(latestScreen.elements)!=null);
                 }
@@ -1959,6 +1959,7 @@ public class MetaAiStepAutomation {
         UiElementInfo anchor = MetaAiViewerControls.uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
         UiElementInfo composer = MetaAiViewerControls.chatComposer(nodes);
         if (anchor == null || composer == null) return false;
+        if (composer.metaAiComposerHasText) return false;
         String draft = composer.text.trim();
         // A uniquely matched sent bubble is independent of stale editable nodes. Do not
         // regard a current full draft as submitted unless its generated card is also visible.
@@ -2077,6 +2078,16 @@ public class MetaAiStepAutomation {
             }
         }
         if (card != null || !needCard) return new NativeTurnRecovery(screen,confirmed,card,toggled);
+        // Some native builds expose the full logical message even when visually collapsed.
+        // Try a strictly anchored image first when the complete message fits above Reply.
+        UiElementInfo liveReply=MetaAiViewerControls.chatComposer(screen.elements);
+        if (exact!=null && MetaAiViewerControls.hasBounds(liveReply) && exact.bottom<liveReply.top
+            && exact.metaAiMessageReadback!=null && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+            if (visual.ok && visual.elements.size()==1 && MetaAiViewerControls.hasBounds(visual.elements.get(0))
+                && visual.elements.get(0).top>=exact.bottom && visual.elements.get(0).bottom<=liveReply.top)
+                return new NativeTurnRecovery(screen,true,visual.elements.get(0),toggled);
+        }
         // A full expanded prompt may push its image below the viewport. Collapse the
         // exact same verified bubble, then bind the card to that continuous UI transaction.
         if (exact != null && allowToggle && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
@@ -2090,6 +2101,8 @@ public class MetaAiStepAutomation {
                         screen = refreshNativeScreen();
                         if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
                             return new NativeTurnRecovery(screen,false,null,true);
+                        UiElementInfo nowCard=MetaAiViewerControls.currentSceneCard(screen.elements,prompts,index);
+                        if (nowCard!=null) return new NativeTurnRecovery(screen,true,nowCard,true);
                         UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements,prompts,index);
                         boolean same = originalCollapsed != null
                             ? MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,collapsed)
@@ -2102,7 +2115,7 @@ public class MetaAiStepAutomation {
                         card = MetaAiViewerControls.imageCard(screen.elements);
                         if (card != null && collapsed.bottom <= card.top)
                             return new NativeTurnRecovery(screen,true,card,true);
-                        ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+                        ActionOutcome visual=driver.findMetaAiVisualImageForVerifiedTurn(prompts.get(index),collapsed);
                         if (visual.ok && visual.elements.size()==1
                             && MetaAiViewerControls.hasBounds(visual.elements.get(0))
                             && visual.elements.get(0).top>=collapsed.bottom) {

@@ -891,6 +891,99 @@ public class MetaAiBugFixTest {
         assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
     }
 
+    /** Reproduce the actual accessibility transport: all public preview text is 60
+     * characters, even when Android exposes the entire expanded outgoing message. */
+    private static UiElementInfo nativeReadbackNode(String raw,int left,int top,int right,int bottom) throws Exception {
+        String preview=raw.length()>60?raw.substring(0,60)+"...":raw;
+        JSONObject node=new JSONObject().put("viewId","sent").put("className","TextView")
+            .put("text",preview).put("enabled",true).put("clickable",true)
+            .put("left",left).put("top",top).put("right",right).put("bottom",bottom);
+        MetaAiMessageReadback readback=MetaAiMessageReadback.capture(raw,"");
+        assertNotNull(readback);
+        readback.writeTo(node);
+        assertFalse("Full raw prompt must not be serialized",node.toString().contains(raw) && raw.length()>60);
+        return AccessibilityAutomationDriver.toElementsList(new JSONArray().put(node)).get(0);
+    }
+
+    @Test
+    public void physicalInspectionPreviewTruncationDoesNotLoseFullPromptIdentity() throws Exception {
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution, on an absolutely pure flat white background.";
+        String prompt=prefix+" Arrange exactly two independent illustration cells. The first is the desired current scene.";
+        String other=prefix+" Arrange exactly two independent illustration cells. The second is a different scene.";
+        List<String> prompts=Arrays.asList(prompt,other);
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        UiElementInfo collapsed=nativeReadbackNode(prefix+"…",200,390,930,540);
+        UiElementInfo expanded=nativeReadbackNode(prompt,200,390,930,2400);
+        UiElementInfo wrong=nativeReadbackNode(other,200,390,930,2400);
+        assertEquals(63,expanded.text.length());
+        assertEquals(expanded.text,collapsed.text);
+        assertEquals(expanded.text,wrong.text);
+        assertFalse(MetaAiViewerControls.isCollapsedPrompt(expanded));
+        assertTrue(MetaAiViewerControls.isCollapsedPrompt(collapsed));
+        assertEquals(prompt.length(),MetaAiViewerControls.verifiedTextLength(expanded));
+        assertSame(expanded,MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(expanded,reply),prompts,0));
+        assertFalse(MetaAiViewerControls.canSeekPreviousPrompt(Arrays.asList(expanded,reply),prompts));
+        assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(wrong,reply),prompts,0));
+        assertSame(collapsed,MetaAiViewerControls.collapsedCurrentCandidate(Arrays.asList(collapsed,reply),prompts,0));
+        assertNull(MetaAiViewerControls.uniquePromptAnchor(Arrays.asList(collapsed,reply),Collections.singletonList(prompt),0,Integer.MAX_VALUE));
+        assertFalse(MetaAiStepAutomation.nativeSubmissionEvidence(Arrays.asList(collapsed,reply),prompts,0));
+        UiElementInfo sameExpanded=nativeReadbackNode(prompt.replace("Arrange exactly","Arrange\n exactly"),200,390,930,2400);
+        assertSame(sameExpanded,MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(sameExpanded,reply),prompts,0));
+    }
+
+    @Test
+    public void nativeResumeFromActualTruncatedPreviewUsesVerifiedTurnVisualDownload() throws Exception {
+        String projectId="native-real-inspection-readback";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution, on an absolutely pure flat white background.";
+        String prompt=prefix+" Arrange exactly two independent illustration cells showing current scene conversation.";
+        String other=prefix+" Arrange exactly two independent illustration cells showing another subject.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(prompt).put(other));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",0).put("prompt",prompt));
+        });
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        UiElementInfo expanded=nativeReadbackNode(prompt,200,390,930,2400);
+        UiElementInfo collapsed=nativeReadbackNode(prefix+"…",200,390,930,550);
+        UiElementInfo visualCard=new UiElementInfo("visual","MetaAiVisualImage","","","",true,false,false,true,40,790,1040,1350);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final int[] taps={0},visualCalls={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                super.tapAt(x,y,target);
+                if(++taps[0]==1) {
+                    assertTrue(x>950 && x<1000 && y>=390 && y<450);
+                    waitForegroundResult=ActionOutcome.inspection("collapsed",verifiedMetaPkg,Arrays.asList(collapsed,reply));
+                } else {
+                    assertTrue(y>790 && y<1350);
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tapped",verifiedMetaPkg);
+            }
+            @Override public ActionOutcome findMetaAiVisualImageForVerifiedTurn(String expected,UiElementInfo anchor){
+                visualCalls[0]++;
+                assertEquals(prompt,expected);
+                assertTrue(MetaAiViewerControls.sameCollapsedPrompt(collapsed,anchor));
+                return ActionOutcome.inspection("visual current scene",verifiedMetaPkg,Collections.singletonList(visualCard));
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("expanded",driver.verifiedMetaPkg,Arrays.asList(expanded,reply));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(993L,"scene1.png","fingerprint-verified-current-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        assertEquals(StepOutcome.Type.CONTINUE,auto.execute(projectId).type);
+        assertEquals(1,visualCalls[0]);
+        assertEquals(2,taps[0]);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(

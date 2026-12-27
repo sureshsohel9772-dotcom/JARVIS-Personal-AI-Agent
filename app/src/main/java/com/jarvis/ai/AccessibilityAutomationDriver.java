@@ -120,6 +120,18 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome findMetaAiVisualImageForVerifiedTurn(String expectedPrompt,UiElementInfo collapsedAnchor) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref=new AtomicReference<>();
+        JarvisAccessibilityService.findMetaAiVisualImageForVerifiedTurn(appContext,expectedPrompt,collapsedAnchor,res->{
+            ref.set(res);latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(),false);
+    }
+
+    @Override
     public ActionOutcome findMetaAiVisualDownload() {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
         CountDownLatch latch = new CountDownLatch(1);
@@ -601,6 +613,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
         };
         if ("google_flow".equalsIgnoreCase(targetAlias)) {
             JarvisAccessibilityService.inspectFlowAutomationElements(appContext, callback);
+        } else if ("meta_ai".equalsIgnoreCase(targetAlias)) {
+            JarvisAccessibilityService.inspectNativeMetaAiAutomationElements(appContext,callback);
         } else {
             JarvisAccessibilityService.inspectVisibleElements(appContext, targetAlias, callback);
         }
@@ -972,7 +986,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optInt("bottom", 0),
                 obj.optBoolean("canScrollForward", false),
                 FlowPromptReadback.fromJson(obj), obj.optBoolean("flowSelected", false),
-                obj.optBoolean("flowChecked", false), obj.optString("flowControlState", "")
+                obj.optBoolean("flowChecked", false), obj.optString("flowControlState", ""),
+                MetaAiMessageReadback.fromJson(obj), obj.optBoolean("metaAiComposerHasText",false)
             ));
         }
         return list;

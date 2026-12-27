@@ -30,6 +30,8 @@ public interface AutomationDriver {
         final boolean flowSelected;
         final boolean flowChecked;
         final String flowControlState;
+        final MetaAiMessageReadback metaAiMessageReadback;
+        final boolean metaAiComposerHasText;
 
         public UiElementInfo(
             String viewId,
@@ -121,6 +123,19 @@ public interface AutomationDriver {
             int left, int top, int right, int bottom, boolean canScrollForward,
             FlowPromptReadback flowPromptReadback, boolean flowSelected, boolean flowChecked, String flowControlState
         ) {
+            this(viewId,className,contentDesc,text,hintText,clickable,editable,scrollable,enabled,
+                left,top,right,bottom,canScrollForward,flowPromptReadback,flowSelected,flowChecked,flowControlState,null,false);
+        }
+
+        UiElementInfo(
+            String viewId, String className, String contentDesc, String text, String hintText,
+            boolean clickable, boolean editable, boolean scrollable, boolean enabled,
+            int left, int top, int right, int bottom, boolean canScrollForward,
+            FlowPromptReadback flowPromptReadback, boolean flowSelected, boolean flowChecked, String flowControlState,
+            MetaAiMessageReadback metaAiMessageReadback, boolean metaAiComposerHasText
+        ) {
+            this.metaAiMessageReadback=metaAiMessageReadback;
+            this.metaAiComposerHasText=metaAiComposerHasText;
             this.flowPromptReadback = flowPromptReadback;
             this.flowSelected = flowSelected;
             this.flowChecked = flowChecked;
@@ -327,6 +342,11 @@ public interface AutomationDriver {
 
     default ActionOutcome findMetaAiVisualImage(String expectedPrompt) {
         return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual image recognition unavailable.", "");
+    }
+
+    /** Called only after a full known prompt was verified and the same message collapsed. */
+    default ActionOutcome findMetaAiVisualImageForVerifiedTurn(String expectedPrompt, UiElementInfo collapsedAnchor) {
+        return findMetaAiVisualImage(expectedPrompt);
     }
 
     default ActionOutcome findMetaAiVisualDownload() {

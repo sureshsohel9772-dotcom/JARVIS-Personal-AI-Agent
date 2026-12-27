@@ -905,6 +905,129 @@ public class MetaAiBugFixTest {
         return AccessibilityAutomationDriver.toElementsList(new JSONArray().put(node)).get(0);
     }
 
+    private static UiElementInfo privateDraftNode(String raw) throws Exception {
+        JSONObject node=new JSONObject().put("viewId","reply").put("className","EditText")
+            .put("hintText","Reply...").put("editable",true).put("enabled",true).put("clickable",true)
+            .put("metaAiComposerHasText",true)
+            .put("left",40).put("top",1740).put("right",1040).put("bottom",2240);
+        MetaAiMessageReadback.capture(raw,null).writeTo(node);
+        assertFalse(node.toString().contains(raw));
+        return AccessibilityAutomationDriver.toElementsList(new JSONArray().put(node)).get(0);
+    }
+
+    @Test
+    public void nativeSendUsesExactPrivateDraftNotThePublicRedactedTextOrSharedPrefix() throws Exception {
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape. ";
+        String expected=prefix+"Successful interview selection and business agreement.";
+        UiElementInfo draft=privateDraftNode(expected);
+        List<UiElementInfo> nodes=Collections.singletonList(draft);
+        assertEquals("",draft.text);
+        assertSame(draft,MetaAiViewerControls.verifiedComposerDraft(nodes,expected,true));
+        assertNull(MetaAiViewerControls.verifiedComposerDraft(nodes,prefix+"A different scene.",true));
+        assertFalse(MetaAiStepAutomation.nativeSubmissionEvidence(nodes,Collections.singletonList(expected),0));
+        UiElementInfo generic=new UiElementInfo("generate","Button","Generate","","",true,false,false,true,910,2120,1020,2220);
+        UiElementInfo send=new UiElementInfo("send","ImageButton","Send","","",true,false,false,true,925,2125,1015,2215);
+        assertNull(MetaAiViewerControls.explicitComposerSend(Arrays.asList(draft,generic),draft));
+        assertSame(send,MetaAiViewerControls.explicitComposerSend(Arrays.asList(draft,generic,send),draft));
+    }
+
+    @Test
+    public void nativeSceneTwoPrefersLiveVisualArrowAndKeepsSceneOneVerified() throws Exception {
+        String projectId="native-scene-two-visual-send";
+        ProjectRepository repo=setupTwoSceneProject(projectId,1);
+        ArtifactVerifier verifier=validImageVerifier();
+        String first="Scene 1 golden sunrise 16:9";
+        String expected="Create a professional text-free editorial infographic illustration. Successful interview selection and business agreement.";
+        repo.updateWorkflowArtifacts(projectId,art->art.put("chatgptImagePrompts",new JSONArray().put(first).put(expected)));
+        UiElementInfo draft=privateDraftNode(expected);
+        UiElementInfo previous=nativeReadbackNode(first,160,400,1040,680);
+        UiElementInfo previousCard=new UiElementInfo("previous","ImageView","Generated image","","",true,false,false,true,40,900,1040,1450);
+        UiElementInfo wrong=new UiElementInfo("generate","Button","Generate","","",true,false,false,true,910,2120,1020,2220);
+        UiElementInfo arrow=new UiElementInfo("","MetaAiVisualSend","","","",true,false,false,true,925,2125,1015,2215);
+        List<UiElementInfo> draftScreen=Arrays.asList(previous,previousCard,draft,wrong);
+        final int[] visualCalls={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome findMetaAiVisualSend(String prompt){
+                assertEquals(expected,prompt);visualCalls[0]++;
+                return ActionOutcome.inspection("verified arrow",verifiedMetaPkg,Collections.singletonList(arrow));
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                assertEquals(970f,x,0.01f);assertEquals(2170f,y,0.01f);
+                return super.tapAt(x,y,target);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("draft",driver.verifiedMetaPkg,draftScreen);
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
+        assertEquals(2,driver.tapCoordinates.size()); // initial send + exactly one proven-draft retry
+        assertEquals(2,visualCalls[0]);
+        assertTrue(driver.clickedLabels.isEmpty());
+        JSONObject saved=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(1,saved.getJSONArray("generatedImages").length());
+        assertTrue(saved.getJSONObject("metaAiSendAttempt").getBoolean("visualRetryAttempted"));
+        assertEquals(1,saved.getJSONObject("metaAiSendAttempt").getInt("sceneIndex"));
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
+        assertEquals(2,driver.tapCoordinates.size()); // Resume must not duplicate either action.
+        assertEquals(1,driver.setTextValues.size());
+    }
+
+    @Test
+    public void nativeLegacySendCheckpointRetriesVerifiedSceneTwoAndDownloadsAfterActualSubmission() throws Exception {
+        String projectId="native-legacy-scene-two-recovery";
+        ProjectRepository repo=setupTwoSceneProject(projectId,1);
+        ArtifactVerifier verifier=validImageVerifier();
+        String first="Scene 1 golden sunrise 16:9";
+        String expected="Create a professional text-free editorial infographic illustration. Successful interview selection and business agreement.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(first).put(expected));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",1).put("prompt",expected));
+        });
+        UiElementInfo draft=privateDraftNode(expected);
+        UiElementInfo previous=nativeReadbackNode(first,160,400,1040,680);
+        UiElementInfo previousCard=new UiElementInfo("previous","ImageView","Generated image","","",true,false,false,true,40,900,1040,1450);
+        UiElementInfo arrow=new UiElementInfo("","MetaAiVisualSend","","","",true,false,false,true,925,2125,1015,2215);
+        UiElementInfo sent=nativeReadbackNode(expected,160,390,1040,680);
+        UiElementInfo card=new UiElementInfo("current","ImageView","Generated image","","",true,false,false,true,40,790,1040,1350);
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome findMetaAiVisualSend(String prompt){
+                assertEquals(expected,prompt);
+                return ActionOutcome.inspection("verified arrow",verifiedMetaPkg,Collections.singletonList(arrow));
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                super.tapAt(x,y,target);
+                if(tapCoordinates.size()==1) {
+                    assertEquals(970f,x,0.01f);assertEquals(2170f,y,0.01f);
+                    assertTrue(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt").optBoolean("visualRetryAttempted"));
+                    waitForegroundResult=ActionOutcome.inspection("submitted",verifiedMetaPkg,Arrays.asList(sent,card,reply));
+                } else {
+                    assertTrue(y>790 && y<1350);
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tap",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("draft",driver.verifiedMetaPkg,Arrays.asList(previous,previousCard,draft));
+        MetaAiStepAutomation resumed=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(994L,"scene2.png","new-verified-scene-2-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome result=resumed.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED,result.type);
+        assertEquals(2,driver.tapCoordinates.size());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        JSONObject saved=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(2,saved.getJSONArray("generatedImages").length());
+        assertFalse(saved.has("metaAiSendAttempt"));
+    }
+
     @Test
     public void physicalInspectionPreviewTruncationDoesNotLoseFullPromptIdentity() throws Exception {
         String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution, on an absolutely pure flat white background.";

@@ -72,6 +72,46 @@ final class MetaAiViewerControls {
         return UiCheckHelper.findPromptInputField(nodes);
     }
 
+    /** Verify the actual bottom composer, not a truncated public inspection preview.
+     * Internal native inspection carries only normalized length and SHA-256. */
+    static UiElementInfo verifiedComposerDraft(List<UiElementInfo> nodes, String expected, boolean requireFingerprint) {
+        UiElementInfo composer=chatComposer(nodes);
+        if (!hasBounds(composer) || !composer.enabled || !composer.editable
+            || normalized(expected).length()<18) return null;
+        if (composer.metaAiMessageReadback!=null)
+            return composer.metaAiComposerHasText && composer.metaAiMessageReadback.matchesExact(expected)
+                ? composer : null;
+        // Non-production test/adaptive drivers may supply complete text instead.
+        return !requireFingerprint && normalized(expected).equals(normalized(composer.text)) ? composer : null;
+    }
+
+    /** Semantic fallback must be an explicit Send button next to the verified draft.
+     * Do not choose generic "Generate", previous response controls, or microphone. */
+    static UiElementInfo explicitComposerSend(List<UiElementInfo> nodes, UiElementInfo composer) {
+        if (nodes==null || !hasBounds(composer)) return null;
+        UiElementInfo match=null;
+        int edge=Math.max(96,(composer.right-composer.left)/4);
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || !e.clickable) continue;
+            String id=e.viewId.toLowerCase(Locale.ROOT);
+            String text=e.text.trim().toLowerCase(Locale.ROOT);
+            String desc=e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            boolean explicit=text.equals("send") || text.equals("भेजें") || desc.equals("send")
+                || desc.equals("send message") || desc.equals("भेजें")
+                || id.equals("send") || id.endsWith(":id/send") || id.endsWith(":id/send_button")
+                || id.endsWith(":id/send_btn");
+            int w=e.right-e.left,h=e.bottom-e.top;
+            float x=(e.left+e.right)/2f,y=(e.top+e.bottom)/2f;
+            if (!explicit || w<20 || h<20 || w>edge || h>edge
+                || x<composer.right-edge || x>composer.right+edge
+                || y<Math.max(composer.top,composer.bottom-edge) || y>composer.bottom+edge) continue;
+            if (match!=null && (Math.abs(match.left-e.left)>12 || Math.abs(match.top-e.top)>12
+                || Math.abs(match.right-e.right)>12 || Math.abs(match.bottom-e.bottom)>12)) return null;
+            match=e;
+        }
+        return match;
+    }
+
     /** A Reply field identifies a conversation, unlike the empty Ask Meta AI home.
      * Recover an offscreen sent bubble only while remaining in this chat. */
     static boolean canSeekPreviousPrompt(List<UiElementInfo> nodes, List<String> prompts) {

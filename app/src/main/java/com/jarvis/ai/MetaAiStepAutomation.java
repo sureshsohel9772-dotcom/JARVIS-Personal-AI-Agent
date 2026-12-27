@@ -570,10 +570,11 @@ public class MetaAiStepAutomation {
                 existingSummary.verifiedCount, "", "Open current scene image; do not resend");
         }
         if (unresolvedSend && !submittedPrompt) {
-            // A dispatched action may have succeeded even when accessibility returned false.
-            // Reinspect the current turn on Resume without typing, clicking Send, or downloading
-            // an unrelated viewer. Explicit manual import remains available if proof is missing.
-            if (!verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs)) {
+            // A dispatched action may have succeeded despite a failed accessibility result.
+            // First recover submission evidence. One persisted retry is permitted ONLY for
+            // an unchanged, fingerprint-verified draft and a unique live visual Send arrow.
+            if (!verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs)
+                && !retryVerifiedNativeDraftOnce(projectId, currentPrompt, prompts, nextPromptIndex)) {
                 ActionOutcome latestScreen=driver.inspectScreen("meta_ai");
                 String recoveryDetail="Current turn not verified";
                 if (safeNativeScreen(latestScreen)) {
@@ -867,7 +868,15 @@ public class MetaAiStepAutomation {
                         break;
                     }
                     UiElementInfo liveComposer = nativeRecovery ? MetaAiViewerControls.chatComposer(postType.elements) : UiCheckHelper.findPromptInputField(postType.elements);
-                    if (driver.supportsAdaptiveUiActions()) {
+                    if (nativeRecovery) {
+                        UiElementInfo draft=MetaAiViewerControls.verifiedComposerDraft(postType.elements,currentPrompt,false);
+                        if (safeNativeScreen(postType) && draft!=null
+                            && !UiCheckHelper.isGenerationStillInProgress(postType.elements)) {
+                            ActionOutcome visual=driver.findMetaAiVisualSend(currentPrompt);
+                            submitBtn=verifiedNativeVisualSend(visual);
+                            if (submitBtn==null) submitBtn=MetaAiViewerControls.explicitComposerSend(postType.elements,draft);
+                        }
+                    } else if (driver.supportsAdaptiveUiActions()) {
                         // Prefer semantic Send/Submit/Generate/Ask Meta AI/भेजें button (resolved to clickable parent),
                         // then safe composer-adjacent control, then visual Send icon fallback.
                         UiElementInfo labelled = UiCheckHelper.findEnabledSendButton(postType.elements);
@@ -890,7 +899,7 @@ public class MetaAiStepAutomation {
                             postType.elements, liveComposer != null ? liveComposer : inputField);
                     }
                     if (submitBtn != null) {
-                        submitBtn = UiCheckHelper.resolveClickableParentBounds(postType.elements, submitBtn);
+                        if (!nativeRecovery) submitBtn = UiCheckHelper.resolveClickableParentBounds(postType.elements, submitBtn);
                         break;
                     }
                 }
@@ -924,7 +933,7 @@ public class MetaAiStepAutomation {
                 }
 
                 // Ensure clickable parent is used even if a child icon/label was returned.
-                if (lastSendScreenElements != null) {
+                if (!nativeRecovery && lastSendScreenElements != null) {
                     submitBtn = UiCheckHelper.resolveClickableParentBounds(lastSendScreenElements, submitBtn);
                 }
                 if (nativeRecovery && !saveSendAttempt(projectId, nextPromptIndex, currentPrompt)) {
@@ -941,6 +950,7 @@ public class MetaAiStepAutomation {
                 boolean verifiedSent = false;
                 if (nativeRecovery) {
                     verifiedSent = verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs);
+                    if (!verifiedSent) verifiedSent=retryVerifiedNativeDraftOnce(projectId,currentPrompt,prompts,nextPromptIndex);
                 } else if (clicked.ok) {
                     verifiedSent = adaptiveSendVerify
                         ? verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, false, pollIntervalMs)
@@ -1936,6 +1946,10 @@ public class MetaAiStepAutomation {
             }
             if (nativeRecovery) {
                 if (safeNativeScreen(post)) {
+                    if (nativeSubmissionEvidence(post.elements,prompts,index)) return true;
+                    // While the real unchanged draft remains, don't expand old bubbles or scroll.
+                    // Wait for the current Send operation to settle instead.
+                    if (MetaAiViewerControls.verifiedComposerDraft(post.elements,expectedPrompt,true)!=null) continue;
                     NativeTurnRecovery recovered = recoverNativeTurn(post, prompts, index, !triedExpand, false, !triedSeek);
                     triedExpand |= recovered.toggleAttempted;
                     triedSeek |= recovered.seekAttempted;
@@ -2044,6 +2058,8 @@ public class MetaAiStepAutomation {
         if (card != null || (!needCard && confirmed) || MetaAiViewerControls.isViewer(screen.elements)) {
             return new NativeTurnRecovery(screen, confirmed, card, false);
         }
+        if (!needCard && MetaAiViewerControls.verifiedComposerDraft(screen.elements,prompts.get(index),true)!=null)
+            return new NativeTurnRecovery(screen,false,null,false);
         UiElementInfo exact = needCard
             ? MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index)
             : MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
@@ -2144,6 +2160,53 @@ public class MetaAiStepAutomation {
             }
         }
         return new NativeTurnRecovery(screen,confirmed,null,toggled);
+    }
+
+    private static UiElementInfo verifiedNativeVisualSend(ActionOutcome result) {
+        if (result==null || !result.ok || !"com.facebook.stella".equals(result.targetPackage)
+            || result.elements.size()!=1) return null;
+        UiElementInfo hit=result.elements.get(0);
+        return MetaAiViewerControls.hasBounds(hit) && hit.enabled && hit.clickable
+            && "MetaAiVisualSend".equals(hit.className) ? hit : null;
+    }
+
+    /** Resume a previously attempted send at most once, without retyping.
+     * Persist the retry BEFORE dispatch; never retry a submitted, ambiguous or different draft. */
+    private boolean retryVerifiedNativeDraftOnce(String projectId,String prompt,List<String> prompts,int index) {
+        if (Thread.currentThread().isInterrupted()) return false;
+        JSONObject attempt=projectRepository.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt");
+        if (!matchesUnretriedAttempt(attempt,index,prompt)) return false;
+        ActionOutcome live=driver.inspectScreen("meta_ai");
+        if (!safeNativeScreen(live)) return false;
+        if (nativeSubmissionEvidence(live.elements,prompts,index)) return true;
+        if (MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true)==null
+            || UiCheckHelper.isGenerationStillInProgress(live.elements)) return false;
+        UiElementInfo hit=verifiedNativeVisualSend(driver.findMetaAiVisualSend(prompt));
+        if (hit==null || Thread.currentThread().isInterrupted()) return false;
+        // The detector verifies the draft both before and after its live screenshot.
+        // Also check for a newly visible outgoing message before committing the retry.
+        live=driver.inspectScreen("meta_ai");
+        if (!safeNativeScreen(live)) return false;
+        if (nativeSubmissionEvidence(live.elements,prompts,index)) return true;
+        if (MetaAiViewerControls.verifiedComposerDraft(live.elements,prompt,true)==null
+            || UiCheckHelper.isGenerationStillInProgress(live.elements)) return false;
+        java.util.concurrent.atomic.AtomicBoolean claimed=new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean saved=projectRepository.updateWorkflowArtifacts(projectId,current->{
+            JSONObject prior=current.optJSONObject("metaAiSendAttempt");
+            if (matchesUnretriedAttempt(prior,index,prompt)) {
+                prior.put("visualRetryAttempted",true);
+                prior.put("visualRetryAtMs",System.currentTimeMillis());
+                claimed.set(true);
+            }
+        });
+        if (!saved || !claimed.get() || Thread.currentThread().isInterrupted()) return false;
+        driver.tapAt((hit.left+hit.right)/2f,(hit.top+hit.bottom)/2f,"meta_ai");
+        return verifyPromptSentAfterClick(prompt,prompts,index,true,pollIntervalMs);
+    }
+
+    private static boolean matchesUnretriedAttempt(JSONObject attempt,int index,String prompt) {
+        return attempt!=null && attempt.optInt("sceneIndex",-1)==index
+            && prompt.equals(attempt.optString("prompt","")) && !attempt.optBoolean("visualRetryAttempted",false);
     }
 
     private boolean saveSendAttempt(String projectId, int index, String prompt) {

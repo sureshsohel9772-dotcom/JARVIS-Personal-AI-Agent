@@ -1759,10 +1759,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private static AutomationDriver.UiElementInfo matchingMetaAiDraft(
-        List<AutomationDriver.UiElementInfo> nodes, String expected) {
+        List<AutomationDriver.UiElementInfo> nodes, String expected, boolean nativeApp) {
         if (expected == null || expected.trim().isEmpty() || MetaAiViewerControls.isViewer(nodes)
             || UiCheckHelper.containsLoginOrCaptcha(nodes) || UiCheckHelper.isGenerationStillInProgress(nodes)
             || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty()) return null;
+        if (nativeApp) return MetaAiViewerControls.verifiedComposerDraft(nodes, expected, true);
         AutomationDriver.UiElementInfo matched = null;
         for (AutomationDriver.UiElementInfo node : nodes) {
             if (!MetaAiViewerControls.hasBounds(node) || !node.editable || !node.enabled
@@ -1777,10 +1778,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String pkg = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
         if (Build.VERSION.SDK_INT < 30 || isBlank(pkg))
             return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE, "Meta AI visual Send unavailable.", "");
-        ActionResult before = performInspectVisibleElements(pkg);
+        final boolean nativeApp = "com.facebook.stella".equals(pkg);
+        ActionResult before = performInspectVisibleElements(pkg, false, nativeApp);
         if (!before.ok) return before;
         AutomationDriver.UiElementInfo composer = matchingMetaAiDraft(
-            AccessibilityAutomationDriver.toElementsList(before.elements), expected);
+            AccessibilityAutomationDriver.toElementsList(before.elements), expected, nativeApp);
         if (composer == null)
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI current draft not verified.", pkg);
         Bitmap bitmap = captureEphemeralScreen();
@@ -1804,10 +1806,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         } finally { bitmap.recycle(); }
         if (hit == null || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "No unique Meta AI Send icon.", pkg);
-        ActionResult after = performInspectVisibleElements(pkg);
+        ActionResult after = performInspectVisibleElements(pkg, false, nativeApp);
         if (!after.ok) return after;
         AutomationDriver.UiElementInfo current = matchingMetaAiDraft(
-            AccessibilityAutomationDriver.toElementsList(after.elements), expected);
+            AccessibilityAutomationDriver.toElementsList(after.elements), expected, nativeApp);
         if (current == null || Math.abs(current.bottom-composer.bottom)>12
             || Math.abs(current.right-composer.right)>12 || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ACTION_FAILED, "Meta AI draft/toolbar changed.", pkg);
@@ -4095,6 +4097,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                             || value.equalsIgnoreCase("Reply") || value.equalsIgnoreCase("Reply...")
                                             || value.equalsIgnoreCase("Reply…") || value.equalsIgnoreCase("Ask Meta AI...");
                                         item.put("metaAiComposerHasText",!empty);
+                                        // Private workflow inspection: verify the exact draft without disclosing editable text.
+                                        String identity=(viewId+" "+hintText+" "+contentDesc).toLowerCase(Locale.ROOT);
+                                        if (!empty && !node.isPassword() && !identity.contains("search")) {
+                                            MetaAiMessageReadback readback=MetaAiMessageReadback.capture(node.getText(),null);
+                                            if (readback!=null) readback.writeTo(item);
+                                        }
                                     }
                                 }
                                 if (!contentDesc.isEmpty()) {

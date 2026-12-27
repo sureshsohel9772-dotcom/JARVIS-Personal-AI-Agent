@@ -488,6 +488,11 @@ public interface AutomationDriver {
 
     ActionOutcome scroll(String direction, String targetAlias);
 
+    /** Short backward gesture within the native Meta AI message viewport. */
+    default ActionOutcome scrollMetaAiToPreviousMessage(UiElementInfo reply) {
+        return scroll("backward", "meta_ai");
+    }
+
     ActionOutcome swipe(String direction, String targetAlias);
 
     ActionOutcome goBack(String targetAlias);

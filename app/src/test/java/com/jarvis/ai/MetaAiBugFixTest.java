@@ -717,6 +717,90 @@ public class MetaAiBugFixTest {
         assertNotNull(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt"));
     }
 
+    @Test
+    public void nativeResumeAtGeneratedResponseScrollsUpToPromptAndDownloadsNoResend() throws Exception {
+        String projectId="native-offscreen-prompt-recovery";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prompt="Scene 1 golden sunrise 16:9";
+        repo.updateWorkflowArtifacts(projectId,art->art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex",0).put("prompt",prompt)));
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo card=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,510,1040,1072);
+        UiElementInfo sent=new UiElementInfo("sent","TextView","",prompt,"",true,false,false,true,160,274,1040,490);
+        UiElementInfo revealedCard=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,730,1040,1292);
+        UiElementInfo thinking=new UiElementInfo("thinking","TextView","","Show thinking","",true,false,false,true,40,280,400,350);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final int[] searches={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome scroll(String direction,String target) {
+                assertEquals("backward",direction);
+                assertEquals("meta_ai",target);
+                searches[0]++;
+                waitForegroundResult=ActionOutcome.inspection("prompt revealed",verifiedMetaPkg,Arrays.asList(sent,revealedCard,reply));
+                return ActionOutcome.success("moved",verifiedMetaPkg);
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                super.tapAt(x,y,target);
+                assertTrue(y>730 && y<1292);
+                waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                return ActionOutcome.success("opened",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("response only",driver.verifiedMetaPkg,Arrays.asList(thinking,card,reply));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(991L,"scene1.png","offscreen-prompt-current-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        assertEquals(StepOutcome.Type.CONTINUE,auto.execute(projectId).type);
+        assertEquals(1,searches[0]);
+        assertEquals(1,driver.tapCoordinates.size());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
+    }
+
+    @Test
+    public void seekStopsAtWrongSceneAndHomeOrDraftDoNotScroll() throws Exception {
+        String projectId="native-offscreen-wrong-prompt";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prompt="Scene 1 golden sunrise 16:9", other="Scene 2 misty forest sunset 16:9";
+        List<String> prompts=Arrays.asList(prompt,other);
+        repo.updateWorkflowArtifacts(projectId,art->art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex",0).put("prompt",prompt)));
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo home=new UiElementInfo("composer","EditText","","","Ask Meta AI...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo draft=new UiElementInfo("reply","EditText","",prompt,"Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo sentOther=new UiElementInfo("sent","TextView","",other,"",true,false,false,true,160,274,1040,490);
+        UiElementInfo card=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,730,1040,1292);
+        assertFalse(MetaAiViewerControls.canSeekPreviousPrompt(Collections.singletonList(home),prompts));
+        assertFalse(MetaAiViewerControls.canSeekPreviousPrompt(Collections.singletonList(draft),prompts));
+        assertFalse(MetaAiViewerControls.canSeekPreviousPrompt(Arrays.asList(sentOther,card,reply),prompts));
+        final int[] searches={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome scroll(String direction,String target) {
+                assertEquals("backward",direction);
+                searches[0]++;
+                waitForegroundResult=ActionOutcome.inspection("wrong scene",verifiedMetaPkg,Arrays.asList(sentOther,card,reply));
+                return ActionOutcome.success("moved",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("response only",driver.verifiedMetaPkg,Arrays.asList(card,reply));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
+        assertEquals(1,searches[0]);
+        assertTrue(driver.tapCoordinates.isEmpty());
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertNotNull(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt"));
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(

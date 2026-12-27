@@ -529,9 +529,13 @@ public class MetaAiStepAutomation {
             && currentPrompt.equals(artifacts.optString("metaAiPendingPromptText", ""));
         final boolean nativeRecovery = driver.supportsAdaptiveUiActions()
             && "com.facebook.stella".equals(fg.targetPackage);
+        JSONObject sendAttempt = artifacts.optJSONObject("metaAiSendAttempt");
+        boolean unresolvedSend = nativeRecovery && sendAttempt != null
+            && sendAttempt.optInt("sceneIndex", -1) == nextPromptIndex
+            && currentPrompt.equals(sendAttempt.optString("prompt", ""));
         NativeTurnRecovery initialTurn = null;
         if (nativeRecovery) {
-            initialTurn = recoverNativeTurn(fg, prompts, nextPromptIndex, true, false);
+            initialTurn = recoverNativeTurn(fg, prompts, nextPromptIndex, true, false, unresolvedSend || pending);
             fg = initialTurn.screen;
             if (!safeNativeScreen(fg)) {
                 return StepOutcome.waitingUser("Meta AI screen changed during current scene recovery.",
@@ -545,10 +549,6 @@ public class MetaAiStepAutomation {
         }
         boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
             || MetaAiViewerControls.hasImageEditComposer(fg.elements);
-        JSONObject sendAttempt = artifacts.optJSONObject("metaAiSendAttempt");
-        boolean unresolvedSend = nativeRecovery && sendAttempt != null
-            && sendAttempt.optInt("sceneIndex", -1) == nextPromptIndex
-            && currentPrompt.equals(sendAttempt.optString("prompt", ""));
         UiElementInfo inputField = viewer ? null : (nativeRecovery
             ? MetaAiViewerControls.chatComposer(fg.elements) : UiCheckHelper.findPromptInputField(fg.elements));
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
@@ -1907,6 +1907,7 @@ public class MetaAiStepAutomation {
                                                boolean nativeRecovery, long pollIntervalMs) {
         int maxPolls = pollIntervalMs <= 0L ? 2 : (nativeRecovery ? 16 : 5);
         boolean triedExpand = false;
+        boolean triedSeek = false;
         for (int i = 0; i < maxPolls; i++) {
             if (pollIntervalMs > 0L) {
                 try {
@@ -1922,8 +1923,9 @@ public class MetaAiStepAutomation {
             }
             if (nativeRecovery) {
                 if (safeNativeScreen(post)) {
-                    NativeTurnRecovery recovered = recoverNativeTurn(post, prompts, index, !triedExpand, false);
+                    NativeTurnRecovery recovered = recoverNativeTurn(post, prompts, index, !triedExpand, false, !triedSeek);
                     triedExpand |= recovered.toggleAttempted;
+                    triedSeek |= recovered.seekAttempted;
                     if (safeNativeScreen(recovered.screen) && recovered.confirmed) return true;
                 }
                 continue;
@@ -1958,6 +1960,7 @@ public class MetaAiStepAutomation {
         final boolean confirmed;
         final UiElementInfo card;
         final boolean toggleAttempted;
+        boolean seekAttempted;
         NativeTurnRecovery(ActionOutcome screen, boolean confirmed, UiElementInfo card, boolean toggleAttempted) {
             this.screen = screen;
             this.confirmed = confirmed;
@@ -1987,7 +1990,31 @@ public class MetaAiStepAutomation {
     /** Read the actual outgoing Meta AI turn, not the duplicate draft. Keyboard dismissal
      * and bubble expansion are non-submitting actions. A shared prefix by itself proves nothing. */
     private NativeTurnRecovery recoverNativeTurn(ActionOutcome screen, List<String> prompts,
-                                                  int index, boolean allowToggle, boolean needCard) {
+                                                  int index, boolean allowToggle, boolean needCard, boolean allowSeek) {
+        // Resume frequently opens at the bottom of a completed response. The image and
+        // Reply box are visible, but the outgoing prompt is above the viewport. Search
+        // backwards a bounded distance only for a previously attempted/submitted scene.
+        // Stop at the first visible known scene bubble, including a different scene.
+        boolean sought = false;
+        if (allowSeek && safeNativeScreen(screen) && !driver.isKeyboardVisible()
+            && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            for (int i=0; i<4 && !Thread.currentThread().isInterrupted()
+                && MetaAiViewerControls.canSeekPreviousPrompt(screen.elements,prompts); i++) {
+                sought = true;
+                ActionOutcome moved = driver.scrollMetaAiToPreviousMessage(
+                    MetaAiViewerControls.chatComposer(screen.elements));
+                if (!moved.ok) break;
+                screen = refreshNativeScreen();
+                if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) break;
+            }
+        }
+        NativeTurnRecovery result = recoverVisibleNativeTurn(screen,prompts,index,allowToggle,needCard);
+        result.seekAttempted = sought;
+        return result;
+    }
+
+    private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
+                                                          int index, boolean allowToggle, boolean needCard) {
         if (!safeNativeScreen(screen) || Thread.currentThread().isInterrupted()) {
             return new NativeTurnRecovery(screen, false, null, false);
         }
@@ -2150,6 +2177,7 @@ public class MetaAiStepAutomation {
         int imageOpenAttempts = 0;
         boolean openedVerifiedCard = false;
         int nativeToggleAttempts = 0;
+        boolean nativeSeekAttempted = false;
         int overflowAttempts = 0;
         int scrollAttempts = 0;
         boolean shareNeighborTried = skipShareNeighbor;
@@ -2219,8 +2247,9 @@ public class MetaAiStepAutomation {
             if (requireCurrentCard && (!openedVerifiedCard || MetaAiViewerControls.chatComposer(inspect.elements) != null)) {
                 // Dismiss the IME and expand a collapsed prompt when needed. Only a full
                 // unique match, or the same proved bubble in this transaction, can authorize the image.
-                NativeTurnRecovery nativeTurn = recoverNativeTurn(inspect,prompts,promptIndex,nativeToggleAttempts<2,true);
+                NativeTurnRecovery nativeTurn = recoverNativeTurn(inspect,prompts,promptIndex,nativeToggleAttempts<2,true,!nativeSeekAttempted);
                 if (nativeTurn.toggleAttempted) nativeToggleAttempts++;
+                nativeSeekAttempted |= nativeTurn.seekAttempted;
                 inspect = nativeTurn.screen;
                 if (!safeNativeScreen(inspect)) return DownloadDiscoveryResult.blocked(
                     "META_AI_PAGE_NOT_VERIFIED","Meta AI screen changed during image recovery.");
@@ -2248,7 +2277,8 @@ public class MetaAiStepAutomation {
                     // chat once to rediscover the current image rather than taking that viewer.
                     driver.goBack("meta_ai");
                     imageOpenAttempts++;
-                } else if (scrollAttempts < 1 && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
+                } else if (scrollAttempts < 1 && !nativeSeekAttempted
+                    && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
                     driver.scroll("forward", "meta_ai");
                     scrollAttempts++;
                 }

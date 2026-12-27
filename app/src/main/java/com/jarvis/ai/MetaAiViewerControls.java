@@ -72,6 +72,21 @@ final class MetaAiViewerControls {
         return UiCheckHelper.findPromptInputField(nodes);
     }
 
+    /** A Reply field identifies a conversation, unlike the empty Ask Meta AI home.
+     * Recover an offscreen sent bubble only while remaining in this chat. */
+    static boolean canSeekPreviousPrompt(List<UiElementInfo> nodes, List<String> prompts) {
+        UiElementInfo reply = chatComposer(nodes);
+        if (!hasBounds(reply) || !reply.editable || isViewer(nodes)
+            || latestScenePrompt(nodes, prompts) != null) return false;
+        String identity = (reply.hintText + " " + reply.contentDesc + " " + reply.viewId)
+            .toLowerCase(Locale.ROOT);
+        String value = reply.text.trim();
+        boolean replyPlaceholder = value.equalsIgnoreCase("Reply")
+            || value.equalsIgnoreCase("Reply...") || value.equalsIgnoreCase("Reply…");
+        return (identity.contains("reply") || replyPlaceholder)
+            && (value.isEmpty() || replyPlaceholder || value.equalsIgnoreCase(reply.hintText.trim()));
+    }
+
     private static String normalized(String text) {
         return text == null ? "" : text.trim().replaceAll("\\s+", " ");
     }

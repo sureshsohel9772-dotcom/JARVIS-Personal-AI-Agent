@@ -708,6 +708,27 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome scrollMetaAiToPreviousMessage(UiElementInfo reply) {
+        final String target = "meta_ai";
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(target);
+        if (!MetaAiViewerControls.hasBounds(reply) || reply.top < 500)
+            return ActionOutcome.error("META_AI_CHAT_BOUNDS_UNVERIFIED", "Reply viewport not verified.", target);
+        // Keep the swipe inside the message area, away from the header, Reply field,
+        // and system navigation. A short slow gesture avoids jumping to older turns.
+        float x = (reply.left + reply.right) / 2f;
+        float y = reply.top * .35f;
+        float end = y + Math.min(420f, reply.top * .23f);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(appContext, null, x, y, x, end, 650, target, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         String normalized = direction == null ? "forward" : direction.trim().toLowerCase(Locale.ROOT);

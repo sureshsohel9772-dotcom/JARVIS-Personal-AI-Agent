@@ -40,6 +40,8 @@ import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -799,6 +801,94 @@ public class MetaAiBugFixTest {
         assertTrue(driver.clickedLabels.isEmpty());
         assertTrue(driver.setTextValues.isEmpty());
         assertNotNull(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt"));
+    }
+
+    @Test
+    public void nativeChevronUsesWideChatEdgeNotTextBounds() {
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape";
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo croppedText=new UiElementInfo("sent","TextView","",prefix+"…","",true,false,false,true,200,502,930,650);
+        float[] point=MetaAiViewerControls.promptTogglePoint(Arrays.asList(croppedText,reply),croppedText,true);
+        assertNotNull(point);
+        assertTrue("Chevron x should be to the right of text",point[0]>950 && point[0]<1000);
+        assertTrue("Chevron y should align with first text line",point[1]>502 && point[1]<546);
+        float[] alternate=MetaAiViewerControls.alternatePromptTogglePoint(Arrays.asList(croppedText,reply),croppedText,true);
+        assertNotNull(alternate);
+        assertTrue(alternate[1]>point[1]);
+    }
+
+    @Test
+    public void longExpandedPromptCrossingReplyViewportRequiresExactIdentity() {
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape";
+        String prompt=prefix+" showing the genuine conversation and its visual details.";
+        String other=prefix+" showing a different topic and its visual details.";
+        List<String> prompts=Arrays.asList(prompt,other);
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo expanded=new UiElementInfo("sent","TextView","",prompt,"",true,false,false,true,200,502,930,2400);
+        UiElementInfo wrong=new UiElementInfo("sent","TextView","",other,"",true,false,false,true,200,502,930,2400);
+        UiElementInfo partial=new UiElementInfo("sent","TextView","",prefix+"…","",true,false,false,true,200,502,930,2400);
+        UiElementInfo oldImage=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,140,1040,690);
+        assertSame(expanded,MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(expanded,reply),prompts,0));
+        assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(wrong,reply),prompts,0));
+        assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(Arrays.asList(partial,reply),prompts,0));
+        assertNull(MetaAiViewerControls.currentSceneCard(Arrays.asList(expanded,oldImage,reply),prompts,0));
+        float[] point=MetaAiViewerControls.promptTogglePoint(Arrays.asList(expanded,reply),expanded,false);
+        assertNotNull(point);
+        assertTrue(point[0]>950 && point[0]<1000);
+        assertTrue(point[1]>502 && point[1]<546);
+    }
+
+    @Test
+    public void nativeResumeRetriesMissedChevronAndVerifiesExpandedOffscreenText() throws Exception {
+        String projectId="native-chevron-retry-long-prompt";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape";
+        String prompt=prefix+" with a short meaningful conversation and a longer comparison illustration.";
+        String other=prefix+" with a different conversation and different details.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(prompt).put(other));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",0).put("prompt",prompt));
+        });
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1980,1040,2200);
+        UiElementInfo collapsed=new UiElementInfo("sent","TextView","",prefix+"…","",true,false,false,true,200,502,930,650);
+        UiElementInfo expanded=new UiElementInfo("sent","TextView","",prompt,"",true,false,false,true,200,502,930,2400);
+        UiElementInfo card=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,900,1040,1462);
+        final List<UiElementInfo> collapsedScreen=Arrays.asList(collapsed,card,reply);
+        final List<UiElementInfo> expandedScreen=Arrays.asList(expanded,reply);
+        final List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final int[] taps={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                super.tapAt(x,y,target);
+                taps[0]++;
+                if (taps[0]<=3) {
+                    assertTrue(x>950 && x<1000);
+                    assertTrue(y>502 && y<580);
+                }
+                if (taps[0]==1) return ActionOutcome.success("gesture completed, no UI change",verifiedMetaPkg);
+                if (taps[0]==2) waitForegroundResult=ActionOutcome.inspection("expanded",verifiedMetaPkg,expandedScreen);
+                else if (taps[0]==3) waitForegroundResult=ActionOutcome.inspection("collapsed",verifiedMetaPkg,collapsedScreen);
+                else {
+                    assertTrue(y>900 && y<1462);
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tapped",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("collapsed",driver.verifiedMetaPkg,collapsedScreen);
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(992L,"scene1.png","clipped-expanded-prompt-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        assertEquals(StepOutcome.Type.CONTINUE,auto.execute(projectId).type);
+        assertEquals(4,taps[0]);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
     }
 
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {

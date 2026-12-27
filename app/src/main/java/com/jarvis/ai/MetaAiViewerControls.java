@@ -109,6 +109,22 @@ final class MetaAiViewerControls {
         return text.endsWith("...") || text.endsWith("…");
     }
 
+    /** An expanded message can extend behind the fixed Reply composer. Only its exact
+     * full accessibility text may be considered in that case; a visible prefix never
+     * authorizes a scene, and none of the obscured area is a valid gesture target. */
+    private static boolean promptWithinViewport(UiElementInfo node, UiElementInfo composer,
+                                                List<String> prompts, int beforeY) {
+        if (!hasBounds(node) || !node.enabled || node.editable || node.scrollable) return false;
+        int limit = hasBounds(composer) ? Math.min(beforeY, composer.top) : beforeY;
+        if (node.bottom <= limit) return true;
+        if (!hasBounds(composer) || beforeY != Integer.MAX_VALUE
+            || node.top < composer.top * .06f || node.top + 48 >= composer.top
+            || node.left < composer.left || isCollapsedPrompt(node)) return false;
+        String full = promptText(node);
+        for (String expected : prompts) if (normalized(expected).equals(full)) return true;
+        return false;
+    }
+
     /** Find the latest visible scene message (including an ambiguous collapsed prefix).
      * A shared prefix is an invitation to expand, never proof that the scene was sent. */
     static UiElementInfo latestScenePrompt(List<UiElementInfo> nodes, List<String> prompts) {
@@ -117,8 +133,7 @@ final class MetaAiViewerControls {
         if (!hasBounds(composer)) return null;
         UiElementInfo latest = null;
         for (UiElementInfo node : nodes) {
-            if (!hasBounds(node) || !node.enabled || node.editable || node.scrollable
-                || node.bottom > composer.top) continue;
+            if (!promptWithinViewport(node,composer,prompts,Integer.MAX_VALUE)) continue;
             String value = visiblePrefix(promptText(node));
             if (value.length() < 18) continue;
             boolean matches = false;
@@ -164,12 +179,14 @@ final class MetaAiViewerControls {
      * Prefer an explicit expand/collapse accessibility control, then a bounded bubble tap. */
     static float[] promptTogglePoint(List<UiElementInfo> nodes, UiElementInfo anchor, boolean expanding) {
         UiElementInfo composer = chatComposer(nodes);
-        if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.bottom > composer.top) return null;
+        if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.scrollable
+            || anchor.top < composer.top*.06f || anchor.top+35 >= composer.top
+            || (expanding && anchor.bottom > composer.top)) return null;
         UiElementInfo bubble = anchor;
         for (UiElementInfo e : nodes) {
             if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || !e.clickable) continue;
             if (e.left <= anchor.left && e.right >= anchor.right && e.top <= anchor.top && e.bottom >= anchor.bottom
-                && e.bottom <= composer.top && anchor.top-e.top <= 80 && e.bottom-anchor.bottom <= 80
+                && e.top+35 < composer.top && anchor.top-e.top <= 80 && e.bottom-anchor.bottom <= 80
                 && anchor.left-e.left <= 100 && e.right-anchor.right <= 140
                 && (bubble == anchor || (long)(e.right-e.left)*(e.bottom-e.top)
                     < (long)(bubble.right-bubble.left)*(bubble.bottom-bubble.top))) bubble = e;
@@ -179,17 +196,58 @@ final class MetaAiViewerControls {
             String action = (e.text+" "+e.contentDesc+" "+e.viewId).trim().toLowerCase(Locale.ROOT);
             boolean named = expanding ? action.contains("expand") || action.contains("show more")
                 || action.contains("read more") || action.contains("see more")
-                : action.contains("collapse") || action.contains("show less") || action.contains("read less");
+                || action.contains("chevron_down") || action.contains("chevron down")
+                : action.contains("collapse") || action.contains("show less") || action.contains("read less")
+                || action.contains("chevron_up") || action.contains("chevron up");
             if (named && e.left >= bubble.right-180 && e.right <= bubble.right+80
                 && e.top >= bubble.top-40 && e.bottom <= bubble.top+180
                 && e.right-e.left <= 180 && e.bottom-e.top <= 180) {
                 return new float[]{(e.left+e.right)/2f,(e.top+e.bottom)/2f};
             }
         }
+        return promptToggleGeometry(nodes,anchor,bubble,composer,false);
+    }
+
+    /** Native Meta AI exposes only the body-text rectangle on some builds. The
+     * chevron is a separate painted control, to the right of that rectangle.
+     * Measure the wide chat viewport instead of tapping inside the text. */
+    private static float[] promptToggleGeometry(List<UiElementInfo> nodes, UiElementInfo anchor,
+                                                UiElementInfo bubble, UiElementInfo composer,
+                                                boolean alternate) {
         int width=bubble.right-bubble.left, height=bubble.bottom-bubble.top;
         if (width < 180 || height < 35) return null;
-        return new float[]{bubble.right-Math.min(64f,width*.08f),
-            bubble.top+Math.min(60f,height*.22f)};
+        int viewportRight = composer.right + Math.max(0,composer.left);
+        for (UiElementInfo e : nodes) if (hasBounds(e)) viewportRight=Math.max(viewportRight,e.right);
+        float x, y;
+        // A wide outgoing message aligns to the right of the viewport. On
+        // 1080px Meta AI the chevron is at x~975, not the text's x~880.
+        boolean wideRight = viewportRight >= 320 && width >= viewportRight*.5f
+            && anchor.left >= viewportRight*.07f && anchor.right >= viewportRight*.74f
+            && composer.right >= viewportRight*.78f;
+        if (wideRight) {
+            x = viewportRight*.904f;
+            // When the accessibility node is text-only its top is the first
+            // line; a true enclosing message bubble starts ~one padding earlier.
+            boolean enclosing = bubble != anchor || bubble.right >= viewportRight*.94f;
+            float lineOffset = enclosing ? viewportRight*.047f : viewportRight*.016f;
+            y = bubble.top + lineOffset;
+            if (alternate) y += enclosing ? -viewportRight*.020f : viewportRight*.026f;
+        } else {
+            x = bubble.right-Math.min(64f,width*.08f);
+            y = bubble.top+Math.min(60f,height*.22f);
+            if (alternate) y = bubble.top+Math.min(22f,height*.15f);
+        }
+        return x >= anchor.left && x < viewportRight && y >= bubble.top && y < composer.top-20
+            ? new float[]{x,y} : null;
+    }
+
+    static float[] alternatePromptTogglePoint(List<UiElementInfo> nodes, UiElementInfo anchor,
+                                             boolean expanding) {
+        UiElementInfo composer=chatComposer(nodes);
+        if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.scrollable
+            || anchor.top < composer.top*.06f || anchor.top+35 >= composer.top
+            || (expanding && anchor.bottom>composer.top)) return null;
+        return promptToggleGeometry(nodes,anchor,anchor,composer,true);
     }
 
     /** The latest scene-prompt bubble must match this scene uniquely. A shared prefix,
@@ -198,12 +256,10 @@ final class MetaAiViewerControls {
                                             int index, int beforeY) {
         if (nodes == null || prompts == null || index < 0 || index >= prompts.size()) return null;
         UiElementInfo composer = chatComposer(nodes);
-        int bottomLimit = composer != null && hasBounds(composer)
-            ? Math.min(beforeY, composer.top) : beforeY;
         UiElementInfo latest = null;
         int latestIndex = -1;
         for (UiElementInfo e : nodes) {
-            if (!hasBounds(e) || !e.enabled || e.editable || e.bottom > bottomLimit) continue;
+            if (!promptWithinViewport(e,composer,prompts,beforeY)) continue;
             String prefix = visiblePrefix(e.text);
             if (prefix.isEmpty()) prefix = visiblePrefix(e.contentDesc);
             if (prefix.length() < 18) continue;

@@ -574,9 +574,22 @@ public class MetaAiStepAutomation {
             // Reinspect the current turn on Resume without typing, clicking Send, or downloading
             // an unrelated viewer. Explicit manual import remains available if proof is missing.
             if (!verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs)) {
+                ActionOutcome latestScreen=driver.inspectScreen("meta_ai");
+                String recoveryDetail="Current turn not verified";
+                if (safeNativeScreen(latestScreen)) {
+                    UiElementInfo candidate=MetaAiViewerControls.latestScenePrompt(latestScreen.elements,prompts);
+                    UiElementInfo exact=MetaAiViewerControls.exactCurrentPromptAnchor(latestScreen.elements,prompts,nextPromptIndex);
+                    UiElementInfo reply=MetaAiViewerControls.chatComposer(latestScreen.elements);
+                    recoveryDetail="Prompt="+(exact!=null?"EXACT":candidate==null?"NOT_VISIBLE"
+                        :MetaAiViewerControls.isCollapsedPrompt(candidate)?"COLLAPSED":"OTHER_OR_PARTIAL")
+                        +" | node="+(candidate==null?"none":candidate.left+","+candidate.top+","+candidate.right+","+candidate.bottom)
+                        +" | textLength="+(candidate==null?0:Math.max(candidate.text.length(),candidate.contentDesc.length()))
+                        +" | composer="+(reply==null?"none":reply.top)
+                        +" | card="+(MetaAiViewerControls.imageCard(latestScreen.elements)!=null);
+                }
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_SEND_ATTEMPTED,
                     "RECONCILING_SEND", "WAITING_FOR_SUBMISSION_EVIDENCE", "IDLE",
-                    existingSummary.verifiedCount, "META_AI_SEND_NOT_CONFIRMED", "Check current Meta AI turn");
+                    existingSummary.verifiedCount, "META_AI_SEND_NOT_CONFIRMED", recoveryDetail);
                 return StepOutcome.waitingUser(
                     "Meta AI Send का पिछला प्रयास सुरक्षित है; वर्तमान prompt या image की पुष्टि अभी नहीं हुई।",
                     "META_AI_SEND_NOT_CONFIRMED",
@@ -2038,16 +2051,25 @@ public class MetaAiStepAutomation {
             float[] point = MetaAiViewerControls.promptTogglePoint(screen.elements, originalCollapsed, true);
             if (point != null) {
                 toggled = true;
-                driver.tapAt(point[0], point[1], "meta_ai");
-                for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
-                    screen = refreshNativeScreen();
-                    if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
-                        return new NativeTurnRecovery(screen,false,null,true);
-                    exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                for (int attempt=0; attempt<2 && point!=null; attempt++) {
+                    driver.tapAt(point[0], point[1], "meta_ai");
+                    for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
+                        screen = refreshNativeScreen();
+                        if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
+                            return new NativeTurnRecovery(screen,false,null,true);
+                        exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                        if (exact != null) break;
+                        // Stop on an expanded different scene; never click Send on uncertainty.
+                        UiElementInfo other = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
+                        if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) break;
+                    }
                     if (exact != null) break;
-                    // Stop on an expanded different scene; never click Send on uncertainty.
-                    UiElementInfo other = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
-                    if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) break;
+                    UiElementInfo stillCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(
+                        screen.elements,prompts,index);
+                    // A completed but ineffective gesture is not proof. Retry a second
+                    // location only when the same message remains collapsed in place.
+                    if (!MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,stillCollapsed)) break;
+                    point = MetaAiViewerControls.alternatePromptTogglePoint(screen.elements,stillCollapsed,true);
                 }
                 if (exact == null) return new NativeTurnRecovery(screen,false,null,true);
                 confirmed = true;
@@ -2061,29 +2083,39 @@ public class MetaAiStepAutomation {
             float[] point = MetaAiViewerControls.promptTogglePoint(screen.elements,exact,false);
             if (point != null) {
                 toggled = true;
-                driver.tapAt(point[0],point[1],"meta_ai");
-                for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
-                    screen = refreshNativeScreen();
-                    if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
-                        return new NativeTurnRecovery(screen,false,null,true);
-                    UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements,prompts,index);
-                    boolean same = originalCollapsed != null
-                        ? MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,collapsed)
-                        : MetaAiViewerControls.hasBounds(collapsed)
-                            && Math.abs(exact.left-collapsed.left)<=48
-                            && Math.abs(exact.right-collapsed.right)<=48
-                            && Math.abs(exact.top-collapsed.top)<=64;
-                    if (!same) continue;
-                    card = MetaAiViewerControls.imageCard(screen.elements);
-                    if (card != null && collapsed.bottom <= card.top)
-                        return new NativeTurnRecovery(screen,true,card,true);
-                    ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
-                    if (visual.ok && visual.elements.size()==1
-                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))
-                        && visual.elements.get(0).top>=collapsed.bottom) {
-                        return new NativeTurnRecovery(screen,true,visual.elements.get(0),true);
+                for (int attempt=0; attempt<2 && point!=null; attempt++) {
+                    driver.tapAt(point[0],point[1],"meta_ai");
+                    boolean collapsedProved = false;
+                    for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
+                        screen = refreshNativeScreen();
+                        if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
+                            return new NativeTurnRecovery(screen,false,null,true);
+                        UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements,prompts,index);
+                        boolean same = originalCollapsed != null
+                            ? MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,collapsed)
+                            : MetaAiViewerControls.hasBounds(collapsed)
+                                && Math.abs(exact.left-collapsed.left)<=48
+                                && Math.abs(exact.right-collapsed.right)<=48
+                                && Math.abs(exact.top-collapsed.top)<=64;
+                        if (!same) continue;
+                        collapsedProved = true;
+                        card = MetaAiViewerControls.imageCard(screen.elements);
+                        if (card != null && collapsed.bottom <= card.top)
+                            return new NativeTurnRecovery(screen,true,card,true);
+                        ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+                        if (visual.ok && visual.elements.size()==1
+                            && MetaAiViewerControls.hasBounds(visual.elements.get(0))
+                            && visual.elements.get(0).top>=collapsed.bottom) {
+                            return new NativeTurnRecovery(screen,true,visual.elements.get(0),true);
+                        }
+                        break;
                     }
-                    break;
+                    if (collapsedProved) break;
+                    UiElementInfo stillExact=MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                    if (!MetaAiViewerControls.hasBounds(stillExact)
+                        || Math.abs(stillExact.left-exact.left)>48 || Math.abs(stillExact.right-exact.right)>48
+                        || Math.abs(stillExact.top-exact.top)>64) break;
+                    point=MetaAiViewerControls.alternatePromptTogglePoint(screen.elements,stillExact,false);
                 }
             }
         }

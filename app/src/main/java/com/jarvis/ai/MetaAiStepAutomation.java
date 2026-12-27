@@ -62,6 +62,17 @@ public class MetaAiStepAutomation {
     public static final String EVENT_IMAGE_VERIFIED = "IMAGE_VERIFIED";
     public static final String EVENT_NEXT_SCENE_STARTED = "NEXT_SCENE_STARTED";
 
+    // V1540 persisted Meta AI Send checkpoint recovery & collapsed-prompt reconciliation diagnostics.
+    public static final String EVENT_STALE_SEND_CHECKPOINT_FOUND = "STALE_SEND_CHECKPOINT_FOUND";
+    public static final String EVENT_CHECKPOINT_CONSISTENCY_CHECKED = "CHECKPOINT_CONSISTENCY_CHECKED";
+    public static final String EVENT_SENT_PROMPT_SEARCH_STARTED = "SENT_PROMPT_SEARCH_STARTED";
+    public static final String EVENT_COLLAPSED_PROMPT_FOUND = "COLLAPSED_PROMPT_FOUND";
+    public static final String EVENT_PROMPT_EXPANSION_RESULT = "PROMPT_EXPANSION_RESULT";
+    public static final String EVENT_EXPECTED_PROMPT_MATCH_RESULT = "EXPECTED_PROMPT_MATCH_RESULT";
+    public static final String EVENT_CURRENT_SCENE_IMAGE_MATCH_RESULT = "CURRENT_SCENE_IMAGE_MATCH_RESULT";
+    public static final String EVENT_CHECKPOINT_RECONCILED = "CHECKPOINT_RECONCILED";
+    public static final String EVENT_IMAGE_DOWNLOAD_STARTED = "IMAGE_DOWNLOAD_STARTED";
+
     public interface DiagnosticsListener {
         void onUpdate(LiveDiagnostics diagnostics);
     }
@@ -539,39 +550,107 @@ public class MetaAiStepAutomation {
             );
         }
 
-        emitEvent(diagnosticsListener, diag, EVENT_META_AI_FOREGROUND_VERIFIED, currentSceneNumber,
-            CHECKPOINT_PROMPT_PENDING, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
-            "", "Inspect Meta AI composer");
         String currentPrompt = prompts.get(nextPromptIndex).trim();
-        boolean pending = artifacts.optInt("metaAiPendingPromptIndex", -1) == nextPromptIndex
-            && currentPrompt.equals(artifacts.optString("metaAiPendingPromptText", ""));
         final boolean nativeRecovery = driver.supportsAdaptiveUiActions()
             && "com.facebook.stella".equals(fg.targetPackage);
-        JSONObject sendAttempt = artifacts.optJSONObject("metaAiSendAttempt");
-        boolean unresolvedSend = nativeRecovery && sendAttempt != null
-            && sendAttempt.optInt("sceneIndex", -1) == nextPromptIndex
-            && currentPrompt.equals(sendAttempt.optString("prompt", ""));
+        CheckpointAudit audit = auditPersistedCheckpoints(artifacts, nextPromptIndex, currentPrompt, nativeRecovery);
+        boolean pending = audit.pendingMatchesCurrent;
+        boolean unresolvedSend = audit.unresolvedSendMatchesCurrent;
+        emitEvent(diagnosticsListener, diag, EVENT_META_AI_FOREGROUND_VERIFIED, currentSceneNumber,
+            audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
+            "", "Inspect Meta AI checkpoint & outgoing turn");
+
+        if (audit.hasStaleOrContradictoryState()) {
+            emitEvent(diagnosticsListener, diag, EVENT_STALE_SEND_CHECKPOINT_FOUND, currentSceneNumber,
+                audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
+                "", audit.summary);
+            if (audit.canSafelyAutoCleanStale()) {
+                final boolean cleanPending = audit.stalePendingForEarlierScene;
+                final boolean cleanAttempt = audit.staleSendAttemptForEarlierScene
+                    || audit.contradictoryAttemptAndPending;
+                final String targetCp = audit.pendingMatchesCurrent
+                    ? CHECKPOINT_PROMPT_SUBMITTED
+                    : audit.unresolvedSendMatchesCurrent ? CHECKPOINT_SEND_ATTEMPTED
+                    : CHECKPOINT_PROMPT_PENDING;
+                boolean cleaned = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                    if (cleanPending) {
+                        current.remove("metaAiPendingPromptIndex");
+                        current.remove("metaAiPendingPromptText");
+                    }
+                    if (cleanAttempt) {
+                        current.remove("metaAiSendAttempt");
+                    }
+                    upsertSceneCheckpointLocked(current, currentSceneNumber, targetCp);
+                });
+                if (cleaned) {
+                    artifacts = projectRepository.loadWorkflowArtifacts(projectId);
+                    audit = auditPersistedCheckpoints(artifacts, nextPromptIndex, currentPrompt, nativeRecovery);
+                    pending = audit.pendingMatchesCurrent;
+                    unresolvedSend = audit.unresolvedSendMatchesCurrent;
+                    emitEvent(diagnosticsListener, diag, EVENT_CHECKPOINT_RECONCILED, currentSceneNumber,
+                        audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
+                        "", "Cleared stale checkpoint: " + audit.summary);
+                }
+            }
+        }
+        emitEvent(diagnosticsListener, diag, EVENT_CHECKPOINT_CONSISTENCY_CHECKED, currentSceneNumber,
+            audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
+            "", audit.summary);
+
+        boolean hadStaleAttemptOrLegacyTurn = unresolvedSend || pending
+            || audit.staleSendAttemptMismatch || audit.staleSendAttemptForEarlierScene;
         NativeTurnRecovery initialTurn = null;
         if (nativeRecovery) {
             UiElementInfo preComposer = MetaAiViewerControls.chatComposer(fg.elements);
+            UiElementInfo preCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex);
+            boolean preSubmitted = nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex);
             boolean cleanNewEmptyComposer = !unresolvedSend && !pending
                 && preComposer != null
                 && !hasNonPlaceholderComposerText(preComposer)
-                && MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex) == null
-                && !nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex);
-            initialTurn = cleanNewEmptyComposer
-                ? new NativeTurnRecovery(fg, false, null, false)
-                : recoverNativeTurn(fg, prompts, nextPromptIndex, true, false, unresolvedSend || pending);
+                && preCollapsed == null
+                && !preSubmitted;
+            if (cleanNewEmptyComposer) {
+                initialTurn = new NativeTurnRecovery(fg, false, null, false);
+            } else {
+                emitEvent(diagnosticsListener, diag, EVENT_SENT_PROMPT_SEARCH_STARTED, currentSceneNumber,
+                    audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
+                    "", "Inspect outgoing bubble & image for Scene " + currentSceneNumber);
+                initialTurn = recoverNativeTurn(
+                    fg, prompts, nextPromptIndex, true, false, unresolvedSend || pending,
+                    diagnosticsListener, diag, currentSceneNumber, existingSummary.verifiedCount,
+                    audit.effectiveCheckpoint
+                );
+            }
             fg = initialTurn.screen;
             if (!safeNativeScreen(fg)) {
                 return StepOutcome.waitingUser("Meta AI screen changed during current scene recovery.",
                     "META_AI_PAGE_NOT_VERIFIED", "Meta AI की इसी चैट को खोलकर Resume दबाएँ।");
             }
             diag.actualForegroundApp = fg.targetPackage;
+            if (!cleanNewEmptyComposer) {
+                UiElementInfo exactAfter = MetaAiViewerControls.exactCurrentTurnAnchor(fg.elements, prompts, nextPromptIndex);
+                UiElementInfo collapsedAfter = MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex);
+                UiElementInfo matchedCard = MetaAiViewerControls.currentSceneCard(fg.elements, prompts, nextPromptIndex);
+                String matchDetail = exactAfter != null
+                    ? (exactAfter.metaAiMessageReadback != null ? "EXACT_FINGERPRINT_MATCH" : "EXACT_TEXT_MATCH")
+                    : collapsedAfter != null ? "COLLAPSED_PREFIX_ONLY"
+                    : MetaAiViewerControls.latestScenePrompt(fg.elements, prompts) != null ? "MISMATCH_OTHER_SCENE"
+                    : "NOT_VISIBLE";
+                emitEvent(diagnosticsListener, diag, EVENT_EXPECTED_PROMPT_MATCH_RESULT, currentSceneNumber,
+                    audit.effectiveCheckpoint, initialTurn.confirmed ? "GENERATING_OR_READY" : "COMPOSER_CHECK",
+                    "IDLE", existingSummary.verifiedCount, "", matchDetail);
+                String imageMatchDetail = matchedCard != null ? "MATCHED_BELOW_EXACT_PROMPT"
+                    : exactAfter != null ? "NO_CARD_VISIBLE_BELOW_EXACT_PROMPT"
+                    : MetaAiViewerControls.imageCard(fg.elements) != null ? "UNANCHORED_OR_MISMATCHED_IMAGE_REJECTED"
+                    : "NO_IMAGE_CARD_VISIBLE";
+                emitEvent(diagnosticsListener, diag, EVENT_CURRENT_SCENE_IMAGE_MATCH_RESULT, currentSceneNumber,
+                    audit.effectiveCheckpoint, initialTurn.confirmed ? "GENERATING_OR_READY" : "COMPOSER_CHECK",
+                    matchedCard != null ? "IMAGE_FOUND" : "IDLE", existingSummary.verifiedCount, "", imageMatchDetail);
+            }
             if (driver.isKeyboardVisible()) {
                 diag.keyboardState = "KEYBOARD_OPEN";
                 emitEvent(diagnosticsListener, diag, EVENT_KEYBOARD_OPEN_DETECTED, currentSceneNumber,
-                    unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : CHECKPOINT_PROMPT_PENDING,
+                    unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : audit.effectiveCheckpoint,
                     "KEYBOARD_OPEN", "IDLE", existingSummary.verifiedCount, "", "Keep keyboard open for Send");
                 UiElementInfo liveComposer = MetaAiViewerControls.chatComposer(fg.elements);
                 boolean composerHasAnyText = hasNonPlaceholderComposerText(liveComposer);
@@ -581,12 +660,12 @@ public class MetaAiStepAutomation {
                 boolean safeNewEmptyComposer = !pending && !unresolvedSend && liveComposer != null && !composerHasAnyText;
                 if (exactDraft) {
                     emitEvent(diagnosticsListener, diag, EVENT_EXACT_PROMPT_VERIFIED, currentSceneNumber,
-                        unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : CHECKPOINT_PROMPT_PENDING,
+                        unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : audit.effectiveCheckpoint,
                         "COMPOSER_READY", "IDLE", existingSummary.verifiedCount, "", "Send verified draft");
                 }
                 if (!alreadySent && !safeNewEmptyComposer && !(exactDraft && !pending) && !((pending || unresolvedSend) && generating)) {
                     emitDiag(diagnosticsListener, diag, currentSceneNumber,
-                        unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : CHECKPOINT_PROMPT_PENDING,
+                        unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : audit.effectiveCheckpoint,
                         "VERIFYING_KEYBOARD_COMPOSER", "WAITING_FOR_SUBMISSION_EVIDENCE", "IDLE",
                         existingSummary.verifiedCount, "META_AI_SEND_NOT_CONFIRMED",
                         composerHasAnyText
@@ -612,7 +691,7 @@ public class MetaAiStepAutomation {
         } else if (driver.isKeyboardVisible()) {
             diag.keyboardState = "KEYBOARD_OPEN";
             emitEvent(diagnosticsListener, diag, EVENT_KEYBOARD_OPEN_DETECTED, currentSceneNumber,
-                CHECKPOINT_PROMPT_PENDING, "KEYBOARD_OPEN", "IDLE", existingSummary.verifiedCount,
+                audit.effectiveCheckpoint, "KEYBOARD_OPEN", "IDLE", existingSummary.verifiedCount,
                 "", "Keep keyboard open for Send");
         }
         boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
@@ -633,14 +712,19 @@ public class MetaAiStepAutomation {
             pending = true;
             recoveredCurrent = true;
             immediateDownloadBtn = null;
-            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
-                "RECOVERED_CURRENT_SCENE", "GENERATING_OR_READY", "WAITING_IMAGE",
+            if (hadStaleAttemptOrLegacyTurn) {
+                emitEvent(diagnosticsListener, diag, EVENT_CHECKPOINT_RECONCILED, currentSceneNumber,
+                    CHECKPOINT_PROMPT_SUBMITTED, "GENERATING_OR_READY", "WAITING_IMAGE",
+                    existingSummary.verifiedCount, "", "Reconciled send attempt -> PROMPT_SUBMITTED");
+            }
+            emitEvent(diagnosticsListener, diag, EVENT_SEND_SUBMISSION_VERIFIED, currentSceneNumber,
+                CHECKPOINT_PROMPT_SUBMITTED, "GENERATING_OR_READY", "WAITING_IMAGE",
                 existingSummary.verifiedCount, "", "Open current scene image; do not resend");
         }
         if (unresolvedSend && !submittedPrompt) {
             // A dispatched action may have succeeded despite a failed accessibility result or delayed UI.
-            // First recover submission evidence (including delayed generation). One persisted retry is
-            // permitted ONLY for an unchanged, fingerprint-verified draft and a verified Send control.
+            // First recover submission evidence (including delayed generation and collapsed bubble expansion).
+            // One persisted retry is permitted ONLY for an unchanged, fingerprint-verified unsent draft.
             boolean delayedGenerationActive = UiCheckHelper.isGenerationStillInProgress(fg.elements);
             if (!delayedGenerationActive
                 && !verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs)
@@ -649,22 +733,28 @@ public class MetaAiStepAutomation {
                 String recoveryDetail="Current turn not verified";
                 if (safeNativeScreen(latestScreen)) {
                     UiElementInfo candidate=MetaAiViewerControls.latestScenePrompt(latestScreen.elements,prompts);
-                    UiElementInfo exact=MetaAiViewerControls.exactCurrentPromptAnchor(latestScreen.elements,prompts,nextPromptIndex);
+                    UiElementInfo exact=MetaAiViewerControls.exactCurrentTurnAnchor(latestScreen.elements,prompts,nextPromptIndex);
                     UiElementInfo reply=MetaAiViewerControls.chatComposer(latestScreen.elements);
-                    recoveryDetail="Prompt="+(exact!=null?"EXACT":candidate==null?"NOT_VISIBLE"
+                    UiElementInfo card=MetaAiViewerControls.currentSceneCard(latestScreen.elements,prompts,nextPromptIndex);
+                    boolean retryDone = audit.sendAttempt != null && audit.sendAttempt.optBoolean("visualRetryAttempted", false);
+                    String expansionState = initialTurn != null ? initialTurn.expansionResult : "NOT_RUN";
+                    recoveryDetail="Checkpoint="+audit.effectiveCheckpoint
+                        +" | Prompt="+(exact!=null?"EXACT":candidate==null?"NOT_VISIBLE"
                         :MetaAiViewerControls.isCollapsedPrompt(candidate)?"COLLAPSED":"OTHER_OR_PARTIAL")
+                        +" | Expansion="+expansionState
+                        +" | Image="+(card!=null?"MATCHED":MetaAiViewerControls.imageCard(latestScreen.elements)!=null?"UNANCHORED_REJECTED":"NONE")
+                        +" | Composer="+(reply==null?"NONE":hasNonPlaceholderComposerText(reply)?"HAS_TEXT":"EMPTY")
+                        +" | Draft="+(MetaAiViewerControls.verifiedComposerDraft(latestScreen.elements,currentPrompt,true)!=null?"EXACT":"UNVERIFIED")
+                        +" | Keyboard="+(driver.isKeyboardVisible()?"OPEN":"CLOSED")
+                        +" | RetryAttempted="+retryDone
                         +" | node="+(candidate==null?"none":candidate.left+","+candidate.top+","+candidate.right+","+candidate.bottom)
-                        +" | textLength="+(candidate==null?0:MetaAiViewerControls.verifiedTextLength(candidate))
-                        +" | composer="+(reply==null?"none":reply.top)
-                        +" | draft="+(MetaAiViewerControls.verifiedComposerDraft(latestScreen.elements,currentPrompt,true)!=null?"EXACT":"UNVERIFIED")
-                        +" | keyboard="+driver.isKeyboardVisible()
-                        +" | card="+(MetaAiViewerControls.imageCard(latestScreen.elements)!=null);
+                        +" | textLength="+(candidate==null?0:MetaAiViewerControls.verifiedTextLength(candidate));
                 }
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_SEND_ATTEMPTED,
                     "RECONCILING_SEND", "WAITING_FOR_SUBMISSION_EVIDENCE", "IDLE",
                     existingSummary.verifiedCount, "META_AI_SEND_NOT_CONFIRMED", recoveryDetail);
                 return StepOutcome.waitingUser(
-                    "Meta AI Send का पिछला प्रयास सुरक्षित है; वर्तमान prompt या image की पुष्टि अभी नहीं हुई।",
+                    "Meta AI Send का पिछला प्रयास सुरक्षित है; वर्तमान prompt या image की पुष्टि अभी नहीं हुई (" + recoveryDetail + ")।",
                     "META_AI_SEND_NOT_CONFIRMED",
                     "Meta AI में इसी scene का भेजा गया prompt/image दिखाएँ और Resume दबाएँ। यदि draft वास्तव में नहीं भेजा गया तो स्वयं एक बार Send करें।");
             }
@@ -676,6 +766,9 @@ public class MetaAiStepAutomation {
             pending = true;
             recoveredCurrent = true;
             immediateDownloadBtn = null;
+            emitEvent(diagnosticsListener, diag, EVENT_CHECKPOINT_RECONCILED, currentSceneNumber,
+                CHECKPOINT_PROMPT_SUBMITTED, "GENERATING_OR_READY", "WAITING_IMAGE",
+                existingSummary.verifiedCount, "", "Reconciled unresolved SEND_ATTEMPTED -> PROMPT_SUBMITTED");
         }
 
         // Reconcile stale checkpoints when Meta AI is sitting on an empty "Ask Meta AI" composer
@@ -1213,8 +1306,8 @@ public class MetaAiStepAutomation {
                 + "(ts=" + baseline.timestampSeconds + "s,gen=" + baseline.generation
                 + ",ids=" + baseline.existingMediaIds.size() + ")";
             diag.downloadConfirmation = "DISPATCHING_CLICK";
-            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_PENDING,
-                "CLICKING_DOWNLOAD", "IMAGE_READY", "DOWNLOAD_CLICKED", existingSummary.verifiedCount,
+            emitEvent(diagnosticsListener, diag, EVENT_IMAGE_DOWNLOAD_STARTED, currentSceneNumber,
+                CHECKPOINT_DOWNLOAD_PENDING, "IMAGE_READY", "DOWNLOAD_CLICKED", existingSummary.verifiedCount,
                 "", "Capture downloaded image from MediaStore");
 
             ActionOutcome dlClick;
@@ -2109,12 +2202,137 @@ public class MetaAiStepAutomation {
     }
 
 
+    private static final class CheckpointAudit {
+        final JSONObject sendAttempt;
+        final boolean pendingMatchesCurrent;
+        final boolean unresolvedSendMatchesCurrent;
+        final boolean staleSendAttemptForEarlierScene;
+        final boolean staleSendAttemptMismatch;
+        final boolean stalePendingForEarlierScene;
+        final boolean stalePendingMismatch;
+        final boolean contradictoryAttemptAndPending;
+        final String effectiveCheckpoint;
+        final String summary;
+
+        CheckpointAudit(
+            JSONObject sendAttempt,
+            boolean pendingMatchesCurrent,
+            boolean unresolvedSendMatchesCurrent,
+            boolean staleSendAttemptForEarlierScene,
+            boolean staleSendAttemptMismatch,
+            boolean stalePendingForEarlierScene,
+            boolean stalePendingMismatch,
+            boolean contradictoryAttemptAndPending,
+            String effectiveCheckpoint,
+            String summary
+        ) {
+            this.sendAttempt = sendAttempt;
+            this.pendingMatchesCurrent = pendingMatchesCurrent;
+            this.unresolvedSendMatchesCurrent = unresolvedSendMatchesCurrent;
+            this.staleSendAttemptForEarlierScene = staleSendAttemptForEarlierScene;
+            this.staleSendAttemptMismatch = staleSendAttemptMismatch;
+            this.stalePendingForEarlierScene = stalePendingForEarlierScene;
+            this.stalePendingMismatch = stalePendingMismatch;
+            this.contradictoryAttemptAndPending = contradictoryAttemptAndPending;
+            this.effectiveCheckpoint = effectiveCheckpoint;
+            this.summary = summary;
+        }
+
+        boolean hasStaleOrContradictoryState() {
+            return staleSendAttemptForEarlierScene
+                || staleSendAttemptMismatch
+                || stalePendingForEarlierScene
+                || stalePendingMismatch
+                || contradictoryAttemptAndPending;
+        }
+
+        boolean canSafelyAutoCleanStale() {
+            return staleSendAttemptForEarlierScene
+                || stalePendingForEarlierScene
+                || contradictoryAttemptAndPending;
+        }
+    }
+
+    private static String normalizePromptForMatch(String value) {
+        return value == null ? "" : value
+            .replace('\u00a0', ' ')
+            .replace('\u202f', ' ')
+            .trim()
+            .replaceAll("\\s+", " ");
+    }
+
+    private static String readAttemptPrompt(JSONObject attempt) {
+        if (attempt == null) return "";
+        String p = attempt.optString("prompt", "");
+        if (p.isEmpty()) p = attempt.optString("promptText", "");
+        return p;
+    }
+
+    private static String readPersistedSceneCheckpoint(JSONObject artifacts, int sceneNumber) {
+        if (artifacts == null || sceneNumber <= 0) return "";
+        JSONArray scenes = artifacts.optJSONArray("metaAiScenes");
+        if (scenes == null) return "";
+        for (int i = 0; i < scenes.length(); i++) {
+            JSONObject s = scenes.optJSONObject(i);
+            if (s != null && s.optInt("sceneNumber", -1) == sceneNumber) {
+                return s.optString("checkpoint", "");
+            }
+        }
+        return "";
+    }
+
+    private static CheckpointAudit auditPersistedCheckpoints(
+        JSONObject artifacts,
+        int nextPromptIndex,
+        String currentPrompt,
+        boolean nativeRecovery
+    ) {
+        String normCurrent = normalizePromptForMatch(currentPrompt);
+        int pendingIndex = artifacts.optInt("metaAiPendingPromptIndex", -1);
+        String pendingText = artifacts.optString("metaAiPendingPromptText", "");
+        boolean pendingMatches = pendingIndex == nextPromptIndex
+            && !normCurrent.isEmpty()
+            && normCurrent.equals(normalizePromptForMatch(pendingText));
+        boolean stalePendingEarlier = pendingIndex >= 0 && pendingIndex < nextPromptIndex;
+        boolean stalePendingMismatch = pendingIndex == nextPromptIndex && !pendingMatches;
+
+        JSONObject attempt = artifacts.optJSONObject("metaAiSendAttempt");
+        int attemptIndex = attempt != null ? attempt.optInt("sceneIndex", -1) : -1;
+        String attemptPrompt = readAttemptPrompt(attempt);
+        boolean attemptMatchesCurrent = attempt != null
+            && attemptIndex == nextPromptIndex
+            && !normCurrent.isEmpty()
+            && normCurrent.equals(normalizePromptForMatch(attemptPrompt));
+        boolean unresolvedSend = nativeRecovery && attemptMatchesCurrent && !pendingMatches;
+        boolean staleAttemptEarlier = attempt != null && attemptIndex >= 0 && attemptIndex < nextPromptIndex;
+        boolean staleAttemptMismatch = attempt != null && !staleAttemptEarlier && !attemptMatchesCurrent;
+        boolean contradictory = attempt != null && pendingMatches && attemptIndex == nextPromptIndex;
+
+        String sceneCp = readPersistedSceneCheckpoint(artifacts, nextPromptIndex + 1);
+        String effective = pendingMatches ? CHECKPOINT_PROMPT_SUBMITTED
+            : unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED
+            : (!sceneCp.isEmpty() ? sceneCp : CHECKPOINT_PROMPT_PENDING);
+
+        String summary = "scene=" + (nextPromptIndex + 1)
+            + " pendingIdx=" + pendingIndex + (pendingMatches ? "(MATCH)" : stalePendingEarlier ? "(STALE_OLD)" : stalePendingMismatch ? "(MISMATCH)" : "")
+            + " attemptIdx=" + attemptIndex + (attempt == null ? "(NONE)" : attemptMatchesCurrent ? "(MATCH)" : staleAttemptEarlier ? "(STALE_OLD)" : "(MISMATCH)")
+            + " retry=" + (attempt != null && attempt.optBoolean("visualRetryAttempted", false))
+            + " sceneCp=" + (sceneCp.isEmpty() ? "NONE" : sceneCp);
+        return new CheckpointAudit(
+            attempt, pendingMatches, unresolvedSend,
+            staleAttemptEarlier, staleAttemptMismatch,
+            stalePendingEarlier, stalePendingMismatch,
+            contradictory, effective, summary
+        );
+    }
+
     private static final class NativeTurnRecovery {
         final ActionOutcome screen;
         final boolean confirmed;
         final UiElementInfo card;
         final boolean toggleAttempted;
         boolean seekAttempted;
+        String expansionResult = "NOT_NEEDED";
         NativeTurnRecovery(ActionOutcome screen, boolean confirmed, UiElementInfo card, boolean toggleAttempted) {
             this.screen = screen;
             this.confirmed = confirmed;
@@ -2145,6 +2363,14 @@ public class MetaAiStepAutomation {
      * and bubble expansion are non-submitting actions. A shared prefix by itself proves nothing. */
     private NativeTurnRecovery recoverNativeTurn(ActionOutcome screen, List<String> prompts,
                                                   int index, boolean allowToggle, boolean needCard, boolean allowSeek) {
+        return recoverNativeTurn(screen, prompts, index, allowToggle, needCard, allowSeek,
+            null, null, index + 1, 0, CHECKPOINT_SEND_ATTEMPTED);
+    }
+
+    private NativeTurnRecovery recoverNativeTurn(ActionOutcome screen, List<String> prompts,
+                                                  int index, boolean allowToggle, boolean needCard, boolean allowSeek,
+                                                  DiagnosticsListener diagnosticsListener, LiveDiagnostics diag,
+                                                  int currentSceneNumber, int verifiedCount, String checkpoint) {
         // Resume frequently opens at the bottom of a completed response. The image and
         // Reply box are visible, but the outgoing prompt is above the viewport. Search
         // backwards a bounded distance only for a previously attempted/submitted scene.
@@ -2162,13 +2388,23 @@ public class MetaAiStepAutomation {
                 if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) break;
             }
         }
-        NativeTurnRecovery result = recoverVisibleNativeTurn(screen,prompts,index,allowToggle,needCard);
+        NativeTurnRecovery result = recoverVisibleNativeTurn(
+            screen, prompts, index, allowToggle, needCard,
+            diagnosticsListener, diag, currentSceneNumber, verifiedCount, checkpoint);
         result.seekAttempted = sought;
         return result;
     }
 
     private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
                                                           int index, boolean allowToggle, boolean needCard) {
+        return recoverVisibleNativeTurn(screen, prompts, index, allowToggle, needCard,
+            null, null, index + 1, 0, CHECKPOINT_SEND_ATTEMPTED);
+    }
+
+    private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
+                                                          int index, boolean allowToggle, boolean needCard,
+                                                          DiagnosticsListener diagnosticsListener, LiveDiagnostics diag,
+                                                          int currentSceneNumber, int verifiedCount, String checkpoint) {
         if (!safeNativeScreen(screen) || Thread.currentThread().isInterrupted()) {
             return new NativeTurnRecovery(screen, false, null, false);
         }
@@ -2180,7 +2416,9 @@ public class MetaAiStepAutomation {
                 && MetaAiViewerControls.collapsedCurrentCandidate(screen.elements, prompts, index) == null;
             if (cleanEmpty || (!needCard && MetaAiViewerControls.verifiedComposerDraft(screen.elements,prompts.get(index),true)!=null)) {
                 boolean confirmed=nativeSubmissionEvidence(screen.elements,prompts,index);
-                return new NativeTurnRecovery(screen,confirmed,null,false);
+                NativeTurnRecovery r = new NativeTurnRecovery(screen,confirmed,null,false);
+                r.expansionResult = "EXPAND_SKIPPED_KEYBOARD_OPEN";
+                return r;
             }
             driver.dismissTargetKeyboard("meta_ai");
             screen = refreshNativeScreen();
@@ -2195,7 +2433,9 @@ public class MetaAiStepAutomation {
             if (driver.isKeyboardVisible()) {
                 // Submission proof can be recovered without a gesture, but never
                 // expand, scroll or open a card while the keyboard obstructs it.
-                return new NativeTurnRecovery(screen,nativeSubmissionEvidence(screen.elements,prompts,index),null,false);
+                NativeTurnRecovery r = new NativeTurnRecovery(screen,nativeSubmissionEvidence(screen.elements,prompts,index),null,false);
+                r.expansionResult = "EXPAND_SKIPPED_KEYBOARD_OPEN";
+                return r;
             }
         }
         UiElementInfo card = MetaAiViewerControls.currentSceneCard(screen.elements, prompts, index);
@@ -2210,30 +2450,53 @@ public class MetaAiStepAutomation {
             : MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
         UiElementInfo originalCollapsed = null;
         boolean toggled = false;
+        String expansionOutcome = exact != null ? "ALREADY_EXPANDED_EXACT" : "NO_COLLAPSED_CANDIDATE";
         if (exact == null && allowToggle) {
             originalCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements, prompts, index);
+            if (originalCollapsed != null) {
+                emitEvent(diagnosticsListener, diag, EVENT_COLLAPSED_PROMPT_FOUND, currentSceneNumber,
+                    checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                    "bounds=" + originalCollapsed.left + "," + originalCollapsed.top + ","
+                        + originalCollapsed.right + "," + originalCollapsed.bottom
+                        + " len=" + MetaAiViewerControls.verifiedTextLength(originalCollapsed));
+            }
             float[] point = MetaAiViewerControls.promptTogglePoint(screen.elements, originalCollapsed, true);
-            if (point != null) {
+            if (originalCollapsed != null && point == null) {
+                expansionOutcome = "EXPAND_NO_TOGGLE_POINT";
+                emitEvent(diagnosticsListener, diag, EVENT_PROMPT_EXPANSION_RESULT, currentSceneNumber,
+                    checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "", expansionOutcome);
+            } else if (point != null) {
                 toggled = true;
+                expansionOutcome = "EXPAND_FAILED_STILL_COLLAPSED";
                 for (int attempt=0; attempt<2 && point!=null; attempt++) {
                     driver.tapAt(point[0], point[1], "meta_ai");
                     for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
                         screen = refreshNativeScreen();
-                        if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
-                            return new NativeTurnRecovery(screen,false,null,true);
+                        if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) {
+                            NativeTurnRecovery aborted = new NativeTurnRecovery(screen,false,null,true);
+                            aborted.expansionResult = "EXPAND_ABORTED_SCREEN_CHANGED";
+                            emitEvent(diagnosticsListener, diag, EVENT_PROMPT_EXPANSION_RESULT, currentSceneNumber,
+                                checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "", aborted.expansionResult);
+                            return aborted;
+                        }
                         exact = needCard?MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index)
                             :MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
-                        // The expanded text must be the actual bubble we tapped, not
-                        // another current/old message already visible elsewhere.
-                        if(exact!=null && (Math.abs(exact.left-originalCollapsed.left)>48
-                            ||Math.abs(exact.right-originalCollapsed.right)>48
-                            ||Math.abs(exact.top-originalCollapsed.top)>64))exact=null;
+                        // In bottom-anchored chat lists, expanding a collapsed prompt commonly
+                        // shifts top upward while keeping horizontal bounds and bottom anchored
+                        // (or enclosing the original rectangle). Reject unrelated bubbles.
+                        if (exact != null && !MetaAiViewerControls.sameExpandedBubble(originalCollapsed, exact)) {
+                            exact = null;
+                        }
                         if (exact != null) break;
                         // Stop on an expanded different scene; never click Send on uncertainty.
                         UiElementInfo other = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
-                        if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) break;
+                        if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) {
+                            expansionOutcome = "EXPAND_FAILED_OTHER_SCENE";
+                            break;
+                        }
                     }
                     if (exact != null) break;
+                    if ("EXPAND_FAILED_OTHER_SCENE".equals(expansionOutcome)) break;
                     UiElementInfo stillCollapsed = MetaAiViewerControls.collapsedCurrentCandidateNear(
                         screen.elements,prompts,index,originalCollapsed);
                     // A completed but ineffective gesture is not proof. Retry a second
@@ -2241,12 +2504,25 @@ public class MetaAiStepAutomation {
                     if (!MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,stillCollapsed)) break;
                     point = MetaAiViewerControls.alternatePromptTogglePoint(screen.elements,stillCollapsed,true);
                 }
-                if (exact == null) return new NativeTurnRecovery(screen,false,null,true);
+                if (exact == null) {
+                    emitEvent(diagnosticsListener, diag, EVENT_PROMPT_EXPANSION_RESULT, currentSceneNumber,
+                        checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "", expansionOutcome);
+                    NativeTurnRecovery failed = new NativeTurnRecovery(screen,false,null,true);
+                    failed.expansionResult = expansionOutcome;
+                    return failed;
+                }
+                expansionOutcome = "EXPANDED_EXACT";
+                emitEvent(diagnosticsListener, diag, EVENT_PROMPT_EXPANSION_RESULT, currentSceneNumber,
+                    checkpoint, "GENERATING_OR_READY", "IDLE", verifiedCount, "", expansionOutcome);
                 confirmed = true;
                 card = MetaAiViewerControls.currentSceneCard(screen.elements,prompts,index);
             }
         }
-        if (card != null || !needCard) return new NativeTurnRecovery(screen,confirmed,card,toggled);
+        if (card != null || !needCard) {
+            NativeTurnRecovery done = new NativeTurnRecovery(screen,confirmed,card,toggled);
+            done.expansionResult = expansionOutcome;
+            return done;
+        }
         // Some native builds expose the full logical message even when visually collapsed.
         // Try a strictly anchored image first when the complete message fits above Reply.
         UiElementInfo liveReply=MetaAiViewerControls.chatComposer(screen.elements);
@@ -2387,7 +2663,9 @@ public class MetaAiStepAutomation {
 
     private static boolean matchesUnretriedAttempt(JSONObject attempt,int index,String prompt) {
         return attempt!=null && attempt.optInt("sceneIndex",-1)==index
-            && prompt.equals(attempt.optString("prompt","")) && !attempt.optBoolean("visualRetryAttempted",false);
+            && !normalizePromptForMatch(prompt).isEmpty()
+            && normalizePromptForMatch(prompt).equals(normalizePromptForMatch(readAttemptPrompt(attempt)))
+            && !attempt.optBoolean("visualRetryAttempted",false);
     }
 
     private boolean saveSendAttempt(String projectId, int index, String prompt) {
@@ -2463,8 +2741,8 @@ public class MetaAiStepAutomation {
         String tail = lastSep >= 0 ? existing.substring(lastSep + 4).trim() : existing;
         if (clean.equals(tail)) return;
         String updated = existing + " -> " + clean;
-        if (updated.length() > 1024) {
-            updated = updated.substring(updated.length() - 1024);
+        if (updated.length() > 2048) {
+            updated = updated.substring(updated.length() - 2048);
             int firstSep = updated.indexOf(" -> ");
             if (firstSep > 0) updated = updated.substring(firstSep + 4);
         }

@@ -135,7 +135,11 @@ final class MetaAiViewerControls {
     }
 
     private static String normalized(String text) {
-        return text == null ? "" : text.trim().replaceAll("\\s+", " ");
+        return text == null ? "" : text
+            .replace('\u00a0', ' ')
+            .replace('\u202f', ' ')
+            .trim()
+            .replaceAll("\\s+", " ");
     }
 
     private static String visiblePrefix(String text) {
@@ -188,8 +192,8 @@ final class MetaAiViewerControls {
         int limit = hasBounds(composer) ? Math.min(beforeY, composer.top) : beforeY;
         if (node.bottom <= limit) return true;
         if (!hasBounds(composer) || beforeY != Integer.MAX_VALUE
-            || node.top < composer.top * .06f || node.top + 48 >= composer.top
-            || node.left < composer.left) return false;
+            || node.top < composer.top * .02f || node.top + 48 >= composer.top
+            || node.left < 0) return false;
         for (String expected : prompts) if (exactPrompt(node,expected)) return true;
         return false;
     }
@@ -317,7 +321,7 @@ final class MetaAiViewerControls {
     static float[] promptTogglePoint(List<UiElementInfo> nodes, UiElementInfo anchor, boolean expanding) {
         UiElementInfo composer = chatComposer(nodes);
         if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.scrollable
-            || anchor.top < composer.top*.06f || anchor.top+35 >= composer.top
+            || anchor.top < composer.top*.02f || anchor.top+35 >= composer.top
             || (expanding && anchor.bottom > composer.top)) return null;
         UiElementInfo bubble = anchor;
         for (UiElementInfo e : nodes) {
@@ -382,9 +386,33 @@ final class MetaAiViewerControls {
                                              boolean expanding) {
         UiElementInfo composer=chatComposer(nodes);
         if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.scrollable
-            || anchor.top < composer.top*.06f || anchor.top+35 >= composer.top
+            || anchor.top < composer.top*.02f || anchor.top+35 >= composer.top
             || (expanding && anchor.bottom>composer.top)) return null;
         return promptToggleGeometry(nodes,anchor,anchor,composer,true);
+    }
+
+    /** True when an expanded exact prompt node corresponds to the same outgoing bubble
+     * we just tapped to expand. In bottom-anchored chat lists, expansion commonly shifts
+     * top upward by hundreds of pixels while keeping horizontal bounds and bottom anchored
+     * (or enclosing the collapsed rectangle). Never accepts a separate bubble above/below. */
+    static boolean sameExpandedBubble(UiElementInfo collapsed, UiElementInfo expanded) {
+        if (!hasBounds(collapsed) || !hasBounds(expanded)) return false;
+        if (Math.abs(expanded.left - collapsed.left) > 64
+            || Math.abs(expanded.right - collapsed.right) > 64) return false;
+        boolean topAnchored = Math.abs(expanded.top - collapsed.top) <= 96;
+        boolean bottomAnchored = Math.abs(expanded.bottom - collapsed.bottom) <= 96;
+        boolean enclosesCollapsed = expanded.top <= collapsed.top + 96
+            && expanded.bottom >= collapsed.bottom - 96;
+        return topAnchored || bottomAnchored || enclosesCollapsed;
+    }
+
+    private static boolean sameBubbleRegion(UiElementInfo a, UiElementInfo b) {
+        if (!hasBounds(a) || !hasBounds(b)) return false;
+        int overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        return overlapY >= 20
+            && Math.abs(a.bottom - b.bottom) <= 64
+            && Math.abs(a.left - b.left) <= 100
+            && Math.abs(a.right - b.right) <= 140;
     }
 
     /** The latest scene-prompt bubble must match this scene uniquely. A shared prefix,
@@ -410,15 +438,23 @@ final class MetaAiViewerControls {
             int candidate=exactCount==1?exactIndex:exactCount>1?-1
                 :e.metaAiMessageReadback==null && count==1?matched:-1;
             boolean isExact=exactCount>0;
-            if (latest == null || e.bottom > latest.bottom) {
+            if (latest == null) {
                 latest=e;latestIndex=candidate;latestExact=isExact;
-            } else if(e.bottom==latest.bottom) {
-                // A parent may expose a shortened text/description and its child the
-                // full message at the same bounds. Prefer the proved full identity.
-                boolean sameBounds=Math.abs(e.left-latest.left)<=48 && Math.abs(e.right-latest.right)<=48
-                    && Math.abs(e.top-latest.top)<=48;
-                if(sameBounds && isExact && !latestExact){latest=e;latestIndex=candidate;latestExact=true;}
-                else if(!(sameBounds && latestExact && !isExact) && candidate!=latestIndex)latestIndex=-1;
+            } else if (sameBubbleRegion(e, latest)) {
+                // A parent wrapper may sit a few pixels lower with a truncated preview
+                // while its child TextView exposes the exact full prompt/fingerprint.
+                // Prefer the proved full identity for the same bubble region.
+                if (isExact && !latestExact) {
+                    latest=e;latestIndex=candidate;latestExact=true;
+                } else if (isExact == latestExact) {
+                    if (e.bottom > latest.bottom && candidate == latestIndex) {
+                        latest=e;
+                    } else if (candidate != latestIndex) {
+                        latestIndex=-1;
+                    }
+                }
+            } else if (e.bottom > latest.bottom) {
+                latest=e;latestIndex=candidate;latestExact=isExact;
             }
         }
         return latestIndex == index ? latest : null;

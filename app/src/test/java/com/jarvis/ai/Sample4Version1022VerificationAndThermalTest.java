@@ -266,12 +266,12 @@ public class Sample4Version1022VerificationAndThermalTest {
             plan,
             Collections.singletonList("मेहनत और सही योजना से सफलता मिलती है।"),
             Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap()
-        ).withEncodedVerificationReport(vr).withPackageVersion(1538, "1.0.1538");
+        ).withEncodedVerificationReport(vr).withPackageVersion(1540, "1.0.1540");
 
         JSONObject j = qr.toJson();
         assertEquals("V1028", j.getString("engineVersion"));
-        assertEquals(1538, j.getInt("packageVersionCode"));
-        assertEquals("1.0.1538", j.getString("packageVersionName"));
+        assertEquals(1540, j.getInt("packageVersionCode"));
+        assertEquals("1.0.1540", j.getString("packageVersionName"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_ENCODED_PIXEL, j.getString("timingBasis"));
         assertTrue(j.getString("verificationNote").contains("Decoded MP4 pixel inspection"));
         assertTrue(j.has("encodedVerification"));
@@ -285,7 +285,7 @@ public class Sample4Version1022VerificationAndThermalTest {
         // Version, dashboard sync, V1021 render-part reuse compatibility, and selective recovery hooks.
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1538, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals(1540, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
         assertTrue(JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
         assertEquals(1024, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1024_1806000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1024_1806000000000.mp4"));

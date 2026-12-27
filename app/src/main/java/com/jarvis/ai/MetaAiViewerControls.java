@@ -293,8 +293,10 @@ final class MetaAiViewerControls {
         int limit = hasBounds(composer) ? Math.min(beforeY, composer.top) : beforeY;
         if (node.bottom <= limit) return true;
         if (!hasBounds(composer) || beforeY != Integer.MAX_VALUE
-            || node.top < composer.top * .02f || node.top + 48 >= composer.top
-            || node.left < 0) return false;
+            || node.bottom <= 0 || node.top >= composer.top
+            || node.right <= 0) return false;
+        // A clipped logical message may still expose its complete accessibility
+        // text. Exact identity is independent of whether its top edge is visible.
         for (String expected : prompts) if (exactPrompt(node,expected)) return true;
         return false;
     }

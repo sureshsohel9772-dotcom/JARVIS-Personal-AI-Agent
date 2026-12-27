@@ -1056,7 +1056,7 @@ public class MetaAiStepAutomation {
             if (dlDiscovery.downloadButton == null && dlDiscovery.tapX == null) {
                 emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_DOWNLOAD_PENDING,
                     "DETECTING_DOWNLOAD_UI", "READY", "DOWNLOAD_UI_NOT_FOUND", existingSummary.verifiedCount,
-                    "DOWNLOAD_UI_NOT_FOUND", "Tap Download or Import Images");
+                    "DOWNLOAD_UI_NOT_FOUND", dlDiscovery.blockingDetail!=null?dlDiscovery.blockingDetail:"Tap Download or Import Images");
                 String detail = submittedPrompt
                     ? "Meta AI में prompt सबमिट किया गया, लेकिन Download/Save बटन UI में नहीं मिला।"
                     : "Meta AI स्क्रीन पर Download/Save बटन उपलब्ध नहीं है।";
@@ -2044,7 +2044,9 @@ public class MetaAiStepAutomation {
         if (card != null || (!needCard && confirmed) || MetaAiViewerControls.isViewer(screen.elements)) {
             return new NativeTurnRecovery(screen, confirmed, card, false);
         }
-        UiElementInfo exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements, prompts, index);
+        UiElementInfo exact = needCard
+            ? MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index)
+            : MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
         UiElementInfo originalCollapsed = null;
         boolean toggled = false;
         if (exact == null && allowToggle) {
@@ -2058,15 +2060,21 @@ public class MetaAiStepAutomation {
                         screen = refreshNativeScreen();
                         if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
                             return new NativeTurnRecovery(screen,false,null,true);
-                        exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                        exact = needCard?MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index)
+                            :MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                        // The expanded text must be the actual bubble we tapped, not
+                        // another current/old message already visible elsewhere.
+                        if(exact!=null && (Math.abs(exact.left-originalCollapsed.left)>48
+                            ||Math.abs(exact.right-originalCollapsed.right)>48
+                            ||Math.abs(exact.top-originalCollapsed.top)>64))exact=null;
                         if (exact != null) break;
                         // Stop on an expanded different scene; never click Send on uncertainty.
                         UiElementInfo other = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
                         if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) break;
                     }
                     if (exact != null) break;
-                    UiElementInfo stillCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(
-                        screen.elements,prompts,index);
+                    UiElementInfo stillCollapsed = MetaAiViewerControls.collapsedCurrentCandidateNear(
+                        screen.elements,prompts,index,originalCollapsed);
                     // A completed but ineffective gesture is not proof. Retry a second
                     // location only when the same message remains collapsed in place.
                     if (!MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,stillCollapsed)) break;
@@ -2085,7 +2093,8 @@ public class MetaAiStepAutomation {
             && exact.metaAiMessageReadback!=null && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
             ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
             if (visual.ok && visual.elements.size()==1 && MetaAiViewerControls.hasBounds(visual.elements.get(0))
-                && visual.elements.get(0).top>=exact.bottom && visual.elements.get(0).bottom<=liveReply.top)
+                && visual.elements.get(0).top>=exact.bottom
+                && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(screen.elements,prompts,exact))
                 return new NativeTurnRecovery(screen,true,visual.elements.get(0),toggled);
         }
         // A full expanded prompt may push its image below the viewport. Collapse the
@@ -2103,7 +2112,8 @@ public class MetaAiStepAutomation {
                             return new NativeTurnRecovery(screen,false,null,true);
                         UiElementInfo nowCard=MetaAiViewerControls.currentSceneCard(screen.elements,prompts,index);
                         if (nowCard!=null) return new NativeTurnRecovery(screen,true,nowCard,true);
-                        UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements,prompts,index);
+                        UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidateNear(
+                            screen.elements,prompts,index,originalCollapsed!=null?originalCollapsed:exact);
                         boolean same = originalCollapsed != null
                             ? MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,collapsed)
                             : MetaAiViewerControls.hasBounds(collapsed)
@@ -2112,19 +2122,20 @@ public class MetaAiStepAutomation {
                                 && Math.abs(exact.top-collapsed.top)<=64;
                         if (!same) continue;
                         collapsedProved = true;
-                        card = MetaAiViewerControls.imageCard(screen.elements);
+                        card = MetaAiViewerControls.imageCardInTurn(screen.elements,prompts,collapsed);
                         if (card != null && collapsed.bottom <= card.top)
                             return new NativeTurnRecovery(screen,true,card,true);
                         ActionOutcome visual=driver.findMetaAiVisualImageForVerifiedTurn(prompts.get(index),collapsed);
                         if (visual.ok && visual.elements.size()==1
                             && MetaAiViewerControls.hasBounds(visual.elements.get(0))
-                            && visual.elements.get(0).top>=collapsed.bottom) {
+                            && visual.elements.get(0).top>=collapsed.bottom
+                            && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(screen.elements,prompts,collapsed)) {
                             return new NativeTurnRecovery(screen,true,visual.elements.get(0),true);
                         }
                         break;
                     }
                     if (collapsedProved) break;
-                    UiElementInfo stillExact=MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                    UiElementInfo stillExact=MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index);
                     if (!MetaAiViewerControls.hasBounds(stillExact)
                         || Math.abs(stillExact.left-exact.left)>48 || Math.abs(stillExact.right-exact.right)>48
                         || Math.abs(stillExact.top-exact.top)>64) break;
@@ -2229,6 +2240,7 @@ public class MetaAiStepAutomation {
         long lastImageOpenAt = 0L;
         long lastVisualDownloadAt = 0L;
         int loopCount = 0;
+        String lastRecoveryDetail="Awaiting current scene image";
         while (true) {
             loopCount++;
             if (pollIntervalMs > 0L) {
@@ -2236,13 +2248,13 @@ public class MetaAiStepAutomation {
                     Thread.sleep(Math.max(400L, pollIntervalMs));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return DownloadDiscoveryResult.empty();
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail);
                 }
             }
             ActionOutcome inspect = driver.inspectScreen("meta_ai");
             if (!inspect.ok) {
                 if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
-                    return DownloadDiscoveryResult.empty();
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail);
                 }
                 continue;
             }
@@ -2284,7 +2296,7 @@ public class MetaAiStepAutomation {
                     "WAITING_IMAGE_GENERATION", "GENERATING", "WAITING_UI", verifiedCount,
                     "", "Wait for Meta AI generation");
                 if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 20)) {
-                    return DownloadDiscoveryResult.empty();
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail);
                 }
                 continue;
             }
@@ -2296,15 +2308,32 @@ public class MetaAiStepAutomation {
                 if (nativeTurn.toggleAttempted) nativeToggleAttempts++;
                 nativeSeekAttempted |= nativeTurn.seekAttempted;
                 inspect = nativeTurn.screen;
-                if (!safeNativeScreen(inspect)) return DownloadDiscoveryResult.blocked(
-                    "META_AI_PAGE_NOT_VERIFIED","Meta AI screen changed during image recovery.");
-                UiElementInfo card = nativeTurn.card;
-                if (card == null && MetaAiViewerControls.uniquePromptAnchor(inspect.elements, prompts,
-                    promptIndex, Integer.MAX_VALUE) != null) {
-                    ActionOutcome visual = driver.findMetaAiVisualImage(expectedPrompt);
-                    if (visual.ok && visual.elements.size() == 1
-                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))) card = visual.elements.get(0);
+                if (!safeNativeScreen(inspect)) {
+                    String actual=driver.getObservedForegroundPackage();
+                    if(actual==null||actual.isEmpty())actual=inspect==null?"unknown":inspect.targetPackage;
+                    if(diag!=null)diag.actualForegroundApp=actual;
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_DOWNLOAD_PENDING,
+                        "IMAGE_RECOVERY_INTERRUPTED","READY","WAITING_UI",verifiedCount,
+                        "META_AI_PAGE_NOT_VERIFIED","Keep Meta AI foreground, then Resume");
+                    return DownloadDiscoveryResult.blocked("META_AI_PAGE_NOT_VERIFIED",
+                        "Meta AI screen changed during image recovery (foreground="+actual+"). Scene checkpoint preserved.");
                 }
+                UiElementInfo card = nativeTurn.card;
+                UiElementInfo exactTurn=MetaAiViewerControls.exactCurrentTurnAnchor(inspect.elements,prompts,promptIndex);
+                String imageProbe="not attempted";
+                if (card==null && exactTurn!=null) {
+                    ActionOutcome visual=driver.findMetaAiVisualImage(expectedPrompt);
+                    imageProbe=visual.ok?"FOUND":visual.code+": "+visual.detail;
+                    if(visual.ok && visual.elements.size()==1 && MetaAiViewerControls.hasBounds(visual.elements.get(0))
+                        && visual.elements.get(0).top>=exactTurn.bottom
+                        && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(inspect.elements,prompts,exactTurn))
+                        card=visual.elements.get(0);
+                }
+                lastRecoveryDetail="ExactTurn="+(exactTurn!=null)+" | Card="+(card!=null)
+                    +" | Viewer="+MetaAiViewerControls.isViewer(inspect.elements)
+                    +" | ToggleAttempts="+nativeToggleAttempts+" | Visual="+imageProbe;
+                emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_DOWNLOAD_PENDING,
+                    "DETECTING_CURRENT_SCENE_IMAGE","READY","SEARCHING_CARD",verifiedCount,"",lastRecoveryDetail);
                 if (card != null && imageOpenAttempts < 3
                     && (lastImageOpenAt == 0L || pollIntervalMs <= 0L
                         || System.currentTimeMillis() - lastImageOpenAt >= 2000L)) {
@@ -2313,9 +2342,12 @@ public class MetaAiStepAutomation {
                     openedVerifiedCard = opened.ok;
                     imageOpenAttempts++;
                     lastImageOpenAt = System.currentTimeMillis();
-                    if (opened.ok) emitDiag(diagnosticsListener, diag, currentSceneNumber,
-                        CHECKPOINT_IMAGE_READY, "CURRENT_SCENE_CARD_OPENED", "IMAGE_READY",
-                        "WAITING_VIEWER", verifiedCount, "", "Verify image viewer Download");
+                    if(opened.ok) {
+                        lastRecoveryDetail="Scene-qualified card tapped; waiting for viewer.";
+                        emitDiag(diagnosticsListener, diag, currentSceneNumber,
+                            CHECKPOINT_IMAGE_READY, "CURRENT_SCENE_CARD_OPENED", "IMAGE_READY",
+                            "WAITING_VIEWER", verifiedCount, "", lastRecoveryDetail);
+                    } else lastRecoveryDetail="Verified card tap failed: "+opened.code;
                 } else if (!openedVerifiedCard && MetaAiViewerControls.isViewer(inspect.elements)
                     && imageOpenAttempts == 0) {
                     // Resume may land on a viewer with no message provenance. Return to the
@@ -2328,10 +2360,12 @@ public class MetaAiStepAutomation {
                     scrollAttempts++;
                 }
                 if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
-                    return DownloadDiscoveryResult.empty();
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail);
                 }
                 continue;
             }
+            if(requireCurrentCard)lastRecoveryDetail="Viewer="+MetaAiViewerControls.isViewer(inspect.elements)
+                +" | VerifiedCardTapped="+openedVerifiedCard+" | searching Download toolbar";
             UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
             if (downloadBtn == null && overflowAttempts > 0) {
                 downloadBtn = findOverflowSaveAction(inspect.elements);
@@ -2414,14 +2448,14 @@ public class MetaAiStepAutomation {
             }
 
             if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
-                return DownloadDiscoveryResult.empty();
+                return DownloadDiscoveryResult.empty(lastRecoveryDetail);
             }
             if (pollIntervalMs <= 0L) {
                 try {
                     Thread.sleep(15L);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return DownloadDiscoveryResult.empty();
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail);
                 }
             }
         }
@@ -2730,7 +2764,10 @@ public class MetaAiStepAutomation {
         }
 
         static DownloadDiscoveryResult empty() {
-            return new DownloadDiscoveryResult(null, null, null, "", null, null);
+            return empty(null);
+        }
+        static DownloadDiscoveryResult empty(String detail) {
+            return new DownloadDiscoveryResult(null,null,null,"",null,detail);
         }
     }
 

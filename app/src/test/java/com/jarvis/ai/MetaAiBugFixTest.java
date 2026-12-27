@@ -984,6 +984,79 @@ public class MetaAiBugFixTest {
         assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
     }
 
+    @Test
+    public void nativeTurnBoundsKeepFirstExactResponseSeparateFromFollowingPrompt() throws Exception {
+        String common="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution.";
+        String expected=common+" The desired current scene is a genuine conversation.";
+        String other=common+" A later unrelated scene shows a building.";
+        List<String> prompts=Arrays.asList(expected,other);
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        UiElementInfo exact=nativeReadbackNode(expected,200,390,930,550);
+        UiElementInfo following=nativeReadbackNode(common+"…",200,1190,930,1370);
+        UiElementInfo currentCard=new UiElementInfo("first","ImageView","Generated image","","",true,false,false,true,40,575,1040,1137);
+        UiElementInfo wrongCard=new UiElementInfo("second","ImageView","Generated image","","",true,false,false,true,40,1390,1040,1952);
+        List<UiElementInfo> screen=Arrays.asList(exact,currentCard,following,wrongCard,reply);
+        assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(screen,prompts,0));
+        assertSame(exact,MetaAiViewerControls.exactCurrentTurnAnchor(screen,prompts,0));
+        assertEquals(1190,MetaAiViewerControls.responseBottom(screen,prompts,exact));
+        assertSame(currentCard,MetaAiViewerControls.currentSceneCard(screen,prompts,0));
+        assertNull(MetaAiViewerControls.currentSceneCard(Arrays.asList(exact,following,wrongCard,reply),prompts,0));
+        UiElementInfo partialNext=nativeReadbackNode(common+"…",200,1790,930,2090);
+        assertEquals(1790,MetaAiViewerControls.responseBottom(Arrays.asList(exact,currentCard,partialNext,reply),prompts,exact));
+    }
+
+    @Test
+    public void nativeCollapseFindsSameFirstBubbleAndDownloadsOnlyItsImage() throws Exception {
+        String projectId="native-current-turn-two-visible-prompts";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String common="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution.";
+        String expected=common+" The desired scene is a genuine conversation.";
+        String other=common+" The following scene depicts a different subject.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(expected).put(other));
+            art.put("metaAiPendingPromptIndex",0);
+            art.put("metaAiPendingPromptText",expected);
+        });
+        UiElementInfo reply=new UiElementInfo("reply","EditText","","","Reply...",true,true,false,true,40,1995,1040,2230);
+        UiElementInfo expanded=nativeReadbackNode(expected,200,390,930,2400);
+        UiElementInfo collapsed=nativeReadbackNode(common+"…",200,390,930,550);
+        UiElementInfo following=nativeReadbackNode(common+"…",200,1190,930,1370);
+        UiElementInfo correctCard=new UiElementInfo("first","ImageView","Generated image","","",true,false,false,true,40,575,1040,1137);
+        UiElementInfo wrongCard=new UiElementInfo("second","ImageView","Generated image","","",true,false,false,true,40,1390,1040,1952);
+        List<UiElementInfo> collapsedScreen=Arrays.asList(collapsed,correctCard,following,wrongCard,reply);
+        assertSame(collapsed,MetaAiViewerControls.collapsedCurrentCandidateNear(collapsedScreen,Arrays.asList(expected,other),0,expanded));
+        assertSame(correctCard,MetaAiViewerControls.imageCardInTurn(collapsedScreen,Arrays.asList(expected,other),collapsed));
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final int[] taps={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                super.tapAt(x,y,target);
+                if(++taps[0]==1) {
+                    assertTrue(x>950 && x<1000 && y>=390 && y<450);
+                    waitForegroundResult=ActionOutcome.inspection("collapsed first",verifiedMetaPkg,collapsedScreen);
+                } else {
+                    assertTrue("Must open first scene response, not second",y>575 && y<1137);
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tapped",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("expanded",driver.verifiedMetaPkg,Arrays.asList(expanded,reply));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(994L,"scene1.png","bounded-first-scene-response".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        assertEquals(StepOutcome.Type.CONTINUE,auto.execute(projectId).type);
+        assertEquals(2,taps[0]);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(

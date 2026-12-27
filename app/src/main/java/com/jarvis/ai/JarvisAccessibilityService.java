@@ -1836,11 +1836,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String expected,AutomationDriver.UiElementInfo collapsedAnchor,boolean nativeApp) {
         if (!nativeApp) return MetaAiViewerControls.promptAnchor(nodes,expected);
         List<String> single=java.util.Collections.singletonList(expected);
-        AutomationDriver.UiElementInfo exact=MetaAiViewerControls.exactCurrentPromptAnchor(nodes,single,0);
-        if (exact!=null) return exact;
-        if (collapsedAnchor==null || collapsedAnchor.metaAiMessageReadback==null) return null;
-        AutomationDriver.UiElementInfo current=MetaAiViewerControls.collapsedCurrentCandidate(nodes,single,0);
-        return MetaAiViewerControls.sameCollapsedPrompt(collapsedAnchor,current)?current:null;
+        // An explicit verified collapsed anchor refers to that SAME turn, even
+        // when a newer prompt is visible below it. Never substitute another bubble.
+        if(collapsedAnchor!=null) {
+            if(collapsedAnchor.metaAiMessageReadback==null)return null;
+            AutomationDriver.UiElementInfo current=MetaAiViewerControls.collapsedCurrentCandidateNear(nodes,single,0,collapsedAnchor);
+            return MetaAiViewerControls.sameCollapsedPrompt(collapsedAnchor,current)?current:null;
+        }
+        return MetaAiViewerControls.exactCurrentTurnAnchor(nodes,single,0);
     }
 
     private ActionResult performFindMetaAiVisualImage(String expected,AutomationDriver.UiElementInfo collapsedAnchor) {
@@ -1859,12 +1862,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
             || UiCheckHelper.isGenerationStillInProgress(nodes) || UiCheckHelper.containsLoginOrCaptcha(nodes)
             || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty())
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Current Meta AI chat prompt not verified.",pkg);
+        int responseBottom=nativeApp?MetaAiViewerControls.responseBottom(nodes,
+            java.util.Collections.singletonList(expected),prompt):composer.top;
+        if(responseBottom<=prompt.bottom)return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
+            "Current response is not visible below the verified prompt.",pkg);
         Bitmap bitmap=captureEphemeralScreen();
         if(bitmap==null)return ActionResult.error(ResultCode.ACTION_FAILED,"Screenshot unavailable.",pkg);
         ChatGptSendIconDetector.Bounds hit;
         try {
             hit=MetaAiDownloadIconDetector.findInfographic(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),
-                prompt.bottom,composer.top);
+                prompt.bottom,responseBottom);
         } finally { bitmap.recycle(); }
         if(hit==null || isAutomationOperationCancelled())
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"No unique visible infographic.",pkg);
@@ -1873,7 +1880,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
         List<AutomationDriver.UiElementInfo> newNodes=AccessibilityAutomationDriver.toElementsList(after.elements);
         AutomationDriver.UiElementInfo p=verifiedMetaAiVisualPrompt(newNodes,expected,collapsedAnchor,nativeApp);
         AutomationDriver.UiElementInfo c=MetaAiViewerControls.chatComposer(newNodes);
+        int afterBottom=nativeApp?MetaAiViewerControls.responseBottom(newNodes,
+            java.util.Collections.singletonList(expected),p):c==null?-1:c.top;
         if(p==null || !MetaAiViewerControls.hasBounds(c) || Math.abs(p.bottom-prompt.bottom)>12
+            || Math.abs(p.top-prompt.top)>12 || Math.abs(afterBottom-responseBottom)>12
+            || hit.top<p.bottom || hit.bottom>afterBottom
             || Math.abs(c.top-composer.top)>12 || MetaAiViewerControls.hasImageEditComposer(newNodes)
             || MetaAiViewerControls.shareAnchor(newNodes)!=null || UiCheckHelper.isGenerationStillInProgress(newNodes)
             || UiCheckHelper.containsLoginOrCaptcha(newNodes) || !UiCheckHelper.detectBlockingErrorText(newNodes).isEmpty()

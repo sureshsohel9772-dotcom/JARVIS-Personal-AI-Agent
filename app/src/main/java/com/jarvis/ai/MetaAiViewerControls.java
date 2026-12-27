@@ -179,8 +179,79 @@ final class MetaAiViewerControls {
     }
 
     static UiElementInfo exactCurrentPromptAnchor(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        if(prompts==null||index<0||index>=prompts.size())return null;
         UiElementInfo anchor = uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
         return exactPrompt(anchor,prompts.get(index))?anchor:null;
+    }
+
+    /** For a previously submitted scene, the correct response may be ABOVE a newer
+     * prompt. A complete native fingerprint can bind to that earlier turn, but only
+     * a unique saved scene identity is allowed. A prefix alone never authorizes it. */
+    static UiElementInfo exactCurrentTurnAnchor(List<UiElementInfo> nodes,List<String> prompts,int index) {
+        UiElementInfo latest=exactCurrentPromptAnchor(nodes,prompts,index);
+        if (latest!=null) return latest;
+        if (nodes==null || prompts==null || index<0 || index>=prompts.size()) return null;
+        String expected=normalized(prompts.get(index));
+        int copies=0;
+        for(String p:prompts)if(expected.equals(normalized(p)))copies++;
+        if(copies!=1)return null;
+        UiElementInfo composer=chatComposer(nodes),best=null;
+        for(UiElementInfo n:nodes) {
+            if(n.metaAiMessageReadback==null || !promptWithinViewport(n,composer,prompts,Integer.MAX_VALUE)
+                || !exactPrompt(n,expected))continue;
+            if(best==null || n.top>best.top || (n.top==best.top && verifiedTextLength(n)>verifiedTextLength(best)))best=n;
+        }
+        return best;
+    }
+
+    /** Collapse recovery must reuse the SAME bubble, rather than the latest prompt
+     * in the viewport. The following turn can now be visible under its response. */
+    static UiElementInfo collapsedCurrentCandidateNear(List<UiElementInfo> nodes,List<String> prompts,int index,
+                                                       UiElementInfo reference) {
+        if(!hasBounds(reference)||nodes==null||prompts==null||index<0||index>=prompts.size())return null;
+        UiElementInfo composer=chatComposer(nodes);
+        if(!hasBounds(composer))return null;
+        UiElementInfo best=null;
+        long score=Long.MAX_VALUE;
+        for(UiElementInfo n:nodes) {
+            if(!hasBounds(n)||!n.enabled||n.editable||n.scrollable||n.bottom>composer.top
+                || !partialPrompt(n,prompts.get(index)))continue;
+            if(!isCollapsedPrompt(n) && (n.metaAiMessageReadback==null || n.bottom-n.top>composer.top*.26f))continue;
+            int dx=Math.abs(n.left-reference.left)+Math.abs(n.right-reference.right),dy=Math.abs(n.top-reference.top);
+            if(Math.abs(n.left-reference.left)>48||Math.abs(n.right-reference.right)>48||dy>64)continue;
+            long d=(long)dx*2+dy;
+            if(d<score){best=n;score=d;}
+        }
+        return best;
+    }
+
+    /** Bound the response at the top of the next outgoing message, including a
+     * collapsed prompt partly hidden behind Reply. Never search another turn's art. */
+    static int responseBottom(List<UiElementInfo> nodes,List<String> prompts,UiElementInfo anchor) {
+        UiElementInfo composer=chatComposer(nodes);
+        if(!hasBounds(composer)||!hasBounds(anchor))return -1;
+        int bottom=composer.top;
+        int width=composer.right+Math.max(0,composer.left);
+        for(UiElementInfo e:nodes)if(hasBounds(e))width=Math.max(width,e.right);
+        for(UiElementInfo e:nodes) {
+            if(!hasBounds(e)||!e.enabled||e.editable||e.scrollable||e.top<anchor.bottom+12||e.top>=bottom)continue;
+            boolean known=false;
+            for(String p:prompts)if(candidatePrompt(e,p)){known=true;break;}
+            // Unknown outgoing messages are also boundaries: a right-aligned
+            // text bubble, not left-aligned assistant content, icons or artwork.
+            boolean outgoing=e.metaAiMessageReadback!=null && width>=320
+                && e.left>=width*.125f && e.right>=width*.76f && verifiedTextLength(e)>=18
+                && (e.className.toLowerCase(Locale.ROOT).contains("text") || !e.text.trim().isEmpty());
+            if(known||outgoing)bottom=e.top;
+        }
+        return bottom;
+    }
+
+    static UiElementInfo imageCardInTurn(List<UiElementInfo> nodes,List<String> prompts,UiElementInfo anchor) {
+        if(!hasBounds(anchor))return null;
+        int end=responseBottom(nodes,prompts,anchor);
+        if(end<=anchor.bottom)return null;
+        return imageCardBetween(nodes,anchor.bottom,end);
     }
 
     /** A collapsed message can only be reused as an identity in the same uninterrupted
@@ -307,18 +378,23 @@ final class MetaAiViewerControls {
     }
 
     static UiElementInfo currentSceneCard(List<UiElementInfo> nodes, List<String> prompts, int index) {
-        UiElementInfo card = imageCard(nodes);
-        if (card == null) return null;
-        // Check all visible bubbles, including ones BELOW the card. Never select a
-        // previous image just because the matching new prompt is still generating.
-        UiElementInfo latest = uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
-        return latest != null && latest.bottom <= card.top ? card : null;
+        UiElementInfo exact=exactCurrentTurnAnchor(nodes,prompts,index);
+        if(exact!=null && exact.metaAiMessageReadback!=null)return imageCardInTurn(nodes,prompts,exact);
+        // Legacy/test drivers without native full-message readback keep their
+        // original latest-turn guard. Never use a card above the current prompt.
+        UiElementInfo card=imageCard(nodes);
+        UiElementInfo latest=uniquePromptAnchor(nodes,prompts,index,Integer.MAX_VALUE);
+        return card!=null && latest!=null && latest.bottom<=card.top?card:null;
     }
     static UiElementInfo promptAnchor(List<UiElementInfo> nodes, String expected) {
         if (expected == null || expected.length() < 18) return null;
         return uniquePromptAnchor(nodes, java.util.Collections.singletonList(expected), 0, Integer.MAX_VALUE);
     }
     static UiElementInfo imageCard(List<UiElementInfo> nodes) {
+        return imageCardBetween(nodes,0,Integer.MAX_VALUE);
+    }
+
+    private static UiElementInfo imageCardBetween(List<UiElementInfo> nodes,int fromY,int toY) {
         if (nodes == null || isViewer(nodes)) return null;
         UiElementInfo best = null;
         UiElementInfo composer = chatComposer(nodes);
@@ -327,7 +403,7 @@ final class MetaAiViewerControls {
             width = Math.max(width, e.right);
         }
         for (UiElementInfo e : nodes) {
-            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || e.top<fromY || e.bottom>toY) continue;
             String id = label(e), cls = e.className.toLowerCase(Locale.ROOT);
             if (id.contains("avatar") || id.contains("profile") || id.contains("logo")
                 || id.contains("attachment") || id.contains("upload") || id.contains("send")

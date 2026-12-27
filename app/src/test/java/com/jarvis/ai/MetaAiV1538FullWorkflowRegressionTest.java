@@ -1,0 +1,654 @@
+package com.jarvis.ai;
+
+import com.jarvis.ai.ArtifactVerifier.ImageProbeResult;
+import com.jarvis.ai.ArtifactVerifier.MediaProbe;
+import com.jarvis.ai.ArtifactVerifier.VideoProbeResult;
+import com.jarvis.ai.AutomationDriver.ActionOutcome;
+import com.jarvis.ai.AutomationDriver.UiElementInfo;
+import com.jarvis.ai.MediaPermissionHelper.MediaPermissionController;
+import com.jarvis.ai.MediaPermissionHelper.PermissionStatus;
+import com.jarvis.ai.MediaStoreImageScanner.DiscoveredImage;
+import com.jarvis.ai.MediaStoreImageScanner.MediaBaseline;
+import com.jarvis.ai.MediaStoreImageScanner.MediaScanner;
+import com.jarvis.ai.TaskModels.StepOutcome;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * JARVIS V1538 permanent full-workflow regression protection suite for Meta AI:
+ * Launch -> Composer detection -> Paste -> Exact prompt verification -> Send ->
+ * Generation -> Download -> Image verification -> Next Scene.
+ *
+ * Covers:
+ * - Native keyboard-open EMPTY composer (must NOT stop with META_AI_SEND_NOT_CONFIRMED)
+ * - Keyboard-closed multi-scene completion without restarting completed Scene 1
+ * - Delayed generation response recovery without duplicate Send
+ * - Interrupted download recovery from persisted checkpoint without regenerating
+ * - Unresolved SEND_ATTEMPTED recovery via outgoing bubble OR explicit Send node (no retyping)
+ * - Duplicate prevention & wrong-draft refusal
+ * - Pre-download wrong-scene verification guard
+ * - Android 16 accessibility window recovery contract, version 1538, V1028 preservation, CI gate
+ */
+public class MetaAiV1538FullWorkflowRegressionTest {
+
+    @Rule
+    public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void fullNativeWorkflowWithKeyboardOpenEmptyComposerCompletesAllRemainingScenes() throws Exception {
+        String projectId = "v1538_ime_open_empty_composer";
+        String p1 = "Scene 1 golden sunrise over calm river valley 16:9 infographic";
+        String p2 = "Scene 2 emerald mountain forest path with morning light beams 16:9 infographic";
+        String p3 = "Scene 3 peaceful stone lantern beside tranquil lotus pond 16:9 infographic";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1, p2, p3), 1);
+
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        UiElementInfo emptyReply = new UiElementInfo(
+            "reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1180, 920, 1340, false,
+            null, false, false, "", null, false
+        );
+        UiElementInfo visualArrow = new UiElementInfo(
+            "", "MetaAiVisualSend", "", "", "",
+            true, false, false, true, 925, 1260, 1025, 1360
+        );
+        UiElementInfo generating = new UiElementInfo(
+            "", "android.widget.TextView", "", "Generating image...", "",
+            false, false, false, true, 80, 560, 720, 640
+        );
+        UiElementInfo replyClosed = new UiElementInfo(
+            "reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1980, 1040, 2140, false,
+            null, false, false, "", null, false
+        );
+        UiElementInfo viewerDownload = new UiElementInfo(
+            "dl", "android.widget.ImageButton", "Download image", "Download", "",
+            true, false, false, true, 820, 110, 920, 210
+        );
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("viewer_img", "android.widget.ImageView", "Generated image", "", "",
+                true, false, false, true, 40, 480, 1040, 1080),
+            viewerDownload,
+            new UiElementInfo("edit", "android.widget.EditText", "", "", "Describe your changes...",
+                true, true, false, true, 40, 1900, 1000, 2060)
+        );
+
+        final boolean[] keyboard = new boolean[] { true };
+        final int[] dismissCount = new int[] { 0 };
+        final int[] sentCount = new int[] { 0 };
+        final int[] viewerOpenCount = new int[] { 0 };
+        final int[] delayPolls = new int[] { 0 };
+        final String[] lastPasted = new String[] { "" };
+        final boolean[] inViewer = new boolean[] { false };
+        final int[] completedBeforeRun = new int[] { 1 };
+
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override
+            public boolean isKeyboardVisible() {
+                return keyboard[0];
+            }
+
+            @Override
+            public ActionOutcome dismissTargetKeyboard(String targetAlias) {
+                dismissCount[0]++;
+                keyboard[0] = false;
+                return ActionOutcome.success("dismissed", pkg);
+            }
+
+            @Override
+            public ActionOutcome setText(String viewId, String contentDesc, String text, String inputText, String targetAlias) {
+                setTextValues.add(inputText);
+                lastPasted[0] = inputText;
+                return ActionOutcome.success("pasted", pkg);
+            }
+
+            @Override
+            public ActionOutcome findMetaAiVisualSend(String expectedPrompt) {
+                assertTrue("Keyboard must remain open during Send detection", keyboard[0]);
+                assertEquals(lastPasted[0], expectedPrompt);
+                return ActionOutcome.inspection("verified arrow", pkg, Collections.singletonList(visualArrow));
+            }
+
+            @Override
+            public ActionOutcome tapAt(float x, float y, String targetAlias) {
+                super.tapAt(x, y, targetAlias);
+                if (y > 1200f && sentCount[0] < setTextValues.size()) {
+                    // Send arrow tap at live verified center (975, 1310).
+                    assertEquals(975f, x, 1f);
+                    assertEquals(1310f, y, 1f);
+                    sentCount[0]++;
+                    delayPolls[0] = 0;
+                    keyboard[0] = false;
+                    return ActionOutcome.success("send_tapped", pkg);
+                }
+                // Card tap -> opens viewer.
+                viewerOpenCount[0]++;
+                inViewer[0] = true;
+                return ActionOutcome.success("card_opened", pkg);
+            }
+
+            @Override
+            public ActionOutcome click(String viewId, String contentDesc, String text, String targetAlias) {
+                clickedLabels.add(!contentDesc.isEmpty() ? contentDesc : text);
+                return ActionOutcome.success("clicked", pkg);
+            }
+
+            @Override
+            public ActionOutcome inspectScreen(String targetAlias) {
+                if (inViewer[0]) {
+                    return ActionOutcome.inspection("viewer", pkg, viewer);
+                }
+                int verifiedNow = verifiedImageCount(repo, projectId);
+                if (verifiedNow > completedBeforeRun[0]) {
+                    // Fresh scene ready: reset keyboard OPEN with EMPTY composer.
+                    completedBeforeRun[0] = verifiedNow;
+                    keyboard[0] = true;
+                    lastPasted[0] = "";
+                    return ActionOutcome.inspection("next_scene_empty_ime_open", pkg,
+                        Collections.singletonList(emptyReply));
+                }
+                if (lastPasted[0].isEmpty()) {
+                    return ActionOutcome.inspection("empty_ime_open", pkg,
+                        Collections.singletonList(emptyReply));
+                }
+                if (sentCount[0] < setTextValues.size()) {
+                    return ActionOutcome.inspection("draft_ready", pkg,
+                        Collections.singletonList(privateDraft(lastPasted[0], 1180, 1340)));
+                }
+                // Simulate delayed generation response for 2 polls before card appears.
+                if (delayPolls[0] < 2) {
+                    delayPolls[0]++;
+                    return ActionOutcome.inspection("delayed_gen", pkg,
+                        Arrays.asList(nativeReadback(lastPasted[0], 160, 320, 1020, 520), generating, replyClosed));
+                }
+                UiElementInfo card = new UiElementInfo("card_" + sentCount[0], "android.widget.ImageView",
+                    "Generated image", "", "", true, false, false, true, 40, 620, 1040, 1180);
+                return ActionOutcome.inspection("ready_card", pkg,
+                    Arrays.asList(nativeReadback(lastPasted[0], 160, 320, 1020, 520), card, replyClosed));
+            }
+        };
+
+        AtomicInteger mediaId = new AtomicInteger(500);
+        AtomicInteger sceneNum = new AtomicInteger(2);
+        MediaScanner scanner = new MediaScanner() {
+            @Override public MediaBaseline captureBaseline() {
+                long sec = 2_300_000_000L + mediaId.get();
+                return new MediaBaseline(sec * 1000L, Collections.singleton(101L));
+            }
+            @Override public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                int s = sceneNum.getAndIncrement();
+                inViewer[0] = false;
+                byte[] bytes = ("v1538-ime-open-scene-" + s).getBytes(StandardCharsets.UTF_8);
+                long sec = baseline.timestampSeconds + 2L;
+                return Collections.singletonList(new DiscoveredImage(
+                    mediaId.incrementAndGet(), null, "scene_" + s + ".png", "image/png", bytes.length,
+                    sec, sec, sec * 1000L, false, () -> new ByteArrayInputStream(bytes)
+                ));
+            }
+        };
+
+        List<String> traces = new ArrayList<>();
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(), scanner, importer, 40L, 400L, 40L, 0L
+        );
+
+        StepOutcome outcome = null;
+        for (int i = 0; i < 6; i++) {
+            outcome = auto.execute(projectId, 0, d -> {
+                if (d != null && d.diagnosticEventLog != null && !d.diagnosticEventLog.isEmpty()) {
+                    traces.add(d.diagnosticEventLog);
+                }
+            });
+            if (outcome.type != StepOutcome.Type.CONTINUE) break;
+        }
+
+        assertNotNull(outcome);
+        assertEquals("Expected COMPLETED (got " + outcome.type + ": " + outcome.waitingReason + " / " + outcome.detail + ")",
+            StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals("Must NOT restart Scene 1", Arrays.asList(p2, p3), driver.setTextValues);
+        assertEquals("Must NOT dismiss keyboard before Send", 0, dismissCount[0]);
+        assertEquals("Must send each remaining scene strictly once", 2, sentCount[0]);
+        assertEquals("Must verify and download both remaining scenes", 2, viewerOpenCount[0]);
+        assertEquals(3, verifiedImageCount(repo, projectId));
+        assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiSendAttempt"));
+
+        String combinedTrace = String.join("\n", traces);
+        for (String ev : new String[] {
+            MetaAiStepAutomation.EVENT_META_AI_FOREGROUND_VERIFIED,
+            MetaAiStepAutomation.EVENT_KEYBOARD_OPEN_DETECTED,
+            MetaAiStepAutomation.EVENT_COMPOSER_FOUND,
+            MetaAiStepAutomation.EVENT_EXACT_PROMPT_VERIFIED,
+            MetaAiStepAutomation.EVENT_BLUE_SEND_BUTTON_FOUND,
+            MetaAiStepAutomation.EVENT_SEND_BOUNDS_VERIFIED,
+            MetaAiStepAutomation.EVENT_SEND_CLICK_ATTEMPTED,
+            MetaAiStepAutomation.EVENT_SEND_GESTURE_COMPLETED,
+            MetaAiStepAutomation.EVENT_SEND_SUBMISSION_VERIFIED,
+            MetaAiStepAutomation.EVENT_IMAGE_GENERATING,
+            MetaAiStepAutomation.EVENT_IMAGE_DOWNLOADED,
+            MetaAiStepAutomation.EVENT_IMAGE_VERIFIED,
+            MetaAiStepAutomation.EVENT_NEXT_SCENE_STARTED
+        }) {
+            assertTrue("Missing event " + ev + " in trace: " + combinedTrace, combinedTrace.contains(ev));
+        }
+    }
+
+    @Test
+    public void fullWorkflowKeyboardClosedCompletesCleanlyFromScene2ToScene3() throws Exception {
+        String projectId = "v1538_keyboard_closed";
+        String p1 = "Scene 1 calm ocean shoreline 16:9 infographic illustration";
+        String p2 = "Scene 2 sunlit bamboo courtyard 16:9 infographic illustration";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1, p2), 1);
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+
+        UiElementInfo empty = new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1980, 900, 2140);
+        UiElementInfo explicitSend = new UiElementInfo("com.facebook.stella:id/send", "android.widget.ImageButton",
+            "Send", "", "", true, false, false, true, 920, 2000, 1020, 2100);
+        UiElementInfo card = new UiElementInfo("img", "android.widget.ImageView", "Generated image", "", "",
+            true, false, false, true, 40, 620, 1040, 1180);
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("v", "android.widget.ImageView", "Generated image", "", "", true, false, false, true, 40, 480, 1040, 1080),
+            new UiElementInfo("dl", "android.widget.ImageButton", "Download image", "Download", "", true, false, false, true, 820, 110, 920, 210),
+            new UiElementInfo("edit", "android.widget.EditText", "", "", "Describe your changes...", true, true, false, true, 40, 1900, 1000, 2060)
+        );
+        final boolean[] pasted = { false }, sent = { false }, inViewer = { false };
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override public boolean isKeyboardVisible() { return false; }
+            @Override public ActionOutcome setText(String v, String c, String t, String inputText, String target) {
+                setTextValues.add(inputText); pasted[0] = true; return ActionOutcome.success("ok", pkg);
+            }
+            @Override public ActionOutcome click(String v, String c, String t, String target) {
+                clickedLabels.add(!c.isEmpty() ? c : t);
+                if ("Send".equalsIgnoreCase(c)) sent[0] = true;
+                return ActionOutcome.success("ok", pkg);
+            }
+            @Override public ActionOutcome tapAt(float x, float y, String target) {
+                super.tapAt(x, y, target); inViewer[0] = true; return ActionOutcome.success("tap", pkg);
+            }
+            @Override public ActionOutcome inspectScreen(String target) {
+                if (inViewer[0]) return ActionOutcome.inspection("viewer", pkg, viewer);
+                if (!pasted[0]) return ActionOutcome.inspection("empty", pkg, Collections.singletonList(empty));
+                if (!sent[0]) return ActionOutcome.inspection("draft", pkg, Arrays.asList(privateDraft(p2, 1980, 2140), explicitSend));
+                return ActionOutcome.inspection("ready", pkg, Arrays.asList(nativeReadback(p2, 160, 320, 1020, 520), card, empty));
+            }
+        };
+
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(601L, "scene2.png", "v1538-closed-scene-2".getBytes(StandardCharsets.UTF_8)),
+            importer, 40L, 400L, 40L, 0L
+        );
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertEquals(Collections.singletonList(p2), driver.setTextValues);
+        assertEquals(2, verifiedImageCount(repo, projectId));
+    }
+
+    @Test
+    public void unresolvedSendAttemptRecoversViaExplicitSendWhenKeyboardOpenAndVisualReturnsNull() throws Exception {
+        String projectId = "v1538_unresolved_explicit_send";
+        String p1 = "Scene 1 sunlit library desk 16:9 infographic";
+        String p2 = "Scene 2 modern solar village panoramic illustration 16:9";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1, p2), 1);
+        repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex", 1).put("prompt", p2)));
+
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+        UiElementInfo explicitSend = new UiElementInfo("com.facebook.stella:id/send", "android.widget.ImageButton",
+            "Send", "", "", true, false, false, true, 920, 1260, 1020, 1360);
+        UiElementInfo card = new UiElementInfo("img", "android.widget.ImageView", "Generated image", "", "",
+            true, false, false, true, 40, 620, 1040, 1180);
+        UiElementInfo replyClosed = new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1980, 1040, 2140);
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("v", "android.widget.ImageView", "Generated image", "", "", true, false, false, true, 40, 480, 1040, 1080),
+            new UiElementInfo("dl", "android.widget.ImageButton", "Download image", "Download", "", true, false, false, true, 820, 110, 920, 210),
+            new UiElementInfo("edit", "android.widget.EditText", "", "", "Describe your changes...", true, true, false, true, 40, 1900, 1000, 2060)
+        );
+        final boolean[] keyboard = { true }, sent = { false }, inViewer = { false };
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override public boolean isKeyboardVisible() { return keyboard[0]; }
+            @Override public ActionOutcome findMetaAiVisualSend(String expectedPrompt) {
+                // Simulate screenshot unavailable on Android 16 -> explicit Send node must recover!
+                return ActionOutcome.error("ACTION_FAILED", "Screenshot unavailable", pkg);
+            }
+            @Override public ActionOutcome click(String v, String c, String t, String target) {
+                clickedLabels.add(!c.isEmpty() ? c : t);
+                if ("Send".equalsIgnoreCase(c)) {
+                    JSONObject attempt = repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt");
+                    assertTrue(attempt != null && attempt.optBoolean("visualRetryAttempted", false));
+                    sent[0] = true;
+                    keyboard[0] = false;
+                }
+                return ActionOutcome.success("ok", pkg);
+            }
+            @Override public ActionOutcome tapAt(float x, float y, String target) {
+                super.tapAt(x, y, target); inViewer[0] = true; return ActionOutcome.success("tap", pkg);
+            }
+            @Override public ActionOutcome inspectScreen(String target) {
+                if (inViewer[0]) return ActionOutcome.inspection("viewer", pkg, viewer);
+                if (!sent[0]) return ActionOutcome.inspection("draft_with_send", pkg,
+                    Arrays.asList(privateDraft(p2, 1180, 1340), explicitSend));
+                return ActionOutcome.inspection("ready", pkg,
+                    Arrays.asList(nativeReadback(p2, 160, 320, 1020, 520), card, replyClosed));
+            }
+        };
+
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(602L, "scene2.png", "v1538-explicit-retry-scene-2".getBytes(StandardCharsets.UTF_8)),
+            importer, 40L, 400L, 40L, 0L
+        );
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue("Must NOT retype already-verified draft", driver.setTextValues.isEmpty());
+        assertEquals(Arrays.asList("Send", "Download image"), driver.clickedLabels);
+        assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiSendAttempt"));
+        assertEquals(2, verifiedImageCount(repo, projectId));
+    }
+
+    @Test
+    public void unresolvedSendAttemptWithDelayedGenerationWaitsAndNeverDuplicatesSend() throws Exception {
+        String projectId = "v1538_delayed_generation_recovery";
+        String p1 = "Scene 1 calm river sunrise 16:9 infographic";
+        String p2 = "Scene 2 clean energy rooftop homes 16:9 infographic";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1, p2), 1);
+        repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex", 1).put("prompt", p2)));
+
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+        UiElementInfo generating = new UiElementInfo("", "android.widget.TextView", "", "Generating image...", "",
+            false, false, false, true, 80, 560, 720, 640);
+        UiElementInfo card = new UiElementInfo("img", "android.widget.ImageView", "Generated image", "", "",
+            true, false, false, true, 40, 620, 1040, 1180);
+        UiElementInfo reply = new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1980, 1040, 2140);
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("v", "android.widget.ImageView", "Generated image", "", "", true, false, false, true, 40, 480, 1040, 1080),
+            new UiElementInfo("dl", "android.widget.ImageButton", "Download image", "Download", "", true, false, false, true, 820, 110, 920, 210),
+            new UiElementInfo("edit", "android.widget.EditText", "", "", "Describe your changes...", true, true, false, true, 40, 1900, 1000, 2060)
+        );
+        final int[] polls = { 0 };
+        final boolean[] inViewer = { false };
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override public boolean isKeyboardVisible() { return polls[0] == 0; }
+            @Override public ActionOutcome tapAt(float x, float y, String target) {
+                super.tapAt(x, y, target); inViewer[0] = true; return ActionOutcome.success("tap", pkg);
+            }
+            @Override public ActionOutcome inspectScreen(String target) {
+                if (inViewer[0]) return ActionOutcome.inspection("viewer", pkg, viewer);
+                if (polls[0]++ < 2) {
+                    return ActionOutcome.inspection("still_generating", pkg, Arrays.asList(generating, reply));
+                }
+                return ActionOutcome.inspection("ready", pkg,
+                    Arrays.asList(nativeReadback(p2, 160, 320, 1020, 520), card, reply));
+            }
+        };
+
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(603L, "scene2.png", "v1538-delayed-recovery".getBytes(StandardCharsets.UTF_8)),
+            importer, 40L, 400L, 40L, 0L
+        );
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue("Must NOT retype or duplicate Send during delayed generation", driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"), driver.clickedLabels);
+        assertEquals(2, verifiedImageCount(repo, projectId));
+    }
+
+    @Test
+    public void interruptedDownloadCheckpointResumesAndVerifiesWithoutRegenerating() throws Exception {
+        String projectId = "v1538_interrupted_download";
+        String p1 = "Scene 1 sunlit temple courtyard 16:9 infographic";
+        String p2 = "Scene 2 serene lotus pond reflection 16:9 infographic";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1, p2), 1);
+        long baselineMs = 2_350_000_000_000L;
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("metaAiPendingPromptIndex", 1);
+            art.put("metaAiPendingPromptText", p2);
+            art.put("metaAiPendingDownload", new JSONObject()
+                .put("sceneIndex", 1)
+                .put("timestampMs", baselineMs)
+                .put("createdAtMs", System.currentTimeMillis())
+                .put("existingIds", new JSONArray().put(101L)));
+        });
+
+        ArtifactVerifier verifier = validImageVerifier();
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, verifier);
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return ActionOutcome.inspection("chat", pkg, Collections.singletonList(
+                    new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...", true, true, false, true, 40, 1980, 1040, 2140)
+                ));
+            }
+        };
+        MediaScanner scanner = new MediaScanner() {
+            @Override public MediaBaseline captureBaseline() {
+                return new MediaBaseline(baselineMs, Collections.singleton(101L));
+            }
+            @Override public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                byte[] bytes = "v1538-recovered-interrupted-download".getBytes(StandardCharsets.UTF_8);
+                long sec = baseline.timestampSeconds + 3L;
+                return Collections.singletonList(new DiscoveredImage(
+                    604L, null, "scene2_recovered.png", "image/png", bytes.length,
+                    sec, sec, sec * 1000L, false, () -> new ByteArrayInputStream(bytes)
+                ));
+            }
+        };
+
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(), scanner, importer, 40L, 400L, 40L, 0L
+        );
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals(StepOutcome.Type.COMPLETED, outcome.type);
+        assertTrue("Must NOT re-paste prompt when resuming interrupted download", driver.setTextValues.isEmpty());
+        assertTrue("Must NOT tap Send when resuming interrupted download", driver.tapCoordinates.isEmpty());
+        assertEquals(2, verifiedImageCount(repo, projectId));
+        assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiPendingDownload"));
+    }
+
+    @Test
+    public void refusesToSelectOldArtworkOrUnverifiedWrongSceneBeforeDownload() {
+        String p1 = "Scene 1 calm village road with morning mist and golden light 16:9";
+        String p2 = "Scene 2 modern digital classroom with bright charts 16:9";
+        List<String> prompts = Arrays.asList(p1, p2);
+        UiElementInfo oldCard = new UiElementInfo("old_card", "android.widget.ImageView", "Generated image", "", "",
+            true, false, false, true, 40, 620, 1040, 1180);
+        UiElementInfo reply = new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, 1980, 1040, 2140);
+        List<UiElementInfo> screen = Arrays.asList(
+            nativeReadback(p1, 160, 280, 1020, 480),
+            oldCard,
+            nativeReadback(p2, 160, 1250, 1020, 1450),
+            reply
+        );
+        assertNull("Must never authorize Scene 1's old card for Scene 2",
+            MetaAiViewerControls.currentSceneCard(screen, prompts, 1));
+    }
+
+    @Test
+    public void verifiesVersion1538EngineV1028WindowRecoveryHtmlSyncAndCiRegressionGate() throws Exception {
+        assertEquals(1538, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1538", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
+        assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
+
+        File root = resolveProjectRoot();
+        String rootHtml = read(new File(root, "index.html"));
+        String assetHtml = read(new File(root, "app/src/main/assets/index.html"));
+        assertEquals(rootHtml, assetHtml);
+        assertTrue(assetHtml.contains("Meta AI Event Trace:"));
+
+        String svc = read(new File(root, "app/src/main/java/com/jarvis/ai/JarvisAccessibilityService.java"));
+        assertTrue("Android 16 null-root recovery must include meta_ai",
+            svc.contains("\"meta_ai\".equalsIgnoreCase(requestedTarget)"));
+        assertTrue("Android 16 null-root recovery must include metaai",
+            svc.contains("\"metaai\".equalsIgnoreCase(requestedTarget)"));
+        assertTrue("Android 16 null-root recovery must include verifiedMeta",
+            svc.contains("verifiedMeta.equals(requestedTarget)"));
+        assertTrue("IME geometry helper must retry transient RuntimeException",
+            svc.contains("for (int attempt = 0; attempt < 2; attempt++)"));
+
+        String yml = read(new File(root, ".github/workflows/android.yml"));
+        assertTrue(yml.contains("Run mandatory Meta AI regression test gate"));
+        assertTrue(yml.contains("MetaAiV1538FullWorkflowRegressionTest"));
+        assertTrue(yml.contains("MetaAiV1537AutoSendRegressionTest"));
+        assertTrue(yml.contains("MetaAiBugFixTest"));
+        assertTrue(yml.contains("MetaAiViewerControlsTest"));
+        assertTrue(yml.contains("REGRESSION_GATE_FAIL"));
+        assertTrue(yml.contains("1538"));
+    }
+
+    private ProjectRepository seedProject(String projectId, List<String> prompts, int verifiedScenes) throws Exception {
+        ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
+        repo.saveProject(projectId, "V1538 Project", String.join("\n\n", prompts),
+            "voice.mp3", "audio/mpeg", "real-voice-bytes".getBytes(StandardCharsets.UTF_8));
+        JSONArray segArr = new JSONArray();
+        JSONArray imgArr = new JSONArray();
+        JSONArray animArr = new JSONArray();
+        for (String p : prompts) {
+            segArr.put(p);
+            imgArr.put(p);
+            animArr.put("Gentle zoom on " + p);
+        }
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("sceneSegments", segArr);
+            art.put("chatgptImagePrompts", imgArr);
+            art.put("chatgptImagePromptsVerified", true);
+            art.put("chatgptAnimationPrompts", animArr);
+            art.put("chatgptAnimationPromptsVerified", true);
+        });
+        ImageArtifactImporter importer = new ImageArtifactImporter(null, repo, validImageVerifier());
+        for (int i = 0; i < verifiedScenes; i++) {
+            final int sceneIdx = i + 1;
+            byte[] bytes = ("pre-verified-scene-" + sceneIdx).getBytes(StandardCharsets.UTF_8);
+            importer.importAndVerifyImages(projectId, Collections.singletonList(
+                new ImageArtifactImporter.ImageImportCandidate(
+                    null, "scene_" + sceneIdx + ".png", ImageArtifactImporter.SOURCE_MEDIASTORE_AUTOSAVE,
+                    100L + sceneIdx, 1_700_000_000L + sceneIdx, () -> new ByteArrayInputStream(bytes)
+                )
+            ));
+        }
+        repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiNextPromptIndex", verifiedScenes));
+        return repo;
+    }
+
+    private static int verifiedImageCount(ProjectRepository repo, String projectId) {
+        JSONArray arr = repo.loadWorkflowArtifacts(projectId).optJSONArray("generatedImages");
+        return arr == null ? 0 : arr.length();
+    }
+
+    private static UiElementInfo nativeReadback(String fullText, int l, int t, int r, int b) {
+        MetaAiMessageReadback rb = MetaAiMessageReadback.capture(fullText, null);
+        String preview = fullText.length() > 63 ? fullText.substring(0, 63) : fullText;
+        return new UiElementInfo("", "android.widget.TextView", "", preview, "",
+            false, false, false, true, l, t, r, b, false, null, false, false, "", rb, false);
+    }
+
+    private static UiElementInfo privateDraft(String fullText, int top, int bottom) {
+        MetaAiMessageReadback rb = MetaAiMessageReadback.capture(fullText, null);
+        return new UiElementInfo("reply", "android.widget.EditText", "", "", "Reply...",
+            true, true, false, true, 40, top, 920, bottom, false, null, false, false, "", rb, true);
+    }
+
+    private static ArtifactVerifier validImageVerifier() {
+        return new ArtifactVerifier(new MediaProbe() {
+            @Override public ImageProbeResult inspectImage(File file) {
+                return new ImageProbeResult(true, 1024, 1024, "image/png", "ok");
+            }
+            @Override public VideoProbeResult inspectVideo(File file) {
+                return new VideoProbeResult(false, false, false, 0L, 0, 0, "", "");
+            }
+        });
+    }
+
+    private static MediaPermissionController grantedController() {
+        return new MediaPermissionController() {
+            @Override public PermissionStatus checkStatus() { return PermissionStatus.FULL_GRANTED; }
+            @Override public boolean requestPermission() { return true; }
+        };
+    }
+
+    private static MediaScanner singleFreshScanner(long mediaId, String name, byte[] bytes) {
+        return new MediaScanner() {
+            @Override public MediaBaseline captureBaseline() {
+                return new MediaBaseline(2_300_000_000_000L, Collections.singleton(101L));
+            }
+            @Override public List<DiscoveredImage> findNewImagesSince(MediaBaseline baseline, long timeoutMs) {
+                long sec = baseline.timestampSeconds + 2L;
+                return Collections.singletonList(new DiscoveredImage(
+                    mediaId, null, name, "image/png", bytes.length, sec, sec,
+                    sec * 1000L, false, () -> new ByteArrayInputStream(bytes)
+                ));
+            }
+        };
+    }
+
+    private static File resolveProjectRoot() {
+        File cwd = new File("").getAbsoluteFile();
+        if (new File(cwd, "index.html").isFile()) return cwd;
+        File parent = cwd.getParentFile();
+        if (parent != null && new File(parent, "index.html").isFile()) return parent;
+        return cwd;
+    }
+
+    private static String read(File f) throws Exception {
+        return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+    }
+
+    private static class WorkflowDriver implements AutomationDriver {
+        final String pkg;
+        final List<String> setTextValues = new ArrayList<>();
+        final List<String> clickedLabels = new ArrayList<>();
+        final List<float[]> tapCoordinates = new ArrayList<>();
+
+        WorkflowDriver(String pkg) { this.pkg = pkg; }
+
+        @Override public boolean isAccessibilityRegistered() { return true; }
+        @Override public boolean isAccessibilityConnected() { return true; }
+        @Override public boolean supportsAdaptiveUiActions() { return true; }
+        @Override public boolean launchApp(String targetAlias) { return true; }
+        @Override public boolean launchUrl(String url, String targetAlias) { return true; }
+        @Override public ActionOutcome waitForForeground(String targetAlias, long timeoutMs) { return inspectScreen(targetAlias); }
+        @Override public ActionOutcome inspectScreen(String targetAlias) { return ActionOutcome.error("EMPTY", "no screen", pkg); }
+        @Override public ActionOutcome setText(String v, String c, String t, String inputText, String targetAlias) {
+            setTextValues.add(inputText); return ActionOutcome.success("ok", pkg);
+        }
+        @Override public ActionOutcome click(String v, String c, String t, String targetAlias) {
+            clickedLabels.add(!c.isEmpty() ? c : t); return ActionOutcome.success("ok", pkg);
+        }
+        @Override public ActionOutcome scroll(String direction, String targetAlias) { return ActionOutcome.success("ok", pkg); }
+        @Override public ActionOutcome swipe(String direction, String targetAlias) { return ActionOutcome.success("ok", pkg); }
+        @Override public ActionOutcome goBack(String targetAlias) { return ActionOutcome.success("back", pkg); }
+        @Override public ActionOutcome tapAt(float x, float y, String targetAlias) {
+            tapCoordinates.add(new float[] { x, y }); return ActionOutcome.success("tap", pkg);
+        }
+        @Override public ActionOutcome captureVisibleResponse(String targetAlias) { return ActionOutcome.capture("ok", pkg, ""); }
+        @Override public String getVerifiedPackage(String targetAlias) { return "meta_ai".equals(targetAlias) ? pkg : ""; }
+        @Override public String getObservedForegroundPackage() { return pkg; }
+    }
+}

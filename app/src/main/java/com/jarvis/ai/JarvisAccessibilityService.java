@@ -1791,11 +1791,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
         ChatGptSendIconDetector.Bounds hit;
         try {
             int w = bitmap.getWidth(), h = bitmap.getHeight();
-            int searchL = Math.max(w*3/4, composer.right-w/4);
-            int searchT = Math.max(composer.top, composer.bottom-w/5);
-            int searchR = Math.min(w, composer.right+w/5);
+            int composerH = Math.max(0, composer.bottom - composer.top);
+            int searchL = Math.max(w * 2 / 3, composer.right - w / 3);
+            int searchT = Math.max(0, composerH < 140 ? composer.top - w / 16 : composer.bottom - w / 4);
+            int searchR = Math.min(w, composer.right + w / 4);
             // Search only the live native target above the actual IME window.
-            int searchB = Math.min(composer.bottom+w/4,imeTop);
+            int searchB = Math.min(composer.bottom + w / 4, imeTop > 0 ? imeTop : h);
             hit = ChatGptSendIconDetector.findMeta(bitmap::getPixel, w, h,
                 searchL, searchT, searchR, searchB);
             if (hit == null && UiCheckHelper.isWhatsAppPackage(pkg)) {
@@ -2653,23 +2654,26 @@ public class JarvisAccessibilityService extends AccessibilityService {
     /** Top edge of the actual keyboard, or MAX_VALUE when absent.
      * Used only to exclude keyboard pixels/gestures from verified native Meta AI actions. */
     private int inputMethodTopOnScreen() {
-        int top=Integer.MAX_VALUE;
-        try {
-            List<AccessibilityWindowInfo> windows=getWindows();
-            if (windows!=null) for (AccessibilityWindowInfo w:windows) {
-                if (w==null) continue;
-                try {
-                    if (w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                        Rect b=new Rect();
-                        w.getBoundsInScreen(b);
-                        if (!b.isEmpty()) top=Math.min(top,b.top);
-                    }
-                } finally { w.recycle(); }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int top = Integer.MAX_VALUE;
+            try {
+                List<AccessibilityWindowInfo> windows = getWindows();
+                if (windows != null) for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) continue;
+                    try {
+                        if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                            Rect b = new Rect();
+                            w.getBoundsInScreen(b);
+                            if (!b.isEmpty() && b.top > 0) top = Math.min(top, b.top);
+                        }
+                    } finally { w.recycle(); }
+                }
+                return top;
+            } catch (RuntimeException ignored) {
+                if (attempt == 0) continue;
             }
-        } catch (RuntimeException ignored) {
-            return 0; // Fail closed if Android cannot report keyboard geometry.
         }
-        return top;
+        return 0; // Fail closed only after retry fails on Android window geometry.
     }
 
     /** Dismisses an open soft keyboard while inside Photo Picker without exiting the picker itself. */
@@ -3949,6 +3953,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null
             && ("chatgpt".equalsIgnoreCase(requestedTarget)
+                || "meta_ai".equalsIgnoreCase(requestedTarget)
+                || "metaai".equalsIgnoreCase(requestedTarget)
+                || (!isBlank(verifiedMeta) && verifiedMeta.equals(requestedTarget))
                 || "google_flow".equalsIgnoreCase(requestedTarget)
                 || "flow".equalsIgnoreCase(requestedTarget)
                 || "file_picker".equalsIgnoreCase(requestedTarget))

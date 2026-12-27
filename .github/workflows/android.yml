@@ -54,10 +54,54 @@ jobs:
             fi
           done
 
+      - name: Run mandatory Meta AI regression test gate
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.jarvis.ai.MetaAiBugFixTest" \
+            --tests "com.jarvis.ai.MetaAiViewerControlsTest" \
+            --tests "com.jarvis.ai.MetaAiSendButtonDetectionTest" \
+            --tests "com.jarvis.ai.MetaAiSendIconDetectorTest" \
+            --tests "com.jarvis.ai.MetaAiScene113SendAndWhatsAppCloneTest" \
+            --tests "com.jarvis.ai.MetaAiV1537AutoSendRegressionTest" \
+            --tests "com.jarvis.ai.MetaAiV1538FullWorkflowRegressionTest" \
+            --no-daemon --stacktrace
+          python3 -c '
+          import glob, sys, xml.etree.ElementTree as ET
+          required = [
+              "MetaAiBugFixTest",
+              "MetaAiViewerControlsTest",
+              "MetaAiSendButtonDetectionTest",
+              "MetaAiSendIconDetectorTest",
+              "MetaAiScene113SendAndWhatsAppCloneTest",
+              "MetaAiV1537AutoSendRegressionTest",
+              "MetaAiV1538FullWorkflowRegressionTest",
+          ]
+          found = {}
+          for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
+              r = ET.parse(p).getroot()
+              found[r.attrib.get("name", "")] = (
+                  int(r.attrib.get("tests", 0)),
+                  int(r.attrib.get("failures", 0)),
+                  int(r.attrib.get("errors", 0)),
+              )
+          failed = False
+          for req in required:
+              matched = [v for k, v in found.items() if k.endswith("." + req)]
+              if not matched or matched[0][0] <= 0 or matched[0][1] > 0 or matched[0][2] > 0:
+                  print("REGRESSION_GATE_FAIL:", req, matched)
+                  failed = True
+              else:
+                  print("REGRESSION_GATE_PASS:", req, matched[0])
+          if failed:
+              sys.exit(1)
+          '
+
       - name: Build Debug APK with increasing version code
         run: |
-          # Align the CI version sequence with the previous local default (1528 at run 523).
-          VERSION_CODE=$((1005 + GITHUB_RUN_NUMBER))
+          # Keep CI version codes strictly >= 1538 (V1538 baseline) and monotonically increasing.
+          RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
+          if [ "$RUN_CODE" -lt 1538 ]; then VERSION_CODE=1538; else VERSION_CODE="$RUN_CODE"; fi
+          echo "Using VERSION_CODE=$VERSION_CODE"
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
       - name: Upload Debug APK
@@ -92,8 +136,8 @@ jobs:
           fi
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
-          # Align the CI version sequence with the previous local default (1528 at run 523).
-          VERSION_CODE=$((1005 + GITHUB_RUN_NUMBER))
+          RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
+          if [ "$RUN_CODE" -lt 1538 ]; then VERSION_CODE=1538; else VERSION_CODE="$RUN_CODE"; fi
           ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"

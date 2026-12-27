@@ -23,6 +23,37 @@ public class MetaAiViewerControlsTest {
         assertTrue(MetaAiStepAutomation.matchesCurrentCard(chat,Arrays.asList(prompt,"Completely different second scene"),0));
         assertFalse(MetaAiStepAutomation.matchesCurrentCard(chat,Arrays.asList(prompt,prompt+" different"),0));
     }
+
+    @Test public void nativeReplyComposerBeatsStaleDraftAndCurrentImageProvesSubmission() {
+        String prompt="Create an infographic on a white background showing a listener and a speaker.";
+        String other="Create an infographic on a white background showing a savings account.";
+        List<String> prompts=Arrays.asList(prompt,other);
+        UiElementInfo stale=node("android.widget.EditText",prompt,"","",true,true,30,250,1050,440);
+        UiElementInfo sent=node("android.widget.TextView",prompt,"","",false,false,150,490,1040,700);
+        UiElementInfo card=node("android.view.View","","","",true,false,40,730,1040,1292);
+        UiElementInfo reply=node("android.widget.EditText","Reply…","","Reply…",true,true,40,1980,1040,2170);
+        List<UiElementInfo> chat=Arrays.asList(stale,sent,card,reply);
+        assertSame(reply, MetaAiViewerControls.chatComposer(chat));
+        assertSame(card, MetaAiViewerControls.currentSceneCard(chat,prompts,0));
+        assertTrue(MetaAiStepAutomation.nativeSubmissionEvidence(chat,prompts,0));
+        assertFalse(MetaAiStepAutomation.nativeSubmissionEvidence(chat,prompts,1));
+        // The same current result is positive evidence even if its composer readback is stale.
+        UiElementInfo draft=node("android.widget.EditText",prompt,"","Reply...",true,true,40,1980,1040,2170);
+        assertTrue(MetaAiStepAutomation.nativeSubmissionEvidence(Arrays.asList(sent,card,draft),prompts,0));
+        assertFalse(MetaAiStepAutomation.nativeSubmissionEvidence(Arrays.asList(draft),prompts,0));
+    }
+
+    @Test public void rejectsAmbiguousTruncationAndOldArtworkAboveLatestPrompt() {
+        String shared="Create an infographic on a white background with navy thin-line illustrations ";
+        List<String> prompts=Arrays.asList(shared+"showing a listener",shared+"showing a teacher");
+        UiElementInfo ambiguous=node("android.widget.TextView",shared+"...","","",false,false,150,250,1040,490);
+        UiElementInfo oldCard=node("android.view.View","","","",true,false,40,730,1040,1292);
+        UiElementInfo current=node("android.widget.TextView",prompts.get(1),"","",false,false,150,1350,1040,1600);
+        UiElementInfo reply=node("android.widget.EditText","","","Reply...",true,true,40,1980,1040,2170);
+        assertNull(MetaAiViewerControls.currentSceneCard(Arrays.asList(ambiguous,oldCard,reply),prompts,0));
+        assertNull(MetaAiViewerControls.currentSceneCard(Arrays.asList(ambiguous,oldCard,current,reply),prompts,1));
+        assertNull(MetaAiViewerControls.currentSceneCard(Arrays.asList(ambiguous,oldCard,current,reply),prompts,0));
+    }
     @Test public void viewerIsNotAChatComposerOrGeneratedCard() {
         List<UiElementInfo> nodes=Arrays.asList(
             node("android.view.View","Share","","",true,false,850,114,1030,224),

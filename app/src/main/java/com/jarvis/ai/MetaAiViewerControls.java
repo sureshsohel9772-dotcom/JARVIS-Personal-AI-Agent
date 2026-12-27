@@ -52,26 +52,91 @@ final class MetaAiViewerControls {
         }
         return false;
     }
-    static UiElementInfo promptAnchor(List<UiElementInfo> nodes, String expected) {
-        if (nodes == null || expected == null || expected.length() < 40) return null;
-        UiElementInfo latest = null;
+
+    /** Native Meta AI may expose stale editable nodes above the real bottom Reply composer.
+     * Use field identity, not the input's draft text, to locate that composer. */
+    static UiElementInfo chatComposer(List<UiElementInfo> nodes) {
+        if (nodes == null || isViewer(nodes)) return null;
+        UiElementInfo best = null;
         for (UiElementInfo e : nodes) {
-            if (!hasBounds(e) || e.editable) continue;
-            String text = e.text.trim();
-            if (text.endsWith("...")) text = text.substring(0,text.length()-3).trim();
-            if (text.endsWith("…")) text = text.substring(0,text.length()-1).trim();
-            if (text.length() >= 40 && expected.startsWith(text)
-                && (latest == null || e.bottom > latest.bottom)) latest = e;
+            if (!hasBounds(e) || !e.enabled || !e.editable) continue;
+            String identity = (e.hintText + " " + e.contentDesc + " " + e.viewId)
+                .trim().toLowerCase(Locale.ROOT);
+            String value = e.text.trim().toLowerCase(Locale.ROOT);
+            boolean named = identity.contains("reply") || identity.contains("ask meta ai")
+                || identity.contains("message meta ai") || identity.contains("composer")
+                || value.equals("reply...") || value.equals("reply…") || value.equals("reply");
+            if (named && (best == null || e.top > best.top)) best = e;
         }
-        return latest;
+        if (best != null) return best;
+        return UiCheckHelper.findPromptInputField(nodes);
+    }
+
+    private static String normalized(String text) {
+        return text == null ? "" : text.trim().replaceAll("\\s+", " ");
+    }
+
+    private static String visiblePrefix(String text) {
+        String visible = normalized(text);
+        if (visible.endsWith("...")) visible = visible.substring(0, visible.length()-3).trim();
+        else if (visible.endsWith("…")) visible = visible.substring(0, visible.length()-1).trim();
+        return visible;
+    }
+
+    /** The latest scene-prompt bubble must match this scene uniquely. A shared prefix,
+     * or a later bubble for a different scene, cannot authorize a download. */
+    static UiElementInfo uniquePromptAnchor(List<UiElementInfo> nodes, List<String> prompts,
+                                            int index, int beforeY) {
+        if (nodes == null || prompts == null || index < 0 || index >= prompts.size()) return null;
+        UiElementInfo composer = chatComposer(nodes);
+        int bottomLimit = composer != null && hasBounds(composer)
+            ? Math.min(beforeY, composer.top) : beforeY;
+        UiElementInfo latest = null;
+        int latestIndex = -1;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.bottom > bottomLimit) continue;
+            String prefix = visiblePrefix(e.text);
+            if (prefix.isEmpty()) prefix = visiblePrefix(e.contentDesc);
+            if (prefix.length() < 18) continue;
+            int count = 0, matched = -1;
+            for (int i = 0; i < prompts.size(); i++) {
+                String expected = normalized(prompts.get(i));
+                if (expected.equals(prefix) || (prefix.length() >= 40 && expected.startsWith(prefix))) {
+                    count++;
+                    matched = i;
+                }
+            }
+            if (count == 0) continue;
+            int candidate = count == 1 ? matched : -1;
+            if (latest == null || e.bottom > latest.bottom) {
+                latest = e;
+                latestIndex = candidate;
+            } else if (e.bottom == latest.bottom && candidate != latestIndex) {
+                latestIndex = -1;
+            }
+        }
+        return latestIndex == index ? latest : null;
+    }
+
+    static UiElementInfo currentSceneCard(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        UiElementInfo card = imageCard(nodes);
+        if (card == null) return null;
+        // Check all visible bubbles, including ones BELOW the card. Never select a
+        // previous image just because the matching new prompt is still generating.
+        UiElementInfo latest = uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
+        return latest != null && latest.bottom <= card.top ? card : null;
+    }
+    static UiElementInfo promptAnchor(List<UiElementInfo> nodes, String expected) {
+        if (expected == null || expected.length() < 18) return null;
+        return uniquePromptAnchor(nodes, java.util.Collections.singletonList(expected), 0, Integer.MAX_VALUE);
     }
     static UiElementInfo imageCard(List<UiElementInfo> nodes) {
         if (nodes == null || isViewer(nodes)) return null;
         UiElementInfo best = null;
-        int width = 0, composerTop = Integer.MAX_VALUE;
+        UiElementInfo composer = chatComposer(nodes);
+        int width = 0, composerTop = hasBounds(composer) ? composer.top : Integer.MAX_VALUE;
         for (UiElementInfo e : nodes) if (hasBounds(e)) {
             width = Math.max(width, e.right);
-            if (e.editable) composerTop = Math.min(composerTop, e.top);
         }
         for (UiElementInfo e : nodes) {
             if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
@@ -81,12 +146,12 @@ final class MetaAiViewerControls {
                 || id.contains("prompt") || id.contains("share")) continue;
             int w = e.right - e.left, h = e.bottom - e.top;
             if (w < Math.max(180, width * .55) || h < 150 || (long)w*h < 60000
-                || e.bottom > composerTop || w < h * 1.35 || w > h * 2.25) continue;
+                || e.bottom > composerTop || w < h * 0.65 || w > h * 2.50) continue;
             boolean identified = cls.contains("image") || id.contains("generated image")
                 || id.contains("generated photo") || id.contains("image preview") || id.contains("image result");
             boolean unlabeledCard = e.clickable && e.text.trim().isEmpty()
                 && e.contentDesc.trim().isEmpty() && cls.endsWith("view");
-            if (!identified && !unlabeledCard) continue;
+            if (!identified && (!unlabeledCard || w < h * 1.35 || w > h * 2.25)) continue;
             // Latest fully visible wide card, not an avatar or a full-page container.
             if (best == null || e.bottom > best.bottom
                 || (e.bottom == best.bottom && w > best.right - best.left)) best = e;

@@ -56,7 +56,8 @@ jobs:
 
       - name: Build Debug APK with increasing version code
         run: |
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          # Align the CI version sequence with the previous local default (1528 at run 523).
+          VERSION_CODE=$((1005 + GITHUB_RUN_NUMBER))
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
       - name: Upload Debug APK
@@ -91,7 +92,8 @@ jobs:
           fi
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
-          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          # Align the CI version sequence with the previous local default (1528 at run 523).
+          VERSION_CODE=$((1005 + GITHUB_RUN_NUMBER))
           ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"

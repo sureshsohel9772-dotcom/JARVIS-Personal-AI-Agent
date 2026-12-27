@@ -544,6 +544,81 @@ public class MetaAiBugFixTest {
         }
     }
 
+
+    @Test
+    public void nativeAlreadyGeneratedSceneResumesWithoutTypingOrSendingAndDownloadsCurrentCard() throws Exception {
+        String projectId = "native-current-card-recovery";
+        ProjectRepository repo = setupTwoSceneProject(projectId, 0);
+        ArtifactVerifier verifier = validImageVerifier();
+        String prompt = "Scene 1 golden sunrise 16:9";
+        List<UiElementInfo> chat = Arrays.asList(
+            new UiElementInfo("sent", "TextView", "", prompt, "", false, false, false, true, 100, 300, 1030, 500),
+            new UiElementInfo("card", "ImageView", "Generated image", "", "", true, false, false, true, 40, 600, 1040, 1160),
+            new UiElementInfo("old_draft", "EditText", "", prompt, "", true, true, false, true, 60, 220, 1030, 290),
+            new UiElementInfo("reply", "EditText", "", "Reply...", "Reply...", true, true, false, true, 40, 1900, 1000, 2050)
+        );
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("viewer", "ImageView", "Generated image", "", "", true, false, false, true, 40, 500, 1040, 1060),
+            new UiElementInfo("download", "ImageButton", "Download image", "Download", "", true, false, false, true, 850, 100, 1040, 220),
+            new UiElementInfo("edit", "EditText", "", "", "Describe your changes...", true, true, false, true, 40, 1900, 1000, 2050)
+        );
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions() { return true; }
+            @Override public ActionOutcome tapAt(float x, float y, String targetAlias) {
+                ActionOutcome result=super.tapAt(x,y,targetAlias);
+                waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                return result;
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("chat",driver.verifiedMetaPkg,chat);
+        // Legacy V1028 project has no new send-attempt field; visible evidence is enough.
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(repo, driver, verifier, grantedController(),
+            singleFreshScanner(901L,"scene1.png","native-current-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome outcome=auto.execute(projectId);
+        assertEquals(StepOutcome.Type.CONTINUE,outcome.type);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertEquals(1,driver.tapCoordinates.size());
+        assertEquals(540f,driver.tapCoordinates.get(0)[0],1f);
+        assertEquals(880f,driver.tapCoordinates.get(0)[1],1f);
+        JSONObject saved=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(1,saved.getJSONArray("generatedImages").length());
+        assertEquals(1,saved.getInt("metaAiNextPromptIndex"));
+        assertEquals(2,saved.getJSONArray("chatgptImagePrompts").length());
+    }
+
+    @Test
+    public void nativeUncertainSendSurvivesRestartWithoutAnotherClick() throws Exception {
+        String projectId = "native-unconfirmed-send";
+        ProjectRepository repo = setupTwoSceneProject(projectId, 0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prompt="Scene 1 golden sunrise 16:9";
+        List<UiElementInfo> composer=Arrays.asList(
+            new UiElementInfo("reply", "EditText", "", prompt, "Reply...", true, true, false, true, 40, 1900, 890, 2050),
+            new UiElementInfo("send", "ImageButton", "Send", "", "", true, false, false, true, 910, 1900, 1040, 2050)
+        );
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions() { return true; }
+            @Override public ActionOutcome click(String id,String desc,String text,String target) {
+                assertNotNull(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt"));
+                return super.click(id,desc,text,target);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("draft",driver.verifiedMetaPkg,composer);
+        MetaAiStepAutomation first=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",first.execute(projectId).waitingReason);
+        assertEquals(Collections.singletonList("Send"),driver.clickedLabels);
+        assertEquals(prompt,repo.loadWorkflowArtifacts(projectId).getJSONObject("metaAiSendAttempt").getString("prompt"));
+        MetaAiStepAutomation resumed=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",resumed.execute(projectId).waitingReason);
+        assertEquals(Collections.singletonList("Send"),driver.clickedLabels);
+        assertEquals(1,driver.setTextValues.size());
+        assertEquals(2,repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptImagePrompts").length());
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(
@@ -637,7 +712,7 @@ public class MetaAiBugFixTest {
         };
     }
 
-    private static final class RecordingMetaDriver implements AutomationDriver {
+    private static class RecordingMetaDriver implements AutomationDriver {
         final String verifiedMetaPkg;
         final List<String> launchedApps = new ArrayList<>();
         final List<String> setTextValues = new ArrayList<>();

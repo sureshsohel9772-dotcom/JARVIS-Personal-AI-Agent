@@ -1831,7 +1831,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!before.ok) return before;
         List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(before.elements);
         AutomationDriver.UiElementInfo prompt=MetaAiViewerControls.promptAnchor(nodes,expected);
-        AutomationDriver.UiElementInfo composer=UiCheckHelper.findPromptInputField(nodes);
+        AutomationDriver.UiElementInfo composer=MetaAiViewerControls.chatComposer(nodes);
         if (prompt==null || !MetaAiViewerControls.hasBounds(composer)
             || MetaAiViewerControls.hasImageEditComposer(nodes) || MetaAiViewerControls.shareAnchor(nodes)!=null
             || UiCheckHelper.isGenerationStillInProgress(nodes) || UiCheckHelper.containsLoginOrCaptcha(nodes)
@@ -1850,7 +1850,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if(!after.ok)return after;
         List<AutomationDriver.UiElementInfo> newNodes=AccessibilityAutomationDriver.toElementsList(after.elements);
         AutomationDriver.UiElementInfo p=MetaAiViewerControls.promptAnchor(newNodes,expected);
-        AutomationDriver.UiElementInfo c=UiCheckHelper.findPromptInputField(newNodes);
+        AutomationDriver.UiElementInfo c=MetaAiViewerControls.chatComposer(newNodes);
         if(p==null || !MetaAiViewerControls.hasBounds(c) || Math.abs(p.bottom-prompt.bottom)>12
             || Math.abs(c.top-composer.top)>12 || MetaAiViewerControls.hasImageEditComposer(newNodes)
             || MetaAiViewerControls.shareAnchor(newNodes)!=null || UiCheckHelper.isGenerationStillInProgress(newNodes)

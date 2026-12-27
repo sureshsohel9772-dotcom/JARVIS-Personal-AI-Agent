@@ -38,6 +38,7 @@ public class MetaAiStepAutomation {
 
     public static final String META_AI_URL = "https://www.meta.ai";
     public static final String CHECKPOINT_PROMPT_PENDING = "PROMPT_PENDING";
+    public static final String CHECKPOINT_SEND_ATTEMPTED = "SEND_ATTEMPTED";
     public static final String CHECKPOINT_PROMPT_SUBMITTED = "PROMPT_SUBMITTED";
     public static final String CHECKPOINT_IMAGE_GENERATING = "IMAGE_GENERATING";
     public static final String CHECKPOINT_IMAGE_READY = "IMAGE_READY";
@@ -528,13 +529,57 @@ public class MetaAiStepAutomation {
             && currentPrompt.equals(artifacts.optString("metaAiPendingPromptText", ""));
         boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
             || MetaAiViewerControls.hasImageEditComposer(fg.elements);
-        UiElementInfo inputField = viewer ? null : UiCheckHelper.findPromptInputField(fg.elements);
+        final boolean nativeRecovery = driver.supportsAdaptiveUiActions()
+            && "com.facebook.stella".equals(fg.targetPackage);
+        JSONObject sendAttempt = artifacts.optJSONObject("metaAiSendAttempt");
+        boolean unresolvedSend = nativeRecovery && sendAttempt != null
+            && sendAttempt.optInt("sceneIndex", -1) == nextPromptIndex
+            && currentPrompt.equals(sendAttempt.optString("prompt", ""));
+        UiElementInfo inputField = viewer ? null : (nativeRecovery
+            ? MetaAiViewerControls.chatComposer(fg.elements) : UiCheckHelper.findPromptInputField(fg.elements));
         UiElementInfo immediateDownloadBtn = findDownloadButton(fg.elements);
         boolean submittedPrompt = pending;
+        boolean recoveredCurrent = false;
+        if (nativeRecovery && !submittedPrompt
+            && nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex)) {
+            if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
+                return StepOutcome.waitingUser("Current generated scene could not be checkpointed.",
+                    "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाएँ।");
+            }
+            submittedPrompt = true;
+            pending = true;
+            recoveredCurrent = true;
+            immediateDownloadBtn = null;
+            emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_SUBMITTED,
+                "RECOVERED_CURRENT_SCENE", "GENERATING_OR_READY", "WAITING_IMAGE",
+                existingSummary.verifiedCount, "", "Open current scene image; do not resend");
+        }
+        if (unresolvedSend && !submittedPrompt) {
+            // A dispatched action may have succeeded even when accessibility returned false.
+            // Reinspect the current turn on Resume without typing, clicking Send, or downloading
+            // an unrelated viewer. Explicit manual import remains available if proof is missing.
+            if (!verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs)) {
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_SEND_ATTEMPTED,
+                    "RECONCILING_SEND", "WAITING_FOR_SUBMISSION_EVIDENCE", "IDLE",
+                    existingSummary.verifiedCount, "META_AI_SEND_NOT_CONFIRMED", "Check current Meta AI turn");
+                return StepOutcome.waitingUser(
+                    "Meta AI Send का पिछला प्रयास सुरक्षित है; वर्तमान prompt या image की पुष्टि अभी नहीं हुई।",
+                    "META_AI_SEND_NOT_CONFIRMED",
+                    "Meta AI में इसी scene का भेजा गया prompt/image दिखाएँ और Resume दबाएँ। यदि draft वास्तव में नहीं भेजा गया तो स्वयं एक बार Send करें।");
+            }
+            if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
+                return StepOutcome.waitingUser("Current scene could not be checkpointed.",
+                    "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाएँ।");
+            }
+            submittedPrompt = true;
+            pending = true;
+            recoveredCurrent = true;
+            immediateDownloadBtn = null;
+        }
 
         // Reconcile stale checkpoints when Meta AI is sitting on an empty "Ask Meta AI" composer
         // with no generated image, no generating status, and no Download control visible.
-        if (savedDownload != null && UiCheckHelper.isComposerReadyAndEmpty(fg.elements)) {
+        if (savedDownload != null && !nativeRecovery && !recoveredCurrent && UiCheckHelper.isComposerReadyAndEmpty(fg.elements)) {
             reconcileStaleCheckpointsForScene(projectId, currentSceneNumber);
             savedDownload = null;
             pending = false;
@@ -544,7 +589,7 @@ public class MetaAiStepAutomation {
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
                 "EMPTY_COMPOSER_RECOVERED", "COMPOSER_READY", "IDLE", existingSummary.verifiedCount,
                 "", "Resubmit Scene " + currentSceneNumber + " prompt");
-        } else if (submittedPrompt && UiCheckHelper.isComposerReadyAndEmpty(fg.elements)) {
+        } else if (submittedPrompt && !nativeRecovery && UiCheckHelper.isComposerReadyAndEmpty(fg.elements)) {
             if (pollIntervalMs > 0L) {
                 try {
                     Thread.sleep(Math.min(600L, Math.max(250L, pollIntervalMs)));
@@ -559,7 +604,7 @@ public class MetaAiStepAutomation {
                         fg = confirmEmpty;
                         viewer = MetaAiViewerControls.isViewer(fg.elements)
                             || MetaAiViewerControls.hasImageEditComposer(fg.elements);
-                        inputField = viewer ? null : UiCheckHelper.findPromptInputField(fg.elements);
+                        inputField = viewer ? null : (nativeRecovery ? MetaAiViewerControls.chatComposer(fg.elements) : UiCheckHelper.findPromptInputField(fg.elements));
                         immediateDownloadBtn = findDownloadButton(fg.elements);
                     }
                 }
@@ -616,7 +661,7 @@ public class MetaAiStepAutomation {
                             }
                             if (!MetaAiViewerControls.isViewer(afterRec.elements)
                                 && !MetaAiViewerControls.hasImageEditComposer(afterRec.elements)) {
-                                inputField = UiCheckHelper.findPromptInputField(afterRec.elements);
+                                inputField = nativeRecovery ? MetaAiViewerControls.chatComposer(afterRec.elements) : UiCheckHelper.findPromptInputField(afterRec.elements);
                                 if (inputField != null) {
                                     fg = afterRec;
                                     immediateDownloadBtn = findDownloadButton(fg.elements);
@@ -671,7 +716,7 @@ public class MetaAiStepAutomation {
                         }
                         if (!MetaAiViewerControls.isViewer(afterBack.elements)
                             && !MetaAiViewerControls.hasImageEditComposer(afterBack.elements)) {
-                            inputField = UiCheckHelper.findPromptInputField(afterBack.elements);
+                            inputField = nativeRecovery ? MetaAiViewerControls.chatComposer(afterBack.elements) : UiCheckHelper.findPromptInputField(afterBack.elements);
                             if (inputField != null) {
                                 fg = afterBack;
                                 immediateDownloadBtn = findDownloadButton(fg.elements);
@@ -719,7 +764,7 @@ public class MetaAiStepAutomation {
                 "Meta AI prompt progress सुरक्षित नहीं हो पाया।", "META_AI_PROGRESS_SAVE_FAILED",
                 "Resume दबाकर वर्तमान Scene की पुष्टि करें।");
         }
-        boolean submittedNow = false;
+        boolean submittedNow = recoveredCurrent;
         if (!submittedPrompt && inputField != null) {
             String firstPrompt = currentPrompt;
             if (isStatusPlaceholder(firstPrompt) || firstPrompt.equals(MetaAiImageTestRunner.DEFAULT_TEST_PROMPT)) {
@@ -775,9 +820,11 @@ public class MetaAiStepAutomation {
                     // (active generation or visible sent prompt bubble above the composer), never merely
                     // because an async composer node hasn't echoed setText yet while Send is enabled.
                     UiElementInfo preCheckSend = UiCheckHelper.findEnabledSendButton(postType.elements);
-                    if (preCheckSend == null
-                        && (UiCheckHelper.isGenerationStillInProgress(postType.elements)
-                            || hasVisiblePromptBubble(postType.elements, currentPrompt))) {
+                    if (nativeRecovery
+                        ? nativeSubmissionEvidence(postType.elements, prompts, nextPromptIndex)
+                        : preCheckSend == null
+                            && (UiCheckHelper.isGenerationStillInProgress(postType.elements)
+                                || hasVisiblePromptBubble(postType.elements, currentPrompt))) {
                         if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
                             return StepOutcome.waitingUser(
                                 "Meta AI prompt पहले ही भेजा जा चुका लगता है, लेकिन progress सेव नहीं हुआ।",
@@ -791,7 +838,7 @@ public class MetaAiStepAutomation {
                             "", "Wait for Meta AI image generation");
                         break;
                     }
-                    UiElementInfo liveComposer = UiCheckHelper.findPromptInputField(postType.elements);
+                    UiElementInfo liveComposer = nativeRecovery ? MetaAiViewerControls.chatComposer(postType.elements) : UiCheckHelper.findPromptInputField(postType.elements);
                     if (driver.supportsAdaptiveUiActions()) {
                         // Prefer semantic Send/Submit/Generate/Ask Meta AI/भेजें button (resolved to clickable parent),
                         // then safe composer-adjacent control, then visual Send icon fallback.
@@ -852,12 +899,23 @@ public class MetaAiStepAutomation {
                 if (lastSendScreenElements != null) {
                     submitBtn = UiCheckHelper.resolveClickableParentBounds(lastSendScreenElements, submitBtn);
                 }
+                if (nativeRecovery && !saveSendAttempt(projectId, nextPromptIndex, currentPrompt)) {
+                    return StepOutcome.waitingUser("Send attempt checkpoint could not be saved.",
+                        "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाएँ; कोई Send नहीं किया गया।");
+                }
+                if (nativeRecovery) {
+                    emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_SEND_ATTEMPTED,
+                        "SEND_DISPATCH", "WAITING_FOR_SUBMISSION_EVIDENCE", "IDLE",
+                        existingSummary.verifiedCount, "", "Verify current scene before download");
+                }
                 ActionOutcome clicked = clickResolvedSendButton(submitBtn);
                 boolean adaptiveSendVerify = driver.supportsAdaptiveUiActions();
                 boolean verifiedSent = false;
-                if (clicked.ok) {
+                if (nativeRecovery) {
+                    verifiedSent = verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, true, pollIntervalMs);
+                } else if (clicked.ok) {
                     verifiedSent = adaptiveSendVerify
-                        ? verifyPromptSentAfterClick(currentPrompt, pollIntervalMs)
+                        ? verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, false, pollIntervalMs)
                         : true;
                 } else {
                     // Duplicate-send prevention: check live screen FIRST before trying any fallback click.
@@ -869,7 +927,7 @@ public class MetaAiStepAutomation {
 
                 // If click returned ok or failed while the full prompt is STILL sitting unchanged in the composer,
                 // allow at most ONE safe fallback attempt (bounds tap / visual arrow) and re-verify.
-                if (!verifiedSent && !Thread.currentThread().isInterrupted() && adaptiveSendVerify) {
+                if (!nativeRecovery && !verifiedSent && !Thread.currentThread().isInterrupted() && adaptiveSendVerify) {
                     ActionOutcome recheck = driver.inspectScreen("meta_ai");
                     boolean stillInComposer = recheck.ok && UiCheckHelper.isComposerShowingPrompt(recheck.elements, currentPrompt);
                     if (recheck.ok && UiCheckHelper.hasPromptLeftComposerOrSubmitted(recheck.elements, currentPrompt)) {
@@ -898,12 +956,12 @@ public class MetaAiStepAutomation {
                         }
                         if (fallbackClick.ok) {
                             clicked = fallbackClick;
-                            verifiedSent = verifyPromptSentAfterClick(currentPrompt, pollIntervalMs);
+                            verifiedSent = verifyPromptSentAfterClick(currentPrompt, prompts, nextPromptIndex, false, pollIntervalMs);
                         }
                     }
                 }
 
-                if (!verifiedSent && !clicked.ok) {
+                if (!nativeRecovery && !verifiedSent && !clicked.ok) {
                     return StepOutcome.waitingUser(
                         "Meta AI का Send/Generate control मिला, लेकिन click सफल नहीं हुआ (" + clicked.detail + ")।",
                         "META_AI_SEND_CLICK_FAILED",
@@ -912,7 +970,8 @@ public class MetaAiStepAutomation {
                 }
                 if (!verifiedSent) {
                     return StepOutcome.waitingUser(
-                        "Meta AI Send बटन दबाया गया, लेकिन prompt अभी भी composer में दिख रहा है — duplicate भेजने से रोकने के लिए रोक दिया गया।",
+                        nativeRecovery ? "Meta AI Send attempt सुरक्षित है, लेकिन current scene का प्रमाण अभी नहीं मिला। Duplicate Send नहीं किया गया।"
+                            : "Meta AI Send बटन दबाया गया, लेकिन prompt अभी भी composer में दिख रहा है — duplicate भेजने से रोकने के लिए रोक दिया गया।",
                         "META_AI_SEND_NOT_CONFIRMED",
                         "Meta AI में जाँचें कि Scene " + currentSceneNumber + " का prompt चला गया है या नहीं, फिर Resume दबाएँ।"
                     );
@@ -929,7 +988,7 @@ public class MetaAiStepAutomation {
                     "PROMPT_SUBMITTED", "GENERATING", "WAITING_IMAGE", existingSummary.verifiedCount,
                     "", "Wait for Meta AI image generation");
             }
-        } else if (!submittedPrompt && immediateDownloadBtn == null) {
+        } else if (!submittedPrompt && (nativeRecovery || immediateDownloadBtn == null)) {
             return StepOutcome.waitingUser(
                 "Meta AI स्क्रीन (" + fg.targetPackage + ") पर prompt input या Download/Save बटन उपलब्ध नहीं मिला।",
                 "DOWNLOAD_UI_NOT_FOUND",
@@ -943,12 +1002,12 @@ public class MetaAiStepAutomation {
         int maxDownloadAttempts = pollIntervalMs > 0L ? 3 : 1;
         for (int dlAttempt = 0; dlAttempt < maxDownloadAttempts; dlAttempt++) {
             DownloadDiscoveryResult dlDiscovery;
-            if (dlAttempt == 0 && !submittedNow && immediateDownloadBtn != null) {
+            if (dlAttempt == 0 && !nativeRecovery && !submittedNow && immediateDownloadBtn != null) {
                 dlDiscovery = DownloadDiscoveryResult.found(immediateDownloadBtn, "IMMEDIATE_BUTTON");
             } else if (submittedPrompt || dlAttempt > 0) {
                 dlDiscovery = waitForGenerationAndFindDownloadButton(
                     currentPrompt, currentSceneNumber, existingSummary.verifiedCount,
-                    diagnosticsListener, diag, skipShareNeighbor);
+                    diagnosticsListener, diag, skipShareNeighbor, nativeRecovery, prompts, nextPromptIndex);
             } else {
                 dlDiscovery = DownloadDiscoveryResult.found(immediateDownloadBtn, "IMMEDIATE_BUTTON");
             }
@@ -1175,6 +1234,7 @@ public class MetaAiStepAutomation {
             current.remove("metaAiPendingDownload");
             current.remove("metaAiPendingPromptIndex");
             current.remove("metaAiPendingPromptText");
+            current.remove("metaAiSendAttempt");
             clearAmbiguityRecoveryCountersLocked(current);
             upsertSceneCheckpointLocked(current, sceneNumber, CHECKPOINT_PROMPT_PENDING);
         });
@@ -1431,6 +1491,7 @@ public class MetaAiStepAutomation {
                     current.put("metaAiLastVerifiedPromptIndex", verifiedPromptIndex);
                     current.remove("metaAiPendingPromptIndex");
                     current.remove("metaAiPendingPromptText");
+                    current.remove("metaAiSendAttempt");
                     current.remove("metaAiPendingDownload");
                     clearAmbiguityRecoveryCountersLocked(current);
                     upsertSceneCheckpointLocked(current, completedPromptCount, CHECKPOINT_IMAGE_VERIFIED);
@@ -1476,6 +1537,7 @@ public class MetaAiStepAutomation {
                     if (recoveredPromptCount > current.optInt("metaAiPendingPromptIndex", -1)) {
                         current.remove("metaAiPendingPromptIndex");
                         current.remove("metaAiPendingPromptText");
+                        current.remove("metaAiSendAttempt");
                         current.remove("metaAiPendingDownload");
                         clearAmbiguityRecoveryCountersLocked(current);
                     }
@@ -1826,8 +1888,9 @@ public class MetaAiStepAutomation {
         );
     }
 
-    private boolean verifyPromptSentAfterClick(String expectedPrompt, long pollIntervalMs) {
-        int maxPolls = pollIntervalMs <= 0L ? 2 : 5;
+    private boolean verifyPromptSentAfterClick(String expectedPrompt, List<String> prompts, int index,
+                                               boolean nativeRecovery, long pollIntervalMs) {
+        int maxPolls = pollIntervalMs <= 0L ? 2 : (nativeRecovery ? 16 : 5);
         for (int i = 0; i < maxPolls; i++) {
             if (pollIntervalMs > 0L) {
                 try {
@@ -1841,6 +1904,14 @@ public class MetaAiStepAutomation {
             if (!post.ok) {
                 continue;
             }
+            if (nativeRecovery) {
+                if ("com.facebook.stella".equals(post.targetPackage)
+                    && !UiCheckHelper.containsLoginOrCaptcha(post.elements)
+                    && !MetaAiSourcePolicy.isQuotaExhausted(post.elements)
+                    && UiCheckHelper.detectBlockingErrorText(post.elements).isEmpty()
+                    && nativeSubmissionEvidence(post.elements, prompts, index)) return true;
+                continue;
+            }
             if (UiCheckHelper.hasPromptLeftComposerOrSubmitted(post.elements, expectedPrompt)) {
                 return true;
             }
@@ -1851,10 +1922,32 @@ public class MetaAiStepAutomation {
         return false;
     }
 
+    static boolean nativeSubmissionEvidence(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        if (MetaAiViewerControls.currentSceneCard(nodes, prompts, index) != null) return true;
+        UiElementInfo anchor = MetaAiViewerControls.uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
+        UiElementInfo composer = MetaAiViewerControls.chatComposer(nodes);
+        if (anchor == null || composer == null) return false;
+        String draft = composer.text.trim();
+        // A uniquely matched sent bubble is independent of stale editable nodes. Do not
+        // regard a current full draft as submitted unless its generated card is also visible.
+        return draft.isEmpty() || draft.equalsIgnoreCase(composer.hintText.trim())
+            || draft.equalsIgnoreCase("Reply...") || draft.equalsIgnoreCase("Reply…")
+            || draft.equalsIgnoreCase("Reply") || draft.equalsIgnoreCase("Ask Meta AI");
+    }
+
+    private boolean saveSendAttempt(String projectId, int index, String prompt) {
+        return projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            current.put("metaAiSendAttempt", new JSONObject().put("sceneIndex", index)
+                .put("prompt", prompt).put("createdAtMs", System.currentTimeMillis()));
+            upsertSceneCheckpointLocked(current, index + 1, CHECKPOINT_SEND_ATTEMPTED);
+        });
+    }
+
     private boolean savePendingPrompt(String projectId, int index, String prompt) {
         return projectRepository.updateWorkflowArtifacts(projectId, current -> {
             current.put("metaAiPendingPromptIndex", index);
             current.put("metaAiPendingPromptText", prompt);
+            current.remove("metaAiSendAttempt");
             upsertSceneCheckpointLocked(current, index + 1, CHECKPOINT_PROMPT_SUBMITTED);
         });
     }
@@ -1912,21 +2005,7 @@ public class MetaAiStepAutomation {
     }
 
     static boolean matchesCurrentCard(List<UiElementInfo> nodes, List<String> prompts, int index) {
-        UiElementInfo card = MetaAiViewerControls.imageCard(nodes);
-        if (card == null || index < 0 || index >= prompts.size()) return false;
-        String expected = prompts.get(index).trim();
-        for (UiElementInfo e : nodes) {
-            if (e == null || e.editable || !MetaAiViewerControls.hasBounds(e)
-                || e.bottom > card.top) continue;
-            String visible = e.text.trim();
-            if (visible.endsWith("...")) visible = visible.substring(0,visible.length()-3).trim();
-            if (visible.endsWith("…")) visible = visible.substring(0,visible.length()-1).trim();
-            if (visible.length() < 40 || !expected.startsWith(visible)) continue;
-            int matches = 0;
-            for (String p : prompts) if (p.trim().startsWith(visible)) matches++;
-            if (matches == 1) return true;
-        }
-        return false;
+        return MetaAiViewerControls.currentSceneCard(nodes, prompts, index) != null;
     }
 
     private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton(
@@ -1935,12 +2014,13 @@ public class MetaAiStepAutomation {
         int verifiedCount,
         DiagnosticsListener diagnosticsListener,
         LiveDiagnostics diag,
-        boolean skipShareNeighbor
+        boolean skipShareNeighbor, boolean requireCurrentCard, List<String> prompts, int promptIndex
     ) {
         // Meta AI reveals the Download/Share toolbar via direct node, visual glyph,
         // overflow ("More options" -> "Save image"), preview card tap, or Share-neighbor anchor.
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         int imageOpenAttempts = 0;
+        boolean openedVerifiedCard = false;
         int overflowAttempts = 0;
         int scrollAttempts = 0;
         boolean shareNeighborTried = skipShareNeighbor;
@@ -1967,7 +2047,8 @@ public class MetaAiStepAutomation {
             if (diag != null && inspect.targetPackage != null && !inspect.targetPackage.isEmpty()) {
                 diag.actualForegroundApp = inspect.targetPackage;
             }
-            if (UiCheckHelper.isWrongForegroundForMetaAi(inspect.targetPackage)
+            if ((requireCurrentCard && !"com.facebook.stella".equals(inspect.targetPackage))
+                || UiCheckHelper.isWrongForegroundForMetaAi(inspect.targetPackage)
                 || UiCheckHelper.isChromeUrlOrWrongPageForMetaAi(inspect.targetPackage, inspect.elements)) {
                 return DownloadDiscoveryResult.blocked(
                     "WRONG_FOREGROUND_APP_ACTIVE",
@@ -2006,6 +2087,42 @@ public class MetaAiStepAutomation {
                 continue;
             }
 
+            if (requireCurrentCard && (!openedVerifiedCard || MetaAiViewerControls.chatComposer(inspect.elements) != null)) {
+                // Bind download to a uniquely matched outgoing prompt and its current result.
+                // Never accept a toolbar left open on an unrelated earlier artwork.
+                UiElementInfo card = MetaAiViewerControls.currentSceneCard(inspect.elements, prompts, promptIndex);
+                if (card == null && MetaAiViewerControls.uniquePromptAnchor(inspect.elements, prompts,
+                    promptIndex, Integer.MAX_VALUE) != null) {
+                    ActionOutcome visual = driver.findMetaAiVisualImage(expectedPrompt);
+                    if (visual.ok && visual.elements.size() == 1
+                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))) card = visual.elements.get(0);
+                }
+                if (card != null && imageOpenAttempts < 3
+                    && (lastImageOpenAt == 0L || pollIntervalMs <= 0L
+                        || System.currentTimeMillis() - lastImageOpenAt >= 2000L)) {
+                    ActionOutcome opened = driver.tapAt((card.left + card.right) / 2f,
+                        (card.top + card.bottom) / 2f, "meta_ai");
+                    openedVerifiedCard = opened.ok;
+                    imageOpenAttempts++;
+                    lastImageOpenAt = System.currentTimeMillis();
+                    if (opened.ok) emitDiag(diagnosticsListener, diag, currentSceneNumber,
+                        CHECKPOINT_IMAGE_READY, "CURRENT_SCENE_CARD_OPENED", "IMAGE_READY",
+                        "WAITING_VIEWER", verifiedCount, "", "Verify image viewer Download");
+                } else if (!openedVerifiedCard && MetaAiViewerControls.isViewer(inspect.elements)
+                    && imageOpenAttempts == 0) {
+                    // Resume may land on a viewer with no message provenance. Return to the
+                    // chat once to rediscover the current image rather than taking that viewer.
+                    driver.goBack("meta_ai");
+                    imageOpenAttempts++;
+                } else if (scrollAttempts < 1 && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
+                    driver.scroll("forward", "meta_ai");
+                    scrollAttempts++;
+                }
+                if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
+                    return DownloadDiscoveryResult.empty();
+                }
+                continue;
+            }
             UiElementInfo downloadBtn = findDownloadButton(inspect.elements);
             if (downloadBtn == null && overflowAttempts > 0) {
                 downloadBtn = findOverflowSaveAction(inspect.elements);
@@ -2043,7 +2160,7 @@ public class MetaAiStepAutomation {
             }
 
             // Strategy 3: In a clean viewer with Share exposed and no composer, tap unlabeled neighbor left of Share
-            if (!shareNeighborTried && hasShareAnchor && UiCheckHelper.findPromptInputField(inspect.elements) == null) {
+            if (!requireCurrentCard && !shareNeighborTried && hasShareAnchor && UiCheckHelper.findPromptInputField(inspect.elements) == null) {
                 UiElementInfo shareAnchor = MetaAiCurrentImageAutoSaver.findTopToolbarShareAnchor(inspect.elements);
                 if (shareAnchor != null) {
                     shareNeighborTried = true;
@@ -2056,7 +2173,7 @@ public class MetaAiStepAutomation {
 
             // Strategy 4: Tap generated image preview card once to open full-screen viewer with toolbar
             long tapCooldown = pollIntervalMs <= 0L ? 0L : 2000L;
-            if (!MetaAiViewerControls.isViewer(inspect.elements)
+            if (!requireCurrentCard && !MetaAiViewerControls.isViewer(inspect.elements)
                 && !MetaAiViewerControls.hasImageEditComposer(inspect.elements)
                 && !hasShareAnchor
                 && imageOpenAttempts < 3
@@ -2207,6 +2324,7 @@ public class MetaAiStepAutomation {
             artifacts.remove("metaAiPendingDownload");
             artifacts.remove("metaAiPendingPromptIndex");
             artifacts.remove("metaAiPendingPromptText");
+            artifacts.remove("metaAiSendAttempt");
             clearAmbiguityRecoveryCountersLocked(artifacts);
             upsertSceneCheckpointLocked(artifacts, completed + 1, CHECKPOINT_PROMPT_PENDING);
             result[0] = new ClonePrompt(completed + 1, prompts.size(), prompts.get(completed), "");

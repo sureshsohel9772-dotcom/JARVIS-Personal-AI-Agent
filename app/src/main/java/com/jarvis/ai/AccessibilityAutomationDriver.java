@@ -743,6 +743,32 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome scrollMetaAiContainerBackward(UiElementInfo container, UiElementInfo reply) {
+        final String target = "meta_ai";
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(target);
+        if (!MetaAiViewerControls.hasBounds(container) || !MetaAiViewerControls.hasBounds(reply)) {
+            return scrollMetaAiToPreviousMessage(reply);
+        }
+        int safeBottom = Math.min(container.bottom, reply.top) - 24;
+        int safeTop = Math.max(container.top + 48, 120);
+        int height = safeBottom - safeTop;
+        if (height < 240) {
+            return scrollMetaAiToPreviousMessage(reply);
+        }
+        float x = (container.left + container.right) / 2f;
+        float startY = safeTop + height * 0.25f;
+        float endY = Math.min(safeBottom - 24f, startY + Math.min(480f, height * 0.45f));
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(appContext, null, x, startY, x, endY, 650, target, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         String normalized = direction == null ? "forward" : direction.trim().toLowerCase(Locale.ROOT);

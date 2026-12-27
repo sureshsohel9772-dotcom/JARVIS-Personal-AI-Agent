@@ -492,8 +492,8 @@ public class MetaAiV1538FullWorkflowRegressionTest {
 
     @Test
     public void verifiesVersion1538EngineV1028WindowRecoveryHtmlSyncAndCiRegressionGate() throws Exception {
-        assertEquals(1540, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1540", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1541, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1541", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -520,7 +520,7 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertTrue(yml.contains("MetaAiBugFixTest"));
         assertTrue(yml.contains("MetaAiViewerControlsTest"));
         assertTrue(yml.contains("REGRESSION_GATE_FAIL"));
-        assertTrue(yml.contains("1540"));
+        assertTrue(yml.contains("1541"));
     }
 
     private ProjectRepository seedProject(String projectId, List<String> prompts, int verifiedScenes) throws Exception {

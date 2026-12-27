@@ -42,6 +42,24 @@ final class MetaAiMessageReadback {
     boolean hasActualEllipsis() {
         return (text!=null && text.ellipsis) || (description!=null && description.ellipsis);
     }
+    boolean hasText() {
+        return text != null;
+    }
+    boolean hasDescription() {
+        return description != null;
+    }
+    boolean hasTextEllipsis() {
+        return text != null && text.ellipsis;
+    }
+    boolean hasDescriptionEllipsis() {
+        return description != null && description.ellipsis;
+    }
+    int textLength() {
+        return text == null ? 0 : text.length;
+    }
+    int descriptionLength() {
+        return description == null ? 0 : description.length;
+    }
     int length() {
         return Math.max(text==null?0:text.length,description==null?0:description.length);
     }

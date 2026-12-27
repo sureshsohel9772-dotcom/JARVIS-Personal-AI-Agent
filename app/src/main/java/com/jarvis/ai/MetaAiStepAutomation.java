@@ -73,6 +73,20 @@ public class MetaAiStepAutomation {
     public static final String EVENT_CHECKPOINT_RECONCILED = "CHECKPOINT_RECONCILED";
     public static final String EVENT_IMAGE_DOWNLOAD_STARTED = "IMAGE_DOWNLOAD_STARTED";
 
+    // V1541 real Meta AI accessibility readback, Collapse prompt, scroll & media diagnostics.
+    public static final String EVENT_RAW_PROMPT_NODE_FOUND = "RAW_PROMPT_NODE_FOUND";
+    public static final String EVENT_RAW_TEXT_LENGTH = "RAW_TEXT_LENGTH";
+    public static final String EVENT_RAW_DESCRIPTION_LENGTH = "RAW_DESCRIPTION_LENGTH";
+    public static final String EVENT_EXPECTED_PROMPT_LENGTH = "EXPECTED_PROMPT_LENGTH";
+    public static final String EVENT_INSPECT_DISPLAY_TRUNCATION_DETECTED = "INSPECT_DISPLAY_TRUNCATION_DETECTED";
+    public static final String EVENT_PROMPT_ALREADY_EXPANDED = "PROMPT_ALREADY_EXPANDED";
+    public static final String EVENT_PROMPT_CONTENT_DESCRIPTION_READ = "PROMPT_CONTENT_DESCRIPTION_READ";
+    public static final String EVENT_PROMPT_SCROLL_STARTED = "PROMPT_SCROLL_STARTED";
+    public static final String EVENT_PROMPT_SCROLL_COMPLETED = "PROMPT_SCROLL_COMPLETED";
+    public static final String EVENT_EXACT_PROMPT_MATCH_RESULT = "EXACT_PROMPT_MATCH_RESULT";
+    public static final String EVENT_RESPONSE_MEDIA_NODE_FOUND = "RESPONSE_MEDIA_NODE_FOUND";
+    public static final String EVENT_RESPONSE_IMAGE_ASSOCIATION_RESULT = "RESPONSE_IMAGE_ASSOCIATION_RESULT";
+
     public interface DiagnosticsListener {
         void onUpdate(LiveDiagnostics diagnostics);
     }
@@ -631,21 +645,78 @@ public class MetaAiStepAutomation {
                 UiElementInfo exactAfter = MetaAiViewerControls.exactCurrentTurnAnchor(fg.elements, prompts, nextPromptIndex);
                 UiElementInfo collapsedAfter = MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex);
                 UiElementInfo matchedCard = MetaAiViewerControls.currentSceneCard(fg.elements, prompts, nextPromptIndex);
+                UiElementInfo candidateNode = exactAfter != null ? exactAfter
+                    : (collapsedAfter != null ? collapsedAfter : MetaAiViewerControls.latestScenePrompt(fg.elements, prompts));
+                String genState = initialTurn.confirmed ? "GENERATING_OR_READY" : "COMPOSER_CHECK";
+                if (candidateNode != null) {
+                    int rawTextLen = candidateNode.metaAiMessageReadback != null
+                        ? candidateNode.metaAiMessageReadback.textLength()
+                        : candidateNode.text.trim().length();
+                    int rawDescLen = candidateNode.metaAiMessageReadback != null
+                        ? candidateNode.metaAiMessageReadback.descriptionLength()
+                        : candidateNode.contentDesc.trim().length();
+                    int expectedLen = currentPrompt == null ? 0 : currentPrompt.replace('\u00a0', ' ').replace('\u202f', ' ').trim().replaceAll("\\s+", " ").length();
+                    emitEvent(diagnosticsListener, diag, EVENT_RAW_PROMPT_NODE_FOUND, currentSceneNumber,
+                        audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                        "class=" + candidateNode.className + " id=" + candidateNode.viewId
+                            + " bounds=" + candidateNode.left + "," + candidateNode.top + "," + candidateNode.right + "," + candidateNode.bottom);
+                    emitEvent(diagnosticsListener, diag, EVENT_RAW_TEXT_LENGTH, currentSceneNumber,
+                        audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                        String.valueOf(rawTextLen));
+                    emitEvent(diagnosticsListener, diag, EVENT_RAW_DESCRIPTION_LENGTH, currentSceneNumber,
+                        audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                        String.valueOf(rawDescLen));
+                    emitEvent(diagnosticsListener, diag, EVENT_EXPECTED_PROMPT_LENGTH, currentSceneNumber,
+                        audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                        String.valueOf(expectedLen));
+                    if (MetaAiViewerControls.isDisplayTruncated(candidateNode)) {
+                        emitEvent(diagnosticsListener, diag, EVENT_INSPECT_DISPLAY_TRUNCATION_DETECTED, currentSceneNumber,
+                            audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                            "sanitizePreview truncated UI display string; raw readback descLen=" + rawDescLen + " textLen=" + rawTextLen);
+                    }
+                    if ((candidateNode.metaAiMessageReadback != null && candidateNode.metaAiMessageReadback.hasDescription())
+                        || !candidateNode.contentDesc.trim().isEmpty()) {
+                        emitEvent(diagnosticsListener, diag, EVENT_PROMPT_CONTENT_DESCRIPTION_READ, currentSceneNumber,
+                            audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                            "class=" + candidateNode.className + " descLen=" + rawDescLen);
+                    }
+                    if (MetaAiViewerControls.isPromptAlreadyExpanded(fg.elements, candidateNode)
+                        || (exactAfter != null && MetaAiViewerControls.findCollapsePromptControl(fg.elements) != null)) {
+                        emitEvent(diagnosticsListener, diag, EVENT_PROMPT_ALREADY_EXPANDED, currentSceneNumber,
+                            audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "",
+                            "Collapse prompt control visible; skip re-expand");
+                    }
+                }
                 String matchDetail = exactAfter != null
                     ? (exactAfter.metaAiMessageReadback != null ? "EXACT_FINGERPRINT_MATCH" : "EXACT_TEXT_MATCH")
                     : collapsedAfter != null ? "COLLAPSED_PREFIX_ONLY"
                     : MetaAiViewerControls.latestScenePrompt(fg.elements, prompts) != null ? "MISMATCH_OTHER_SCENE"
                     : "NOT_VISIBLE";
                 emitEvent(diagnosticsListener, diag, EVENT_EXPECTED_PROMPT_MATCH_RESULT, currentSceneNumber,
-                    audit.effectiveCheckpoint, initialTurn.confirmed ? "GENERATING_OR_READY" : "COMPOSER_CHECK",
-                    "IDLE", existingSummary.verifiedCount, "", matchDetail);
-                String imageMatchDetail = matchedCard != null ? "MATCHED_BELOW_EXACT_PROMPT"
+                    audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "", matchDetail);
+                emitEvent(diagnosticsListener, diag, EVENT_EXACT_PROMPT_MATCH_RESULT, currentSceneNumber,
+                    audit.effectiveCheckpoint, genState, "IDLE", existingSummary.verifiedCount, "", matchDetail);
+                int mediaCount = MetaAiViewerControls.countResponseMediaNodes(fg.elements);
+                if (mediaCount > 0) {
+                    String mediaInfo = matchedCard != null
+                        ? "count=" + mediaCount + " selected=" + matchedCard.viewId + " desc=" + matchedCard.contentDesc
+                        : "count=" + mediaCount;
+                    emitEvent(diagnosticsListener, diag, EVENT_RESPONSE_MEDIA_NODE_FOUND, currentSceneNumber,
+                        audit.effectiveCheckpoint, genState, matchedCard != null ? "IMAGE_FOUND" : "IDLE",
+                        existingSummary.verifiedCount, "", mediaInfo);
+                }
+                String imageMatchDetail = matchedCard != null
+                    ? "MATCHED_BELOW_EXACT_PROMPT id=" + matchedCard.viewId + " desc=" + matchedCard.contentDesc
+                        + " bounds=" + matchedCard.left + "," + matchedCard.top + "," + matchedCard.right + "," + matchedCard.bottom
                     : exactAfter != null ? "NO_CARD_VISIBLE_BELOW_EXACT_PROMPT"
                     : MetaAiViewerControls.imageCard(fg.elements) != null ? "UNANCHORED_OR_MISMATCHED_IMAGE_REJECTED"
                     : "NO_IMAGE_CARD_VISIBLE";
                 emitEvent(diagnosticsListener, diag, EVENT_CURRENT_SCENE_IMAGE_MATCH_RESULT, currentSceneNumber,
-                    audit.effectiveCheckpoint, initialTurn.confirmed ? "GENERATING_OR_READY" : "COMPOSER_CHECK",
-                    matchedCard != null ? "IMAGE_FOUND" : "IDLE", existingSummary.verifiedCount, "", imageMatchDetail);
+                    audit.effectiveCheckpoint, genState, matchedCard != null ? "IMAGE_FOUND" : "IDLE",
+                    existingSummary.verifiedCount, "", imageMatchDetail);
+                emitEvent(diagnosticsListener, diag, EVENT_RESPONSE_IMAGE_ASSOCIATION_RESULT, currentSceneNumber,
+                    audit.effectiveCheckpoint, genState, matchedCard != null ? "IMAGE_FOUND" : "IDLE",
+                    existingSummary.verifiedCount, "", imageMatchDetail);
             }
             if (driver.isKeyboardVisible()) {
                 diag.keyboardState = "KEYBOARD_OPEN";
@@ -1258,7 +1329,8 @@ public class MetaAiStepAutomation {
             } else if (submittedPrompt || dlAttempt > 0) {
                 dlDiscovery = waitForGenerationAndFindDownloadButton(
                     currentPrompt, currentSceneNumber, existingSummary.verifiedCount,
-                    diagnosticsListener, diag, skipShareNeighbor, nativeRecovery, prompts, nextPromptIndex);
+                    diagnosticsListener, diag, skipShareNeighbor, nativeRecovery, prompts, nextPromptIndex,
+                    initialTurn != null && initialTurn.seekAttempted && !initialTurn.confirmed);
             } else {
                 dlDiscovery = DownloadDiscoveryResult.found(immediateDownloadBtn, "IMMEDIATE_BUTTON");
             }
@@ -2378,14 +2450,37 @@ public class MetaAiStepAutomation {
         boolean sought = false;
         if (allowSeek && safeNativeScreen(screen) && !driver.isKeyboardVisible()
             && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
-            for (int i=0; i<4 && !Thread.currentThread().isInterrupted()
-                && MetaAiViewerControls.canSeekPreviousPrompt(screen.elements,prompts); i++) {
+            for (int i = 0; i < 4 && !Thread.currentThread().isInterrupted(); i++) {
+                UiElementInfo historyList = MetaAiViewerControls.findConversationHistoryList(screen.elements);
+                UiElementInfo composer = MetaAiViewerControls.chatComposer(screen.elements);
+                boolean canSeek = MetaAiViewerControls.canSeekPreviousPrompt(screen.elements, prompts)
+                    || (historyList != null && composer != null
+                        && MetaAiViewerControls.latestScenePrompt(screen.elements, prompts) == null);
+                if (!canSeek) break;
+                String beforeSig = screenStructureSignature(screen.elements);
                 sought = true;
-                ActionOutcome moved = driver.scrollMetaAiToPreviousMessage(
-                    MetaAiViewerControls.chatComposer(screen.elements));
-                if (!moved.ok) break;
+                String containerDesc = historyList != null
+                    ? historyList.viewId + "[" + historyList.left + "," + historyList.top + "," + historyList.right + "," + historyList.bottom + "]"
+                    : "default_viewport";
+                emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_STARTED, currentSceneNumber,
+                    checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                    "attempt=" + (i + 1) + " container=" + containerDesc);
+                ActionOutcome moved = historyList != null
+                    ? driver.scrollMetaAiContainerBackward(historyList, composer)
+                    : driver.scrollMetaAiToPreviousMessage(composer);
+                if (!moved.ok) {
+                    emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_COMPLETED, currentSceneNumber,
+                        checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                        "attempt=" + (i + 1) + " moved=false reason=" + moved.code);
+                    break;
+                }
                 screen = refreshNativeScreen();
-                if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) break;
+                String afterSig = screenStructureSignature(screen.elements);
+                boolean changed = !afterSig.equals(beforeSig);
+                emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_COMPLETED, currentSceneNumber,
+                    checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                    "attempt=" + (i + 1) + " moved=" + changed + " nodes=" + screen.elements.size());
+                if (!changed || !safeNativeScreen(screen) || driver.isKeyboardVisible()) break;
             }
         }
         NativeTurnRecovery result = recoverVisibleNativeTurn(
@@ -2393,6 +2488,22 @@ public class MetaAiStepAutomation {
             diagnosticsListener, diag, currentSceneNumber, verifiedCount, checkpoint);
         result.seekAttempted = sought;
         return result;
+    }
+
+    private static String screenStructureSignature(List<UiElementInfo> elements) {
+        if (elements == null || elements.isEmpty()) return "0";
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(elements.size()).append('|');
+        for (UiElementInfo e : elements) {
+            if (e == null) continue;
+            sb.append(e.viewId).append(':')
+                .append(e.left).append(',').append(e.top).append(',').append(e.right).append(',').append(e.bottom).append(':')
+                .append(e.contentDesc).append(':')
+                .append(e.text).append(':')
+                .append(e.metaAiMessageReadback != null ? e.metaAiMessageReadback.length() : 0)
+                .append(';');
+        }
+        return Integer.toHexString(sb.toString().hashCode()) + ":" + sb.length();
     }
 
     private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
@@ -2453,6 +2564,15 @@ public class MetaAiStepAutomation {
         String expansionOutcome = exact != null ? "ALREADY_EXPANDED_EXACT" : "NO_COLLAPSED_CANDIDATE";
         if (exact == null && allowToggle) {
             originalCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements, prompts, index);
+            if (originalCollapsed != null && MetaAiViewerControls.isPromptAlreadyExpanded(screen.elements, originalCollapsed)) {
+                expansionOutcome = "ALREADY_EXPANDED_UNVERIFIED";
+                emitEvent(diagnosticsListener, diag, EVENT_PROMPT_ALREADY_EXPANDED, currentSceneNumber,
+                    checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
+                    "Collapse prompt present; refusing to re-toggle");
+                NativeTurnRecovery alreadyExpanded = new NativeTurnRecovery(screen, false, null, false);
+                alreadyExpanded.expansionResult = expansionOutcome;
+                return alreadyExpanded;
+            }
             if (originalCollapsed != null) {
                 emitEvent(diagnosticsListener, diag, EVENT_COLLAPSED_PROMPT_FOUND, currentSceneNumber,
                     checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
@@ -2741,8 +2861,8 @@ public class MetaAiStepAutomation {
         String tail = lastSep >= 0 ? existing.substring(lastSep + 4).trim() : existing;
         if (clean.equals(tail)) return;
         String updated = existing + " -> " + clean;
-        if (updated.length() > 2048) {
-            updated = updated.substring(updated.length() - 2048);
+        if (updated.length() > 4096) {
+            updated = updated.substring(updated.length() - 4096);
             int firstSep = updated.indexOf(" -> ");
             if (firstSep > 0) updated = updated.substring(firstSep + 4);
         }
@@ -2786,7 +2906,8 @@ public class MetaAiStepAutomation {
         int verifiedCount,
         DiagnosticsListener diagnosticsListener,
         LiveDiagnostics diag,
-        boolean skipShareNeighbor, boolean requireCurrentCard, List<String> prompts, int promptIndex
+        boolean skipShareNeighbor, boolean requireCurrentCard, List<String> prompts, int promptIndex,
+        boolean initialSeekExhausted
     ) {
         // Meta AI reveals the Download/Share toolbar via direct node, visual glyph,
         // overflow ("More options" -> "Save image"), preview card tap, or Share-neighbor anchor.
@@ -2794,7 +2915,7 @@ public class MetaAiStepAutomation {
         int imageOpenAttempts = 0;
         boolean openedVerifiedCard = false;
         int nativeToggleAttempts = 0;
-        boolean nativeSeekAttempted = false;
+        boolean nativeSeekAttempted = initialSeekExhausted;
         int overflowAttempts = 0;
         int scrollAttempts = 0;
         boolean shareNeighborTried = skipShareNeighbor;

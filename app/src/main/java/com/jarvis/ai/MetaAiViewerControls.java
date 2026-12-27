@@ -14,6 +14,107 @@ final class MetaAiViewerControls {
     static boolean hasBounds(UiElementInfo e) {
         return e != null && e.right > e.left && e.bottom > e.top && e.left >= 0 && e.top >= 0;
     }
+
+    /** Locate the scrollable Meta AI conversation_history_list container if exposed. */
+    static UiElementInfo findConversationHistoryList(List<UiElementInfo> nodes) {
+        if (nodes == null) return null;
+        UiElementInfo best = null;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || !e.scrollable) continue;
+            String id = e.viewId.toLowerCase(Locale.ROOT);
+            if (id.contains("conversation_history_list") || id.endsWith(":id/conversation_history_list")) {
+                if (best == null || (long)(e.right - e.left) * (e.bottom - e.top)
+                    > (long)(best.right - best.left) * (best.bottom - best.top)) {
+                    best = e;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Recognize an explicit "Collapse prompt" control proving the outgoing prompt is already expanded. */
+    static UiElementInfo findCollapsePromptControl(List<UiElementInfo> nodes) {
+        if (nodes == null) return null;
+        UiElementInfo composer = chatComposer(nodes);
+        int limitY = hasBounds(composer) ? composer.top : Integer.MAX_VALUE;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || e.top >= limitY) continue;
+            if (isCollapsePromptLabel(e)) return e;
+        }
+        return null;
+    }
+
+    static boolean isCollapsePromptLabel(UiElementInfo e) {
+        if (e == null) return false;
+        String action = (e.text + " " + e.contentDesc + " " + e.viewId).trim().toLowerCase(Locale.ROOT);
+        return action.contains("collapse prompt")
+            || action.equals("collapse")
+            || action.contains("show less")
+            || action.contains("read less")
+            || action.contains("chevron_up")
+            || action.contains("chevron up");
+    }
+
+    static boolean isPromptAlreadyExpanded(List<UiElementInfo> nodes, UiElementInfo anchor) {
+        if (nodes == null || !hasBounds(anchor)) return false;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || !isCollapsePromptLabel(e)) continue;
+            // Same turn region: button sits directly above, aligned with, or beside the expanded prompt.
+            if (e.bottom >= anchor.top - 160 && e.top <= anchor.bottom + 120) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when the UI preview string was truncated to 60 chars + "..." by sanitizePreview()
+     * even though raw AccessibilityNodeInfo readback contains > 60 characters without ellipsis. */
+    static boolean isDisplayTruncated(UiElementInfo node) {
+        if (node == null || node.metaAiMessageReadback == null) return false;
+        String desc = node.contentDesc == null ? "" : node.contentDesc.trim();
+        String txt = node.text == null ? "" : node.text.trim();
+        boolean descCut = desc.endsWith("...") && desc.length() >= 60
+            && node.metaAiMessageReadback.hasDescription()
+            && node.metaAiMessageReadback.descriptionLength() > 60
+            && !node.metaAiMessageReadback.hasDescriptionEllipsis();
+        boolean textCut = txt.endsWith("...") && txt.length() >= 60
+            && node.metaAiMessageReadback.hasText()
+            && node.metaAiMessageReadback.textLength() > 60
+            && !node.metaAiMessageReadback.hasTextEllipsis();
+        return descCut || textCut;
+    }
+
+    static boolean isResponseMediaLabelOrId(UiElementInfo e) {
+        if (e == null) return false;
+        String viewId = e.viewId.toLowerCase(Locale.ROOT);
+        String desc = e.contentDesc.trim().toLowerCase(Locale.ROOT);
+        String txt = e.text.trim().toLowerCase(Locale.ROOT);
+        String cls = e.className.toLowerCase(Locale.ROOT);
+        if (viewId.contains("avatar") || viewId.contains("profile") || viewId.contains("logo")
+            || desc.contains("avatar") || desc.contains("profile") || desc.contains("logo")
+            || desc.contains("collapse prompt") || desc.contains("expand prompt")) {
+            return false;
+        }
+        if (viewId.contains("conversation_media_item_")) return true;
+        if (desc.matches("^image\\s+\\d+$") || txt.matches("^image\\s+\\d+$")) return true;
+        String combined = label(e);
+        return cls.contains("image")
+            || combined.contains("generated image")
+            || combined.contains("generated photo")
+            || combined.contains("image preview")
+            || combined.contains("image result");
+    }
+
+    static int countResponseMediaNodes(List<UiElementInfo> nodes) {
+        if (nodes == null) return 0;
+        int count = 0;
+        for (UiElementInfo e : nodes) {
+            if (hasBounds(e) && e.enabled && !e.editable && !e.scrollable && isResponseMediaLabelOrId(e)) {
+                count++;
+            }
+        }
+        return count;
+    }
     static UiElementInfo shareAnchor(List<UiElementInfo> nodes) {
         if (nodes == null) return null;
         UiElementInfo best = null;
@@ -289,10 +390,12 @@ final class MetaAiViewerControls {
             boolean known=false;
             for(String p:prompts)if(candidatePrompt(e,p)){known=true;break;}
             // Unknown outgoing messages are also boundaries: a right-aligned
-            // text bubble, not left-aligned assistant content, icons or artwork.
+            // text bubble OR generic View carrying contentDescription, not icons or artwork.
             boolean outgoing=e.metaAiMessageReadback!=null && width>=320
                 && e.left>=width*.125f && e.right>=width*.76f && verifiedTextLength(e)>=18
-                && (e.className.toLowerCase(Locale.ROOT).contains("text") || !e.text.trim().isEmpty());
+                && (e.className.toLowerCase(Locale.ROOT).contains("text")
+                    || !e.text.trim().isEmpty()
+                    || e.metaAiMessageReadback.hasDescription());
             if(known||outgoing)bottom=e.top;
         }
         return bottom;
@@ -492,16 +595,35 @@ final class MetaAiViewerControls {
                 || id.contains("attachment") || id.contains("upload") || id.contains("send")
                 || id.contains("prompt") || id.contains("share")) continue;
             int w = e.right - e.left, h = e.bottom - e.top;
-            if (w < Math.max(180, width * .55) || h < 150 || (long)w*h < 60000
-                || e.bottom > composerTop || w < h * 0.65 || w > h * 2.50) continue;
-            boolean identified = cls.contains("image") || id.contains("generated image")
+            String viewId = e.viewId.toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String txt = e.text.trim().toLowerCase(Locale.ROOT);
+            boolean mediaItem = viewId.contains("conversation_media_item_")
+                || desc.matches("^image\\s+\\d+$")
+                || txt.matches("^image\\s+\\d+$");
+            int minW = mediaItem ? Math.max(160, (int) (width * .30f)) : Math.max(180, (int) (width * .55f));
+            double minAspect = mediaItem ? 0.55 : 0.65;
+            if (w < minW || h < 150 || (long)w*h < (mediaItem ? 36000 : 60000)
+                || e.bottom > composerTop || w < h * minAspect || w > h * 2.50) continue;
+            boolean identified = mediaItem || cls.contains("image") || id.contains("generated image")
                 || id.contains("generated photo") || id.contains("image preview") || id.contains("image result");
             boolean unlabeledCard = e.clickable && e.text.trim().isEmpty()
                 && e.contentDesc.trim().isEmpty() && cls.endsWith("view");
             if (!identified && (!unlabeledCard || w < h * 1.35 || w > h * 2.25)) continue;
-            // Latest fully visible wide card, not an avatar or a full-page container.
-            if (best == null || e.bottom > best.bottom
-                || (e.bottom == best.bottom && w > best.right - best.left)) best = e;
+            // Latest fully visible media card; prefer clickable conversation_media_item_* wrapper over inner non-clickable View.
+            if (best == null) {
+                best = e;
+            } else {
+                boolean sameSpot = Math.abs(e.left - best.left) <= 48 && Math.abs(e.right - best.right) <= 48
+                    && Math.abs(e.top - best.top) <= 48 && Math.abs(e.bottom - best.bottom) <= 48;
+                if (sameSpot) {
+                    if (e.clickable && !best.clickable) best = e;
+                    else if (e.clickable == best.clickable && viewId.contains("conversation_media_item_")) best = e;
+                } else if (e.bottom > best.bottom
+                    || (e.bottom == best.bottom && w > best.right - best.left)) {
+                    best = e;
+                }
+            }
         }
         return best;
     }

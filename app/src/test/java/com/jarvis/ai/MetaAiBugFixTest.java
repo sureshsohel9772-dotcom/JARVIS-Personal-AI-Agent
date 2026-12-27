@@ -619,6 +619,104 @@ public class MetaAiBugFixTest {
         assertEquals(2,repo.loadWorkflowArtifacts(projectId).getJSONArray("chatgptImagePrompts").length());
     }
 
+
+    @Test
+    public void nativeResumeDismissesKeyboardExpandsSharedPromptThenDownloadsWithoutResending() throws Exception {
+        String projectId="native-collapsed-message-recovery";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution, on an absolut";
+        String prompt=prefix+"ely white canvas showing a brief meaningful conversation.";
+        String other=prefix+"ely white canvas showing a different conversation.";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(prompt).put(other));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",0).put("prompt",prompt));
+        });
+        UiElementInfo draft=new UiElementInfo("reply","EditText","",prompt,"Reply...",true,true,false,true,40,1900,1040,2050);
+        UiElementInfo collapsed=new UiElementInfo("sent","TextView","",prefix+"…","",true,false,false,true,160,274,1040,490);
+        UiElementInfo full=new UiElementInfo("sent","TextView","",prompt,"",true,false,false,true,160,274,1040,1700);
+        UiElementInfo card=new UiElementInfo("img","ImageView","Generated image","","",true,false,false,true,40,730,1040,1292);
+        List<UiElementInfo> collapsedScreen=Arrays.asList(collapsed,card,draft);
+        List<UiElementInfo> expandedScreen=Arrays.asList(full,draft);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer","ImageView","Generated image","","",true,false,false,true,40,500,1040,1060),
+            new UiElementInfo("download","ImageButton","Download image","Download","",true,false,false,true,850,100,1040,220),
+            new UiElementInfo("edit","EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2050));
+        final boolean[] keyboard={true};
+        final int[] dismisses={0};
+        final int[] mode={0};
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public boolean isKeyboardVisible(){return keyboard[0];}
+            @Override public ActionOutcome dismissTargetKeyboard(String target){
+                keyboard[0]=false; dismisses[0]++;
+                waitForegroundResult=ActionOutcome.inspection("collapsed",verifiedMetaPkg,collapsedScreen);
+                return ActionOutcome.success("dismissed",verifiedMetaPkg);
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target){
+                super.tapAt(x,y,target);
+                if(mode[0]==0){
+                    assertTrue(y<490);mode[0]=1;
+                    waitForegroundResult=ActionOutcome.inspection("expanded",verifiedMetaPkg,expandedScreen);
+                } else if(mode[0]==1){
+                    assertTrue(y<490);mode[0]=2;
+                    waitForegroundResult=ActionOutcome.inspection("collapsed",verifiedMetaPkg,collapsedScreen);
+                } else {
+                    assertTrue(y>730 && y<1292); mode[0]=3;
+                    waitForegroundResult=ActionOutcome.inspection("viewer",verifiedMetaPkg,viewer);
+                }
+                return ActionOutcome.success("tapped",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("keyboard",driver.verifiedMetaPkg,
+            Arrays.asList(collapsed,new UiElementInfo("reply","EditText","",prompt,"Reply...",true,true,false,true,40,930,1040,1420)));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(990L,"scene1.png","expanded-native-current-image".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome outcome=auto.execute(projectId);
+        assertEquals(StepOutcome.Type.CONTINUE,outcome.type);
+        assertEquals(1,dismisses[0]);
+        assertEquals(3,driver.tapCoordinates.size());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        JSONObject saved=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(1,saved.getJSONArray("generatedImages").length());
+        assertFalse(saved.has("metaAiSendAttempt"));
+    }
+
+    @Test
+    public void collapsedPrefixExpandsDifferentSceneAndMustNotSendOrDownload() throws Exception {
+        String projectId="native-wrong-expanded-message";
+        ProjectRepository repo=setupTwoSceneProject(projectId,0);
+        ArtifactVerifier verifier=validImageVerifier();
+        String prefix="Create a professional text-free editorial infographic illustration in 16:9 landscape";
+        String prompt=prefix+" about topic one";
+        String other=prefix+" about topic two";
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("chatgptImagePrompts",new JSONArray().put(prompt).put(other));
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",0).put("prompt",prompt));
+        });
+        UiElementInfo reply=new UiElementInfo("reply","EditText","",prompt,"Reply...",true,true,false,true,40,1900,1040,2050);
+        UiElementInfo collapsed=new UiElementInfo("sent","TextView","",prefix+"…","",true,false,false,true,160,274,1040,490);
+        UiElementInfo different=new UiElementInfo("sent","TextView","",other,"",true,false,false,true,160,274,1040,800);
+        RecordingMetaDriver driver=new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions(){return true;}
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                super.tapAt(x,y,target);
+                waitForegroundResult=ActionOutcome.inspection("different",verifiedMetaPkg,Arrays.asList(different,reply));
+                return ActionOutcome.success("expanded",verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult=ActionOutcome.inspection("collapsed",driver.verifiedMetaPkg,Arrays.asList(collapsed,reply));
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),emptyScanner(),
+            new ImageArtifactImporter(null,repo,verifier),40L,40L,40L,0L);
+        assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
+        assertEquals(1,driver.tapCoordinates.size());
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertNotNull(repo.loadWorkflowArtifacts(projectId).optJSONObject("metaAiSendAttempt"));
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(

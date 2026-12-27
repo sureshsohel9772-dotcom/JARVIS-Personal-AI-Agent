@@ -527,10 +527,24 @@ public class MetaAiStepAutomation {
         String currentPrompt = prompts.get(nextPromptIndex).trim();
         boolean pending = artifacts.optInt("metaAiPendingPromptIndex", -1) == nextPromptIndex
             && currentPrompt.equals(artifacts.optString("metaAiPendingPromptText", ""));
-        boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
-            || MetaAiViewerControls.hasImageEditComposer(fg.elements);
         final boolean nativeRecovery = driver.supportsAdaptiveUiActions()
             && "com.facebook.stella".equals(fg.targetPackage);
+        NativeTurnRecovery initialTurn = null;
+        if (nativeRecovery) {
+            initialTurn = recoverNativeTurn(fg, prompts, nextPromptIndex, true, false);
+            fg = initialTurn.screen;
+            if (!safeNativeScreen(fg)) {
+                return StepOutcome.waitingUser("Meta AI screen changed during current scene recovery.",
+                    "META_AI_PAGE_NOT_VERIFIED", "Meta AI की इसी चैट को खोलकर Resume दबाएँ।");
+            }
+            diag.actualForegroundApp = fg.targetPackage;
+            if (driver.isKeyboardVisible()) {
+                return StepOutcome.waitingUser("Meta AI का keyboard अभी भी खुला है; Send दोबारा नहीं किया गया।",
+                    "META_AI_SEND_NOT_CONFIRMED", "Keyboard बंद करें, इसी scene का prompt/image दिखाएँ और Resume दबाएँ।");
+            }
+        }
+        boolean viewer = MetaAiViewerControls.isViewer(fg.elements)
+            || MetaAiViewerControls.hasImageEditComposer(fg.elements);
         JSONObject sendAttempt = artifacts.optJSONObject("metaAiSendAttempt");
         boolean unresolvedSend = nativeRecovery && sendAttempt != null
             && sendAttempt.optInt("sceneIndex", -1) == nextPromptIndex
@@ -541,7 +555,8 @@ public class MetaAiStepAutomation {
         boolean submittedPrompt = pending;
         boolean recoveredCurrent = false;
         if (nativeRecovery && !submittedPrompt
-            && nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex)) {
+            && (initialTurn != null && initialTurn.confirmed
+                || nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex))) {
             if (!savePendingPrompt(projectId, nextPromptIndex, currentPrompt)) {
                 return StepOutcome.waitingUser("Current generated scene could not be checkpointed.",
                     "META_AI_PROGRESS_SAVE_FAILED", "Resume दबाएँ।");
@@ -1891,6 +1906,7 @@ public class MetaAiStepAutomation {
     private boolean verifyPromptSentAfterClick(String expectedPrompt, List<String> prompts, int index,
                                                boolean nativeRecovery, long pollIntervalMs) {
         int maxPolls = pollIntervalMs <= 0L ? 2 : (nativeRecovery ? 16 : 5);
+        boolean triedExpand = false;
         for (int i = 0; i < maxPolls; i++) {
             if (pollIntervalMs > 0L) {
                 try {
@@ -1905,11 +1921,11 @@ public class MetaAiStepAutomation {
                 continue;
             }
             if (nativeRecovery) {
-                if ("com.facebook.stella".equals(post.targetPackage)
-                    && !UiCheckHelper.containsLoginOrCaptcha(post.elements)
-                    && !MetaAiSourcePolicy.isQuotaExhausted(post.elements)
-                    && UiCheckHelper.detectBlockingErrorText(post.elements).isEmpty()
-                    && nativeSubmissionEvidence(post.elements, prompts, index)) return true;
+                if (safeNativeScreen(post)) {
+                    NativeTurnRecovery recovered = recoverNativeTurn(post, prompts, index, !triedExpand, false);
+                    triedExpand |= recovered.toggleAttempted;
+                    if (safeNativeScreen(recovered.screen) && recovered.confirmed) return true;
+                }
                 continue;
             }
             if (UiCheckHelper.hasPromptLeftComposerOrSubmitted(post.elements, expectedPrompt)) {
@@ -1923,7 +1939,8 @@ public class MetaAiStepAutomation {
     }
 
     static boolean nativeSubmissionEvidence(List<UiElementInfo> nodes, List<String> prompts, int index) {
-        if (MetaAiViewerControls.currentSceneCard(nodes, prompts, index) != null) return true;
+        if (MetaAiViewerControls.currentSceneCard(nodes, prompts, index) != null
+            || MetaAiViewerControls.exactCurrentPromptAnchor(nodes, prompts, index) != null) return true;
         UiElementInfo anchor = MetaAiViewerControls.uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
         UiElementInfo composer = MetaAiViewerControls.chatComposer(nodes);
         if (anchor == null || composer == null) return false;
@@ -1933,6 +1950,117 @@ public class MetaAiStepAutomation {
         return draft.isEmpty() || draft.equalsIgnoreCase(composer.hintText.trim())
             || draft.equalsIgnoreCase("Reply...") || draft.equalsIgnoreCase("Reply…")
             || draft.equalsIgnoreCase("Reply") || draft.equalsIgnoreCase("Ask Meta AI");
+    }
+
+
+    private static final class NativeTurnRecovery {
+        final ActionOutcome screen;
+        final boolean confirmed;
+        final UiElementInfo card;
+        final boolean toggleAttempted;
+        NativeTurnRecovery(ActionOutcome screen, boolean confirmed, UiElementInfo card, boolean toggleAttempted) {
+            this.screen = screen;
+            this.confirmed = confirmed;
+            this.card = card;
+            this.toggleAttempted = toggleAttempted;
+        }
+    }
+
+    private static boolean safeNativeScreen(ActionOutcome screen) {
+        return screen != null && screen.ok && "com.facebook.stella".equals(screen.targetPackage)
+            && !UiCheckHelper.containsLoginOrCaptcha(screen.elements)
+            && !MetaAiSourcePolicy.isQuotaExhausted(screen.elements)
+            && UiCheckHelper.detectBlockingErrorText(screen.elements).isEmpty();
+    }
+
+    private ActionOutcome refreshNativeScreen() {
+        if (pollIntervalMs > 0L) {
+            try { Thread.sleep(Math.min(400L, Math.max(200L, pollIntervalMs))); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return ActionOutcome.error("TASK_INTERRUPTED", "Native recovery interrupted", "com.facebook.stella");
+            }
+        }
+        return driver.inspectScreen("meta_ai");
+    }
+
+    /** Read the actual outgoing Meta AI turn, not the duplicate draft. Keyboard dismissal
+     * and bubble expansion are non-submitting actions. A shared prefix by itself proves nothing. */
+    private NativeTurnRecovery recoverNativeTurn(ActionOutcome screen, List<String> prompts,
+                                                  int index, boolean allowToggle, boolean needCard) {
+        if (!safeNativeScreen(screen) || Thread.currentThread().isInterrupted()) {
+            return new NativeTurnRecovery(screen, false, null, false);
+        }
+        if (driver.isKeyboardVisible()) {
+            driver.dismissTargetKeyboard("meta_ai");
+            screen = refreshNativeScreen();
+            if (!safeNativeScreen(screen) || driver.isKeyboardVisible()) {
+                return new NativeTurnRecovery(screen, false, null, false);
+            }
+        }
+        UiElementInfo card = MetaAiViewerControls.currentSceneCard(screen.elements, prompts, index);
+        boolean confirmed = nativeSubmissionEvidence(screen.elements, prompts, index);
+        if (card != null || (!needCard && confirmed) || MetaAiViewerControls.isViewer(screen.elements)) {
+            return new NativeTurnRecovery(screen, confirmed, card, false);
+        }
+        UiElementInfo exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements, prompts, index);
+        UiElementInfo originalCollapsed = null;
+        boolean toggled = false;
+        if (exact == null && allowToggle) {
+            originalCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements, prompts, index);
+            float[] point = MetaAiViewerControls.promptTogglePoint(screen.elements, originalCollapsed, true);
+            if (point != null) {
+                toggled = true;
+                driver.tapAt(point[0], point[1], "meta_ai");
+                for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
+                    screen = refreshNativeScreen();
+                    if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
+                        return new NativeTurnRecovery(screen,false,null,true);
+                    exact = MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
+                    if (exact != null) break;
+                    // Stop on an expanded different scene; never click Send on uncertainty.
+                    UiElementInfo other = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
+                    if (other != null && !MetaAiViewerControls.isCollapsedPrompt(other)) break;
+                }
+                if (exact == null) return new NativeTurnRecovery(screen,false,null,true);
+                confirmed = true;
+                card = MetaAiViewerControls.currentSceneCard(screen.elements,prompts,index);
+            }
+        }
+        if (card != null || !needCard) return new NativeTurnRecovery(screen,confirmed,card,toggled);
+        // A full expanded prompt may push its image below the viewport. Collapse the
+        // exact same verified bubble, then bind the card to that continuous UI transaction.
+        if (exact != null && allowToggle && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            float[] point = MetaAiViewerControls.promptTogglePoint(screen.elements,exact,false);
+            if (point != null) {
+                toggled = true;
+                driver.tapAt(point[0],point[1],"meta_ai");
+                for (int i=0; i<(pollIntervalMs<=0L?1:4); i++) {
+                    screen = refreshNativeScreen();
+                    if (!safeNativeScreen(screen) || driver.isKeyboardVisible())
+                        return new NativeTurnRecovery(screen,false,null,true);
+                    UiElementInfo collapsed = MetaAiViewerControls.collapsedCurrentCandidate(screen.elements,prompts,index);
+                    boolean same = originalCollapsed != null
+                        ? MetaAiViewerControls.sameCollapsedPrompt(originalCollapsed,collapsed)
+                        : MetaAiViewerControls.hasBounds(collapsed)
+                            && Math.abs(exact.left-collapsed.left)<=48
+                            && Math.abs(exact.right-collapsed.right)<=48
+                            && Math.abs(exact.top-collapsed.top)<=64;
+                    if (!same) continue;
+                    card = MetaAiViewerControls.imageCard(screen.elements);
+                    if (card != null && collapsed.bottom <= card.top)
+                        return new NativeTurnRecovery(screen,true,card,true);
+                    ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+                    if (visual.ok && visual.elements.size()==1
+                        && MetaAiViewerControls.hasBounds(visual.elements.get(0))
+                        && visual.elements.get(0).top>=collapsed.bottom) {
+                        return new NativeTurnRecovery(screen,true,visual.elements.get(0),true);
+                    }
+                    break;
+                }
+            }
+        }
+        return new NativeTurnRecovery(screen,confirmed,null,toggled);
     }
 
     private boolean saveSendAttempt(String projectId, int index, String prompt) {
@@ -2021,6 +2149,7 @@ public class MetaAiStepAutomation {
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         int imageOpenAttempts = 0;
         boolean openedVerifiedCard = false;
+        int nativeToggleAttempts = 0;
         int overflowAttempts = 0;
         int scrollAttempts = 0;
         boolean shareNeighborTried = skipShareNeighbor;
@@ -2088,9 +2217,14 @@ public class MetaAiStepAutomation {
             }
 
             if (requireCurrentCard && (!openedVerifiedCard || MetaAiViewerControls.chatComposer(inspect.elements) != null)) {
-                // Bind download to a uniquely matched outgoing prompt and its current result.
-                // Never accept a toolbar left open on an unrelated earlier artwork.
-                UiElementInfo card = MetaAiViewerControls.currentSceneCard(inspect.elements, prompts, promptIndex);
+                // Dismiss the IME and expand a collapsed prompt when needed. Only a full
+                // unique match, or the same proved bubble in this transaction, can authorize the image.
+                NativeTurnRecovery nativeTurn = recoverNativeTurn(inspect,prompts,promptIndex,nativeToggleAttempts<2,true);
+                if (nativeTurn.toggleAttempted) nativeToggleAttempts++;
+                inspect = nativeTurn.screen;
+                if (!safeNativeScreen(inspect)) return DownloadDiscoveryResult.blocked(
+                    "META_AI_PAGE_NOT_VERIFIED","Meta AI screen changed during image recovery.");
+                UiElementInfo card = nativeTurn.card;
                 if (card == null && MetaAiViewerControls.uniquePromptAnchor(inspect.elements, prompts,
                     promptIndex, Integer.MAX_VALUE) != null) {
                     ActionOutcome visual = driver.findMetaAiVisualImage(expectedPrompt);

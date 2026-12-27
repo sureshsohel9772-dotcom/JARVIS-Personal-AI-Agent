@@ -83,6 +83,100 @@ final class MetaAiViewerControls {
         return visible;
     }
 
+
+    private static String promptText(UiElementInfo node) {
+        return normalized(node.text.isEmpty() ? node.contentDesc : node.text);
+    }
+
+    static boolean isCollapsedPrompt(UiElementInfo node) {
+        if (node == null) return false;
+        String text = promptText(node);
+        return text.endsWith("...") || text.endsWith("…");
+    }
+
+    /** Find the latest visible scene message (including an ambiguous collapsed prefix).
+     * A shared prefix is an invitation to expand, never proof that the scene was sent. */
+    static UiElementInfo latestScenePrompt(List<UiElementInfo> nodes, List<String> prompts) {
+        if (nodes == null || prompts == null) return null;
+        UiElementInfo composer = chatComposer(nodes);
+        if (!hasBounds(composer)) return null;
+        UiElementInfo latest = null;
+        for (UiElementInfo node : nodes) {
+            if (!hasBounds(node) || !node.enabled || node.editable || node.scrollable
+                || node.bottom > composer.top) continue;
+            String value = visiblePrefix(promptText(node));
+            if (value.length() < 18) continue;
+            boolean matches = false;
+            for (String prompt : prompts) {
+                String expected = normalized(prompt);
+                if (expected.equals(value) || (value.length() >= 40 && expected.startsWith(value))) {
+                    matches = true;
+                    break;
+                }
+            }
+            if (matches && (latest == null || node.bottom > latest.bottom
+                || (node.bottom == latest.bottom && promptText(node).length() > promptText(latest).length()))) {
+                latest = node;
+            }
+        }
+        return latest;
+    }
+
+    static UiElementInfo collapsedCurrentCandidate(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        if (prompts == null || index < 0 || index >= prompts.size()) return null;
+        UiElementInfo latest = latestScenePrompt(nodes, prompts);
+        if (!isCollapsedPrompt(latest)) return null;
+        String prefix = visiblePrefix(promptText(latest));
+        return prefix.length() >= 40 && normalized(prompts.get(index)).startsWith(prefix) ? latest : null;
+    }
+
+    static UiElementInfo exactCurrentPromptAnchor(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        UiElementInfo anchor = uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
+        if (anchor == null || isCollapsedPrompt(anchor)) return null;
+        return normalized(prompts.get(index)).equals(promptText(anchor)) ? anchor : null;
+    }
+
+    /** A collapsed message can only be reused as an identity in the same uninterrupted
+     * expand/verify/collapse transaction, with the same text and position. */
+    static boolean sameCollapsedPrompt(UiElementInfo before, UiElementInfo after) {
+        return hasBounds(before) && hasBounds(after) && isCollapsedPrompt(before) && isCollapsedPrompt(after)
+            && promptText(before).equals(promptText(after))
+            && Math.abs(before.left - after.left) <= 48 && Math.abs(before.right - after.right) <= 48
+            && Math.abs(before.top - after.top) <= 64;
+    }
+
+    /** Aim at the chevron inside the message, not at any composer or Send control.
+     * Prefer an explicit expand/collapse accessibility control, then a bounded bubble tap. */
+    static float[] promptTogglePoint(List<UiElementInfo> nodes, UiElementInfo anchor, boolean expanding) {
+        UiElementInfo composer = chatComposer(nodes);
+        if (!hasBounds(anchor) || !hasBounds(composer) || anchor.editable || anchor.bottom > composer.top) return null;
+        UiElementInfo bubble = anchor;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || !e.clickable) continue;
+            if (e.left <= anchor.left && e.right >= anchor.right && e.top <= anchor.top && e.bottom >= anchor.bottom
+                && e.bottom <= composer.top && anchor.top-e.top <= 80 && e.bottom-anchor.bottom <= 80
+                && anchor.left-e.left <= 100 && e.right-anchor.right <= 140
+                && (bubble == anchor || (long)(e.right-e.left)*(e.bottom-e.top)
+                    < (long)(bubble.right-bubble.left)*(bubble.bottom-bubble.top))) bubble = e;
+        }
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || e.bottom > composer.top) continue;
+            String action = (e.text+" "+e.contentDesc+" "+e.viewId).trim().toLowerCase(Locale.ROOT);
+            boolean named = expanding ? action.contains("expand") || action.contains("show more")
+                || action.contains("read more") || action.contains("see more")
+                : action.contains("collapse") || action.contains("show less") || action.contains("read less");
+            if (named && e.left >= bubble.right-180 && e.right <= bubble.right+80
+                && e.top >= bubble.top-40 && e.bottom <= bubble.top+180
+                && e.right-e.left <= 180 && e.bottom-e.top <= 180) {
+                return new float[]{(e.left+e.right)/2f,(e.top+e.bottom)/2f};
+            }
+        }
+        int width=bubble.right-bubble.left, height=bubble.bottom-bubble.top;
+        if (width < 180 || height < 35) return null;
+        return new float[]{bubble.right-Math.min(64f,width*.08f),
+            bubble.top+Math.min(60f,height*.22f)};
+    }
+
     /** The latest scene-prompt bubble must match this scene uniquely. A shared prefix,
      * or a later bubble for a different scene, cannot authorize a download. */
     static UiElementInfo uniquePromptAnchor(List<UiElementInfo> nodes, List<String> prompts,

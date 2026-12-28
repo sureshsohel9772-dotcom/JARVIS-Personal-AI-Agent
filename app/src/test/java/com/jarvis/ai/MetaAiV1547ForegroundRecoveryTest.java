@@ -59,6 +59,53 @@ public class MetaAiV1547ForegroundRecoveryTest {
         assertEquals(1,count.get());
     }
 
+    @Test public void systemUiRootIsReadOnlyRetriedAndNeverAcceptedAsTarget() {
+        ActionOutcome system=ActionOutcome.error("TARGET_APP_UNAVAILABLE","System UI active","com.android.systemui");
+        AtomicInteger count=new AtomicInteger();
+        assertSame(META,MetaAiForegroundRecovery.refresh(inspectOnly(count,system,META),0));
+        assertEquals(2,count.get());
+        count.set(0);
+        assertSame(system,MetaAiForegroundRecovery.refresh(inspectOnly(count,system),0));
+        assertEquals(3,count.get());
+        count.set(0);
+        assertSame(OTHER,MetaAiForegroundRecovery.refresh(inspectOnly(count,system,OTHER,META),0));
+        assertEquals(2,count.get());
+    }
+
+    private static final List<String> PROMPTS=Arrays.asList(
+        "Create a clean landscape editorial infographic of a forest clearing",
+        "Create a clean landscape editorial infographic of an interview and business deal");
+    private static AutomationDriver.UiElementInfo field(String hint,String draft) {
+        return new AutomationDriver.UiElementInfo("composer","android.widget.EditText","",draft,hint,
+            true,true,false,true,40,1175,1040,1429);
+    }
+
+    @Test public void freshHomeRequiresExplicitConsentAndNoOtherDraft() {
+        List<AutomationDriver.UiElementInfo> home=Arrays.asList(field("Ask Meta AI…",""));
+        assertEquals("EMPTY_HOME_REQUIRES_FRESH_AUTHORIZATION",MetaAiStepAutomation.nativeRetryComposerBlock(home,PROMPTS,1,false));
+        assertEquals("",MetaAiStepAutomation.nativeRetryComposerBlock(home,PROMPTS,1,true));
+        assertEquals("DIFFERENT_OR_UNVERIFIED_DRAFT",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(field("Ask Meta AI…","Different existing draft")),PROMPTS,1,true));
+    }
+
+    @Test public void homeWithMediaOrActiveGenerationIsNotAResetTarget() {
+        AutomationDriver.UiElementInfo media=new AutomationDriver.UiElementInfo(
+            "generated_image","android.widget.ImageView","Generated image","","",true,false,false,true,40,400,1040,900);
+        assertEquals("HOME_HAS_EXISTING_TURN_OR_MEDIA",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(field("Ask Meta AI…",""),media),PROMPTS,1,true));
+        AutomationDriver.UiElementInfo generating=new AutomationDriver.UiElementInfo(
+            "stop_button","android.widget.Button","Stop generating","","",true,false,false,true,920,1200,1010,1300);
+        assertEquals("GENERATION_ACTIVE",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(field("Ask Meta AI…",""),generating),PROMPTS,1,true));
+    }
+
+    @Test public void replyStillWorksForLegacyAuthorizationButUnknownFieldDoesNot() {
+        assertEquals("",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(field("Reply…","")),PROMPTS,1,false));
+        assertFalse(MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(field("Write something","")),PROMPTS,1,true).isEmpty());
+    }
+
     private static org.json.JSONObject authorizedScene() throws Exception {
         return new org.json.JSONObject()
             .put("metaAiSendAttempt",new org.json.JSONObject()

@@ -573,7 +573,7 @@ function openJarvisTarget(target, query, fallbackUrl) {
   cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
   confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); },
   authorizeNativeMetaRetry: function(taskId, sceneNumber) {
-   return callBridge("authorizeNativeMetaRetry", { taskId: taskId, sceneNumber: sceneNumber, confirmedNotSent: true }, 30000);
+   return callBridge("authorizeNativeMetaRetry", { taskId: taskId, sceneNumber: sceneNumber, confirmedNotSent: true, allowEmptyHome: true }, 30000);
   },
   cloneMetaPrompt: function(projectId) {
    return callBridge("cloneMetaPrompt", {projectId: projectId || getActiveProjectId()}, 60000);
@@ -2076,7 +2076,7 @@ async function authorizeNativeMetaRetryFromDashboard() {
   const scene = btn ? Number(btn.dataset.scene) : 0;
   if (!btn || btn.disabled || !taskId || !Number.isInteger(scene) || scene < 1) return;
   if (!window.confirm("पहले उसी Meta AI chat के सबसे नए messages देखें। क्या Scene " + scene +
-    " का prompt कभी भेजा नहीं गया था? केवल तभी OK दबाएँ। यदि वह पहले भेजा गया है या संदेह है, Cancel दबाएँ ताकि duplicate न बने। JARVIS saved images और अन्य scenes को नहीं बदलेगा।")) return;
+    " का prompt कभी भेजा नहीं गया था? केवल तभी OK दबाएँ। यदि वह पहले भेजा गया है या संदेह है, Cancel दबाएँ ताकि duplicate न बने। यदि पुरानी chat में Scene का prompt नहीं भेजा गया था, JARVIS उसी scene को खाली Ask Meta AI स्क्रीन से भी शुरू कर सकता है। Saved images और अन्य scenes सुरक्षित रहेंगे।")) return;
   const status = document.getElementById("nativeMetaRetryStatus");
   const showRetryStatus = function(message, ok) {
     if (!status) return;

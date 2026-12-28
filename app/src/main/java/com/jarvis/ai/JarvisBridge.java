@@ -838,6 +838,7 @@ public class JarvisBridge {
                     final String requestedTaskId=boundText(json.optString("taskId",""),64);
                     final int scene=json.optInt("sceneNumber",0);
                     final boolean acknowledged=json.optBoolean("confirmedNotSent",false);
+                    final boolean allowEmptyHome=json.optBoolean("allowEmptyHome",false);
                     ioExecutor.execute(()->{
                         JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
                         TaskEngine engine=runtime.getTaskEngine();
@@ -850,7 +851,7 @@ public class JarvisBridge {
                             && task.liveDiagnostics!=null && task.liveDiagnostics.currentScene==scene
                             && "com.facebook.stella".equals(JarvisAccessibilityService.getVerifiedTargetPackage(activity,"meta_ai"));
                         boolean authorized=eligible && MetaAiStepAutomation.authorizeNativeRetry(
-                            runtime.getProjectRepository(),new ArtifactVerifier(),task.projectId,scene);
+                            runtime.getProjectRepository(),new ArtifactVerifier(),task.projectId,scene,allowEmptyHome);
                         TaskModels.TaskSnapshot afterAuthorization=engine.getSnapshot();
                         TaskModels.TaskRecord stillWaiting=afterAuthorization.currentTask;
                         boolean resumed=authorized && stillWaiting!=null

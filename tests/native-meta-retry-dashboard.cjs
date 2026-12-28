@@ -40,7 +40,7 @@ async function scenario({confirm=true, response={ok:true,code:'RETRY_AUTHORIZED'
 (async()=>{
   let r=await scenario();
   assert.equal(r.reqs.length,1);
-  assert.deepEqual({action:r.reqs[0].action,taskId:r.reqs[0].taskId,sceneNumber:r.reqs[0].sceneNumber,confirmedNotSent:r.reqs[0].confirmedNotSent},{action:'authorizeNativeMetaRetry',taskId:'test-task',sceneNumber:2,confirmedNotSent:true});
+  assert.deepEqual({action:r.reqs[0].action,taskId:r.reqs[0].taskId,sceneNumber:r.reqs[0].sceneNumber,confirmedNotSent:r.reqs[0].confirmedNotSent,allowEmptyHome:r.reqs[0].allowEmptyHome},{action:'authorizeNativeMetaRetry',taskId:'test-task',sceneNumber:2,confirmedNotSent:true,allowEmptyHome:true});
   assert.equal(r.result.ok,true);
   assert.match(r.status.textContent,/RETRY_AUTHORIZED/);
   assert.equal(r.rendered,1);

@@ -6,10 +6,16 @@ import com.jarvis.ai.AutomationDriver.ActionOutcome;
  * No launch, no cached package, no gesture replay and no unrelated app access. */
 final class MetaAiForegroundRecovery {
     private MetaAiForegroundRecovery() {}
+    static boolean isRecoverableRootPackage(String pkg) {
+        // System bars/IME transitions can momentarily own the active root.
+        // Retrying is observation only: never act on this package or an unrelated app.
+        return pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg);
+    }
+
     static boolean isTransientMissingWindow(ActionOutcome result) {
         return result != null && !result.ok
             && "TARGET_APP_UNAVAILABLE".equals(result.code)
-            && result.targetPackage.isEmpty();
+            && isRecoverableRootPackage(result.targetPackage);
     }
 
     static ActionOutcome refresh(AutomationDriver driver, long pollIntervalMs) {

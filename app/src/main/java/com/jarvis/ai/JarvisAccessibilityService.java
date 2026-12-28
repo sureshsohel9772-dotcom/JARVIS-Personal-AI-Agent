@@ -3930,12 +3930,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 || "metaai".equalsIgnoreCase(requestedTarget)
                 || verifiedMeta.equals(requestedTarget));
         WindowValidation result = validateActiveTargetWindowOnce(requestedTarget);
-        for (int i=0; nativeMeta && i<3 && !result.ok && result.root==null
+        for (int i=0; nativeMeta && i<3 && !result.ok
             && result.errorResult.code==ResultCode.TARGET_APP_UNAVAILABLE
-            && isBlank(result.errorResult.targetPackage)
+            && MetaAiForegroundRecovery.isRecoverableRootPackage(result.errorResult.targetPackage)
             && !isAutomationOperationCancelled(); i++) {
-            try { Thread.sleep(120L); }
+            try { Thread.sleep(180L); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            safeRecycle(result.root);
             result = validateActiveTargetWindowOnce(requestedTarget);
         }
         if (nativeMeta && result.ok && !verifiedMeta.equals(result.packageName)) {
@@ -3976,7 +3977,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null
+        boolean nativeMetaRequest = "com.facebook.stella".equals(verifiedMeta)
+            && ("meta_ai".equalsIgnoreCase(requestedTarget)
+                || "metaai".equalsIgnoreCase(requestedTarget)
+                || verifiedMeta.equals(requestedTarget));
+        boolean systemRoot = nativeMetaRequest && root != null
+            && "com.android.systemui".equals(safeString(root.getPackageName()));
+        if ((root == null || systemRoot)
             && ("chatgpt".equalsIgnoreCase(requestedTarget)
                 || "meta_ai".equalsIgnoreCase(requestedTarget)
                 || "metaai".equalsIgnoreCase(requestedTarget)
@@ -3990,14 +3997,19 @@ public class JarvisAccessibilityService extends AccessibilityService {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) for (AccessibilityWindowInfo w : windows) {
                 try {
-                    if (root == null && w.isActive() && w.isFocused()
+                    if ((root == null || systemRoot) && w.isActive() && w.isFocused()
                         && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
                         AccessibilityNodeInfo candidate = w.getRoot();
                         String candidatePkg = candidate != null ? safeString(candidate.getPackageName()) : "";
                         if (candidate != null
                             && !isBlank(candidatePkg)
-                            && matchesRequestedTarget(candidatePkg, requestedTarget, verifiedMeta, verifiedVn)) {
+                            && matchesRequestedTarget(candidatePkg, requestedTarget, verifiedMeta, verifiedVn)
+                            && (!nativeMetaRequest || verifiedMeta.equals(candidatePkg))) {
+                            // Only an active AND focused application root can correct a stale System UI root.
+                            // Never use an underlying background window or touch System UI.
+                            safeRecycle(root);
                             root = candidate;
+                            systemRoot = false;
                         } else {
                             safeRecycle(candidate);
                         }

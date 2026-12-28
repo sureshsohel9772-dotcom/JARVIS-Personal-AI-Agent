@@ -696,4 +696,46 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
         assertTrue(MetaAiStepAutomation.matchesNativeRetryAuthorization(after,1,prompts.get(1)));
         assertFalse(MetaAiStepAutomation.matchesNativeRetryAuthorization(after,2,prompts.get(2)));
     }
+    @Test public void authorizedHomeRetryTypesOnlyScene2WithoutHistoryScrollOrTouchingScene1() throws Exception {
+        String projectId="v1549_authorized_home_retry";
+        List<String> prompts=build132Prompts();
+        File root=tempFolder.newFolder("authorized_home_retry");
+        ProjectRepository repo=new ProjectRepository(root);
+        seedProjectWithScene1Verified(root,repo,projectId,prompts);
+        repo.updateWorkflowArtifacts(projectId,art->art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex",1).put("prompt",prompts.get(1)).put("createdAtMs",1234L)));
+        String imageBefore=repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").toString();
+        assertTrue(MetaAiStepAutomation.authorizeNativeRetry(repo,validImageVerifier(),projectId,2,true));
+        assertTrue(repo.loadWorkflowArtifacts(projectId).getJSONObject("metaAiNativeRetryAuthorization").getBoolean("allowEmptyHome"));
+        UiElementInfo home=new UiElementInfo("composer","android.widget.EditText","","","Ask Meta AI…",
+            true,true,false,true,40,1175,1040,1429);
+        StubDriver driver=new StubDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String alias) {
+                return ActionOutcome.inspection("native home",pkg,Collections.singletonList(home));
+            }
+            @Override public boolean isKeyboardVisible() { return true; }
+            @Override public ActionOutcome setText(String a,String b,String c,String value,String alias) {
+                setTextValues.add(value);
+                return ActionOutcome.error("ACTION_FAILED","test stops before real Send",pkg);
+            }
+            @Override public ActionOutcome scrollMetaAiToPreviousMessage(UiElementInfo reply) {
+                throw new AssertionError("User-authorized retry must not scroll old history");
+            }
+        };
+        ArtifactVerifier verifier=validImageVerifier();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(901L,"unused.png",new byte[]{1}),new ImageArtifactImporter(null,repo,verifier),
+            40L,40L,40L,0L);
+        StepOutcome result=auto.execute(projectId);
+        assertEquals(result.detail,"META_AI_PROMPT_INPUT_FAILED",result.waitingReason);
+        assertEquals(Collections.singletonList(prompts.get(1)),driver.setTextValues);
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertTrue(driver.tapCoordinates.isEmpty());
+        JSONObject after=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(imageBefore,after.getJSONArray("generatedImages").toString());
+        assertEquals(1,after.getInt("metaAiNextPromptIndex"));
+        assertFalse(after.has("metaAiSendAttempt"));
+        assertFalse(after.has("metaAiNativeRetryAuthorization"));
+    }
+
 }

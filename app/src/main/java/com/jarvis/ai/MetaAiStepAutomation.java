@@ -615,6 +615,8 @@ public class MetaAiStepAutomation {
             || audit.staleSendAttemptMismatch || audit.staleSendAttemptForEarlierScene;
         NativeTurnRecovery initialTurn = null;
         if (nativeRecovery) {
+            boolean authorizedRetry = unresolvedSend && !pending
+                && matchesNativeRetryAuthorization(artifacts,nextPromptIndex,currentPrompt);
             UiElementInfo preComposer = MetaAiViewerControls.chatComposer(fg.elements);
             UiElementInfo preCollapsed = MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex);
             boolean preSubmitted = nativeSubmissionEvidence(fg.elements, prompts, nextPromptIndex);
@@ -630,13 +632,21 @@ public class MetaAiStepAutomation {
                     audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
                     "", "Inspect outgoing bubble & image for Scene " + currentSceneNumber);
                 initialTurn = recoverNativeTurn(
-                    fg, prompts, nextPromptIndex, true, false, unresolvedSend || pending,
+                    fg, prompts, nextPromptIndex, true, false, !authorizedRetry && (unresolvedSend || pending),
                     diagnosticsListener, diag, currentSceneNumber, existingSummary.verifiedCount,
                     audit.effectiveCheckpoint
                 );
             }
             fg = initialTurn.screen;
             if (!safeNativeScreen(fg)) {
+                if (authorizedRetry) {
+                    String unavailable=fg==null?"NO_SCREEN":fg.code+" / "+fg.targetPackage;
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_SEND_ATTEMPTED,
+                        "AUTHORIZED_RETRY_WINDOW_BLOCKED","WAITING_FOR_SUBMISSION_EVIDENCE","IDLE",existingSummary.verifiedCount,
+                        "META_AI_SEND_NOT_CONFIRMED",unavailable+"; authorization preserved");
+                    return StepOutcome.waitingUser("Retry सुरक्षित है; Meta AI window अभी नहीं मिला: "+unavailable,
+                        "META_AI_SEND_NOT_CONFIRMED","Notification panel बंद करें, Meta AI की chat या खाली Ask Meta AI स्क्रीन दिखाएँ और Resume दबाएँ।");
+                }
                 return StepOutcome.waitingUser("Meta AI screen changed during current scene recovery: "
                     + (fg==null?"NO_SCREEN":fg.code+" / "+fg.targetPackage),
                     "META_AI_PAGE_NOT_VERIFIED", "Meta AI की इसी चैट को खोलकर Resume दबाएँ।");
@@ -644,17 +654,22 @@ public class MetaAiStepAutomation {
             diag.actualForegroundApp = fg.targetPackage;
             // Explicit one-time user authorization is scoped to this exact unresolved
             // attempt. A proven outgoing turn always takes precedence over retry.
-            if (unresolvedSend && !pending && !initialTurn.confirmed
-                && !nativeSubmissionEvidence(fg.elements,prompts,nextPromptIndex)
-                && matchesNativeRetryAuthorization(artifacts,nextPromptIndex,currentPrompt)) {
+            if (authorizedRetry && !initialTurn.confirmed
+                && !nativeSubmissionEvidence(fg.elements,prompts,nextPromptIndex)) {
                 ActionOutcome retryScreen=refreshNativeScreen();
                 if (!safeNativeScreen(retryScreen)) {
-                    return StepOutcome.waitingUser("Meta AI window changed; retry authorization preserved.",
-                        "META_AI_SEND_NOT_CONFIRMED","इसी Meta AI chat में लौटें और Resume दबाएँ।");
+                    String unavailable=retryScreen==null?"NO_SCREEN":retryScreen.code+" / "+retryScreen.targetPackage;
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_SEND_ATTEMPTED,
+                        "AUTHORIZED_RETRY_WINDOW_BLOCKED","WAITING_FOR_SUBMISSION_EVIDENCE","IDLE",existingSummary.verifiedCount,
+                        "META_AI_SEND_NOT_CONFIRMED",unavailable+"; authorization preserved");
+                    return StepOutcome.waitingUser("Meta AI window changed; retry authorization preserved: "+unavailable,
+                        "META_AI_SEND_NOT_CONFIRMED","Notification panel बंद करें, Meta AI की chat या खाली Ask Meta AI स्क्रीन दिखाएँ और Resume दबाएँ।");
                 }
                 fg=retryScreen;
-                if (!nativeSubmissionEvidence(fg.elements,prompts,nextPromptIndex)
-                    && safeNativeRetryComposer(fg.elements,currentPrompt)
+                boolean sentNow=nativeSubmissionEvidence(fg.elements,prompts,nextPromptIndex);
+                boolean allowHome=artifacts.optJSONObject(NATIVE_RETRY_AUTHORIZATION).optBoolean("allowEmptyHome",false);
+                String retryBlock=nativeRetryComposerBlock(fg.elements,prompts,nextPromptIndex,allowHome);
+                if (!sentNow && retryBlock.isEmpty()
                     && consumeNativeRetryAuthorization(projectId,nextPromptIndex,currentPrompt)) {
                     artifacts=projectRepository.loadWorkflowArtifacts(projectId);
                     audit=auditPersistedCheckpoints(artifacts,nextPromptIndex,currentPrompt,true);
@@ -663,6 +678,13 @@ public class MetaAiStepAutomation {
                     emitEvent(diagnosticsListener,diag,"USER_AUTHORIZED_SINGLE_SCENE_RETRY",
                         currentSceneNumber,CHECKPOINT_PROMPT_PENDING,"COMPOSER_READY","IDLE",
                         existingSummary.verifiedCount,"","Only the matching unresolved attempt was reset; verify and send current prompt");
+                } else if (!sentNow) {
+                    String reason=retryBlock.isEmpty()?"RETRY_CHECKPOINT_CHANGED":retryBlock;
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_SEND_ATTEMPTED,
+                        "AUTHORIZED_RETRY_COMPOSER_BLOCKED","WAITING_FOR_SUBMISSION_EVIDENCE","IDLE",
+                        existingSummary.verifiedCount,"META_AI_SEND_NOT_CONFIRMED",reason+"; no Send; authorization preserved");
+                    return StepOutcome.waitingUser("Authorized retry रुका: "+reason,
+                        "META_AI_SEND_NOT_CONFIRMED","यदि Scene का prompt कभी नहीं भेजा गया, Meta AI की खाली Ask Meta AI स्क्रीन खोलकर Retry करें। कोई अन्य draft या generated image हो तो पहले जाँचें।");
                 }
             }
             if (!cleanNewEmptyComposer) {
@@ -2817,7 +2839,9 @@ public class MetaAiStepAutomation {
             && !text.equalsIgnoreCase("Reply...")
             && !text.equalsIgnoreCase("Reply…")
             && !text.equalsIgnoreCase("Ask Meta AI")
-            && !text.equalsIgnoreCase("Ask Meta AI...");
+            && !text.equalsIgnoreCase("Ask Meta AI...")
+            && !text.equalsIgnoreCase("Ask Meta AI…")
+            && !text.equalsIgnoreCase("Message Meta AI");
     }
 
     /** Resume a previously attempted send at most once, without retyping.
@@ -2896,6 +2920,11 @@ public class MetaAiStepAutomation {
 
     static boolean authorizeNativeRetry(ProjectRepository repository,ArtifactVerifier verifier,
                                         String projectId,int sceneNumber) {
+        return authorizeNativeRetry(repository,verifier,projectId,sceneNumber,false);
+    }
+
+    static boolean authorizeNativeRetry(ProjectRepository repository,ArtifactVerifier verifier,
+                                        String projectId,int sceneNumber,boolean allowEmptyHome) {
         final java.util.concurrent.atomic.AtomicBoolean authorized=new java.util.concurrent.atomic.AtomicBoolean(false);
         boolean saved=repository.updateWorkflowArtifacts(projectId,artifacts->{
             List<String> prompts=readSavedImagePrompts(artifacts);
@@ -2920,7 +2949,8 @@ public class MetaAiStepAutomation {
                 attempt.put("createdAtMs",attemptTime);
             }
             artifacts.put(NATIVE_RETRY_AUTHORIZATION,new JSONObject().put("sceneIndex",index)
-                .put("attemptCreatedAtMs",attemptTime).put("authorizedAtMs",System.currentTimeMillis()));
+                .put("attemptCreatedAtMs",attemptTime).put("authorizedAtMs",System.currentTimeMillis())
+                .put("allowEmptyHome",allowEmptyHome));
             authorized.set(true);
         });
         return saved && authorized.get();
@@ -2942,16 +2972,33 @@ public class MetaAiStepAutomation {
         return saved && consumed.get();
     }
 
-    private static boolean safeNativeRetryComposer(List<UiElementInfo> elements,String prompt) {
-        if (MetaAiViewerControls.isViewer(elements) || UiCheckHelper.isGenerationStillInProgress(elements)) return false;
+    /** Returns a precise reason to preserve the retry authorization, or empty for a safe composer.
+     * Caller must independently verify the exact native foreground and current persisted authorization. */
+    static String nativeRetryComposerBlock(List<UiElementInfo> elements,List<String> prompts,int index,boolean allowEmptyHome) {
+        if (prompts==null || index<0 || index>=prompts.size()) return "SCENE_PROMPT_UNAVAILABLE";
+        if (MetaAiViewerControls.isViewer(elements)) return "IMAGE_VIEWER_OPEN";
+        if (UiCheckHelper.isGenerationStillInProgress(elements)) return "GENERATION_ACTIVE";
+        if (MetaAiViewerControls.exactCurrentPromptAnchor(elements,prompts,index)!=null)
+            return "CURRENT_OUTGOING_PROMPT_VISIBLE";
+        if (MetaAiViewerControls.collapsedCurrentCandidate(elements,prompts,index)!=null)
+            return "AMBIGUOUS_COLLAPSED_CURRENT_PROMPT";
         UiElementInfo composer=MetaAiViewerControls.chatComposer(elements);
-        if (!MetaAiViewerControls.hasBounds(composer) || !composer.enabled || !composer.editable) return false;
-        if (MetaAiViewerControls.verifiedComposerDraft(elements,prompt,true)!=null) return true;
-        if (hasNonPlaceholderComposerText(composer)) return false;
-        String identity=(composer.viewId+" "+composer.hintText+" "+composer.contentDesc+" "+composer.text)
-            .toLowerCase(java.util.Locale.ROOT);
-        // Require an actual conversation Reply field, not the empty Meta AI home.
-        return identity.contains("reply");
+        if (!MetaAiViewerControls.hasBounds(composer) || !composer.enabled || !composer.editable)
+            return "COMPOSER_NOT_VERIFIED";
+        if (MetaAiViewerControls.verifiedComposerDraft(elements,prompts.get(index),true)!=null) return "";
+        if (hasNonPlaceholderComposerText(composer)) return "DIFFERENT_OR_UNVERIFIED_DRAFT";
+        String identity=(composer.hintText+" "+composer.contentDesc+" "+composer.text)
+            .toLowerCase(java.util.Locale.ROOT).trim();
+        String id=composer.viewId.toLowerCase(java.util.Locale.ROOT);
+        if (identity.contains("reply") || id.contains("reply")) return "";
+        if (identity.contains("ask meta ai") || identity.contains("message meta ai")) {
+            if (!allowEmptyHome) return "EMPTY_HOME_REQUIRES_FRESH_AUTHORIZATION";
+            if (MetaAiViewerControls.latestScenePrompt(elements,prompts)!=null
+                || MetaAiViewerControls.countResponseMediaNodes(elements)>0
+                || findDownloadButton(elements)!=null) return "HOME_HAS_EXISTING_TURN_OR_MEDIA";
+            return "";
+        }
+        return "COMPOSER_IDENTITY_UNKNOWN";
     }
 
     private static boolean matchesUnretriedAttempt(JSONObject attempt,int index,String prompt) {

@@ -672,6 +672,35 @@ public final class ChatGptResponseExtractor {
         }
 
         String joined = joinLines(keptLines).trim();
+
+        // ChatGPT Android can expose the assistant message and its action bar as separate
+        // Accessibility containers. If the strict action-bar association rejects the answer,
+        // make one conservative geometry-based pass after the exact submitted prompt.
+        if ((joined.isEmpty() || isOnlyUiChrome(joined)) && sawUserMatch && startAfterIdx >= 0) {
+            String fallback = extractLeftAlignedAssistantFallback(
+                filtered,
+                startAfterIdx,
+                userContainerIds,
+                normSubmittedFull,
+                firstPromptLine,
+                submittedLines,
+                screenWidth,
+                screenHeight,
+                composerTopY
+            );
+            if (!fallback.isEmpty() && !isOnlyUiChrome(fallback)) {
+                int fallbackLineCount = fallback.split("\\n+").length;
+                return new ExtractionResult(
+                    fallback,
+                    false,
+                    false,
+                    segments.size(),
+                    fallbackLineCount,
+                    false
+                );
+            }
+        }
+
         boolean unconfidentStrayToken = !anyKeptFromAssistantActionContainer
             && !sawUserMatch
             && keptLines.size() <= 1
@@ -693,6 +722,76 @@ public final class ChatGptResponseExtractor {
         }
 
         return new ExtractionResult(joined, false, false, segments.size(), keptLines.size(), false);
+    }
+
+    private static String extractLeftAlignedAssistantFallback(
+        List<ResponseSegment> filtered,
+        int startAfterIdx,
+        Set<Integer> userContainerIds,
+        String normSubmittedFull,
+        String firstPromptLine,
+        Set<String> submittedLines,
+        int screenWidth,
+        int screenHeight,
+        int composerTopY
+    ) {
+        if (filtered == null || startAfterIdx < 0 || startAfterIdx >= filtered.size()) {
+            return "";
+        }
+
+        List<String> lines = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        int promptBottom = filtered.get(startAfterIdx).bottom;
+
+        for (int i = startAfterIdx + 1; i < filtered.size(); i++) {
+            ResponseSegment seg = filtered.get(i);
+            if (seg == null || seg.text.isEmpty()
+                || (seg.containerId >= 0 && userContainerIds.contains(seg.containerId))) {
+                continue;
+            }
+            if (composerTopY > 0 && seg.top >= composerTopY - 6) {
+                continue;
+            }
+            if (promptBottom > 0 && seg.bottom <= promptBottom) {
+                continue;
+            }
+            // User bubbles are right-aligned; assistant prose is left-aligned in ChatGPT.
+            if (screenWidth > 0 && (seg.left < 0 || seg.left > screenWidth * 0.35f)) {
+                continue;
+            }
+            if (!seg.insideScrollable && screenHeight > 0 && seg.top < screenHeight * 0.08f) {
+                continue;
+            }
+            if (seg.clickable || seg.insideClickableControl
+                || isUiChrome(seg, screenHeight)
+                || isPendingPlaceholder(seg.text)
+                || isSegmentPartOfPrompt(
+                    seg.text,
+                    normSubmittedFull,
+                    firstPromptLine,
+                    submittedLines,
+                    false
+                )) {
+                continue;
+            }
+
+            for (String rawLine : seg.text.replace("\r\n", "\n").split("\\n+")) {
+                String line = rawLine.trim();
+                if (line.isEmpty() || isUiChromeText(line, false) || isPendingPlaceholder(line)) {
+                    continue;
+                }
+                String normalized = normalizeWhitespace(line);
+                if (submittedLines.contains(normalized)
+                    || (!normSubmittedFull.isEmpty() && normSubmittedFull.contains(normalized)
+                        && normalized.length() >= 18)) {
+                    continue;
+                }
+                if (seen.add(line)) {
+                    lines.add(line);
+                }
+            }
+        }
+        return joinLines(lines).trim();
     }
 
     public static String extractAssistantResponseFromFlatText(

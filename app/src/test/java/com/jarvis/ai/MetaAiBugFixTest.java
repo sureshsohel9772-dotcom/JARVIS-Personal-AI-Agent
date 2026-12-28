@@ -973,7 +973,7 @@ public class MetaAiBugFixTest {
         assertEquals(1,saved.getJSONObject("metaAiSendAttempt").getInt("sceneIndex"));
         assertEquals("META_AI_SEND_NOT_CONFIRMED",auto.execute(projectId).waitingReason);
         assertEquals(2,driver.tapCoordinates.size()); // Resume must not duplicate either action.
-        assertEquals(1,driver.setTextValues.size());
+        assertTrue("An already verified exact draft must not be retyped",driver.setTextValues.isEmpty());
     }
 
     @Test

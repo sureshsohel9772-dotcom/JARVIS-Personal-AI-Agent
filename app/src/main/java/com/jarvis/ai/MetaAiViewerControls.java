@@ -15,6 +15,104 @@ final class MetaAiViewerControls {
         return e != null && e.right > e.left && e.bottom > e.top && e.left >= 0 && e.top >= 0;
     }
 
+
+    /** Allowlist only UI placeholder literals, including the Unicode ellipsis used by Meta AI.
+     * Never expose arbitrary editable values through the private workflow inspection. */
+    static String nativePlaceholderLabel(CharSequence raw) {
+        if (raw==null) return "";
+        String value=raw.toString().replace('\u00a0',' ').replace('\u202f',' ')
+            .trim().replaceAll("\\s+"," ").replaceFirst("[.\\u2026\\s]+$","").trim();
+        if ("Ask Meta AI".equalsIgnoreCase(value)) return "Ask Meta AI";
+        if ("Message Meta AI".equalsIgnoreCase(value)) return "Message Meta AI";
+        if ("Reply".equalsIgnoreCase(value)) return "Reply";
+        return "";
+    }
+
+    static boolean nativeComposerHasText(CharSequence raw,CharSequence hint,boolean showingHint) {
+        String value=raw==null?"":raw.toString().trim();
+        String actualHint=hint==null?"":hint.toString().trim();
+        return !showingHint && !value.isEmpty() && !value.equals(actualHint)
+            && nativePlaceholderLabel(value).isEmpty();
+    }
+
+    static String nativeComposerInspectionHint(CharSequence raw,CharSequence hint,boolean showingHint) {
+        String label=nativePlaceholderLabel(hint);
+        if (!label.isEmpty()) return label;
+        if (!nativeComposerHasText(raw,hint,showingHint)) return nativePlaceholderLabel(raw);
+        return "";
+    }
+
+    /** Handle native Compose split semantics: an empty editable may have no name,
+     * while an independent non-clickable placeholder is drawn within its bounds. */
+    static String nativeComposerIdentity(List<UiElementInfo> nodes,UiElementInfo composer) {
+        if (!hasBounds(composer) || !composer.enabled || !composer.editable) return "";
+        String own=(composer.hintText+" "+composer.contentDesc+" "+composer.text).toLowerCase(Locale.ROOT);
+        String id=composer.viewId.toLowerCase(Locale.ROOT);
+        if (own.contains("reply") || id.contains("reply")) return "REPLY";
+        if (own.contains("ask meta ai") || own.contains("message meta ai")) return "HOME";
+        if (nodes==null) return "";
+        // The text label must be within the editor, never another conversation turn.
+        int matches=0;
+        String found="";
+        int margin=Math.max(12,Math.min(40,(composer.right-composer.left)/24));
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.clickable || e.scrollable) continue;
+            if (e.left<composer.left-margin || e.right>composer.right+margin
+                || e.top<composer.top-margin || e.bottom>composer.bottom+margin) continue;
+            String label=nativePlaceholderLabel(e.text);
+            if (label.isEmpty()) label=nativePlaceholderLabel(e.contentDesc);
+            if (label.isEmpty()) label=nativePlaceholderLabel(e.hintText);
+            if (label.isEmpty()) continue;
+            String type="Reply".equals(label)?"REPLY":"HOME";
+            if (matches>0 && !found.equals(type)) return "";
+            found=type;
+            matches++;
+        }
+        if (!found.isEmpty()) return found;
+
+        // Some native Compose builds expose neither the raw hint nor its text child.
+        // In that case require the unique editor, the exact Meta AI home title, and
+        // the adjacent Instant+voice toolbar. Do not infer HOME from an editor alone.
+        int editors=0;
+        boolean header=false,mode=false,voice=false;
+        int width=composer.right-composer.left;
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled) continue;
+            if (e.editable) { editors++; continue; }
+            if (e.scrollable) continue;
+            String label=e.text.trim().toLowerCase(Locale.ROOT);
+            String desc=e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String resource=e.viewId.toLowerCase(Locale.ROOT);
+            if (e.bottom<composer.top*.35f && (label.equals("meta ai")||desc.equals("meta ai"))) header=true;
+            if (e.top<composer.top-margin || e.bottom>composer.bottom+Math.max(120,width*.28f)) continue;
+            if (label.equals("instant") || desc.equals("instant")) mode=true;
+            if (e.left>composer.left+width*.55f && (desc.contains("voice") || desc.contains("microphone")
+                || resource.contains("voice") || resource.contains("microphone"))) voice=true;
+        }
+        return editors==1 && header && mode && voice ? "HOME" : "";
+    }
+
+    /** Empty home contains the centered Meta logo and toolbar ImageViews.
+     * Generic ImageView is not proof of generated art. Preserve conservative
+     * blocking for identified response media and card-sized ambiguous images. */
+    static boolean hasHomeBlockingMedia(List<UiElementInfo> nodes,UiElementInfo composer) {
+        if (nodes==null || !hasBounds(composer)) return true;
+        if (imageCard(nodes)!=null) return true;
+        int width=composer.right-composer.left;
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || !isResponseMediaLabelOrId(e)) continue;
+            String id=label(e);
+            String desc=e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String txt=e.text.trim().toLowerCase(Locale.ROOT);
+            if (id.contains("conversation_media_item_") || id.contains("generated image") ||
+                id.contains("generated photo") || id.contains("image preview") || id.contains("image result")
+                || desc.matches("^image\\s+\\d+$") || txt.matches("^image\\s+\\d+$")) return true;
+            int w=e.right-e.left,h=e.bottom-e.top;
+            if (e.bottom<=composer.top && w>=Math.max(160,width*.35f) && h>=Math.max(150,width*.22f)) return true;
+        }
+        return false;
+    }
+
     /** Locate the scrollable Meta AI conversation_history_list container if exposed. */
     static UiElementInfo findConversationHistoryList(List<UiElementInfo> nodes) {
         if (nodes == null) return null;

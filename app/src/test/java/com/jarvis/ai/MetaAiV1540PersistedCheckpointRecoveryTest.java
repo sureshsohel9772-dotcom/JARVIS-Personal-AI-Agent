@@ -707,11 +707,17 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
         String imageBefore=repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").toString();
         assertTrue(MetaAiStepAutomation.authorizeNativeRetry(repo,validImageVerifier(),projectId,2,true));
         assertTrue(repo.loadWorkflowArtifacts(projectId).getJSONObject("metaAiNativeRetryAuthorization").getBoolean("allowEmptyHome"));
-        UiElementInfo home=new UiElementInfo("composer","android.widget.EditText","","","Ask Meta AI…",
+        // Production private inspection suppresses raw editable text. This fixture
+        // reproduces the observed anonymous native composer with a separate placeholder.
+        UiElementInfo home=new UiElementInfo("composer","android.widget.EditText","","","",
             true,true,false,true,40,1175,1040,1429);
+        UiElementInfo homeHint=new UiElementInfo("","android.widget.TextView","","Ask Meta AI…","",
+            false,false,false,true,76,1200,330,1280);
+        UiElementInfo homeLogo=new UiElementInfo("","android.widget.ImageView","","","",
+            false,false,false,true,455,585,625,755);
         StubDriver driver=new StubDriver("com.facebook.stella") {
             @Override public ActionOutcome inspectScreen(String alias) {
-                return ActionOutcome.inspection("native home",pkg,Collections.singletonList(home));
+                return ActionOutcome.inspection("native home",pkg,Arrays.asList(home,homeHint,homeLogo));
             }
             @Override public boolean isKeyboardVisible() { return true; }
             @Override public ActionOutcome setText(String a,String b,String c,String value,String alias) {

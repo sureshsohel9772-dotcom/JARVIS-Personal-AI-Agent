@@ -4171,9 +4171,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                         String value=safeString(node.getText()).trim();
                                         String hint=Build.VERSION.SDK_INT>=26?safeString(node.getHintText()).trim():"";
                                         boolean showingHint=Build.VERSION.SDK_INT>=26 && node.isShowingHintText();
-                                        boolean empty=showingHint || value.isEmpty() || value.equals(hint)
-                                            || value.equalsIgnoreCase("Reply") || value.equalsIgnoreCase("Reply...")
-                                            || value.equalsIgnoreCase("Reply…") || value.equalsIgnoreCase("Ask Meta AI...");
+                                        boolean empty=!MetaAiViewerControls.nativeComposerHasText(value,hint,showingHint);
+                                        // Private inspection previously stripped the only available placeholder
+                                        // from Compose's getText(). Restore only a known UI label, never draft text.
+                                        String safeLabel=MetaAiViewerControls.nativeComposerInspectionHint(value,hint,showingHint);
+                                        if (!safeLabel.isEmpty()) hintText=safeLabel;
                                         item.put("metaAiComposerHasText",!empty);
                                         // Private workflow inspection: verify the exact draft without disclosing editable text.
                                         String identity=(viewId+" "+hintText+" "+contentDesc).toLowerCase(Locale.ROOT);

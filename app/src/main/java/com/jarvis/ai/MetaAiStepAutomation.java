@@ -684,7 +684,7 @@ public class MetaAiStepAutomation {
                         "AUTHORIZED_RETRY_COMPOSER_BLOCKED","WAITING_FOR_SUBMISSION_EVIDENCE","IDLE",
                         existingSummary.verifiedCount,"META_AI_SEND_NOT_CONFIRMED",reason+"; no Send; authorization preserved");
                     return StepOutcome.waitingUser("Authorized retry रुका: "+reason,
-                        "META_AI_SEND_NOT_CONFIRMED","यदि Scene का prompt कभी नहीं भेजा गया, Meta AI की खाली Ask Meta AI स्क्रीन खोलकर Retry करें। कोई अन्य draft या generated image हो तो पहले जाँचें।");
+                        "META_AI_SEND_NOT_CONFIRMED","Retry रुका: "+reason+" · यदि Scene का prompt कभी नहीं भेजा गया, Meta AI की खाली Ask Meta AI स्क्रीन खोलकर Retry करें। कोई अन्य draft या generated image हो तो पहले जाँचें।");
                 }
             }
             if (!cleanNewEmptyComposer) {
@@ -2987,14 +2987,12 @@ public class MetaAiStepAutomation {
             return "COMPOSER_NOT_VERIFIED";
         if (MetaAiViewerControls.verifiedComposerDraft(elements,prompts.get(index),true)!=null) return "";
         if (hasNonPlaceholderComposerText(composer)) return "DIFFERENT_OR_UNVERIFIED_DRAFT";
-        String identity=(composer.hintText+" "+composer.contentDesc+" "+composer.text)
-            .toLowerCase(java.util.Locale.ROOT).trim();
-        String id=composer.viewId.toLowerCase(java.util.Locale.ROOT);
-        if (identity.contains("reply") || id.contains("reply")) return "";
-        if (identity.contains("ask meta ai") || identity.contains("message meta ai")) {
+        String identity=MetaAiViewerControls.nativeComposerIdentity(elements,composer);
+        if ("REPLY".equals(identity)) return "";
+        if ("HOME".equals(identity)) {
             if (!allowEmptyHome) return "EMPTY_HOME_REQUIRES_FRESH_AUTHORIZATION";
             if (MetaAiViewerControls.latestScenePrompt(elements,prompts)!=null
-                || MetaAiViewerControls.countResponseMediaNodes(elements)>0
+                || MetaAiViewerControls.hasHomeBlockingMedia(elements,composer)
                 || findDownloadButton(elements)!=null) return "HOME_HAS_EXISTING_TURN_OR_MEDIA";
             return "";
         }

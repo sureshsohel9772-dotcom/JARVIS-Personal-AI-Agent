@@ -106,6 +106,59 @@ public class MetaAiV1547ForegroundRecoveryTest {
             Arrays.asList(field("Write something","")),PROMPTS,1,true).isEmpty());
     }
 
+
+    @Test public void actualNativeReadbackRetainsOnlyAllowlistedPlaceholderWhenHintMissing() {
+        for (String raw:Arrays.asList("Ask Meta AI…","Ask Meta AI...","Ask Meta AI","Ask\u00a0Meta AI…")) {
+            assertFalse(MetaAiViewerControls.nativeComposerHasText(raw,"",false));
+            assertEquals("Ask Meta AI",MetaAiViewerControls.nativeComposerInspectionHint(raw,"",false));
+            assertEquals("",MetaAiStepAutomation.nativeRetryComposerBlock(
+                Arrays.asList(field(MetaAiViewerControls.nativeComposerInspectionHint(raw,"",false),"")),
+                PROMPTS,1,true));
+        }
+        assertTrue(MetaAiViewerControls.nativeComposerHasText("private unfinished draft","",false));
+        assertEquals("",MetaAiViewerControls.nativeComposerInspectionHint("private unfinished draft","",false));
+        assertEquals("Reply",MetaAiViewerControls.nativeComposerInspectionHint("Reply…","",false));
+        assertEquals("Message Meta AI",MetaAiViewerControls.nativeComposerInspectionHint("Message Meta AI…","",false));
+    }
+
+    @Test public void splitHomePlaceholderAndSmallUnlabeledLogoDoNotBlockAuthorizedRetry() {
+        AutomationDriver.UiElementInfo unnamed=field("","");
+        AutomationDriver.UiElementInfo placeholder=new AutomationDriver.UiElementInfo(
+            "","android.widget.TextView","","Ask Meta AI…","",false,false,false,true,76,1200,330,1280);
+        AutomationDriver.UiElementInfo logo=new AutomationDriver.UiElementInfo(
+            "","android.widget.ImageView","","","",false,false,false,true,455,585,625,755);
+        AutomationDriver.UiElementInfo microphone=new AutomationDriver.UiElementInfo(
+            "","android.widget.ImageView","","","",true,false,false,true,820,1315,900,1395);
+        List<AutomationDriver.UiElementInfo> screen=Arrays.asList(unnamed,placeholder,logo,microphone);
+        assertEquals("HOME",MetaAiViewerControls.nativeComposerIdentity(screen,unnamed));
+        assertEquals("",MetaAiStepAutomation.nativeRetryComposerBlock(screen,PROMPTS,1,true));
+        assertEquals("EMPTY_HOME_REQUIRES_FRESH_AUTHORIZATION",MetaAiStepAutomation.nativeRetryComposerBlock(screen,PROMPTS,1,false));
+        AutomationDriver.UiElementInfo largeArtwork=new AutomationDriver.UiElementInfo(
+            "","android.widget.ImageView","","","",true,false,false,true,40,400,1040,960);
+        assertEquals("HOME_HAS_EXISTING_TURN_OR_MEDIA",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(unnamed,placeholder,logo,largeArtwork),PROMPTS,1,true));
+        AutomationDriver.UiElementInfo unrelatedPlaceholder=new AutomationDriver.UiElementInfo(
+            "","android.widget.TextView","","Ask Meta AI…","",false,false,false,true,76,200,330,280);
+        assertFalse(MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(unnamed,unrelatedPlaceholder),PROMPTS,1,true).isEmpty());
+    }
+
+    @Test public void unlabelledEditorRequiresCompleteHomeToolbarAndUniqueField() {
+        AutomationDriver.UiElementInfo unnamed=field("","");
+        AutomationDriver.UiElementInfo title=new AutomationDriver.UiElementInfo(
+            "title","android.widget.TextView","","Meta AI","",false,false,false,true,180,110,345,180);
+        AutomationDriver.UiElementInfo instant=new AutomationDriver.UiElementInfo(
+            "mode","android.widget.Button","","Instant","",true,false,false,true,590,1310,790,1405);
+        AutomationDriver.UiElementInfo voice=new AutomationDriver.UiElementInfo(
+            "voice_mode","android.widget.ImageButton","Start voice mode","","",true,false,false,true,920,1310,1010,1405);
+        assertEquals("",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(unnamed,title,instant,voice),PROMPTS,1,true));
+        assertEquals("COMPOSER_IDENTITY_UNKNOWN",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(unnamed,title,instant),PROMPTS,1,true));
+        assertEquals("COMPOSER_IDENTITY_UNKNOWN",MetaAiStepAutomation.nativeRetryComposerBlock(
+            Arrays.asList(unnamed,title,instant,voice,field("Search","")),PROMPTS,1,true));
+    }
+
     private static org.json.JSONObject authorizedScene() throws Exception {
         return new org.json.JSONObject()
             .put("metaAiSendAttempt",new org.json.JSONObject()

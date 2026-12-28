@@ -45,7 +45,7 @@ final class MetaAiViewerControls {
     /** Handle native Compose split semantics: an empty editable may have no name,
      * while an independent non-clickable placeholder is drawn within its bounds. */
     static String nativeComposerIdentity(List<UiElementInfo> nodes,UiElementInfo composer) {
-        if (!hasBounds(composer) || !composer.enabled || !composer.editable) return "";
+        if (!isSafeNativeEditor(composer)) return "";
         String own=(composer.hintText+" "+composer.contentDesc+" "+composer.text).toLowerCase(Locale.ROOT);
         String id=composer.viewId.toLowerCase(Locale.ROOT);
         if (own.contains("reply") || id.contains("reply")) return "REPLY";
@@ -89,7 +89,7 @@ final class MetaAiViewerControls {
             if (e.left>composer.left+width*.55f && (desc.contains("voice") || desc.contains("microphone")
                 || resource.contains("voice") || resource.contains("microphone"))) voice=true;
         }
-        return editors==1 && header && mode && voice ? "HOME" : "";
+        return editors==1 && header && mode && (voice || composer.metaAiFocusedEditor) ? "HOME" : "";
     }
 
     /** Empty home contains the centered Meta logo and toolbar ImageViews.
@@ -252,13 +252,36 @@ final class MetaAiViewerControls {
         return false;
     }
 
+    /** Native input identity cannot be inferred from a search/login/image-edit field. */
+    static boolean isSafeNativeEditor(UiElementInfo e) {
+        if (!hasBounds(e) || !e.editable || !e.enabled || e.scrollable) return false;
+        String id=(e.viewId+" "+e.hintText+" "+e.contentDesc).toLowerCase(Locale.ROOT);
+        return !id.contains("search") && !id.contains("password") && !id.contains("email")
+            && !id.contains("username") && !id.contains("phone number") && !id.contains("captcha")
+            && !id.contains("describe your changes") && !id.contains("describe changes");
+    }
+
+    /** Private inspection returns only the focused flag and fingerprints, never raw draft text.
+     * An anonymous editor is eligible for OCR only when it is the single safe visible field. */
+    static UiElementInfo anonymousEmptyNativeEditor(List<UiElementInfo> nodes) {
+        if (nodes==null || isViewer(nodes)) return null;
+        UiElementInfo only=null;
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled || !e.editable) continue;
+            if (only!=null || !isSafeNativeEditor(e) || e.metaAiComposerHasText
+                || (!e.text.trim().isEmpty() && nativePlaceholderLabel(e.text).isEmpty())) return null;
+            only=e;
+        }
+        return only!=null && nativeComposerIdentity(nodes,only).isEmpty()?only:null;
+    }
+
     /** Native Meta AI may expose stale editable nodes above the real bottom Reply composer.
      * Use field identity, not the input's draft text, to locate that composer. */
     static UiElementInfo chatComposer(List<UiElementInfo> nodes) {
         if (nodes == null || isViewer(nodes)) return null;
         UiElementInfo best = null;
         for (UiElementInfo e : nodes) {
-            if (!hasBounds(e) || !e.enabled || !e.editable) continue;
+            if (!isSafeNativeEditor(e)) continue;
             String identity = (e.hintText + " " + e.contentDesc + " " + e.viewId)
                 .trim().toLowerCase(Locale.ROOT);
             String value = e.text.trim().toLowerCase(Locale.ROOT);
@@ -268,7 +291,22 @@ final class MetaAiViewerControls {
             if (named && (best == null || e.top > best.top)) best = e;
         }
         if (best != null) return best;
-        return UiCheckHelper.findPromptInputField(nodes);
+        UiElementInfo focused=null, unique=null;
+        boolean multiple=false;
+        for (UiElementInfo e:nodes) {
+            if (!isSafeNativeEditor(e)) continue;
+            if (unique!=null) multiple=true;
+            else unique=e;
+            if (e.metaAiFocusedEditor) {
+                if (focused!=null) return null;
+                focused=e;
+            }
+        }
+        if (focused!=null) return focused;
+        if (unique!=null) return multiple?null:unique;
+        // Legacy/test drivers may omit bounds; strict native actions still require bounds.
+        UiElementInfo fallback=UiCheckHelper.findPromptInputField(nodes);
+        return fallback!=null && !hasBounds(fallback)?fallback:null;
     }
 
     /** Verify the actual bottom composer, not a truncated public inspection preview.

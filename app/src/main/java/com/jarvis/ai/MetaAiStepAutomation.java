@@ -293,8 +293,23 @@ public class MetaAiStepAutomation {
         int storedCursor = artifacts != null
             ? artifacts.optInt("metaAiNextPromptIndex", existingSummary.verifiedCount)
             : existingSummary.verifiedCount;
-        int nextPromptIndex = Math.max(storedCursor, existingSummary.verifiedCount);
-        nextPromptIndex = Math.max(0, Math.min(nextPromptIndex, prompts.size()));
+        // A cursor alone is not evidence of an image; do not skip a gap.
+        int nextPromptIndex = Math.max(0, Math.min(existingSummary.verifiedCount, prompts.size()));
+        if (storedCursor > nextPromptIndex) {
+            JSONObject attempt=artifacts.optJSONObject("metaAiSendAttempt");
+            JSONObject download=artifacts.optJSONObject("metaAiPendingDownload");
+            if (artifacts.optInt("metaAiPendingPromptIndex",-1)>nextPromptIndex
+                || (attempt!=null && attempt.optInt("sceneIndex",-1)>nextPromptIndex)
+                || (download!=null && download.optInt("sceneIndex",-1)>nextPromptIndex))
+                return StepOutcome.waitingUser("Image cursor and later transaction disagree; no scene skipped.",
+                    "META_AI_IMAGE_COUNT_MISMATCH","Verified images/checkpoints सुरक्षित हैं; missing scene की जाँच करें।");
+            final int repairedIndex=nextPromptIndex;
+            if (!projectRepository.updateWorkflowArtifacts(projectId,current->
+                current.put("metaAiNextPromptIndex",repairedIndex)))
+                return StepOutcome.waitingUser("Image cursor repair could not be saved.",
+                    "META_AI_PROGRESS_SAVE_FAILED","Resume दबाएँ।");
+            artifacts=projectRepository.loadWorkflowArtifacts(projectId);
+        }
         if (nextPromptIndex >= prompts.size()) {
             if (existingSummary.verifiedCount >= prompts.size() && existingSummary.allValid) {
                 emitDiag(diagnosticsListener, diag, prompts.size(), CHECKPOINT_IMAGE_VERIFIED,
@@ -1094,9 +1109,10 @@ public class MetaAiStepAutomation {
                 "", "Submit Scene " + currentSceneNumber + " prompt");
             // Do not refocus or rewrite an exact existing native draft under the IME.
             // That would move the Send toolbar and can reopen the keyboard on Resume.
-            boolean alreadyTyped=nativeRecovery && driver.isKeyboardVisible()
+            boolean alreadyTyped=nativeRecovery
                 && MetaAiViewerControls.verifiedComposerDraft(fg.elements,firstPrompt,true)!=null;
             ActionOutcome typed = alreadyTyped ? ActionOutcome.success("Existing draft verified",fg.targetPackage)
+                : nativeRecovery ? driver.setNativeMetaAiComposer(inputField,firstPrompt)
                 : driver.setText(
                 inputField.viewId,
                 inputField.contentDesc,
@@ -1123,7 +1139,8 @@ public class MetaAiStepAutomation {
             long sendDeadline = System.currentTimeMillis() + 12000L;
             while (submitBtn == null && System.currentTimeMillis() < sendDeadline
                 && !Thread.currentThread().isInterrupted()) {
-                ActionOutcome postType = driver.inspectScreen("meta_ai");
+                ActionOutcome postType = nativeRecovery
+                    ? MetaAiForegroundRecovery.refresh(driver,pollIntervalMs) : driver.inspectScreen("meta_ai");
                 if (postType.ok) {
                     lastSendScreenElements = postType.elements;
                     diag.actualForegroundApp = postType.targetPackage;
@@ -1266,7 +1283,25 @@ public class MetaAiStepAutomation {
                     nativeRecovery ? CHECKPOINT_SEND_ATTEMPTED : CHECKPOINT_PROMPT_PENDING,
                     "COMPOSER_READY", "IDLE", existingSummary.verifiedCount, "",
                     directGestureOnly ? "Dispatch gesture at verified Send center" : "Try Accessibility ACTION_CLICK");
-                ActionOutcome clicked = clickResolvedSendButton(submitBtn);
+                ActionOutcome clicked = nativeRecovery
+                    ? driver.dispatchNativeMetaAiSend(currentPrompt,submitBtn,directGestureOnly) : clickResolvedSendButton(submitBtn);
+                // A timeout is not proof of non-dispatch. Only the explicit
+                // pre-dispatch failure code permits a safe re-detection.
+                if (nativeRecovery && "META_AI_SEND_NOT_DISPATCHED".equals(clicked.code)
+                    && pollIntervalMs>0L && !Thread.currentThread().isInterrupted()) {
+                    clicked=driver.dispatchNativeMetaAiSend(currentPrompt,submitBtn,directGestureOnly);
+                }
+                if (nativeRecovery && "META_AI_SEND_NOT_DISPATCHED".equals(clicked.code)) {
+                    boolean cleared=clearUndispatchedNativeSend(projectId,nextPromptIndex,currentPrompt);
+                    emitDiag(diagnosticsListener,diag,currentSceneNumber,
+                        cleared?CHECKPOINT_PROMPT_PENDING:CHECKPOINT_SEND_ATTEMPTED,
+                        "SEND_NOT_DISPATCHED","COMPOSER_READY","IDLE",existingSummary.verifiedCount,
+                        "META_AI_SEND_CLICK_FAILED",clicked.detail);
+                    return StepOutcome.waitingUser("Meta AI Send was not dispatched: "+clicked.detail,
+                        "META_AI_SEND_CLICK_FAILED","Meta AI में वही draft रखें और Resume दबाएँ।");
+                }
+                if (nativeRecovery && clicked.ok)
+                    markNativeSendDispatched(projectId,nextPromptIndex,currentPrompt);
                 if (directGestureOnly && clicked.ok && hasVerifiedBounds) {
                     emitEvent(diagnosticsListener, diag, EVENT_SEND_GESTURE_COMPLETED, currentSceneNumber,
                         nativeRecovery ? CHECKPOINT_SEND_ATTEMPTED : CHECKPOINT_PROMPT_PENDING,
@@ -1429,6 +1464,33 @@ public class MetaAiStepAutomation {
                 CHECKPOINT_DOWNLOAD_PENDING, "IMAGE_READY", "DOWNLOAD_CLICKED", existingSummary.verifiedCount,
                 "", "Capture downloaded image from MediaStore");
 
+            final int downloadIndex = nextPromptIndex;
+            final int currentDownloadRetrySnapshot = persistedDownloadRetryCount;
+            final int currentRecoverySnapshot = persistedRecoveryCount;
+            final long createdNowMs = System.currentTimeMillis();
+            if (nativeRecovery && !projectRepository.updateWorkflowArtifacts(projectId, current -> {
+                JSONObject checkpoint = new JSONObject();
+                checkpoint.put("sceneIndex", downloadIndex);
+                checkpoint.put("sceneNumber", downloadIndex + 1);
+                checkpoint.put("timestampMs", baseline.timestampMs);
+                checkpoint.put("snapshotComplete", baseline.snapshotComplete);
+                JSONArray ids = new JSONArray();
+                for (Long id : baseline.existingMediaIds) ids.put(id);
+                checkpoint.put("existingIds", ids);
+                checkpoint.put("baseline", baseline.toJson());
+                checkpoint.put("createdAtMs", createdNowMs);
+                checkpoint.put("dispatchState","PREPARED");
+                checkpoint.put("clickedLabel", diag.clickedButtonLabel);
+                checkpoint.put("clickedResourceId", diag.clickedResourceId);
+                checkpoint.put("downloadRetryCount", currentDownloadRetrySnapshot);
+                checkpoint.put("ambiguityRecoveryCount", currentRecoverySnapshot);
+                current.put("metaAiPendingDownload", checkpoint);
+                upsertSceneCheckpointLocked(current, downloadIndex + 1, CHECKPOINT_DOWNLOAD_IN_PROGRESS);
+            })) {
+                return StepOutcome.waitingUser(
+                    "Download से पहले checkpoint सुरक्षित नहीं हुआ; click नहीं किया गया।",
+                    "META_AI_PROGRESS_SAVE_FAILED", "डाउनलोड हुई image को Import Images से चुनें।");
+            }
             ActionOutcome dlClick;
             if (dlDiscovery.tapX != null && dlDiscovery.tapY != null) {
                 dlClick = driver.tapAt(dlDiscovery.tapX, dlDiscovery.tapY, "meta_ai");
@@ -1449,6 +1511,15 @@ public class MetaAiStepAutomation {
                     "DOWNLOAD_CLICK_FAILED",
                     "Meta AI में Download/Save बटन खुद दबाएँ और Confirm Step करें या '🖼 Import Images' चुनें।"
                 );
+            }
+
+            if (nativeRecovery) {
+                projectRepository.updateWorkflowArtifacts(projectId,current->{
+                    JSONObject pending=current.optJSONObject("metaAiPendingDownload");
+                    if (pending!=null && pending.optInt("sceneIndex",-1)==downloadIndex
+                        && pending.optLong("createdAtMs",-1L)==createdNowMs)
+                        pending.put("dispatchState","CLICK_ACKNOWLEDGED");
+                });
             }
 
             // Verify post-click UI/notification so an accidental Share sheet or wrong screen
@@ -1497,11 +1568,7 @@ public class MetaAiStepAutomation {
                     : "CLICK_DISPATCHED_POLLING_MEDIASTORE";
             }
 
-            final int downloadIndex = nextPromptIndex;
-            final int currentDownloadRetrySnapshot = persistedDownloadRetryCount;
-            final int currentRecoverySnapshot = persistedRecoveryCount;
-            final long createdNowMs = System.currentTimeMillis();
-            if (!projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            if (!nativeRecovery && !projectRepository.updateWorkflowArtifacts(projectId, current -> {
                 JSONObject checkpoint = new JSONObject();
                 checkpoint.put("sceneIndex", downloadIndex);
                 checkpoint.put("sceneNumber", downloadIndex + 1);
@@ -1512,6 +1579,7 @@ public class MetaAiStepAutomation {
                 checkpoint.put("existingIds", ids);
                 checkpoint.put("baseline", baseline.toJson());
                 checkpoint.put("createdAtMs", createdNowMs);
+                checkpoint.put("dispatchState","CLICK_ACKNOWLEDGED");
                 checkpoint.put("clickedLabel", diag.clickedButtonLabel);
                 checkpoint.put("clickedResourceId", diag.clickedResourceId);
                 checkpoint.put("downloadRetryCount", currentDownloadRetrySnapshot);
@@ -1855,7 +1923,7 @@ public class MetaAiStepAutomation {
             ImageVerificationSummary verifiedSummary = verifyPersistedImages(projectRepository, artifactVerifier, projectId, freshArtifacts);
 
             if (importResult.updated && importResult.importedCount > 0
-                && verifiedSummary.verifiedCount > 0 && verifiedSummary.allValid) {
+                && verifiedSummary.verifiedCount == nextPromptIndex+1 && verifiedSummary.allValid) {
                 final int verifiedPromptIndex = nextPromptIndex;
                 final int completedPromptCount = verifiedPromptIndex + 1;
                 boolean cursorSaved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
@@ -2452,6 +2520,7 @@ public class MetaAiStepAutomation {
         String summary = "scene=" + (nextPromptIndex + 1)
             + " pendingIdx=" + pendingIndex + (pendingMatches ? "(MATCH)" : stalePendingEarlier ? "(STALE_OLD)" : stalePendingMismatch ? "(MISMATCH)" : "")
             + " attemptIdx=" + attemptIndex + (attempt == null ? "(NONE)" : attemptMatchesCurrent ? "(MATCH)" : staleAttemptEarlier ? "(STALE_OLD)" : "(MISMATCH)")
+            + " dispatch=" + (attempt==null?"NONE":attempt.optString("dispatchState","LEGACY_UNCERTAIN"))
             + " retry=" + (attempt != null && attempt.optBoolean("visualRetryAttempted", false))
             + " sceneCp=" + (sceneCp.isEmpty() ? "NONE" : sceneCp);
         return new CheckpointAudit(
@@ -2889,9 +2958,7 @@ public class MetaAiStepAutomation {
         emitEvent(diagnosticsListener, diag, EVENT_SEND_CLICK_ATTEMPTED, currentSceneNumber,
             CHECKPOINT_SEND_ATTEMPTED, "COMPOSER_READY", "IDLE", verifiedCount,
             "", preferGestureFallback ? "Dispatch verified gesture fallback" : "Dispatch verified single Send retry");
-        ActionOutcome retryResult = (preferGestureFallback || "MetaAiVisualSend".equals(hit.className))
-            ? driver.tapAt((hit.left+hit.right)/2f,(hit.top+hit.bottom)/2f,"meta_ai")
-            : clickResolvedSendButton(hit);
+        ActionOutcome retryResult = driver.dispatchNativeMetaAiSend(prompt,hit,preferGestureFallback || "MetaAiVisualSend".equals(hit.className));
         if (retryResult.ok) {
             emitEvent(diagnosticsListener, diag, EVENT_SEND_GESTURE_COMPLETED, currentSceneNumber,
                 CHECKPOINT_SEND_ATTEMPTED, "SENDING", "IDLE", verifiedCount,
@@ -3010,8 +3077,41 @@ public class MetaAiStepAutomation {
         return projectRepository.updateWorkflowArtifacts(projectId, current -> {
             current.remove(NATIVE_RETRY_AUTHORIZATION);
             current.put("metaAiSendAttempt", new JSONObject().put("sceneIndex", index)
-                .put("prompt", prompt).put("createdAtMs", System.currentTimeMillis()));
+                .put("prompt", prompt).put("createdAtMs", System.currentTimeMillis())
+                .put("dispatchState","PREPARED"));
             upsertSceneCheckpointLocked(current, index + 1, CHECKPOINT_SEND_ATTEMPTED);
+        });
+    }
+
+    /** PREPARED is a durable reservation. Only definite pre-dispatch failure can release it. */
+    static boolean isPreparedNativeSend(JSONObject attempt,int index,String prompt) {
+        return attempt!=null && attempt.optInt("sceneIndex",-1)==index
+            && "PREPARED".equals(attempt.optString("dispatchState"))
+            && !normalizePromptForMatch(prompt).isEmpty()
+            && normalizePromptForMatch(prompt).equals(normalizePromptForMatch(readAttemptPrompt(attempt)));
+    }
+
+    private boolean clearUndispatchedNativeSend(String projectId,int index,String prompt) {
+        final java.util.concurrent.atomic.AtomicBoolean cleared=new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean saved=projectRepository.updateWorkflowArtifacts(projectId,current->{
+            if (isPreparedNativeSend(current.optJSONObject("metaAiSendAttempt"),index,prompt)
+                && current.optInt("metaAiPendingPromptIndex",-1)<0
+                && current.optJSONObject("metaAiPendingDownload")==null) {
+                current.remove("metaAiSendAttempt");
+                upsertSceneCheckpointLocked(current,index+1,CHECKPOINT_PROMPT_PENDING);
+                cleared.set(true);
+            }
+        });
+        return saved && cleared.get();
+    }
+
+    private void markNativeSendDispatched(String projectId,int index,String prompt) {
+        projectRepository.updateWorkflowArtifacts(projectId,current->{
+            JSONObject attempt=current.optJSONObject("metaAiSendAttempt");
+            if (isPreparedNativeSend(attempt,index,prompt)) {
+                attempt.put("dispatchState","GESTURE_COMPLETED");
+                attempt.put("dispatchedAtMs",System.currentTimeMillis());
+            }
         });
     }
 
@@ -3416,6 +3516,8 @@ public class MetaAiStepAutomation {
             if (entry == null) {
                 return new ImageVerificationSummary(verifiedCount, false, "Invalid image artifact record.");
             }
+            if (entry.has("sceneNumber") && entry.optInt("sceneNumber",-1)!=i+1)
+                return new ImageVerificationSummary(verifiedCount,false,"Image scene order mismatch at "+(i+1));
             String path = entry.optString("relativePath", entry.optString("filePath", ""));
             String expectedSha = entry.optString("sha256", "");
             File resolved = projectRepository.resolveArtifactFile(projectId, path);

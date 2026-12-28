@@ -96,6 +96,30 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome setNativeMetaAiComposer(UiElementInfo composer,String expectedPrompt) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref=new AtomicReference<>();
+        JarvisAccessibilityService.setNativeMetaAiComposer(appContext,composer,expectedPrompt,res->{
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(),false);
+    }
+
+    @Override
+    public ActionOutcome dispatchNativeMetaAiSend(String expectedPrompt,UiElementInfo send,boolean preferGesture) {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref=new AtomicReference<>();
+        JarvisAccessibilityService.dispatchNativeMetaAiSend(appContext,expectedPrompt,res->{
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(),false);
+    }
+
+    @Override
     public ActionOutcome findMetaAiVisualSend(String expectedPrompt) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
         CountDownLatch latch = new CountDownLatch(1);
@@ -565,7 +589,16 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
             }
             last = inspectScreen(targetAlias);
             if (last.ok) {
-                return last;
+                // A successful package inspection during splash/Compose mounting
+                // does not prove the actual native chat screen is ready.
+                boolean nativeMeta="meta_ai".equalsIgnoreCase(targetAlias)
+                    && "com.facebook.stella".equals(last.targetPackage);
+                if (!nativeMeta || MetaAiViewerControls.chatComposer(last.elements)!=null
+                    || MetaAiViewerControls.isViewer(last.elements)
+                    || MetaAiSourcePolicy.isQuotaExhausted(last.elements)
+                    || UiCheckHelper.containsLoginOrCaptcha(last.elements)
+                    || !UiCheckHelper.detectBlockingErrorText(last.elements).isEmpty()
+                    || UiCheckHelper.isGenerationStillInProgress(last.elements)) return last;
             }
             try {
                 Thread.sleep(POLL_INTERVAL_MS);
@@ -1036,7 +1069,8 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
                 obj.optBoolean("canScrollForward", false),
                 FlowPromptReadback.fromJson(obj), obj.optBoolean("flowSelected", false),
                 obj.optBoolean("flowChecked", false), obj.optString("flowControlState", ""),
-                MetaAiMessageReadback.fromJson(obj), obj.optBoolean("metaAiComposerHasText",false)
+                MetaAiMessageReadback.fromJson(obj), obj.optBoolean("metaAiComposerHasText",false),
+                obj.optBoolean("metaAiFocusedEditor",false)
             ));
         }
         return list;

@@ -205,6 +205,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         INVALID_ARGUMENT,
         ACTION_FAILED,
         UNSUPPORTED_ON_API_LEVEL,
+        META_AI_SEND_NOT_DISPATCHED,
         SECURITY_REJECTED
     }
 
@@ -4177,6 +4178,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                         String safeLabel=MetaAiViewerControls.nativeComposerInspectionHint(value,hint,showingHint);
                                         if (!safeLabel.isEmpty()) hintText=safeLabel;
                                         item.put("metaAiComposerHasText",!empty);
+                                        item.put("metaAiFocusedEditor",node.isFocused());
                                         // Private workflow inspection: verify the exact draft without disclosing editable text.
                                         String identity=(viewId+" "+hintText+" "+contentDesc).toLowerCase(Locale.ROOT);
                                         if (!empty && !node.isPassword() && !identity.contains("search")) {
@@ -4223,12 +4225,93 @@ public class JarvisAccessibilityService extends AccessibilityService {
             safeRecycle(root);
         }
 
+        if (includeNativeMetaAiReadback && "com.facebook.stella".equals(pkg)
+            && !isAutomationOperationCancelled()) enrichNativeMetaAiPlaceholder(elements);
         Log.i(TAG, "Inspected UI structure count=" + elements.length());
         return ActionResult.successWithElements(
             "Inspected " + elements.length() + " non-sensitive visible UI elements.",
             pkg,
             elements
         );
+    }
+
+    /** Read ONLY the allowlisted placeholder inside a unique empty native editor.
+     * No OCR text, screenshot or other application content is retained. */
+    private void enrichNativeMetaAiPlaceholder(JSONArray elements) {
+        if (Build.VERSION.SDK_INT<30) return;
+        List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(elements);
+        if (!nativeMetaAiEditorScreen(nodes)) return;
+        AutomationDriver.UiElementInfo editor=MetaAiViewerControls.anonymousEmptyNativeEditor(nodes);
+        if (editor==null) return;
+        Bitmap shot=captureEphemeralScreen();
+        if (shot==null) return;
+        Bitmap crop=null;
+        com.google.mlkit.vision.text.TextRecognizer recognizer=null;
+        com.google.android.gms.tasks.Task<com.google.mlkit.vision.text.Text> task=null;
+        try {
+            android.util.DisplayMetrics dm=new android.util.DisplayMetrics();
+            WindowManager wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
+            if (wm==null) return;
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            if (dm.widthPixels<=0 || dm.heightPixels<=0
+                || Math.abs((double)dm.widthPixels/dm.heightPixels-(double)shot.getWidth()/shot.getHeight())>.03) return;
+            float sx=(float)shot.getWidth()/dm.widthPixels, sy=(float)shot.getHeight()/dm.heightPixels;
+            int l=Math.max(0,Math.round(editor.left*sx)),t=Math.max(0,Math.round(editor.top*sy));
+            int r=Math.min(shot.getWidth(),Math.round(editor.right*sx)),b=Math.min(shot.getHeight(),Math.round(editor.bottom*sy));
+            if (r-l<50 || b-t<20) return;
+            crop=Bitmap.createBitmap(shot,l,t,r-l,b-t);
+            recognizer=com.google.mlkit.vision.text.TextRecognition.getClient(
+                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+            task=recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(crop,0));
+            com.google.mlkit.vision.text.Text result=com.google.android.gms.tasks.Tasks.await(task,2800L,TimeUnit.MILLISECONDS);
+            String label="";
+            for (com.google.mlkit.vision.text.Text.TextBlock block:result.getTextBlocks()) {
+                for (com.google.mlkit.vision.text.Text.Line line:block.getLines()) {
+                    String match=MetaAiViewerControls.nativePlaceholderLabel(line.getText());
+                    if (match.isEmpty()) continue;
+                    if (!label.isEmpty() && !label.equals(match)) return;
+                    label=match;
+                }
+            }
+            if (label.isEmpty() || isAutomationOperationCancelled()) return;
+            WindowValidation live=validateActiveTargetWindow("meta_ai");
+            AccessibilityNodeInfo node=null;
+            try {
+                if (!live.ok || !"com.facebook.stella".equals(live.packageName)) return;
+                node=findNativeMetaAiEditor(live.root,editor);
+                if (node==null || nativeMetaAiNodeHasText(node)) return;
+                for (int i=0;i<elements.length();i++) {
+                    JSONObject e=elements.optJSONObject(i);
+                    if (e!=null && e.optBoolean("editable",false)
+                        && e.optInt("left")==editor.left && e.optInt("top")==editor.top
+                        && e.optInt("right")==editor.right && e.optInt("bottom")==editor.bottom) {
+                        e.put("hintText",label);
+                        break;
+                    }
+                }
+            } finally {
+                if (node!=live.root) safeRecycle(node);
+                safeRecycle(live.root);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // No inferred identity on OCR failure.
+        } finally {
+            final Bitmap image=crop, original=shot;
+            final com.google.mlkit.vision.text.TextRecognizer client=recognizer;
+            if (task!=null && !task.isComplete()) {
+                task.addOnCompleteListener(Runnable::run,done->{
+                    if (client!=null) client.close();
+                    if (image!=null && image!=original) image.recycle();
+                    original.recycle();
+                });
+            } else {
+                if (client!=null) client.close();
+                if (image!=null && image!=original) image.recycle();
+                original.recycle();
+            }
+        }
     }
 
     private static final class CaptureTraversalState {
@@ -4816,6 +4899,205 @@ public class JarvisAccessibilityService extends AccessibilityService {
             "Element was found but no enabled clickable container was available.",
             pkg
         );
+    }
+
+    /** Workflow-only native Meta AI mutations; no sanitized selector is used. */
+    static void setNativeMetaAiComposer(Context context,AutomationDriver.UiElementInfo composer,
+                                         String expected,ActionCallback callback) {
+        runWorkerTask(context,callback,service->service.performSetNativeMetaAiComposer(composer,expected));
+    }
+
+    static void dispatchNativeMetaAiSend(Context context,String expected,ActionCallback callback) {
+        runWorkerTask(context,callback,service->service.performDispatchNativeMetaAiSend(expected));
+    }
+
+    private static boolean nativeMetaAiEditorScreen(List<AutomationDriver.UiElementInfo> nodes) {
+        return nodes!=null && !nodes.isEmpty() && !MetaAiViewerControls.isViewer(nodes)
+            && !UiCheckHelper.containsLoginOrCaptcha(nodes) && !MetaAiSourcePolicy.isQuotaExhausted(nodes)
+            && !UiCheckHelper.isGenerationStillInProgress(nodes)
+            && UiCheckHelper.detectBlockingErrorText(nodes).isEmpty();
+    }
+
+    private static boolean nativeMetaAiNodeHasText(AccessibilityNodeInfo node) {
+        CharSequence hint=Build.VERSION.SDK_INT>=26?node.getHintText():null;
+        return MetaAiViewerControls.nativeComposerHasText(node.getText(),hint,
+            Build.VERSION.SDK_INT>=26 && node.isShowingHintText());
+    }
+
+    private static boolean nativeMetaAiNodeMatches(AccessibilityNodeInfo node,String expected) {
+        if (!nativeMetaAiNodeHasText(node)) return false;
+        MetaAiMessageReadback r=MetaAiMessageReadback.capture(node.getText(),null);
+        return r!=null && r.matchesExact(expected);
+    }
+
+    private boolean nativeMetaAiNodeIsTarget(AccessibilityNodeInfo node,AutomationDriver.UiElementInfo editor) {
+        if (node==null || !node.isEditable() || !node.isEnabled() || !node.isVisibleToUser()
+            || !"com.facebook.stella".equals(safeString(node.getPackageName())) || isSensitiveNode(node)) return false;
+        String identity=(safeString(node.getViewIdResourceName())+" "+safeString(node.getContentDescription())+" "
+            +(Build.VERSION.SDK_INT>=26?safeString(node.getHintText()):"")).toLowerCase(Locale.ROOT);
+        if (identity.contains("search") || identity.contains("password") || identity.contains("email")
+            || identity.contains("username") || identity.contains("phone number") || identity.contains("captcha")
+            || identity.contains("describe your changes") || identity.contains("describe changes")) return false;
+        Rect b=new Rect();node.getBoundsInScreen(b);
+        return Math.abs(b.left-editor.left)<=12 && Math.abs(b.top-editor.top)<=12
+            && Math.abs(b.right-editor.right)<=12 && Math.abs(b.bottom-editor.bottom)<=12;
+    }
+
+    /** Re-resolve the live virtual editor by verified bounds instead of truncated hints.
+     * A focused node wins only when it matches that editor; ambiguous matches fail closed. */
+    private AccessibilityNodeInfo findNativeMetaAiEditor(AccessibilityNodeInfo root,AutomationDriver.UiElementInfo editor) {
+        if (root==null || !MetaAiViewerControls.isSafeNativeEditor(editor)) return null;
+        AccessibilityNodeInfo focused=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (nativeMetaAiNodeIsTarget(focused,editor)) return focused;
+        if (focused!=root) safeRecycle(focused);
+        AccessibilityNodeInfo match=null;
+        ArrayDeque<AccessibilityNodeInfo> queue=new ArrayDeque<>();
+        queue.add(root);
+        try {
+            while (!queue.isEmpty()) {
+                AccessibilityNodeInfo n=queue.poll();
+                if (n==null) continue;
+                boolean retained=false;
+                try {
+                    if (nativeMetaAiNodeIsTarget(n,editor)) {
+                        if (match!=null) {
+                            if (match!=root) safeRecycle(match);
+                            return null;
+                        }
+                        match=n;
+                        retained=true;
+                    }
+                    for (int i=0;i<n.getChildCount();i++) {
+                        AccessibilityNodeInfo child=n.getChild(i);
+                        if (child!=null) queue.add(child);
+                    }
+                } finally {
+                    if (n!=root && !retained) safeRecycle(n);
+                }
+            }
+            return match;
+        } finally {
+            while (!queue.isEmpty()) {
+                AccessibilityNodeInfo n=queue.poll();
+                if (n!=root) safeRecycle(n);
+            }
+        }
+    }
+
+    private ActionResult performSetNativeMetaAiComposer(AutomationDriver.UiElementInfo requested,String expected) {
+        final String pkg="com.facebook.stella";
+        if (requested==null || expected==null || expected.trim().length()<18)
+            return ActionResult.error(ResultCode.INVALID_ARGUMENT,"Invalid native scene prompt.",pkg);
+        boolean focusRequested=false;
+        for (int attempt=0;attempt<3 && !isAutomationOperationCancelled();attempt++) {
+            ActionResult inspection=performInspectVisibleElements("meta_ai",false,true);
+            if (!inspection.ok) return inspection;
+            List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(inspection.elements);
+            if (!pkg.equals(inspection.targetPackage) || !nativeMetaAiEditorScreen(nodes))
+                return ActionResult.error(ResultCode.ACTION_FAILED,"Native Meta AI composer screen not ready.",pkg);
+            AutomationDriver.UiElementInfo editor=MetaAiViewerControls.chatComposer(nodes);
+            if (!MetaAiViewerControls.isSafeNativeEditor(editor))
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Native Meta AI editor unavailable.",pkg);
+            if (MetaAiViewerControls.verifiedComposerDraft(nodes,expected,true)!=null)
+                return ActionResult.success("Exact native draft already verified.",pkg,"native_draft");
+            if (editor.metaAiComposerHasText || MetaAiViewerControls.nativeComposerIdentity(nodes,editor).isEmpty())
+                return ActionResult.error(ResultCode.ACTION_FAILED,"Native editor identity/draft not verified; untouched.",pkg);
+            WindowValidation live=validateActiveTargetWindow("meta_ai");
+            AccessibilityNodeInfo node=null;
+            boolean wrote=false;
+            try {
+                if (!live.ok) return live.errorResult;
+                if (!pkg.equals(live.packageName)) return ActionResult.error(ResultCode.TARGET_APP_UNAVAILABLE,"Native Meta AI changed.",live.packageName);
+                node=findNativeMetaAiEditor(live.root,editor);
+                if (node==null || !node.refresh()) continue;
+                if (nativeMetaAiNodeMatches(node,expected))
+                    return ActionResult.success("Exact native draft verified.",pkg,"native_draft");
+                if (nativeMetaAiNodeHasText(node))
+                    return ActionResult.error(ResultCode.ACTION_FAILED,"Different native draft; untouched.",pkg);
+                if (isAutomationOperationCancelled()) return automationCancelledResult(pkg);
+                if (!focusRequested && !node.isFocused()) {
+                    if (node.isClickable()) node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    else if (node.isFocusable()) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    focusRequested=true;
+                } else {
+                    Bundle args=new Bundle();
+                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,expected);
+                    wrote=node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
+                }
+            } finally {
+                if (node!=live.root) safeRecycle(node);
+                safeRecycle(live.root);
+            }
+            // Focus or typing may replace a Compose node. Acquire a fresh editor before retrying.
+            sleepQuietly(wrote?350L:240L);
+        }
+        ActionResult readback=performInspectVisibleElements("meta_ai",false,true);
+        if (readback.ok && pkg.equals(readback.targetPackage)
+            && MetaAiViewerControls.verifiedComposerDraft(AccessibilityAutomationDriver.toElementsList(readback.elements),expected,true)!=null)
+            return ActionResult.success("Exact native draft verified after rebind.",pkg,"native_draft");
+        return ActionResult.error(ResultCode.ACTION_FAILED,"Native editor text readback did not match.",pkg);
+    }
+
+    /** Re-detect the exact draft and live Send geometry immediately before dispatch.
+     * A lost callback stays indeterminate, so the caller preserves duplicate-send protection. */
+    private ActionResult performDispatchNativeMetaAiSend(String expected) {
+        final String pkg="com.facebook.stella";
+        final ResultCode noDispatch=ResultCode.META_AI_SEND_NOT_DISPATCHED;
+        if (Build.VERSION.SDK_INT<24 || isAutomationOperationCancelled())
+            return ActionResult.error(noDispatch,"Send not dispatched.",pkg);
+        ActionResult before=performInspectVisibleElements("meta_ai",false,true);
+        if (!before.ok || !pkg.equals(before.targetPackage))
+            return ActionResult.error(noDispatch,"Native window not ready; no Send.",pkg);
+        List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(before.elements);
+        AutomationDriver.UiElementInfo draft=MetaAiViewerControls.verifiedComposerDraft(nodes,expected,true);
+        if (draft==null || !nativeMetaAiEditorScreen(nodes))
+            return ActionResult.error(noDispatch,"Exact draft not verified; no Send.",pkg);
+        ActionResult visual=performFindMetaAiVisualSend(expected);
+        AutomationDriver.UiElementInfo hit=null;
+        if (visual.ok && pkg.equals(visual.targetPackage)) {
+            List<AutomationDriver.UiElementInfo> hits=AccessibilityAutomationDriver.toElementsList(visual.elements);
+            if (hits.size()==1 && MetaAiViewerControls.hasBounds(hits.get(0))) hit=hits.get(0);
+        }
+        ActionResult live=performInspectVisibleElements("meta_ai",false,true);
+        if (!live.ok || !pkg.equals(live.targetPackage))
+            return ActionResult.error(noDispatch,"Native window changed; no Send.",pkg);
+        nodes=AccessibilityAutomationDriver.toElementsList(live.elements);
+        AutomationDriver.UiElementInfo current=MetaAiViewerControls.verifiedComposerDraft(nodes,expected,true);
+        if (current==null || !nativeMetaAiEditorScreen(nodes)
+            || !MetaAiViewerControls.sameComposerGeometry(draft,current))
+            return ActionResult.error(noDispatch,"Draft/keyboard moved; no Send.",pkg);
+        if (hit==null) hit=MetaAiViewerControls.explicitComposerSend(nodes,current);
+        if (!MetaAiViewerControls.hasBounds(hit) || hit.bottom>=inputMethodTopOnScreen()
+            || isAutomationOperationCancelled()) return ActionResult.error(noDispatch,"Send control unavailable above keyboard.",pkg);
+        float x=(hit.left+hit.right)/2f,y=(hit.top+hit.bottom)/2f;
+        WindowValidation window=validateActiveTargetWindow("meta_ai");
+        try {
+            if (!window.ok || !pkg.equals(window.packageName) || y>=inputMethodTopOnScreen()
+                || isAutomationOperationCancelled()) return ActionResult.error(noDispatch,"Native window/IME changed; no Send.",pkg);
+            Rect bounds=new Rect();window.root.getBoundsInScreen(bounds);
+            if (!bounds.contains((int)x,(int)y)) return ActionResult.error(noDispatch,"Send outside live window.",pkg);
+            AccessibilityNodeInfo n=findNativeMetaAiEditor(window.root,current);
+            try {
+                if (n==null || !nativeMetaAiNodeMatches(n,expected))
+                    return ActionResult.error(noDispatch,"Draft changed immediately before Send.",pkg);
+            } finally {if (n!=window.root) safeRecycle(n);}
+        } finally {safeRecycle(window.root);}
+        if (isAutomationOperationCancelled()) return ActionResult.error(noDispatch,"Send cancelled before dispatch.",pkg);
+        Path path=new Path();path.moveTo(x,y);
+        GestureDescription gesture=new GestureDescription.Builder().addStroke(
+            new GestureDescription.StrokeDescription(path,0,70L)).build();
+        CountDownLatch complete=new CountDownLatch(1);
+        AtomicReference<Boolean> outcome=new AtomicReference<>(null);
+        boolean dispatched=dispatchGesture(gesture,new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription g) {outcome.set(true);complete.countDown();}
+            @Override public void onCancelled(GestureDescription g) {outcome.set(false);complete.countDown();}
+        },getMainHandler());
+        if (!dispatched) return ActionResult.error(noDispatch,"Android rejected Send dispatch.",pkg);
+        try {
+            if (complete.await(2500L,TimeUnit.MILLISECONDS) && Boolean.TRUE.equals(outcome.get()))
+                return ActionResult.success("Native Send gesture completed; verify submission.",pkg,"native_send_gesture");
+        } catch (InterruptedException e) {Thread.currentThread().interrupt();}
+        return ActionResult.error(ResultCode.ACTION_FAILED,"Native Send dispatch outcome uncertain; do not blindly resend.",pkg);
     }
 
     private ActionResult performSetText(

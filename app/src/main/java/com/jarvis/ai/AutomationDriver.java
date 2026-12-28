@@ -32,6 +32,7 @@ public interface AutomationDriver {
         final String flowControlState;
         final MetaAiMessageReadback metaAiMessageReadback;
         final boolean metaAiComposerHasText;
+        final boolean metaAiFocusedEditor;
 
         public UiElementInfo(
             String viewId,
@@ -134,8 +135,21 @@ public interface AutomationDriver {
             FlowPromptReadback flowPromptReadback, boolean flowSelected, boolean flowChecked, String flowControlState,
             MetaAiMessageReadback metaAiMessageReadback, boolean metaAiComposerHasText
         ) {
+            this(viewId,className,contentDesc,text,hintText,clickable,editable,scrollable,enabled,
+                left,top,right,bottom,canScrollForward,flowPromptReadback,flowSelected,flowChecked,
+                flowControlState,metaAiMessageReadback,metaAiComposerHasText,false);
+        }
+
+        UiElementInfo(
+            String viewId, String className, String contentDesc, String text, String hintText,
+            boolean clickable, boolean editable, boolean scrollable, boolean enabled,
+            int left, int top, int right, int bottom, boolean canScrollForward,
+            FlowPromptReadback flowPromptReadback, boolean flowSelected, boolean flowChecked, String flowControlState,
+            MetaAiMessageReadback metaAiMessageReadback, boolean metaAiComposerHasText, boolean metaAiFocusedEditor
+        ) {
             this.metaAiMessageReadback=metaAiMessageReadback;
             this.metaAiComposerHasText=metaAiComposerHasText;
+            this.metaAiFocusedEditor=metaAiFocusedEditor;
             this.flowPromptReadback = flowPromptReadback;
             this.flowSelected = flowSelected;
             this.flowChecked = flowChecked;
@@ -334,6 +348,22 @@ public interface AutomationDriver {
 
     default ActionOutcome findChatGptVisualBottom() {
         return ActionOutcome.error("UNSUPPORTED_ON_API_LEVEL", "Visual bottom recognition unavailable.", "com.openai.chatgpt");
+    }
+
+    /** Native workflow-only actions; production re-resolves the verified live editor/Send control. */
+    default ActionOutcome setNativeMetaAiComposer(UiElementInfo composer, String expectedPrompt) {
+        return setText(composer.viewId, composer.contentDesc,
+            UiCheckHelper.resolveInputSelectorText(composer), expectedPrompt, "meta_ai");
+    }
+
+    default ActionOutcome dispatchNativeMetaAiSend(String expectedPrompt, UiElementInfo send) {
+        return dispatchNativeMetaAiSend(expectedPrompt,send,false);
+    }
+
+    default ActionOutcome dispatchNativeMetaAiSend(String expectedPrompt, UiElementInfo send, boolean preferGesture) {
+        if (preferGesture || (send.viewId.isEmpty() && send.contentDesc.isEmpty() && send.text.isEmpty()))
+            return tapAt((send.left+send.right)/2f,(send.top+send.bottom)/2f,"meta_ai");
+        return click(send.viewId,send.contentDesc,send.text,"meta_ai");
     }
 
     default ActionOutcome findMetaAiVisualSend(String expectedPrompt) {

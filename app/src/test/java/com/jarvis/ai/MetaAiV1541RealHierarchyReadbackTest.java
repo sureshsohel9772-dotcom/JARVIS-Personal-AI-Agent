@@ -185,6 +185,63 @@ public class MetaAiV1541RealHierarchyReadbackTest {
     }
 
     @Test
+    public void v1542RecoveredImageInNextViewportDownloadsAndAdvancesWithoutResend() throws Exception {
+        String projectId="v1542_cross_viewport";
+        List<String> prompts=build132Prompts();
+        String scene2=prompts.get(1);
+        ProjectRepository repo=new ProjectRepository(tempFolder.newFolder("v1542_cross"));
+        seedProjectWithScene1Verified(repo,projectId,prompts);
+        repo.updateWorkflowArtifacts(projectId,art->{
+            art.put("metaAiSendAttempt",new JSONObject().put("sceneIndex",1).put("promptText",scene2)
+                .put("createdAtMs",1_700_000_000_000L));
+        });
+        String response="The new illustration is ready with all visual elements and clean professional editorial sketch styling.";
+        UiElementInfo history=new UiElementInfo("com.facebook.stella:id/conversation_history_list","android.view.View",
+            "","","",false,false,true,true,0,120,1080,2100);
+        UiElementInfo prompt=new UiElementInfo("","android.view.View",scene2.substring(0,60)+"...","","",
+            false,false,false,true,140,150,940,420,false,null,false,false,"",MetaAiMessageReadback.capture(null,scene2),false);
+        UiElementInfo witness1=new UiElementInfo("","android.view.View",response.substring(0,60)+"...","","",
+            false,false,false,true,40,480,1040,600,false,null,false,false,"",MetaAiMessageReadback.capture(null,response),false);
+        UiElementInfo witness2=new UiElementInfo("","android.view.View",response.substring(0,60)+"...","","",
+            false,false,false,true,40,120,1040,240,false,null,false,false,"",MetaAiMessageReadback.capture(null,response),false);
+        UiElementInfo card=new UiElementInfo("com.facebook.stella:id/conversation_media_item_0_0","android.view.View",
+            "","","",true,false,false,true,60,1100,1020,1780);
+        List<UiElementInfo> first=Arrays.asList(history,prompt,witness1,realReplyComposer());
+        List<UiElementInfo> second=Arrays.asList(history,witness2,card,realReplyComposer());
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("viewer_img","android.widget.ImageView","Generated image","","",true,false,false,true,40,440,1040,1100),
+            new UiElementInfo("dl","android.widget.ImageButton","Download image","Download","",true,false,false,true,820,110,920,210),
+            new UiElementInfo("edit","android.widget.EditText","","","Describe your changes...",true,true,false,true,40,1900,1000,2060));
+        final int[] position={0};
+        final int[] scrolls={0};
+        StubDriver driver=new StubDriver("com.facebook.stella"){
+            @Override public ActionOutcome scrollMetaAiContainerForward(UiElementInfo h,UiElementInfo reply){
+                scrolls[0]++;position[0]=1;return ActionOutcome.success("scroll",pkg);
+            }
+            @Override public ActionOutcome inspectScreen(String targetAlias){
+                return ActionOutcome.inspection("viewport",pkg,position[0]==0?first:position[0]==1?second:viewer);
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String targetAlias){
+                super.tapAt(x,y,targetAlias);
+                if(position[0]==1&&y>=1100&&y<=1780)position[0]=2;
+                return ActionOutcome.success("tap",pkg);
+            }
+        };
+        ArtifactVerifier verifier=validImageVerifier();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(945L,"scene2_v1542.png","v1542-scene2".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,2000L,40L,0L);
+        StepOutcome outcome=auto.execute(projectId,1,d->{});
+        assertEquals("cross viewport should advance: "+outcome.detail,StepOutcome.Type.CONTINUE,outcome.type);
+        assertEquals(1,scrolls[0]);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        JSONObject saved=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(2,saved.getInt("metaAiNextPromptIndex"));
+        assertEquals(2,saved.getJSONArray("generatedImages").length());
+    }
+
+    @Test
     public void genuinelyTruncatedViewDescriptionIsRejectedAndCollapsePromptPreventsToggleLoop()
             throws Exception {
         String projectId = "v1541_real_truncation_rejected";

@@ -64,6 +64,11 @@ final class MetaAiMessageReadback {
         return Math.max(text==null?0:text.length,description==null?0:description.length);
     }
 
+    /** Stable internal fingerprint for distinguishing otherwise identical sanitized viewport previews. */
+    String viewportIdentity() {
+        return (text==null?"":text.length+":"+text.sha)+"|"+(description==null?"":description.length+":"+description.sha);
+    }
+
     boolean sameIdentity(MetaAiMessageReadback other) {
         return other!=null && ((text!=null && (text.same(other.text)||text.same(other.description)))
             || (description!=null && (description.same(other.text)||description.same(other.description))));

@@ -2261,6 +2261,9 @@ public class MetaAiStepAutomation {
     static boolean nativeSubmissionEvidence(List<UiElementInfo> nodes, List<String> prompts, int index) {
         if (MetaAiViewerControls.currentSceneCard(nodes, prompts, index) != null
             || MetaAiViewerControls.exactCurrentPromptAnchor(nodes, prompts, index) != null) return true;
+        UiElementInfo exactEarlier = MetaAiViewerControls.exactCurrentTurnAnchor(nodes, prompts, index);
+        if (exactEarlier != null && exactEarlier.metaAiMessageReadback != null
+            && exactEarlier.metaAiMessageReadback.matchesExact(prompts.get(index))) return true;
         UiElementInfo anchor = MetaAiViewerControls.uniquePromptAnchor(nodes, prompts, index, Integer.MAX_VALUE);
         UiElementInfo composer = MetaAiViewerControls.chatComposer(nodes);
         if (anchor == null || composer == null) return false;
@@ -2450,7 +2453,9 @@ public class MetaAiStepAutomation {
         boolean sought = false;
         if (allowSeek && safeNativeScreen(screen) && !driver.isKeyboardVisible()
             && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
-            for (int i = 0; i < 4 && !Thread.currentThread().isInterrupted(); i++) {
+            java.util.HashSet<String> visited = new java.util.HashSet<>();
+            boolean preferForward=false;
+            for (int i = 0; i < 8 && !Thread.currentThread().isInterrupted(); i++) {
                 // Do not scroll past a fully verified outgoing turn during resume.
                 // Its response may be outside the current viewport.
                 if (MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements, prompts, index) != null) {
@@ -2461,21 +2466,31 @@ public class MetaAiStepAutomation {
                 }
                 UiElementInfo historyList = MetaAiViewerControls.findConversationHistoryList(screen.elements);
                 UiElementInfo composer = MetaAiViewerControls.chatComposer(screen.elements);
-                boolean canSeek = MetaAiViewerControls.canSeekPreviousPrompt(screen.elements, prompts)
-                    || (historyList != null && composer != null
-                        && MetaAiViewerControls.latestScenePrompt(screen.elements, prompts) == null);
-                if (!canSeek) break;
+                UiElementInfo latest = MetaAiViewerControls.latestScenePrompt(screen.elements,prompts);
+                int knownIndex=MetaAiViewerControls.exactKnownSceneIndex(latest,prompts);
+                // Earlier exact turn: seek forward. Newer exact turn: seek backward.
+                // A shared prefix is only a candidate for expansion, never proof.
+                boolean forward=historyList!=null && (knownIndex>=0?knownIndex<index:preferForward);
+                preferForward=forward;
+                boolean canSeek=MetaAiViewerControls.canSeekPreviousPrompt(screen.elements,prompts)
+                    || (historyList!=null && composer!=null
+                        && (latest==null || (knownIndex>=0 && knownIndex!=index)));
+                if (!canSeek || composer==null || hasNonPlaceholderComposerText(composer)
+                    || MetaAiViewerControls.isViewer(screen.elements)) break;
                 String beforeSig = screenStructureSignature(screen.elements);
+                if (!visited.add(beforeSig)) break;
                 sought = true;
                 String containerDesc = historyList != null
                     ? historyList.viewId + "[" + historyList.left + "," + historyList.top + "," + historyList.right + "," + historyList.bottom + "]"
                     : "default_viewport";
                 emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_STARTED, currentSceneNumber,
                     checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
-                    "attempt=" + (i + 1) + " container=" + containerDesc);
-                ActionOutcome moved = historyList != null
-                    ? driver.scrollMetaAiContainerBackward(historyList, composer)
-                    : driver.scrollMetaAiToPreviousMessage(composer);
+                    "attempt=" + (i + 1) + " direction="+(forward?"FORWARD":"BACKWARD")+" container=" + containerDesc);
+                ActionOutcome moved = forward
+                    ? driver.scrollMetaAiContainerForward(historyList,composer)
+                    : historyList != null
+                        ? driver.scrollMetaAiContainerBackward(historyList, composer)
+                        : driver.scrollMetaAiToPreviousMessage(composer);
                 if (!moved.ok) {
                     emitEvent(diagnosticsListener, diag, EVENT_PROMPT_SCROLL_COMPLETED, currentSceneNumber,
                         checkpoint, "COMPOSER_CHECK", "IDLE", verifiedCount, "",
@@ -2492,9 +2507,9 @@ public class MetaAiStepAutomation {
             }
         }
         NativeTurnRecovery result = recoverVisibleNativeTurn(
-            screen, prompts, index, allowToggle, needCard,
+            screen, prompts, index, allowToggle, needCard, allowSeek,
             diagnosticsListener, diag, currentSceneNumber, verifiedCount, checkpoint);
-        result.seekAttempted = sought;
+        result.seekAttempted |= sought;
         return result;
     }
 
@@ -2508,7 +2523,7 @@ public class MetaAiStepAutomation {
                 .append(e.left).append(',').append(e.top).append(',').append(e.right).append(',').append(e.bottom).append(':')
                 .append(e.contentDesc).append(':')
                 .append(e.text).append(':')
-                .append(e.metaAiMessageReadback != null ? e.metaAiMessageReadback.length() : 0)
+                .append(e.metaAiMessageReadback != null ? e.metaAiMessageReadback.viewportIdentity() : "")
                 .append(';');
         }
         return Integer.toHexString(sb.toString().hashCode()) + ":" + sb.length();
@@ -2516,12 +2531,13 @@ public class MetaAiStepAutomation {
 
     private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
                                                           int index, boolean allowToggle, boolean needCard) {
-        return recoverVisibleNativeTurn(screen, prompts, index, allowToggle, needCard,
+        return recoverVisibleNativeTurn(screen, prompts, index, allowToggle, needCard, true,
             null, null, index + 1, 0, CHECKPOINT_SEND_ATTEMPTED);
     }
 
     private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
                                                           int index, boolean allowToggle, boolean needCard,
+                                                           boolean allowCrossViewport,
                                                           DiagnosticsListener diagnosticsListener, LiveDiagnostics diag,
                                                           int currentSceneNumber, int verifiedCount, String checkpoint) {
         if (!safeNativeScreen(screen) || Thread.currentThread().isInterrupted()) {
@@ -2661,6 +2677,21 @@ public class MetaAiStepAutomation {
                 && visual.elements.get(0).top>=exact.bottom
                 && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(screen.elements,prompts,exact))
                 return new NativeTurnRecovery(screen,true,visual.elements.get(0),toggled);
+        }
+        // Recovery V2: carry the full prompt identity across overlapping viewports.
+        if (allowCrossViewport && exact!=null && exact.metaAiMessageReadback!=null
+            && MetaAiViewerControls.findConversationHistoryList(screen.elements)!=null
+            && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            MetaAiRecoveryEngineV2.Result cross=MetaAiRecoveryEngineV2.recover(
+                driver,screen,prompts,index,this::refreshNativeScreen);
+            if(cross.attempted || cross.card!=null) {
+                emitEvent(diagnosticsListener,diag,"CROSS_VIEWPORT_RECOVERY_V2",currentSceneNumber,
+                    checkpoint,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",cross.status);
+                NativeTurnRecovery result=new NativeTurnRecovery(cross.screen,true,cross.card,toggled);
+                result.seekAttempted=cross.attempted;
+                result.expansionResult=cross.status;
+                return result;
+            }
         }
         // A full expanded prompt may push its image below the viewport. Collapse the
         // exact same verified bubble, then bind the card to that continuous UI transaction.
@@ -2994,7 +3025,9 @@ public class MetaAiStepAutomation {
             if (requireCurrentCard && (!openedVerifiedCard || MetaAiViewerControls.chatComposer(inspect.elements) != null)) {
                 // Dismiss the IME and expand a collapsed prompt when needed. Only a full
                 // unique match, or the same proved bubble in this transaction, can authorize the image.
-                NativeTurnRecovery nativeTurn = recoverNativeTurn(inspect,prompts,promptIndex,nativeToggleAttempts<2,true,!nativeSeekAttempted);
+                NativeTurnRecovery nativeTurn = recoverNativeTurn(inspect,prompts,promptIndex,
+                    nativeToggleAttempts<2,true,!nativeSeekAttempted,diagnosticsListener,diag,
+                    currentSceneNumber,verifiedCount,CHECKPOINT_DOWNLOAD_PENDING);
                 if (nativeTurn.toggleAttempted) nativeToggleAttempts++;
                 nativeSeekAttempted |= nativeTurn.seekAttempted;
                 inspect = nativeTurn.screen;
@@ -3021,7 +3054,7 @@ public class MetaAiStepAutomation {
                 }
                 lastRecoveryDetail="ExactTurn="+(exactTurn!=null)+" | Card="+(card!=null)
                     +" | Viewer="+MetaAiViewerControls.isViewer(inspect.elements)
-                    +" | ToggleAttempts="+nativeToggleAttempts+" | Visual="+imageProbe;
+                    +" | ToggleAttempts="+nativeToggleAttempts+" | RecoveryV2="+nativeTurn.expansionResult+" | Visual="+imageProbe;
                 emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_DOWNLOAD_PENDING,
                     "DETECTING_CURRENT_SCENE_IMAGE","READY","SEARCHING_CARD",verifiedCount,"",lastRecoveryDetail);
                 if (card != null && imageOpenAttempts < 3

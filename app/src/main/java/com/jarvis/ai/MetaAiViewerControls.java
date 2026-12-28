@@ -384,17 +384,26 @@ final class MetaAiViewerControls {
     static int responseBottom(List<UiElementInfo> nodes,List<String> prompts,UiElementInfo anchor) {
         UiElementInfo composer=chatComposer(nodes);
         if(!hasBounds(composer)||!hasBounds(anchor))return -1;
-        int bottom=composer.top;
+        return responseBoundaryBelow(nodes,prompts,anchor.bottom+12);
+    }
+
+    /** First outgoing turn below a proven response start; used by viewport continuity. */
+    static int responseBoundaryBelow(List<UiElementInfo> nodes,List<String> prompts,int fromY) {
+        UiElementInfo composer=chatComposer(nodes);
+        if(!hasBounds(composer))return -1;
+        UiElementInfo list=findConversationHistoryList(nodes);
+        int bottom=hasBounds(list)?Math.min(composer.top,list.bottom):composer.top;
         int width=composer.right+Math.max(0,composer.left);
         for(UiElementInfo e:nodes)if(hasBounds(e))width=Math.max(width,e.right);
         for(UiElementInfo e:nodes) {
-            if(!hasBounds(e)||!e.enabled||e.editable||e.scrollable||e.top<anchor.bottom+12||e.top>=bottom)continue;
+            if(!hasBounds(e)||!e.enabled||e.editable||e.scrollable||e.top<fromY||e.top>=bottom)continue;
             boolean known=false;
             for(String p:prompts)if(candidatePrompt(e,p)){known=true;break;}
             // Unknown outgoing messages are also boundaries: a right-aligned
             // text bubble OR generic View carrying contentDescription, not icons or artwork.
             boolean outgoing=e.metaAiMessageReadback!=null && width>=320
-                && e.left>=width*.125f && e.right>=width*.76f && verifiedTextLength(e)>=18
+                && e.left>=width*.125f && e.right>=width*.76f
+                && e.left-(width-e.right)>=width*.045f && verifiedTextLength(e)>=18
                 && (e.className.toLowerCase(Locale.ROOT).contains("text")
                     || !e.text.trim().isEmpty()
                     || e.metaAiMessageReadback.hasDescription());
@@ -578,6 +587,44 @@ final class MetaAiViewerControls {
         if (expected == null || expected.length() < 18) return null;
         return uniquePromptAnchor(nodes, java.util.Collections.singletonList(expected), 0, Integer.MAX_VALUE);
     }
+    /** Cross-viewport selection requires a single identified, fully visible media region. */
+    static UiElementInfo uniqueIdentifiedResponseCard(List<UiElementInfo> nodes,int fromY,int toY) {
+        if(nodes==null||toY<=fromY||isViewer(nodes))return null;
+        java.util.ArrayList<UiElementInfo> qualified=new java.util.ArrayList<>();
+        for(UiElementInfo n:nodes) {
+            if(n==null||!isResponseMediaLabelOrId(n)||!hasBounds(n)||!n.enabled
+                ||n.editable||n.scrollable||n.top<fromY||n.bottom>toY)continue;
+            int w=n.right-n.left,h=n.bottom-n.top;
+            if(w<240||h<150||(long)w*h<60000||w<h*.65||w>h*2.5)continue;
+            // Only explicit media items or generated-image semantics.
+            String id=n.viewId.toLowerCase(Locale.ROOT),desc=n.contentDesc.trim().toLowerCase(Locale.ROOT);
+            if(!id.contains("conversation_media_item_")&&!desc.matches("^image\\s+\\d+$")
+                &&!desc.contains("generated image")&&!desc.contains("image preview")
+                &&!desc.contains("image result"))continue;
+            boolean merged=false;
+            for(int i=0;i<qualified.size();i++){
+                UiElementInfo old=qualified.get(i);
+                if(Math.abs(n.left-old.left)<=48&&Math.abs(n.right-old.right)<=48
+                    &&Math.abs(n.top-old.top)<=48&&Math.abs(n.bottom-old.bottom)<=48){
+                    if(n.clickable&&!old.clickable)qualified.set(i,n);
+                    merged=true;break;
+                }
+            }
+            if(!merged)qualified.add(n);
+        }
+        return qualified.size()==1?qualified.get(0):null;
+    }
+
+    static int exactKnownSceneIndex(UiElementInfo node,List<String> prompts) {
+        if(node==null||node.metaAiMessageReadback==null)return -1;
+        int match=-1;
+        for(int i=0;i<prompts.size();i++)if(node.metaAiMessageReadback.matchesExact(prompts.get(i))){
+            if(match>=0)return -1;
+            match=i;
+        }
+        return match;
+    }
+
     static UiElementInfo imageCard(List<UiElementInfo> nodes) {
         return imageCardBetween(nodes,0,Integer.MAX_VALUE);
     }

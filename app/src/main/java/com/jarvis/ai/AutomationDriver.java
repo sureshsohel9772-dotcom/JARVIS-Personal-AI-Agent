@@ -518,6 +518,11 @@ public interface AutomationDriver {
         return scrollMetaAiToPreviousMessage(reply);
     }
 
+    /** Short forward gesture with overlap inside the verified chat history. */
+    default ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
+        return ActionOutcome.error("META_AI_FORWARD_SCROLL_UNSUPPORTED","Verified container scroll unavailable.","meta_ai");
+    }
+
     ActionOutcome swipe(String direction, String targetAlias);
 
     ActionOutcome goBack(String targetAlias);

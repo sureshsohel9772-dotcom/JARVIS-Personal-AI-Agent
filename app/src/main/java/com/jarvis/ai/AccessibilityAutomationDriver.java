@@ -769,6 +769,29 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
+        final String target="meta_ai";
+        if(Thread.currentThread().isInterrupted())return cancelledOutcome(target);
+        if(!MetaAiViewerControls.hasBounds(container)||!MetaAiViewerControls.hasBounds(reply))
+            return ActionOutcome.error("META_AI_CHAT_BOUNDS_UNVERIFIED","Verified conversation viewport required.",target);
+        int top=Math.max(container.top+48,120);
+        int bottom=Math.min(container.bottom,reply.top)-24;
+        int height=bottom-top;
+        if(height<320)return ActionOutcome.error("META_AI_CHAT_BOUNDS_UNVERIFIED","Not enough chat area.",target);
+        float x=(container.left+container.right)/2f;
+        float start=top+height*.70f;
+        float end=start-Math.min(360f,height*.30f);
+        final CountDownLatch latch=new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref=new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(appContext,null,x,start,x,end,750,target,res->{
+            ref.set(res);
+            latch.countDown();
+        });
+        if(!awaitLatch(latch))return awaitFailure();
+        return convertResult(ref.get(),false);
+    }
+
+    @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         String normalized = direction == null ? "forward" : direction.trim().toLowerCase(Locale.ROOT);

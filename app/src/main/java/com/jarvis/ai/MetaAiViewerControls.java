@@ -595,7 +595,9 @@ final class MetaAiViewerControls {
             if(n==null||!isResponseMediaLabelOrId(n)||!hasBounds(n)||!n.enabled
                 ||n.editable||n.scrollable||n.top<fromY||n.bottom>toY)continue;
             int w=n.right-n.left,h=n.bottom-n.top;
-            if(w<240||h<150||(long)w*h<60000||w<h*.65||w>h*2.5)continue;
+            // Count plausible partial media as competing regions, even when
+            // it is too clipped to be a reliable target by itself.
+            if(w<240||h<80||(long)w*h<20000)continue;
             // Only explicit media items or generated-image semantics.
             String id=n.viewId.toLowerCase(Locale.ROOT),desc=n.contentDesc.trim().toLowerCase(Locale.ROOT);
             if(!id.contains("conversation_media_item_")&&!desc.matches("^image\\s+\\d+$")
@@ -612,7 +614,10 @@ final class MetaAiViewerControls {
             }
             if(!merged)qualified.add(n);
         }
-        return qualified.size()==1?qualified.get(0):null;
+        if(qualified.size()!=1)return null;
+        UiElementInfo chosen=qualified.get(0);
+        int w=chosen.right-chosen.left,h=chosen.bottom-chosen.top;
+        return w>=240&&h>=150&&(long)w*h>=60000&&w>=h*.65&&w<=h*2.5?chosen:null;
     }
 
     static int exactKnownSceneIndex(UiElementInfo node,List<String> prompts) {

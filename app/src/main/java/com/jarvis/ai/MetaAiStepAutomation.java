@@ -1515,10 +1515,10 @@ public class MetaAiStepAutomation {
 
             if (nativeRecovery) {
                 projectRepository.updateWorkflowArtifacts(projectId,current->{
-                    JSONObject pending=current.optJSONObject("metaAiPendingDownload");
-                    if (pending!=null && pending.optInt("sceneIndex",-1)==downloadIndex
-                        && pending.optLong("createdAtMs",-1L)==createdNowMs)
-                        pending.put("dispatchState","CLICK_ACKNOWLEDGED");
+                    JSONObject downloadReservation=current.optJSONObject("metaAiPendingDownload");
+                    if (downloadReservation!=null && downloadReservation.optInt("sceneIndex",-1)==downloadIndex
+                        && downloadReservation.optLong("createdAtMs",-1L)==createdNowMs)
+                        downloadReservation.put("dispatchState","CLICK_ACKNOWLEDGED");
                 });
             }
 

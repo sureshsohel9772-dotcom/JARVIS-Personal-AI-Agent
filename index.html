@@ -572,6 +572,9 @@ function openJarvisTarget(target, query, fallbackUrl) {
   stop: function() { return callBridge("stopTask"); },
   cancel: function(taskId) { return callBridge("cancelTask", { taskId: taskId || "" }); },
   confirmStep: function(userNote) { return callBridge("confirmTaskStep", { userNote: userNote || "" }); },
+  authorizeNativeMetaRetry: function(taskId, sceneNumber) {
+   return callBridge("authorizeNativeMetaRetry", { taskId: taskId, sceneNumber: sceneNumber, confirmedNotSent: true }, 30000);
+  },
   cloneMetaPrompt: function(projectId) {
    return callBridge("cloneMetaPrompt", {projectId: projectId || getActiveProjectId()}, 60000);
   },
@@ -1324,6 +1327,7 @@ function getYoutubeMemory() {
     <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
     <button id="nativeMetaRetryBtn" type="button" onclick="authorizeNativeMetaRetryFromDashboard()" style="display:none;background:#f59e0b;color:#422006;">↻ Retry current Scene Send</button>
   </div>
+  <div id="nativeMetaRetryStatus" role="status" aria-live="polite" style="display:none;margin:8px 0;padding:8px;border:1px solid #f59e0b;border-radius:8px;color:#fde68a;text-align:left;white-space:pre-wrap;"></div>
   <div id="workflowArtifactsCard" style="margin:12px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;text-align:left;">
     <div style="font-weight:bold;color:#38bdf8;margin-bottom:6px;">📦 Workflow Artifacts &amp; Output Verification</div>
     <div id="workflowArtifactsSummary" style="font-size:12px;color:#cbd5e1;line-height:1.5;">कोई workflow artifacts अभी सत्यापित नहीं हैं।</div>
@@ -2070,14 +2074,30 @@ async function authorizeNativeMetaRetryFromDashboard() {
   const btn = document.getElementById("nativeMetaRetryBtn");
   const taskId = btn && btn.dataset.taskId;
   const scene = btn ? Number(btn.dataset.scene) : 0;
-  if (!taskId || !Number.isInteger(scene) || scene < 1) return;
+  if (!btn || btn.disabled || !taskId || !Number.isInteger(scene) || scene < 1) return;
   if (!window.confirm("पहले उसी Meta AI chat के सबसे नए messages देखें। क्या Scene " + scene +
     " का prompt कभी भेजा नहीं गया था? केवल तभी OK दबाएँ। यदि वह पहले भेजा गया है या संदेह है, Cancel दबाएँ ताकि duplicate न बने। JARVIS saved images और अन्य scenes को नहीं बदलेगा।")) return;
+  const status = document.getElementById("nativeMetaRetryStatus");
+  const showRetryStatus = function(message, ok) {
+    if (!status) return;
+    status.style.display = "block";
+    status.style.color = ok ? "#86efac" : "#fde68a";
+    status.textContent = message;
+  };
   btn.disabled = true;
+  showRetryStatus("Scene " + scene + " · Android को Retry अनुरोध भेजा जा रहा है…", false);
   try {
-    return await runTaskControlFromDashboard("Retry Scene " + scene, function() {
-      return callBridge("authorizeNativeMetaRetry", { taskId: taskId, sceneNumber: scene, confirmedNotSent: true });
+    const result = await runTaskControlFromDashboard("Retry Scene " + scene, function() {
+      if (!window.jarvisTaskEngine || typeof window.jarvisTaskEngine.authorizeNativeMetaRetry !== "function") {
+        return Promise.resolve({ok:false, code:"BRIDGE_UNAVAILABLE", detail:"Native Meta AI Retry bridge उपलब्ध नहीं है।"});
+      }
+      return window.jarvisTaskEngine.authorizeNativeMetaRetry(taskId, scene);
     });
+    const accepted = Boolean(result && result.ok);
+    const code = result && result.code ? result.code : "NO_RESULT";
+    const detail = result && (result.detail || result.message) ? (result.detail || result.message) : "Android से Retry की पुष्टि नहीं मिली।";
+    showRetryStatus("Scene " + scene + " · " + code + "\n" + detail, accepted);
+    return result;
   } finally { btn.disabled = false; }
 }
 

@@ -723,7 +723,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome scrollMetaAiToPreviousMessage(UiElementInfo reply) {
-        final String target = "meta_ai";
+        final String target = "com.facebook.stella";
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(target);
         if (!MetaAiViewerControls.hasBounds(reply) || reply.top < 500)
             return ActionOutcome.error("META_AI_CHAT_BOUNDS_UNVERIFIED", "Reply viewport not verified.", target);
@@ -744,7 +744,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome scrollMetaAiContainerBackward(UiElementInfo container, UiElementInfo reply) {
-        final String target = "meta_ai";
+        final String target = "com.facebook.stella";
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(target);
         if (!MetaAiViewerControls.hasBounds(container) || !MetaAiViewerControls.hasBounds(reply)) {
             return scrollMetaAiToPreviousMessage(reply);
@@ -770,7 +770,7 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
 
     @Override
     public ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
-        final String target="meta_ai";
+        final String target = "com.facebook.stella";
         if(Thread.currentThread().isInterrupted())return cancelledOutcome(target);
         if(!MetaAiViewerControls.hasBounds(container)||!MetaAiViewerControls.hasBounds(reply))
             return ActionOutcome.error("META_AI_CHAT_BOUNDS_UNVERIFIED","Verified conversation viewport required.",target);

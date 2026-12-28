@@ -3921,6 +3921,31 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private WindowValidation validateActiveTargetWindow(String requestedTarget) {
+        // Android 16 can briefly expose no application root during a conversation
+        // relayout. Retry only a missing root for the device-verified native Meta
+        // AI package; never select a background or different application window.
+        String verifiedMeta = getVerifiedTargetPackage(getApplicationContext(), "meta_ai");
+        boolean nativeMeta = "com.facebook.stella".equals(verifiedMeta)
+            && ("meta_ai".equalsIgnoreCase(requestedTarget)
+                || "metaai".equalsIgnoreCase(requestedTarget)
+                || verifiedMeta.equals(requestedTarget));
+        WindowValidation result = validateActiveTargetWindowOnce(requestedTarget);
+        for (int i=0; nativeMeta && i<3 && !result.ok && result.root==null
+            && result.errorResult.code==ResultCode.TARGET_APP_UNAVAILABLE
+            && isBlank(result.errorResult.targetPackage)
+            && !isAutomationOperationCancelled(); i++) {
+            try { Thread.sleep(120L); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            result = validateActiveTargetWindowOnce(requestedTarget);
+        }
+        if (nativeMeta && result.ok && !verifiedMeta.equals(result.packageName)) {
+            return WindowValidation.fail(result.root, ActionResult.error(
+                ResultCode.TARGET_APP_UNAVAILABLE, "Native Meta AI is not foreground.", result.packageName));
+        }
+        return result;
+    }
+
+    private WindowValidation validateActiveTargetWindowOnce(String requestedTarget) {
         Context appContext = getApplicationContext();
         String verifiedMeta = getVerifiedTargetPackage(appContext, "meta_ai");
         String verifiedVn = getVerifiedTargetPackage(appContext, "vn_editor");

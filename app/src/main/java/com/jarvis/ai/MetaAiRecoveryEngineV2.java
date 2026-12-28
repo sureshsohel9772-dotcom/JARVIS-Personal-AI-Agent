@@ -69,7 +69,13 @@ final class MetaAiRecoveryEngineV2 {
             if (driver.isKeyboardVisible() || !validScreen(screen))
                 return new Result(screen,null,i>0,"CHAT_CHANGED");
             ActionOutcome moved = driver.scrollMetaAiContainerForward(container,reply);
-            if (!moved.ok) return new Result(screen,null,true,"SCROLL_FAILED:"+moved.code);
+            if (!moved.ok) {
+                // Discard the old viewport proof on a failed gesture. A fresh
+                // exact anchor can begin another recovery on Resume.
+                ActionOutcome next = MetaAiForegroundRecovery.isTransientMissingWindow(moved)
+                    ? refresh.inspect() : moved;
+                return new Result(next,null,true,"SCROLL_FAILED:"+moved.code);
+            }
             ActionOutcome next = refresh.inspect();
             if (!validScreen(next) || driver.isKeyboardVisible())
                 return new Result(next,null,true,"CHAT_CHANGED");

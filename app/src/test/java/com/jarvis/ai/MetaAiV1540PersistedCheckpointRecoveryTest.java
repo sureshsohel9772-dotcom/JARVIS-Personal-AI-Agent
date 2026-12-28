@@ -677,4 +677,23 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
         @Override public String getVerifiedPackage(String targetAlias) { return "meta_ai".equals(targetAlias) ? pkg : ""; }
         @Override public String getObservedForegroundPackage() { return pkg; }
     }
+
+    @Test public void explicitRetryAuthorizesOnlyUnverifiedSceneAndPreservesLegacyArtifacts() throws Exception {
+        String projectId="v1547_authorized_retry";
+        List<String> prompts=Arrays.asList(SHARED_PREFIX+" first office scene",
+            SHARED_PREFIX+" second interview scene", SHARED_PREFIX+" third confidence scene");
+        File root=tempFolder.newFolder("legacy_retry_repo");
+        ProjectRepository repo=new ProjectRepository(root);
+        seedProjectWithScene1Verified(root,repo,projectId,prompts);
+        repo.updateWorkflowArtifacts(projectId,art->art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex",1).put("promptText",prompts.get(1)).put("visualRetryAttempted",true)));
+        String imagesBefore=repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").toString();
+        assertFalse(MetaAiStepAutomation.authorizeNativeRetry(repo,validImageVerifier(),projectId,1));
+        assertTrue(MetaAiStepAutomation.authorizeNativeRetry(repo,validImageVerifier(),projectId,2));
+        JSONObject after=repo.loadWorkflowArtifacts(projectId);
+        assertEquals(imagesBefore,after.getJSONArray("generatedImages").toString());
+        assertTrue(after.getJSONObject("metaAiSendAttempt").getBoolean("visualRetryAttempted"));
+        assertTrue(MetaAiStepAutomation.matchesNativeRetryAuthorization(after,1,prompts.get(1)));
+        assertFalse(MetaAiStepAutomation.matchesNativeRetryAuthorization(after,2,prompts.get(2)));
+    }
 }

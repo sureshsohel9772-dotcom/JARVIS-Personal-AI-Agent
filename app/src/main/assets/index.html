@@ -1322,6 +1322,7 @@ function getYoutubeMemory() {
     <button type="button" onclick="cancelActiveJarvisTask()">✖ Cancel</button>
     <button id="grantMediaPermissionBtn" onclick="requestMediaPermissionFromDashboard()" style="display:none;background:#0ea5e9;color:#082f49;">📷 Allow Media Permission</button>
     <button id="confirmTaskStepBtn" onclick="confirmWaitingStepFromDashboard()" style="display:none;background:#22c55e;color:#052e16;">✅ Confirm Step</button>
+    <button id="nativeMetaRetryBtn" type="button" onclick="authorizeNativeMetaRetryFromDashboard()" style="display:none;background:#f59e0b;color:#422006;">↻ Retry current Scene Send</button>
   </div>
   <div id="workflowArtifactsCard" style="margin:12px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;text-align:left;">
     <div style="font-weight:bold;color:#38bdf8;margin-bottom:6px;">📦 Workflow Artifacts &amp; Output Verification</div>
@@ -1500,6 +1501,17 @@ function renderTaskEngineSnapshot(snapshot) {
   const current = snapshot.currentTask;
   const clonePanel = document.getElementById("cloneMetaPanel");
   const currentStep = current && Array.isArray(current.steps) ? current.steps[current.currentStepIndex] : null;
+  const nativeRetryBtn = document.getElementById("nativeMetaRetryBtn");
+  if (nativeRetryBtn) {
+    const d = current && current.liveDiagnostics;
+    const eligible = current && current.projectId === getActiveProjectId()
+      && current.state === "WAITING_USER" && currentStep && currentStep.stepKey === "META_AI_IMAGE_GENERATION"
+      && current.waitingReason === "META_AI_SEND_NOT_CONFIRMED"
+      && d && d.currentScene > 0 && d.resolvedTargetPackage === "com.facebook.stella";
+    nativeRetryBtn.style.display = eligible ? "inline-block" : "none";
+    nativeRetryBtn.dataset.taskId = eligible ? current.taskId : "";
+    nativeRetryBtn.dataset.scene = eligible ? String(d.currentScene) : "";
+  }
   if (clonePanel) {
     const eligible = current && current.projectId === getActiveProjectId() &&
       current.state === "WAITING_USER" && currentStep && currentStep.stepKey === "META_AI_IMAGE_GENERATION";
@@ -2052,6 +2064,21 @@ async function cancelActiveJarvisTask() {
   return runTaskControlFromDashboard("Cancel", function() {
     return window.jarvisTaskEngine.cancel(taskId);
   });
+}
+
+async function authorizeNativeMetaRetryFromDashboard() {
+  const btn = document.getElementById("nativeMetaRetryBtn");
+  const taskId = btn && btn.dataset.taskId;
+  const scene = btn ? Number(btn.dataset.scene) : 0;
+  if (!taskId || !Number.isInteger(scene) || scene < 1) return;
+  if (!window.confirm("पहले उसी Meta AI chat के सबसे नए messages देखें। क्या Scene " + scene +
+    " का prompt कभी भेजा नहीं गया था? केवल तभी OK दबाएँ। यदि वह पहले भेजा गया है या संदेह है, Cancel दबाएँ ताकि duplicate न बने। JARVIS saved images और अन्य scenes को नहीं बदलेगा।")) return;
+  btn.disabled = true;
+  try {
+    return await runTaskControlFromDashboard("Retry Scene " + scene, function() {
+      return callBridge("authorizeNativeMetaRetry", { taskId: taskId, sceneNumber: scene, confirmedNotSent: true });
+    });
+  } finally { btn.disabled = false; }
 }
 
 async function confirmWaitingStepFromDashboard() {

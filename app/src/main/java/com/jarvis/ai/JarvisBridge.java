@@ -95,6 +95,7 @@ public class JarvisBridge {
     public static final String ACTION_STOP_TASK = "stopTask";
     public static final String ACTION_CANCEL_TASK = "cancelTask";
     public static final String ACTION_CONFIRM_TASK_STEP = "confirmTaskStep";
+    public static final String ACTION_AUTHORIZE_NATIVE_META_RETRY = "authorizeNativeMetaRetry";
     public static final String ACTION_PICK_WORKFLOW_ARTIFACTS = "pickWorkflowArtifacts";
     public static final String ACTION_CLONE_META_PROMPT = "cloneMetaPrompt";
     public static final String ACTION_NATIVE_META_SOURCE = "nativeMetaSource";
@@ -177,6 +178,7 @@ public class JarvisBridge {
         actions.add(ACTION_STOP_TASK);
         actions.add(ACTION_CANCEL_TASK);
         actions.add(ACTION_CONFIRM_TASK_STEP);
+        actions.add(ACTION_AUTHORIZE_NATIVE_META_RETRY);
         actions.add(ACTION_PICK_WORKFLOW_ARTIFACTS);
         actions.add(ACTION_CLONE_META_PROMPT);
         actions.add(ACTION_NATIVE_META_SOURCE);
@@ -830,6 +832,42 @@ public class JarvisBridge {
                         engine.getSnapshot()
                     );
                     deliverResponse(replyProxy, payload);
+                    return;
+                }
+                case ACTION_AUTHORIZE_NATIVE_META_RETRY: {
+                    final String requestedTaskId=boundText(json.optString("taskId",""),64);
+                    final int scene=json.optInt("sceneNumber",0);
+                    final boolean acknowledged=json.optBoolean("confirmedNotSent",false);
+                    ioExecutor.execute(()->{
+                        JarvisAgentRuntime runtime=JarvisAgentRuntime.getInstance(activity);
+                        TaskEngine engine=runtime.getTaskEngine();
+                        TaskModels.TaskSnapshot before=engine.getSnapshot();
+                        TaskModels.TaskRecord task=before.currentTask;
+                        boolean eligible=acknowledged && task!=null
+                            && requestedTaskId.equals(task.taskId)
+                            && isWaitingImageStep(before,task.projectId)
+                            && "META_AI_SEND_NOT_CONFIRMED".equals(task.waitingReason)
+                            && task.liveDiagnostics!=null && task.liveDiagnostics.currentScene==scene
+                            && "com.facebook.stella".equals(JarvisAccessibilityService.getVerifiedTargetPackage(activity,"meta_ai"));
+                        boolean authorized=eligible && MetaAiStepAutomation.authorizeNativeRetry(
+                            runtime.getProjectRepository(),new ArtifactVerifier(),task.projectId,scene);
+                        TaskModels.TaskSnapshot afterAuthorization=engine.getSnapshot();
+                        TaskModels.TaskRecord stillWaiting=afterAuthorization.currentTask;
+                        boolean resumed=authorized && stillWaiting!=null
+                            && requestedTaskId.equals(stillWaiting.taskId)
+                            && isWaitingImageStep(afterAuthorization,stillWaiting.projectId)
+                            && stillWaiting.liveDiagnostics!=null
+                            && stillWaiting.liveDiagnostics.currentScene==scene
+                            && "META_AI_SEND_NOT_CONFIRMED".equals(stillWaiting.waitingReason)
+                            && engine.recheckWaitingStep(
+                                "User authorized retry for only the unresolved Scene "+scene+" if no sent turn is verified.");
+                        deliverResponse(replyProxy,buildTaskControlPayload(requestId,action,authorized,
+                            authorized?"RETRY_AUTHORIZED":"RETRY_NOT_ELIGIBLE",
+                            authorized?(resumed?"Current scene retry authorized; checking Meta AI."
+                                :"Current scene retry authorized; press Resume.")
+                                :"The active unresolved scene changed or is not eligible. No Send was dispatched.",
+                            engine.getSnapshot()));
+                    });
                     return;
                 }
                 case ACTION_START_CLONE_SCENE_ASSIST:

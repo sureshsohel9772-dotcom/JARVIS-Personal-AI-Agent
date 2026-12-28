@@ -2564,7 +2564,7 @@ public class MetaAiStepAutomation {
         }
         if (!needCard && MetaAiViewerControls.verifiedComposerDraft(screen.elements,prompts.get(index),true)!=null)
             return new NativeTurnRecovery(screen,false,null,false);
-        UiElementInfo exact = needCard
+        UiElementInfo exact = (needCard || confirmed)
             ? MetaAiViewerControls.exactCurrentTurnAnchor(screen.elements,prompts,index)
             : MetaAiViewerControls.exactCurrentPromptAnchor(screen.elements,prompts,index);
         UiElementInfo originalCollapsed = null;

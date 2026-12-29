@@ -748,7 +748,7 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         List<String> prompts=Arrays.asList("Scene 1 two people sharing a conversation",
             "Scene 2 four professional communication examples",
             "Scene 3 single centered thoughtful person sitting at desk with blank notebook");
-        String expected=prompts.get(2);
+        String expected=prompts.get(2).trim();
         ProjectRepository repo=seedProject(id,prompts,2);
         repo.updateWorkflowArtifacts(id,a->{
             a.put("metaAiPendingPromptIndex",2);

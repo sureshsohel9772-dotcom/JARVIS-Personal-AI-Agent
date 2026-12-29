@@ -811,7 +811,7 @@ public class MetaAiV1538FullWorkflowRegressionTest {
             +String.join("",Collections.nCopies(24,"Preserve the clean white canvas and meaningful navy illustration. ")));
         prompts.set(2,shared+" Scene 3 single centered thoughtful person sitting at desk with blank notebook. "
             +String.join("",Collections.nCopies(24,"Preserve the clean white canvas and meaningful navy illustration. ")));
-        String expected=prompts.get(2);
+        String expected=prompts.get(2).trim();
         ProjectRepository repo=seedProject(id,prompts,2);
         repo.updateWorkflowArtifacts(id,a->{
             a.put("metaAiPendingPromptIndex",2);

@@ -523,6 +523,76 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertTrue(yml.contains("1541"));
     }
 
+    @Test public void authorizedEmptyHomeRetryReachesTypingWithoutSeparateImeProbe() throws Exception {
+        verifyNativeHomeEntry(true);
+    }
+
+    @Test public void resumedPromptPendingEmptyHomeReachesTypingWithoutSeparateImeProbe() throws Exception {
+        verifyNativeHomeEntry(false);
+    }
+
+    private void verifyNativeHomeEntry(boolean authorized) throws Exception {
+        String projectId = "native_home_entry_" + authorized;
+        String p1 = "Scene 1 first illustration has distinct visible objects";
+        String p2 = "Scene 2 four separate professional communication illustrations";
+        ProjectRepository repo = seedProject(projectId, Arrays.asList(p1,p2),1);
+        ArtifactVerifier verifier = validImageVerifier();
+        if (authorized) {
+            repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiSendAttempt",
+                new JSONObject().put("sceneIndex",1).put("prompt",p2).put("createdAtMs",1234L)));
+            assertTrue(MetaAiStepAutomation.authorizeNativeRetry(repo,verifier,projectId,2,true));
+        }
+        UiElementInfo home = new UiElementInfo("composer","android.widget.EditText","","","Ask Meta AI…",
+            true,true,false,true,40,1180,1020,1280,false,null,false,false,"",null,false,true);
+        UiElementInfo title = new UiElementInfo("title","android.widget.TextView","","Meta AI","",
+            false,false,false,true,180,90,340,160);
+        UiElementInfo instant = new UiElementInfo("mode","android.widget.Button","","Instant","",
+            true,false,false,true,590,1300,790,1400);
+        UiElementInfo logo = new UiElementInfo("","android.widget.ImageView","","","",
+            false,false,false,true,455,585,625,755);
+        List<UiElementInfo> screen = Arrays.asList(home,title,instant,logo);
+        assertTrue(MetaAiStepAutomation.isDirectNativeHomeEntry(screen,Arrays.asList(p1,p2),1));
+        final AtomicInteger entryCount = new AtomicInteger();
+        WorkflowDriver driver = new WorkflowDriver("com.facebook.stella") {
+            @Override public boolean isKeyboardVisible() {
+                throw new AssertionError("Separate keyboard IPC before verified home entry");
+            }
+            @Override public ActionOutcome inspectScreen(String alias) {
+                return ActionOutcome.inspection("verified home",pkg,screen);
+            }
+            @Override public ActionOutcome setNativeMetaAiComposer(UiElementInfo editor,String prompt) {
+                assertSameHome(home,editor);
+                assertEquals(p2,prompt);
+                assertEquals(1,verifiedImageCount(repo,projectId));
+                assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiSendAttempt"));
+                entryCount.incrementAndGet();
+                // Deliberately stop at the editor transaction boundary. No Send or download
+                // may occur when the underlying text-entry action fails.
+                return ActionOutcome.error("TEST_STOP","Editor transaction reached",pkg);
+            }
+            @Override public ActionOutcome findMetaAiVisualSend(String prompt) {
+                return ActionOutcome.error("TEST_STOP","No verified draft",pkg);
+            }
+        };
+        List<String> events = new ArrayList<>();
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(999L,"unused.png",new byte[]{1}),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome result = auto.execute(projectId,0,d -> events.add(d.diagnosticEventLog));
+        assertEquals(StepOutcome.Type.WAITING_USER,result.type);
+        assertEquals("META_AI_PROMPT_INPUT_FAILED",result.waitingReason);
+        assertEquals(1,entryCount.get());
+        assertEquals(1,verifiedImageCount(repo,projectId));
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertTrue(driver.tapCoordinates.isEmpty());
+        assertTrue(String.join("\n",events).contains("NATIVE_HOME_ENTRY_READY"));
+        assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiNativeRetryAuthorization"));
+    }
+
+    private static void assertSameHome(UiElementInfo expected,UiElementInfo actual) {
+        assertTrue(MetaAiViewerControls.sameComposerGeometry(expected,actual));
+    }
+
     private ProjectRepository seedProject(String projectId, List<String> prompts, int verifiedScenes) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(projectId, "V1538 Project", String.join("\n\n", prompts),

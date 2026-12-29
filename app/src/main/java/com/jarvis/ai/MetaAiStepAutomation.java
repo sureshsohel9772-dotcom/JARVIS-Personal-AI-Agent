@@ -629,6 +629,7 @@ public class MetaAiStepAutomation {
         boolean hadStaleAttemptOrLegacyTurn = unresolvedSend || pending
             || audit.staleSendAttemptMismatch || audit.staleSendAttemptForEarlierScene;
         NativeTurnRecovery initialTurn = null;
+        boolean directNativeHomeEntry = false;
         if (nativeRecovery) {
             boolean authorizedRetry = unresolvedSend && !pending
                 && matchesNativeRetryAuthorization(artifacts,nextPromptIndex,currentPrompt);
@@ -640,7 +641,13 @@ public class MetaAiStepAutomation {
                 && !hasNonPlaceholderComposerText(preComposer)
                 && preCollapsed == null
                 && !preSubmitted;
-            if (cleanNewEmptyComposer) {
+            // A verified native HOME has no conversation viewport to search. An authorized
+            // retry must first recheck it, but need not query the keyboard or expand bubbles.
+            boolean allowAuthorizedHome = authorizedRetry && artifacts.optJSONObject(NATIVE_RETRY_AUTHORIZATION)
+                .optBoolean("allowEmptyHome", false);
+            boolean verifiedHome = isDirectNativeHomeEntry(fg.elements, prompts, nextPromptIndex);
+            directNativeHomeEntry = !pending && !unresolvedSend && verifiedHome;
+            if (cleanNewEmptyComposer || directNativeHomeEntry || (allowAuthorizedHome && verifiedHome)) {
                 initialTurn = new NativeTurnRecovery(fg, false, null, false);
             } else {
                 emitEvent(diagnosticsListener, diag, EVENT_SENT_PROMPT_SEARCH_STARTED, currentSceneNumber,
@@ -690,6 +697,8 @@ public class MetaAiStepAutomation {
                     audit=auditPersistedCheckpoints(artifacts,nextPromptIndex,currentPrompt,true);
                     unresolvedSend=audit.unresolvedSendMatchesCurrent;
                     pending=audit.pendingMatchesCurrent;
+                    directNativeHomeEntry = !pending && !unresolvedSend
+                        && allowHome && isDirectNativeHomeEntry(fg.elements, prompts, nextPromptIndex);
                     emitEvent(diagnosticsListener,diag,"USER_AUTHORIZED_SINGLE_SCENE_RETRY",
                         currentSceneNumber,CHECKPOINT_PROMPT_PENDING,"COMPOSER_READY","IDLE",
                         existingSummary.verifiedCount,"","Only the matching unresolved attempt was reset; verify and send current prompt");
@@ -702,7 +711,7 @@ public class MetaAiStepAutomation {
                         "META_AI_SEND_NOT_CONFIRMED","Retry रुका: "+reason+" · यदि Scene का prompt कभी नहीं भेजा गया, Meta AI की खाली Ask Meta AI स्क्रीन खोलकर Retry करें। कोई अन्य draft या generated image हो तो पहले जाँचें।");
                 }
             }
-            if (!cleanNewEmptyComposer) {
+            if (!cleanNewEmptyComposer && !directNativeHomeEntry) {
                 UiElementInfo exactAfter = MetaAiViewerControls.exactCurrentTurnAnchor(fg.elements, prompts, nextPromptIndex);
                 UiElementInfo collapsedAfter = MetaAiViewerControls.collapsedCurrentCandidate(fg.elements, prompts, nextPromptIndex);
                 UiElementInfo matchedCard = MetaAiViewerControls.currentSceneCard(fg.elements, prompts, nextPromptIndex);
@@ -779,7 +788,15 @@ public class MetaAiStepAutomation {
                     audit.effectiveCheckpoint, genState, matchedCard != null ? "IMAGE_FOUND" : "IDLE",
                     existingSummary.verifiedCount, "", imageMatchDetail);
             }
-            if (driver.isKeyboardVisible()) {
+            if (directNativeHomeEntry) {
+                // The native editor transaction revalidates target window, field identity,
+                // empty/exact draft and readback before writing. IME visibility is not a
+                // prerequisite for typing; do not delay this path with a separate window IPC.
+                diag.keyboardState = "NOT_REQUIRED_FOR_ENTRY";
+                emitEvent(diagnosticsListener, diag, "NATIVE_HOME_ENTRY_READY", currentSceneNumber,
+                    CHECKPOINT_PROMPT_PENDING, "COMPOSER_READY", "IDLE", existingSummary.verifiedCount,
+                    "", "Verified native Ask Meta AI editor; enter current scene now");
+            } else if (driver.isKeyboardVisible()) {
                 diag.keyboardState = "KEYBOARD_OPEN";
                 emitEvent(diagnosticsListener, diag, EVENT_KEYBOARD_OPEN_DETECTED, currentSceneNumber,
                     unresolvedSend ? CHECKPOINT_SEND_ATTEMPTED : audit.effectiveCheckpoint,
@@ -3064,6 +3081,17 @@ public class MetaAiStepAutomation {
             return "";
         }
         return "COMPOSER_IDENTITY_UNKNOWN";
+    }
+
+    /** A native home editor is eligible for immediate entry only if the same
+     * conservative retry guard approves the live screen. No history/IME probe needed. */
+    static boolean isDirectNativeHomeEntry(List<UiElementInfo> elements, List<String> prompts, int index) {
+        UiElementInfo composer = MetaAiViewerControls.chatComposer(elements);
+        return "HOME".equals(MetaAiViewerControls.nativeComposerIdentity(elements, composer))
+            && !MetaAiViewerControls.hasHomeBlockingMedia(elements, composer)
+            && MetaAiViewerControls.latestScenePrompt(elements, prompts) == null
+            && findDownloadButton(elements) == null
+            && nativeRetryComposerBlock(elements, prompts, index, true).isEmpty();
     }
 
     private static boolean matchesUnretriedAttempt(JSONObject attempt,int index,String prompt) {

@@ -3,6 +3,9 @@ package com.jarvis.ai;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import org.json.JSONObject;
 import org.json.JSONException;
 
@@ -11,6 +14,35 @@ import org.json.JSONException;
  * truncation. A genuine UI ellipsis can identify a candidate, never a submission. */
 final class MetaAiMessageReadback {
     private static final int MAX_CHARS=32768;
+    private static final ThreadLocal<IdentityHashMap<String, PreparedPrompt>> MATCH_SESSION = new ThreadLocal<>();
+
+    static void beginMatchSession() { MATCH_SESSION.set(new IdentityHashMap<>()); }
+    static void endMatchSession() { MATCH_SESSION.remove(); }
+
+    private static PreparedPrompt prepared(String expected) {
+        IdentityHashMap<String, PreparedPrompt> cache = MATCH_SESSION.get();
+        if (cache == null) return new PreparedPrompt(expected);
+        PreparedPrompt hit = cache.get(expected);
+        if (hit != null) return hit;
+        PreparedPrompt fresh = new PreparedPrompt(expected);
+        if (cache.size() < 512) cache.put(expected, fresh);
+        return fresh;
+    }
+
+    private static final class PreparedPrompt {
+        final String normalized;
+        private final Map<Integer,String> hashes = new HashMap<>();
+        PreparedPrompt(String source) { normalized = normalize(source); }
+        String hash(int length) {
+            String h = hashes.get(length);
+            if (h == null) {
+                h = sha256(normalized.substring(0, length));
+                if (hashes.size() < 128) hashes.put(length, h);
+            }
+            return h;
+        }
+    }
+
     final Entry text;
     final Entry description;
 
@@ -25,18 +57,21 @@ final class MetaAiMessageReadback {
     }
 
     boolean matchesExact(String expected) {
-        String normalized=normalize(expected);
-        if (normalized.length()<18 || normalized.length()>MAX_CHARS) return false;
-        if ((text==null||text.length!=normalized.length()) && (description==null||description.length!=normalized.length())) return false;
-        String hash=sha256(normalized);
-        return (text!=null && text.exact(normalized.length(),hash))
-            || (description!=null && description.exact(normalized.length(),hash));
+        PreparedPrompt p=prepared(expected);
+        int len=p.normalized.length();
+        if (len<18 || len>MAX_CHARS) return false;
+        if ((text==null||text.length!=len) && (description==null||description.length!=len)) return false;
+        String hash=p.hash(len);
+        return (text!=null && text.exact(len,hash))
+            || (description!=null && description.exact(len,hash));
     }
 
     boolean matchesPrefix(String expected) {
-        String normalized=normalize(expected);
-        return (text!=null && text.prefix(normalized))
-            || (description!=null && description.prefix(normalized));
+        // Most nodes are controls, not scene messages. Avoid normalizing a
+        // 2,000-character prompt for short toolbar/placeholder labels.
+        if ((text==null || text.prefixLength<40) && (description==null || description.prefixLength<40)) return false;
+        PreparedPrompt p=prepared(expected);
+        return (text!=null && text.prefix(p)) || (description!=null && description.prefix(p));
     }
 
     boolean hasActualEllipsis() {
@@ -118,8 +153,8 @@ final class MetaAiMessageReadback {
             return new Entry(full.length(),sha256(full),prefix.length(),sha256(prefix),ellipsis);
         }
         boolean exact(int len,String hash){return length==len && sha.equals(hash);}
-        boolean prefix(String expected){return prefixLength>=40 && prefixLength<expected.length()
-            && prefixSha.equals(sha256(expected.substring(0,prefixLength)));}
+        boolean prefix(PreparedPrompt expected){return prefixLength>=40 && prefixLength<expected.normalized.length()
+            && prefixSha.equals(expected.hash(prefixLength));}
         boolean same(Entry other){return other!=null && prefixLength>=40 && length==other.length && sha.equals(other.sha);}
         JSONObject toJson()throws JSONException{return new JSONObject().put("length",length)
             .put("sha",sha).put("prefixLength",prefixLength).put("prefixSha",prefixSha).put("ellipsis",ellipsis);}

@@ -803,6 +803,90 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertTrue(String.join("\n",events).contains("CURRENT_TURN_VISUAL_IMAGE_PROBE"));
     }
 
+    @Test public void resumeSceneThreeIn132SceneProjectRetriesTransientScreenshotWithoutLosingExactTurn() throws Exception {
+        String id="v1558_long_project_transient_visual";
+        List<String> prompts=new ArrayList<>();
+        String shared="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution.";
+        for(int i=1;i<=132;i++) prompts.add(shared+" Scene "+i+" unique subject. "
+            +String.join("",Collections.nCopies(24,"Preserve the clean white canvas and meaningful navy illustration. ")));
+        prompts.set(2,shared+" Scene 3 single centered thoughtful person sitting at desk with blank notebook. "
+            +String.join("",Collections.nCopies(24,"Preserve the clean white canvas and meaningful navy illustration. ")));
+        String expected=prompts.get(2);
+        ProjectRepository repo=seedProject(id,prompts,2);
+        repo.updateWorkflowArtifacts(id,a->{
+            a.put("metaAiPendingPromptIndex",2);
+            a.put("metaAiPendingPromptText",expected);
+        });
+        ArtifactVerifier verifier=validImageVerifier();
+        UiElementInfo history=new UiElementInfo("com.facebook.stella:id/conversation_history_list",
+            "androidx.recyclerview.widget.RecyclerView","","","",false,false,true,true,0,220,1080,1980);
+        UiElementInfo reply=new UiElementInfo("reply","android.widget.EditText","","","Reply...",
+            true,true,false,true,40,1980,1040,2140);
+        UiElementInfo prompt=nativeReadback(expected,160,280,1020,500);
+        UiElementInfo visual=new UiElementInfo("","MetaAiVisualImage","","","",
+            true,false,false,true,340,804,752,1212);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("v","android.widget.ImageView","Generated image","","",
+                true,false,false,true,40,480,1040,1080),
+            new UiElementInfo("dl","android.widget.ImageButton","Download image","Download","",
+                true,false,false,true,820,110,920,210),
+            new UiElementInfo("edit","android.widget.EditText","","","Describe your changes...",
+                true,true,false,true,40,1900,1000,2060));
+        AtomicInteger visualProbes=new AtomicInteger(),opens=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return opens.get()==0?ActionOutcome.inspection("ready",pkg,Arrays.asList(history,prompt,reply))
+                    :ActionOutcome.inspection("viewer",pkg,viewer);
+            }
+            @Override public boolean isKeyboardVisible(){return false;}
+            @Override public ActionOutcome findMetaAiVisualImage(String p) {
+                assertEquals(expected,p);
+                if(visualProbes.incrementAndGet()==1)
+                    return ActionOutcome.error("ACTION_FAILED","Screenshot unavailable.",pkg);
+                return ActionOutcome.inspection("centered artwork",pkg,Collections.singletonList(visual));
+            }
+            @Override public ActionOutcome scrollMetaAiContainerForward(UiElementInfo list,UiElementInfo composer) {
+                throw new AssertionError("Current verified visual artwork was already in the viewport");
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals(546f,x,1f);assertEquals(1008f,y,1f);
+                opens.incrementAndGet();return ActionOutcome.success("viewer opened",pkg);
+            }
+        };
+        List<String> events=new ArrayList<>();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(1557L,"scene3.png","verified scene 3".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome result=auto.execute(id,0,d->events.add(d.diagnosticEventLog));
+        assertEquals(result.detail,StepOutcome.Type.CONTINUE,result.type);
+        assertEquals(3,verifiedImageCount(repo,id));
+        assertEquals(1,opens.get());
+        assertTrue(visualProbes.get()>=2);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertTrue(String.join("\n",events).contains("CURRENT_TURN_VISUAL_IMAGE_PROBE_STARTED"));
+    }
+
+    @Test public void scopedPromptMatchCachePreservesFullAndPrefixIdentityAcross132Scenes() {
+        String prefix="Create a professional text-free editorial infographic illustration";
+        List<String> prompts=new ArrayList<>();
+        for(int i=0;i<132;i++) prompts.add(prefix+" unique scene "+i+" with clean white canvas.");
+        MetaAiMessageReadback full=MetaAiMessageReadback.capture("",prompts.get(2));
+        MetaAiMessageReadback partial=MetaAiMessageReadback.capture("",prefix+"…");
+        MetaAiMessageReadback.beginMatchSession();
+        try {
+            for(int pass=0;pass<50;pass++) for(int i=0;i<prompts.size();i++){
+                assertEquals(i==2,full.matchesExact(prompts.get(i)));
+                assertTrue(partial.matchesPrefix(prompts.get(i)));
+                assertFalse(partial.matchesExact(prompts.get(i)));
+            }
+        } finally {
+            MetaAiMessageReadback.endMatchSession();
+        }
+        assertTrue(full.matchesExact(prompts.get(2)));
+        assertFalse(full.matchesExact(prompts.get(3)));
+    }
+
     private static void assertSameHome(UiElementInfo expected,UiElementInfo actual) {
         assertTrue(MetaAiViewerControls.sameComposerGeometry(expected,actual));
     }

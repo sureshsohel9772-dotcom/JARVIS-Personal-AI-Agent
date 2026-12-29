@@ -431,15 +431,19 @@ final class MetaAiViewerControls {
     private static boolean exactPrompt(UiElementInfo node,String expected) {
         if (node==null) return false;
         if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesExact(expected);
+        String actual=promptText(node);
+        if(actual.length()<18 || isCollapsedPrompt(node))return false;
         String value=normalized(expected);
-        return value.length()>=18 && !isCollapsedPrompt(node) && value.equals(promptText(node));
+        return value.length()>=18 && value.equals(actual);
     }
 
     private static boolean partialPrompt(UiElementInfo node,String expected) {
         if (node==null) return false;
         if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesPrefix(expected);
-        String prefix=visiblePrefix(promptText(node)),target=normalized(expected);
-        return prefix.length()>=40 && prefix.length()<target.length() && target.startsWith(prefix);
+        String prefix=visiblePrefix(promptText(node));
+        if(prefix.length()<40)return false;
+        String target=normalized(expected);
+        return prefix.length()<target.length() && target.startsWith(prefix);
     }
 
     private static boolean candidatePrompt(UiElementInfo node,String expected) {

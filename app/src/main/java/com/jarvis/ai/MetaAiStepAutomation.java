@@ -246,6 +246,15 @@ public class MetaAiStepAutomation {
     }
 
     public StepOutcome execute(String projectId, int retryCount, DiagnosticsListener diagnosticsListener) {
+        MetaAiMessageReadback.beginMatchSession();
+        try {
+            return executeWithMatchSession(projectId, retryCount, diagnosticsListener);
+        } finally {
+            MetaAiMessageReadback.endMatchSession();
+        }
+    }
+
+    private StepOutcome executeWithMatchSession(String projectId, int retryCount, DiagnosticsListener diagnosticsListener) {
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
         List<String> promptsForDiag = readSavedImagePrompts(artifacts);
         LiveDiagnostics diag = new LiveDiagnostics();
@@ -2857,6 +2866,10 @@ public class MetaAiStepAutomation {
         UiElementInfo liveReply=MetaAiViewerControls.chatComposer(screen.elements);
         if (exact!=null && MetaAiViewerControls.hasBounds(liveReply) && exact.bottom<liveReply.top
             && exact.metaAiMessageReadback!=null && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            emitEvent(diagnosticsListener,diag,"CURRENT_TURN_VISUAL_IMAGE_PROBE_STARTED",currentSceneNumber,
+                checkpoint,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
+                "exact prompt bounds="+exact.left+","+exact.top+","+exact.right+","+exact.bottom
+                    +" responseBottom="+MetaAiViewerControls.responseBottom(screen.elements,prompts,exact));
             ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
             emitEvent(diagnosticsListener,diag,"CURRENT_TURN_VISUAL_IMAGE_PROBE",currentSceneNumber,
                 checkpoint,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
@@ -2865,6 +2878,14 @@ public class MetaAiStepAutomation {
                 && visual.elements.get(0).top>=exact.bottom
                 && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(screen.elements,prompts,exact))
                 return new NativeTurnRecovery(screen,true,visual.elements.get(0),toggled);
+            // A temporary screenshot/IPC failure is not evidence that the image
+            // lies offscreen. Leave the exact turn in place for a fresh probe.
+            if (!visual.ok && ("TIMEOUT".equals(visual.code) || "ACTION_FAILED".equals(visual.code)
+                || "TARGET_APP_UNAVAILABLE".equals(visual.code))) {
+                NativeTurnRecovery retry=new NativeTurnRecovery(screen,true,null,toggled);
+                retry.expansionResult="VISUAL_PROBE_RETRY:"+visual.code;
+                return retry;
+            }
         }
         // Recovery V2: carry the full prompt identity across overlapping viewports.
         if (allowCrossViewport && exact!=null && exact.metaAiMessageReadback!=null
@@ -3401,6 +3422,9 @@ public class MetaAiStepAutomation {
                 UiElementInfo exactTurn=MetaAiViewerControls.exactCurrentTurnAnchor(inspect.elements,prompts,promptIndex);
                 String imageProbe="not attempted";
                 if (card==null && exactTurn!=null) {
+                    emitEvent(diagnosticsListener,diag,"DOWNLOAD_VISUAL_PROBE_STARTED",currentSceneNumber,
+                        CHECKPOINT_DOWNLOAD_PENDING,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
+                        "Exact current turn; checking live image");
                     ActionOutcome visual=driver.findMetaAiVisualImage(expectedPrompt);
                     imageProbe=visual.ok?"FOUND":visual.code+": "+visual.detail;
                     if(visual.ok && visual.elements.size()==1 && MetaAiViewerControls.hasBounds(visual.elements.get(0))
@@ -3434,6 +3458,7 @@ public class MetaAiStepAutomation {
                     driver.goBack("meta_ai");
                     imageOpenAttempts++;
                 } else if (scrollAttempts < 1 && !nativeSeekAttempted
+                    && exactTurn==null && !nativeTurn.expansionResult.startsWith("VISUAL_PROBE_RETRY:")
                     && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
                     driver.scroll("forward", "meta_ai");
                     scrollAttempts++;

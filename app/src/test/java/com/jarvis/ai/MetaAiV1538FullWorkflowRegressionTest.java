@@ -523,6 +523,14 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertTrue(yml.contains("1541"));
     }
 
+    @Test public void bareNamedComposerDoesNotBypassLegacyKeyboardVerification() {
+        String prompt = "Scene 2 current illustration with four distinct subjects";
+        UiElementInfo generic = new UiElementInfo("composer","android.widget.EditText","","","Ask Meta AI…",
+            true,true,false,true,40,1180,1020,1280);
+        assertFalse(MetaAiStepAutomation.isDirectNativeHomeEntry(
+            Collections.singletonList(generic),Arrays.asList("Previous scene",prompt),1));
+    }
+
     @Test public void authorizedEmptyHomeRetryReachesTypingWithoutSeparateImeProbe() throws Exception {
         verifyNativeHomeEntry(true);
     }

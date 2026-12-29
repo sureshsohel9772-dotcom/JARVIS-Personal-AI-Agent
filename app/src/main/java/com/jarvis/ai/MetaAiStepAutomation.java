@@ -3087,7 +3087,18 @@ public class MetaAiStepAutomation {
      * conservative retry guard approves the live screen. No history/IME probe needed. */
     static boolean isDirectNativeHomeEntry(List<UiElementInfo> elements, List<String> prompts, int index) {
         UiElementInfo composer = MetaAiViewerControls.chatComposer(elements);
-        return "HOME".equals(MetaAiViewerControls.nativeComposerIdentity(elements, composer))
+        if (!"HOME".equals(MetaAiViewerControls.nativeComposerIdentity(elements, composer))) return false;
+        // A generic named composer alone is not enough to skip legacy recovery.
+        // Require either actual input focus or the native home header and mode toolbar.
+        boolean title = false, instant = false;
+        for (UiElementInfo e : elements) {
+            if (e == null || !e.enabled || e.editable || !MetaAiViewerControls.hasBounds(e)) continue;
+            if (e.bottom < composer.top && ("Meta AI".equalsIgnoreCase(e.text.trim())
+                || "Meta AI".equalsIgnoreCase(e.contentDesc.trim()))) title = true;
+            if (e.top >= composer.top && ("Instant".equalsIgnoreCase(e.text.trim())
+                || "Instant".equalsIgnoreCase(e.contentDesc.trim()))) instant = true;
+        }
+        return (composer.metaAiFocusedEditor || (title && instant))
             && !MetaAiViewerControls.hasHomeBlockingMedia(elements, composer)
             && MetaAiViewerControls.latestScenePrompt(elements, prompts) == null
             && findDownloadButton(elements) == null

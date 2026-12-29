@@ -720,6 +720,89 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertFalse(repo.loadWorkflowArtifacts(id).has("metaAiSendAttempt"));
     }
 
+    // Reproduces the centered 38%-width Scene 3 from the device recording.
+    // No screenshot or user content is stored in the repository.
+    @Test public void centeredSingleCellInfographicIsDetectedButTinyIconAndSideArtAreNot() {
+        final int navy=0xff15365b, white=0xffffffff;
+        ChatGptSendIconDetector.Bounds hit=MetaAiDownloadIconDetector.findInfographic(
+            (x,y)-> x>=340 && x<=752 && y>=804 && y<=1212
+                && (x/24+y/24)%5==0 ? navy:white,1080,2400,500,1980);
+        assertNotNull("Centered single-cell artwork must open",hit);
+        assertTrue(hit.left>=330 && hit.right<=760 && hit.top>=800 && hit.bottom<=1220);
+        assertNull(MetaAiDownloadIconDetector.findInfographic(
+            (x,y)->x>=500 && x<=580 && y>=804 && y<=884?navy:white,1080,2400,500,1980));
+        assertNull(MetaAiDownloadIconDetector.findInfographic(
+            (x,y)->x>=40 && x<=450 && y>=804 && y<=1212
+                && (x/24+y/24)%5==0?navy:white,1080,2400,500,1980));
+        assertNull(MetaAiDownloadIconDetector.findInfographic(
+            (x,y)->x>=340 && x<=752 && ((y>=600 && y<=940)||(y>=1200 && y<=1540))
+                && (x/24+y/24)%5==0?navy:white,1080,2400,500,1980));
+        assertNull("Never choose art outside the verified response",
+            MetaAiDownloadIconDetector.findInfographic(
+                (x,y)->x>=340 && x<=752 && y>=804 && y<=1212
+                    && (x/24+y/24)%5==0?navy:white,1080,2400,1300,1980));
+    }
+
+    @Test public void resumeSubmittedSceneThreeWithCenteredVisualCardDownloadsWithoutResendOrScroll() throws Exception {
+        String id="v1557_centered_scene3";
+        List<String> prompts=Arrays.asList("Scene 1 two people sharing a conversation",
+            "Scene 2 four professional communication examples",
+            "Scene 3 single centered thoughtful person sitting at desk with blank notebook");
+        String expected=prompts.get(2);
+        ProjectRepository repo=seedProject(id,prompts,2);
+        repo.updateWorkflowArtifacts(id,a->{
+            a.put("metaAiPendingPromptIndex",2);
+            a.put("metaAiPendingPromptText",expected);
+        });
+        ArtifactVerifier verifier=validImageVerifier();
+        UiElementInfo history=new UiElementInfo("com.facebook.stella:id/conversation_history_list",
+            "androidx.recyclerview.widget.RecyclerView","","","",false,false,true,true,0,220,1080,1980);
+        UiElementInfo reply=new UiElementInfo("reply","android.widget.EditText","","","Reply...",
+            true,true,false,true,40,1980,1040,2140);
+        UiElementInfo prompt=nativeReadback(expected,160,280,1020,500);
+        UiElementInfo visual=new UiElementInfo("","MetaAiVisualImage","","","",
+            true,false,false,true,340,804,752,1212);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("v","android.widget.ImageView","Generated image","","",
+                true,false,false,true,40,480,1040,1080),
+            new UiElementInfo("dl","android.widget.ImageButton","Download image","Download","",
+                true,false,false,true,820,110,920,210),
+            new UiElementInfo("edit","android.widget.EditText","","","Describe your changes...",
+                true,true,false,true,40,1900,1000,2060));
+        AtomicInteger visualProbes=new AtomicInteger(),opens=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return opens.get()==0?ActionOutcome.inspection("ready",pkg,Arrays.asList(history,prompt,reply))
+                    :ActionOutcome.inspection("viewer",pkg,viewer);
+            }
+            @Override public boolean isKeyboardVisible(){return false;}
+            @Override public ActionOutcome findMetaAiVisualImage(String p) {
+                assertEquals(expected,p);
+                visualProbes.incrementAndGet();
+                return ActionOutcome.inspection("centered artwork",pkg,Collections.singletonList(visual));
+            }
+            @Override public ActionOutcome scrollMetaAiContainerForward(UiElementInfo list,UiElementInfo composer) {
+                throw new AssertionError("Current verified visual artwork was already in the viewport");
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals(546f,x,1f);assertEquals(1008f,y,1f);
+                opens.incrementAndGet();return ActionOutcome.success("viewer opened",pkg);
+            }
+        };
+        List<String> events=new ArrayList<>();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(1557L,"scene3.png","verified scene 3".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome result=auto.execute(id,0,d->events.add(d.diagnosticEventLog));
+        assertEquals(result.detail,StepOutcome.Type.COMPLETED,result.type);
+        assertEquals(3,verifiedImageCount(repo,id));
+        assertEquals(1,opens.get());
+        assertTrue(visualProbes.get()>0);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertTrue(String.join("\n",events).contains("CURRENT_TURN_VISUAL_IMAGE_PROBE"));
+    }
+
     private static void assertSameHome(UiElementInfo expected,UiElementInfo actual) {
         assertTrue(MetaAiViewerControls.sameComposerGeometry(expected,actual));
     }

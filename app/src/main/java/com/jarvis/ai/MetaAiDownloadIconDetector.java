@@ -26,7 +26,7 @@ final class MetaAiDownloadIconDetector {
             }
             if(rowCount<Math.max(8,width/step/25)) continue;
             if(start>=0 && y-last>width/14) {
-                if(maxX-minX>width*.48 && last-start>width*.08 && last-start<width*.55 && count>width/step*3) {
+                if(isInfographicBand(width,step,minX,maxX,start,last,count)) {
                     if(found!=null)return null;
                     found=new ChatGptSendIconDetector.Bounds(minX,start,maxX,last);
                 }
@@ -35,12 +35,33 @@ final class MetaAiDownloadIconDetector {
             if(start<0)start=y;
             last=y;minX=Math.min(minX,rowMin);maxX=Math.max(maxX,rowMax);count+=rowCount;
         }
-        if(start>=0 && maxX-minX>width*.48 && last-start>width*.08 && last-start<width*.55 && count>width/step*3) {
+        if(start>=0 && isInfographicBand(width,step,minX,maxX,start,last,count)) {
             if(found!=null)return null;
             found=new ChatGptSendIconDetector.Bounds(minX,start,maxX,last);
         }
         return found;
     }
+    /**
+     * Meta AI can return one centered illustration on a wide white canvas.
+     * In the Scene 3 device capture the colored artwork occupies only 38%
+     * of screen width, despite the complete image being ready. Keep the
+     * original wide-band rule, and accept a substantial centered narrow band
+     * only: never a small icon, isolated line of text, or side decoration.
+     * The caller must independently prove the exact outgoing prompt and
+     * bound this search to its response, before and after the screenshot.
+     */
+    private static boolean isInfographicBand(int width,int step,int minX,int maxX,
+            int start,int last,int count) {
+        int w=maxX-minX,h=last-start;
+        if(w>width*.48 && h>width*.08 && h<width*.55 && count>width/step*3) return true;
+        if(w<width*.25 || w>width*.48 || h<width*.16 || h>=width*.55) return false;
+        double center=(minX+maxX)/2.0;
+        if(center<width*.35 || center>width*.65 || count<width/step*4) return false;
+        // A substantial 2-D cluster, not a row of colored UI text.
+        double density=(double)count*step*step/((double)w*h);
+        return density>=.075 && density<=.85 && w>=h*.45 && w<=h*2.6;
+    }
+
     /** Fullscreen viewer variant with X on the left and Download alone on the right.
      * Requires the paired controls, dark toolbar and a broad bright artwork region.
      * These are measured shapes, not a fixed-coordinate tap. */

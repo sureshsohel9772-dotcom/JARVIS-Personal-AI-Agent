@@ -2858,6 +2858,9 @@ public class MetaAiStepAutomation {
         if (exact!=null && MetaAiViewerControls.hasBounds(liveReply) && exact.bottom<liveReply.top
             && exact.metaAiMessageReadback!=null && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
             ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+            emitEvent(diagnosticsListener,diag,"CURRENT_TURN_VISUAL_IMAGE_PROBE",currentSceneNumber,
+                checkpoint,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
+                visual.ok?"VISUAL_REGION_FOUND":visual.code+": "+visual.detail);
             if (visual.ok && visual.elements.size()==1 && MetaAiViewerControls.hasBounds(visual.elements.get(0))
                 && visual.elements.get(0).top>=exact.bottom
                 && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(screen.elements,prompts,exact))
@@ -3296,6 +3299,7 @@ public class MetaAiStepAutomation {
         boolean openedVerifiedCard = false;
         int nativeToggleAttempts = 0;
         boolean nativeSeekAttempted = initialSeekExhausted;
+        boolean viewportReanchorUsed = false;
         int overflowAttempts = 0;
         int scrollAttempts = 0;
         boolean shareNeighborTried = skipShareNeighbor;
@@ -3371,6 +3375,17 @@ public class MetaAiStepAutomation {
                     currentSceneNumber,verifiedCount,CHECKPOINT_DOWNLOAD_PENDING);
                 if (nativeTurn.toggleAttempted) nativeToggleAttempts++;
                 nativeSeekAttempted |= nativeTurn.seekAttempted;
+                // A failed forward overlap is not proof of a different image.
+                // Permit one fresh bounded backward search for the exact prompt,
+                // rather than polling the now-anchorless viewport until timeout.
+                if (!viewportReanchorUsed && nativeTurn.card==null
+                    && "VIEWPORT_OVERLAP_NOT_PROVEN".equals(nativeTurn.expansionResult)) {
+                    viewportReanchorUsed = true;
+                    nativeSeekAttempted = false;
+                    emitEvent(diagnosticsListener,diag,"CURRENT_TURN_REANCHOR_SCHEDULED",currentSceneNumber,
+                        CHECKPOINT_DOWNLOAD_PENDING,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
+                        "Re-read exact outgoing prompt once; never resend");
+                }
                 inspect = nativeTurn.screen;
                 if (!safeNativeScreen(inspect)) {
                     String actual=driver.getObservedForegroundPackage();

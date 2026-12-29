@@ -2585,6 +2585,7 @@ public class MetaAiStepAutomation {
         final boolean toggleAttempted;
         boolean seekAttempted;
         String expansionResult = "NOT_NEEDED";
+        String visualDetail = "";
         NativeTurnRecovery(ActionOutcome screen, boolean confirmed, UiElementInfo card, boolean toggleAttempted) {
             this.screen = screen;
             this.confirmed = confirmed;
@@ -2721,6 +2722,21 @@ public class MetaAiStepAutomation {
                 .append(';');
         }
         return Integer.toHexString(sb.toString().hashCode()) + ":" + sb.length();
+    }
+
+    /** The current turn is proven, but its response cannot fit above Reply yet.
+     * A later outgoing turn is a hard boundary, not permission to scroll into it. */
+    private static boolean needsNativeResponseReveal(List<UiElementInfo> nodes,List<String> prompts,UiElementInfo exact) {
+        UiElementInfo history=MetaAiViewerControls.findConversationHistoryList(nodes);
+        UiElementInfo reply=MetaAiViewerControls.chatComposer(nodes);
+        if (!MetaAiViewerControls.hasBounds(exact) || exact.metaAiMessageReadback==null
+            || !MetaAiViewerControls.hasBounds(history) || !MetaAiViewerControls.hasBounds(reply)
+            || hasNonPlaceholderComposerText(reply)) return false;
+        int viewportBottom=Math.min(history.bottom,reply.top);
+        int responseBottom=MetaAiViewerControls.responseBottom(nodes,prompts,exact);
+        int width=history.right-history.left;
+        return width>=320 && responseBottom==viewportBottom
+            && responseBottom-exact.bottom < width*0.66f;
     }
 
     private NativeTurnRecovery recoverVisibleNativeTurn(ActionOutcome screen, List<String> prompts,
@@ -2863,7 +2879,14 @@ public class MetaAiStepAutomation {
         }
         // Some native builds expose the full logical message even when visually collapsed.
         // Try a strictly anchored image first when the complete message fits above Reply.
+        String attemptedVisualDetail="";
         UiElementInfo liveReply=MetaAiViewerControls.chatComposer(screen.elements);
+        if (needsNativeResponseReveal(screen.elements,prompts,exact)
+            && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
+            NativeTurnRecovery reveal=new NativeTurnRecovery(screen,true,null,toggled);
+            reveal.expansionResult="RESPONSE_BELOW_VIEWPORT";
+            return reveal;
+        }
         if (exact!=null && MetaAiViewerControls.hasBounds(liveReply) && exact.bottom<liveReply.top
             && exact.metaAiMessageReadback!=null && !UiCheckHelper.isGenerationStillInProgress(screen.elements)) {
             emitEvent(diagnosticsListener,diag,"CURRENT_TURN_VISUAL_IMAGE_PROBE_STARTED",currentSceneNumber,
@@ -2871,6 +2894,7 @@ public class MetaAiStepAutomation {
                 "exact prompt bounds="+exact.left+","+exact.top+","+exact.right+","+exact.bottom
                     +" responseBottom="+MetaAiViewerControls.responseBottom(screen.elements,prompts,exact));
             ActionOutcome visual=driver.findMetaAiVisualImage(prompts.get(index));
+            attemptedVisualDetail=visual.ok?"FOUND":visual.code+": "+visual.detail;
             emitEvent(diagnosticsListener,diag,"CURRENT_TURN_VISUAL_IMAGE_PROBE",currentSceneNumber,
                 checkpoint,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
                 visual.ok?"VISUAL_REGION_FOUND":visual.code+": "+visual.detail);
@@ -2884,6 +2908,7 @@ public class MetaAiStepAutomation {
                 || "TARGET_APP_UNAVAILABLE".equals(visual.code))) {
                 NativeTurnRecovery retry=new NativeTurnRecovery(screen,true,null,toggled);
                 retry.expansionResult="VISUAL_PROBE_RETRY:"+visual.code;
+                retry.visualDetail=visual.code+": "+visual.detail;
                 return retry;
             }
         }
@@ -2899,6 +2924,7 @@ public class MetaAiStepAutomation {
                 NativeTurnRecovery result=new NativeTurnRecovery(cross.screen,true,cross.card,toggled);
                 result.seekAttempted=cross.attempted;
                 result.expansionResult=cross.status;
+                result.visualDetail=attemptedVisualDetail;
                 return result;
             }
         }
@@ -2948,7 +2974,9 @@ public class MetaAiStepAutomation {
                 }
             }
         }
-        return new NativeTurnRecovery(screen,confirmed,null,toggled);
+        NativeTurnRecovery unresolved=new NativeTurnRecovery(screen,confirmed,null,toggled);
+        unresolved.visualDetail=attemptedVisualDetail;
+        return unresolved;
     }
 
     private static UiElementInfo verifiedNativeVisualSend(ActionOutcome result) {
@@ -3319,6 +3347,8 @@ public class MetaAiStepAutomation {
         int imageOpenAttempts = 0;
         boolean openedVerifiedCard = false;
         int nativeToggleAttempts = 0;
+        int nativeRevealAttempts = 0;
+        int consecutiveVisualFailures = 0;
         boolean nativeSeekAttempted = initialSeekExhausted;
         boolean viewportReanchorUsed = false;
         int overflowAttempts = 0;
@@ -3420,8 +3450,42 @@ public class MetaAiStepAutomation {
                 }
                 UiElementInfo card = nativeTurn.card;
                 UiElementInfo exactTurn=MetaAiViewerControls.exactCurrentTurnAnchor(inspect.elements,prompts,promptIndex);
-                String imageProbe="not attempted";
-                if (card==null && exactTurn!=null) {
+                String imageProbe=nativeTurn.visualDetail.isEmpty()?"not attempted":nativeTurn.visualDetail;
+                boolean needsReveal=card==null && exactTurn!=null
+                    && needsNativeResponseReveal(inspect.elements,prompts,exactTurn);
+                if (needsReveal && nativeRevealAttempts<3 && !driver.isKeyboardVisible()) {
+                    nativeRevealAttempts++;
+                    emitEvent(diagnosticsListener,diag,"CURRENT_RESPONSE_REVEAL_STARTED",currentSceneNumber,
+                        CHECKPOINT_DOWNLOAD_PENDING,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
+                        "Exact current turn; forward reveal "+nativeRevealAttempts+"/3");
+                    MetaAiRecoveryEngineV2.Result reveal=MetaAiRecoveryEngineV2.revealOne(
+                        driver,inspect,prompts,promptIndex,this::refreshNativeScreen);
+                    inspect=reveal.screen;
+                    if (!safeNativeScreen(inspect)) {
+                        return DownloadDiscoveryResult.blocked("META_AI_PAGE_NOT_VERIFIED",
+                            "Meta AI screen changed during response reveal. Scene checkpoint preserved.");
+                    }
+                    card=reveal.card;
+                    exactTurn=MetaAiViewerControls.exactCurrentTurnAnchor(inspect.elements,prompts,promptIndex);
+                    lastRecoveryDetail="Response reveal="+reveal.status+" | ExactTurn="+(exactTurn!=null)
+                        +" | Card="+(card!=null);
+                    emitEvent(diagnosticsListener,diag,"CURRENT_RESPONSE_REVEAL_COMPLETED",currentSceneNumber,
+                        CHECKPOINT_DOWNLOAD_PENDING,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",lastRecoveryDetail);
+                    if (card==null) {
+                        // Fresh viewport, not old bounds. If the exact anchor was lost,
+                        // allow recovery to search for it again; never tap an older image.
+                        if(exactTurn==null && !viewportReanchorUsed) {
+                            viewportReanchorUsed=true;
+                            nativeSeekAttempted=false;
+                        }
+                        if(System.currentTimeMillis()>=deadline || (pollIntervalMs<=0L && loopCount>=8))
+                            return DownloadDiscoveryResult.empty(lastRecoveryDetail);
+                        continue;
+                    }
+                } else if (needsReveal) {
+                    return DownloadDiscoveryResult.empty("Verified outgoing prompt; response still below viewport after bounded reveal. No image tapped.");
+                }
+                if (card==null && exactTurn!=null && nativeTurn.visualDetail.isEmpty()) {
                     emitEvent(diagnosticsListener,diag,"DOWNLOAD_VISUAL_PROBE_STARTED",currentSceneNumber,
                         CHECKPOINT_DOWNLOAD_PENDING,"IMAGE_RECOVERY","SEARCHING_CARD",verifiedCount,"",
                         "Exact current turn; checking live image");
@@ -3432,9 +3496,18 @@ public class MetaAiStepAutomation {
                         && visual.elements.get(0).bottom<=MetaAiViewerControls.responseBottom(inspect.elements,prompts,exactTurn))
                         card=visual.elements.get(0);
                 }
+                // Only one screenshot probe in a pass. Avoid an endless retry
+                // loop when the platform repeatedly rejects screenshot capture.
+                if (imageProbe.startsWith("ACTION_FAILED:") || imageProbe.startsWith("TIMEOUT:")
+                    || imageProbe.startsWith("TARGET_APP_UNAVAILABLE:")) consecutiveVisualFailures++;
+                else consecutiveVisualFailures=0;
                 lastRecoveryDetail="ExactTurn="+(exactTurn!=null)+" | Card="+(card!=null)
                     +" | Viewer="+MetaAiViewerControls.isViewer(inspect.elements)
-                    +" | ToggleAttempts="+nativeToggleAttempts+" | RecoveryV2="+nativeTurn.expansionResult+" | Visual="+imageProbe;
+                    +" | ToggleAttempts="+nativeToggleAttempts+" | RevealAttempts="+nativeRevealAttempts
+                    +" | RecoveryV2="+nativeTurn.expansionResult+" | Visual="+imageProbe;
+                if (card==null && consecutiveVisualFailures>=5) {
+                    return DownloadDiscoveryResult.empty(lastRecoveryDetail+" | Screenshot retries exhausted; no unverified tap.");
+                }
                 emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_DOWNLOAD_PENDING,
                     "DETECTING_CURRENT_SCENE_IMAGE","READY","SEARCHING_CARD",verifiedCount,"",lastRecoveryDetail);
                 if (card != null && imageOpenAttempts < 3

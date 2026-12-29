@@ -54,12 +54,23 @@ final class MetaAiRecoveryEngineV2 {
 
     static Result recover(AutomationDriver driver, ActionOutcome screen, List<String> prompts,
                           int index, Refresh refresh) {
+        return recover(driver,screen,prompts,index,refresh,MAX_SCROLLS);
+    }
+
+    /** Reveal one overlapping viewport and let the caller re-check the fresh card/anchor. */
+    static Result revealOne(AutomationDriver driver, ActionOutcome screen, List<String> prompts,
+                            int index, Refresh refresh) {
+        return recover(driver,screen,prompts,index,refresh,1);
+    }
+
+    private static Result recover(AutomationDriver driver, ActionOutcome screen, List<String> prompts,
+                                  int index, Refresh refresh, int maxScrolls) {
         if (!validScreen(screen) || driver.isKeyboardVisible()) {
             return new Result(screen,null,false,"UNVERIFIED_CHAT");
         }
         MetaAiRecoveryEngineV2 proof = begin(screen.elements,prompts,index);
         if (proof == null) return new Result(screen,null,false,"NO_EXACT_ANCHOR");
-        for (int i=0; i<MAX_SCROLLS && !Thread.currentThread().isInterrupted(); i++) {
+        for (int i=0; i<maxScrolls && !Thread.currentThread().isInterrupted(); i++) {
             UiElementInfo card = proof.card();
             if (card != null) return new Result(screen,card,i>0,"RESPONSE_CARD_VERIFIED");
             if (proof.endKnown && proof.end <= viewportTop(screen.elements))
@@ -84,7 +95,7 @@ final class MetaAiRecoveryEngineV2 {
             screen = next;
         }
         UiElementInfo card = proof.card();
-        return new Result(screen,card,true,card!=null?"RESPONSE_CARD_VERIFIED":"SCROLL_LIMIT_REACHED");
+        return new Result(screen,card,true,card!=null?"RESPONSE_CARD_VERIFIED":(maxScrolls==1?proof.status:"SCROLL_LIMIT_REACHED"));
     }
 
     /** Call only immediately after a bounded forward scroll in the same foreground chat. */

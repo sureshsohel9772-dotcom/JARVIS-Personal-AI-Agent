@@ -1788,7 +1788,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI current draft not verified.", pkg);
         final int imeTop=nativeApp?inputMethodTopOnScreen():Integer.MAX_VALUE;
         Bitmap bitmap = captureEphemeralScreen();
-        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
+        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, screenshotUnavailableDetail(), pkg);
         ChatGptSendIconDetector.Bounds hit;
         try {
             int w = bitmap.getWidth(), h = bitmap.getHeight();
@@ -1874,7 +1874,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if(responseBottom<=prompt.bottom)return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,
             "Current response is not visible below the verified prompt.",pkg);
         Bitmap bitmap=captureEphemeralScreen();
-        if(bitmap==null)return ActionResult.error(ResultCode.ACTION_FAILED,"Screenshot unavailable.",pkg);
+        if(bitmap==null)return ActionResult.error(ResultCode.ACTION_FAILED,screenshotUnavailableDetail(),pkg);
         ChatGptSendIconDetector.Bounds hit;
         try {
             hit=MetaAiDownloadIconDetector.findInfographic(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),
@@ -1924,7 +1924,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty() || isAutomationOperationCancelled())
                 return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Native viewer toolbar unverified.",pkg);
             Bitmap bitmap=captureEphemeralScreen();
-            if (bitmap==null) return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer screenshot unavailable.",pkg);
+            if (bitmap==null) return ActionResult.error(ResultCode.ACTION_FAILED,screenshotUnavailableDetail(),pkg);
             ChatGptSendIconDetector.Bounds next;
             try {next=MetaAiDownloadIconDetector.findViewerClose(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),
                 share.left,share.top,share.right,share.bottom);}
@@ -1970,7 +1970,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             || UiCheckHelper.isGenerationStillInProgress(nodes))
             return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND, "Meta AI viewer not ready.", pkg);
         Bitmap bitmap = captureEphemeralScreen();
-        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, "Screenshot unavailable.", pkg);
+        if (bitmap == null) return ActionResult.error(ResultCode.ACTION_FAILED, screenshotUnavailableDetail(), pkg);
         ChatGptSendIconDetector.Bounds hit = null;
         boolean standalone = false;
         try {
@@ -2248,13 +2248,32 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    // Serialise screenshot requests across visual actions. Android can reject
+    // closely spaced requests even when a previous callback already completed.
+    private long lastScreenshotRequestElapsedMs;
+    private final ThreadLocal<String> screenshotFailure = new ThreadLocal<>();
+
+    private String screenshotUnavailableDetail() {
+        String reason=screenshotFailure.get();
+        return "Screenshot unavailable"+(reason==null||reason.isEmpty()?".":": "+reason);
+    }
+
     @TargetApi(30)
-    private Bitmap captureEphemeralScreen() {
+    private synchronized Bitmap captureEphemeralScreen() {
         // Never save/transmit screenshots: process in memory, release the hardware buffer.
+        screenshotFailure.remove();
         CountDownLatch latch=new CountDownLatch(1);
         AtomicReference<Bitmap> bitmap=new AtomicReference<>();
+        AtomicReference<String> failure=new AtomicReference<>();
         AtomicBoolean expired=new AtomicBoolean(false);
         try {
+            long elapsed=android.os.SystemClock.elapsedRealtime()-lastScreenshotRequestElapsedMs;
+            if(lastScreenshotRequestElapsedMs>0 && elapsed<650L) Thread.sleep(650L-elapsed);
+            if(Thread.currentThread().isInterrupted() || isAutomationOperationCancelled()) {
+                screenshotFailure.set("request cancelled");
+                return null;
+            }
+            lastScreenshotRequestElapsedMs=android.os.SystemClock.elapsedRealtime();
             takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult result) {
                     HardwareBuffer buffer=result.getHardwareBuffer();
@@ -2268,19 +2287,32 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 Bitmap stale=bitmap.getAndSet(null);
                                 if(stale!=null) stale.recycle();
                             }
-                        }
-                    } catch(RuntimeException ignored) {}
+                        } else failure.set("bitmap copy unavailable");
+                    } catch(RuntimeException e) {
+                        failure.set("bitmap copy failed: "+e.getClass().getSimpleName());
+                    }
                     finally {
                         if(hardware!=null) hardware.recycle();
                         buffer.close(); latch.countDown();
                     }
                 }
-                @Override public void onFailure(int errorCode) { latch.countDown(); }
+                @Override public void onFailure(int errorCode) {
+                    failure.set("Android screenshot errorCode="+errorCode);
+                    latch.countDown();
+                }
             });
-            if(latch.await(1800,TimeUnit.MILLISECONDS)) return bitmap.getAndSet(null);
+            if(latch.await(1800,TimeUnit.MILLISECONDS)) {
+                Bitmap result=bitmap.getAndSet(null);
+                if(result==null) screenshotFailure.set(failure.get()==null?"empty callback":failure.get());
+                return result;
+            }
+            screenshotFailure.set("Android screenshot callback timeout");
         } catch(InterruptedException e) {
+            screenshotFailure.set("request interrupted");
             Thread.currentThread().interrupt();
-        } catch(RuntimeException ignored) {}
+        } catch(RuntimeException e) {
+            screenshotFailure.set("request failed: "+e.getClass().getSimpleName());
+        }
         expired.set(true);
         Bitmap stale=bitmap.getAndSet(null);
         if(stale!=null) stale.recycle();

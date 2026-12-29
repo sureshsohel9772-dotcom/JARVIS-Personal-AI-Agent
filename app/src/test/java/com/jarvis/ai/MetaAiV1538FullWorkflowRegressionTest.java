@@ -867,6 +867,72 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertTrue(String.join("\n",events).contains("CURRENT_TURN_VISUAL_IMAGE_PROBE_STARTED"));
     }
 
+    @Test public void sceneFourIn132SceneProjectRevealsClippedResponseWithoutScreenshotOrResend() throws Exception {
+        String id="v1561_scene4_response_below_viewport";
+        List<String> prompts=new ArrayList<>();
+        String shared="Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution.";
+        for(int i=1;i<=132;i++) prompts.add((shared+" Scene "+i+" unique subject. "
+            +String.join("",Collections.nCopies(24,"Preserve the clean white canvas and meaningful navy illustration. "))).trim());
+        String expected=prompts.get(3);
+        ProjectRepository repo=seedProject(id,prompts,3);
+        repo.updateWorkflowArtifacts(id,a->{
+            a.put("metaAiPendingPromptIndex",3);
+            a.put("metaAiPendingPromptText",expected);
+        });
+        ArtifactVerifier verifier=validImageVerifier();
+        UiElementInfo history=new UiElementInfo("com.facebook.stella:id/conversation_history_list",
+            "androidx.recyclerview.widget.RecyclerView","","","",false,false,true,true,0,220,1080,1980);
+        UiElementInfo reply=new UiElementInfo("reply","android.widget.EditText","","","Reply...",
+            true,true,false,true,40,1980,1040,2140);
+        UiElementInfo oldCard=new UiElementInfo("com.facebook.stella:id/conversation_media_item_3",
+            "android.view.View","","","",true,false,false,true,40,260,1040,824);
+        UiElementInfo lowPrompt=nativeReadback(expected,160,1364,1020,1584);
+        UiElementInfo movedPrompt=nativeReadback(expected,160,764,1020,984);
+        UiElementInfo card=new UiElementInfo("com.facebook.stella:id/conversation_media_item_4",
+            "android.view.View","","","",true,false,false,true,40,1200,1040,1762);
+        List<UiElementInfo> viewer=Arrays.asList(
+            new UiElementInfo("v","android.widget.ImageView","Generated image","","",
+                true,false,false,true,40,480,1040,1080),
+            new UiElementInfo("dl","android.widget.ImageButton","Download image","Download","",
+                true,false,false,true,820,110,920,210),
+            new UiElementInfo("edit","android.widget.EditText","","","Describe your changes...",
+                true,true,false,true,40,1900,1000,2060));
+        AtomicInteger scrolls=new AtomicInteger(), opens=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                if(opens.get()>0)return ActionOutcome.inspection("viewer",pkg,viewer);
+                return ActionOutcome.inspection("ready",pkg,scrolls.get()==0
+                    ?Arrays.asList(history,oldCard,lowPrompt,reply)
+                    :Arrays.asList(history,movedPrompt,card,reply));
+            }
+            @Override public boolean isKeyboardVisible(){return false;}
+            @Override public ActionOutcome findMetaAiVisualImage(String p) {
+                throw new AssertionError("Do not capture a screenshot for a clipped response or an accessible card");
+            }
+            @Override public ActionOutcome scrollMetaAiContainerForward(UiElementInfo list,UiElementInfo composer) {
+                assertEquals(history,list);assertEquals(reply,composer);
+                assertEquals(1,scrolls.incrementAndGet());
+                return ActionOutcome.success("response revealed",pkg);
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals(540f,x,1f);assertEquals(1481f,y,1f);
+                opens.incrementAndGet();return ActionOutcome.success("viewer opened",pkg);
+            }
+        };
+        List<String> events=new ArrayList<>();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(1561L,"scene4.png","verified scene 4".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null,repo,verifier),40L,400L,40L,0L);
+        StepOutcome result=auto.execute(id,0,d->events.add(d.diagnosticEventLog));
+        assertEquals(result.detail,StepOutcome.Type.CONTINUE,result.type);
+        assertEquals(4,verifiedImageCount(repo,id));
+        assertEquals(1,opens.get());
+        assertEquals(1,scrolls.get());
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"),driver.clickedLabels);
+        assertTrue(String.join("\n",events).contains("CURRENT_RESPONSE_REVEAL_STARTED"));
+    }
+
     @Test public void scopedPromptMatchCachePreservesFullAndPrefixIdentityAcross132Scenes() {
         String prefix="Create a professional text-free editorial infographic illustration";
         List<String> prompts=new ArrayList<>();

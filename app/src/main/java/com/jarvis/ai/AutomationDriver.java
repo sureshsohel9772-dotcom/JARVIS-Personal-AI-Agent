@@ -379,6 +379,10 @@ public interface AutomationDriver {
         return findMetaAiVisualImage(expectedPrompt);
     }
 
+    default ActionOutcome findMetaAiVisualClose() {
+        return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual viewer close recognition unavailable.", "");
+    }
+
     default ActionOutcome findMetaAiVisualDownload() {
         return ActionOutcome.error("ELEMENT_NOT_FOUND", "Visual download recognition unavailable.", "");
     }

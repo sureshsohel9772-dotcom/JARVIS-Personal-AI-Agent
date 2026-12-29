@@ -252,6 +252,32 @@ final class MetaAiViewerControls {
         return false;
     }
 
+    /** A viewer close is only the unique top-left control on a verified viewer.
+     * Never match chat headers, share, dismiss dialogs or arbitrary text. */
+    static UiElementInfo viewerClose(List<UiElementInfo> nodes) {
+        if (!isViewer(nodes)) return null;
+        int w=0,h=0;
+        for (UiElementInfo e:nodes) if (hasBounds(e)) { w=Math.max(w,e.right); h=Math.max(h,e.bottom); }
+        if (w<200 || h<400) return null;
+        UiElementInfo share=shareAnchor(nodes), found=null;
+        for (UiElementInfo e:nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            String d=e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String t=e.text.trim().toLowerCase(Locale.ROOT);
+            String id=e.viewId.toLowerCase(Locale.ROOT);
+            boolean named=d.equals("close") || d.equals("close image") || d.equals("close viewer")
+                || t.equals("close") || t.equals("close image") || t.equals("close viewer")
+                || id.endsWith("/close_button") || id.endsWith("/viewer_close") || id.endsWith("/close_image");
+            if (!named || e.right>w*.25f || e.bottom>h*.22f || e.right-e.left>w*.22f
+                || e.bottom-e.top>w*.22f) continue;
+            if (share!=null && Math.abs((e.top+e.bottom)-(share.top+share.bottom))>w*.12f) continue;
+            if (found!=null && (Math.abs(found.left-e.left)>12 || Math.abs(found.top-e.top)>12
+                || Math.abs(found.right-e.right)>12 || Math.abs(found.bottom-e.bottom)>12)) return null;
+            if (found==null || e.clickable) found=e;
+        }
+        return found;
+    }
+
     /** Native input identity cannot be inferred from a search/login/image-edit field. */
     static boolean isSafeNativeEditor(UiElementInfo e) {
         if (!hasBounds(e) || !e.editable || !e.enabled || e.scrollable) return false;

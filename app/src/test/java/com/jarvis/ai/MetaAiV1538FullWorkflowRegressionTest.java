@@ -597,6 +597,129 @@ public class MetaAiV1538FullWorkflowRegressionTest {
         assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiNativeRetryAuthorization"));
     }
 
+
+    private static List<UiElementInfo> nativeDownloadedViewer(boolean closeVisible) {
+        List<UiElementInfo> nodes=new ArrayList<>();
+        nodes.add(new UiElementInfo("share","android.widget.Button","Share","Share","",
+            true,false,false,true,850,114,1030,224));
+        if(closeVisible) nodes.add(new UiElementInfo("close","android.widget.ImageButton","Close","","",
+            true,false,false,true,50,114,160,224));
+        nodes.add(new UiElementInfo("art","android.widget.ImageView","Generated image","","",
+            true,false,false,true,50,846,1030,1397));
+        nodes.add(new UiElementInfo("edit","android.widget.EditText","","","Describe your changes...",
+            true,true,false,true,150,2160,920,2260));
+        return nodes;
+    }
+
+    private static ActionOutcome nativeReplyScreen() {
+        return ActionOutcome.inspection("verified reply","com.facebook.stella",Collections.singletonList(
+            new UiElementInfo("reply","android.widget.EditText","","","Reply…",
+                true,true,false,true,40,1980,1040,2140)));
+    }
+
+    @Test public void postDownloadRecoveryUsesLiveCloseAndWaitsForComposerAcrossSettingsRoot() {
+        final AtomicInteger inspections=new AtomicInteger(),taps=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                assertEquals("meta_ai",target);
+                int i=inspections.getAndIncrement();
+                if(i==0 || i==2) return ActionOutcome.error("TARGET_APP_UNAVAILABLE","Transient root","com.android.settings");
+                if(taps.get()==0 || i<4) return ActionOutcome.inspection("viewer",pkg,nativeDownloadedViewer(true));
+                return nativeReplyScreen();
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals("meta_ai",target);assertEquals(105f,x,1f);assertEquals(169f,y,1f);
+                taps.incrementAndGet();return ActionOutcome.success("close",pkg);
+            }
+            @Override public ActionOutcome goBack(String target) {throw new AssertionError("Native viewer X is available");}
+            @Override public boolean launchApp(String target){throw new AssertionError("No launch during handoff");}
+        };
+        ActionOutcome result=MetaAiComposerRecovery.recover(driver,0L);
+        assertTrue(result.detail,result.ok);assertEquals(1,taps.get());
+        assertNotNull(MetaAiViewerControls.chatComposer(result.elements));
+    }
+
+    @Test public void postDownloadRecoveryNeverNavigatesOnPersistentSettings() {
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return ActionOutcome.error("TARGET_APP_UNAVAILABLE","Settings foreground","com.android.settings");
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {throw new AssertionError("Foreign tap");}
+            @Override public ActionOutcome goBack(String target){throw new AssertionError("Foreign Back");}
+            @Override public boolean launchApp(String target){throw new AssertionError("Foreign launch");}
+        };
+        ActionOutcome result=MetaAiComposerRecovery.recover(driver,0L);
+        assertFalse(result.ok);assertEquals("com.android.settings",result.targetPackage);
+    }
+
+    @Test public void postDownloadRecoveryDoesNotReplayAnAmbiguousClose() {
+        final AtomicInteger taps=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return ActionOutcome.inspection("viewer",pkg,nativeDownloadedViewer(true));
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                taps.incrementAndGet();return ActionOutcome.error("ACTION_FAILED","Gesture completion unknown",pkg);
+            }
+            @Override public ActionOutcome goBack(String target){throw new AssertionError("Ambiguous gesture must not be replayed");}
+        };
+        assertFalse(MetaAiComposerRecovery.recover(driver,0L).ok);
+        assertEquals(1,taps.get());
+    }
+
+    @Test public void postDownloadRecoveryFindsVisualXAndNeverBacksOutOfChat() {
+        final AtomicInteger taps=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return taps.get()==0?ActionOutcome.inspection("viewer",pkg,nativeDownloadedViewer(false)):nativeReplyScreen();
+            }
+            @Override public ActionOutcome findMetaAiVisualClose() {
+                return ActionOutcome.inspection("visual X",pkg,Collections.singletonList(
+                    new UiElementInfo("","MetaAiVisualClose","","","",true,false,false,true,50,114,160,224)));
+            }
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals(105f,x,1f);assertEquals(169f,y,1f);
+                taps.incrementAndGet();return ActionOutcome.success("closed",pkg);
+            }
+            @Override public ActionOutcome goBack(String target){throw new AssertionError("Visual X already available");}
+        };
+        assertTrue(MetaAiComposerRecovery.recover(driver,0L).ok);
+        assertEquals(1,taps.get());
+    }
+
+    @Test public void verifiedTwoImagesProceedFromViewerToSceneThreeEntryWithoutRestart() throws Exception {
+        String id="post_download_scene3";
+        List<String> prompts=Arrays.asList("Scene 1 two people chatting briefly",
+            "Scene 2 four professional communication illustrations","Scene 3 confident professional greeting");
+        ProjectRepository repo=seedProject(id,prompts,2);
+        ArtifactVerifier verifier=validImageVerifier();
+        AtomicInteger closes=new AtomicInteger(),entries=new AtomicInteger();
+        WorkflowDriver driver=new WorkflowDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String target) {
+                return closes.get()==0?ActionOutcome.inspection("viewer",pkg,nativeDownloadedViewer(true)):nativeReplyScreen();
+            }
+            @Override public boolean isKeyboardVisible(){return false;}
+            @Override public ActionOutcome tapAt(float x,float y,String target) {
+                assertEquals(105f,x,1f);assertEquals(169f,y,1f);
+                closes.incrementAndGet();return ActionOutcome.success("closed",pkg);
+            }
+            @Override public ActionOutcome goBack(String target){throw new AssertionError("No global Back with X");}
+            @Override public ActionOutcome setNativeMetaAiComposer(UiElementInfo editor,String prompt) {
+                assertEquals(prompts.get(2),prompt);assertEquals(2,verifiedImageCount(repo,id));
+                entries.incrementAndGet();return ActionOutcome.error("TEST_STOP","Scene 3 reached",pkg);
+            }
+        };
+        List<String> events=new ArrayList<>();
+        MetaAiStepAutomation auto=new MetaAiStepAutomation(repo,driver,verifier,grantedController(),
+            singleFreshScanner(999L,"unused.png",new byte[]{1}),new ImageArtifactImporter(null,repo,verifier),
+            40L,400L,40L,0L);
+        StepOutcome result=auto.execute(id,0,d -> events.add(d.diagnosticEventLog));
+        assertEquals("META_AI_PROMPT_INPUT_FAILED",result.waitingReason);
+        assertEquals(1,closes.get());assertEquals(1,entries.get());assertEquals(2,verifiedImageCount(repo,id));
+        assertTrue(String.join("\n",events).contains("NATIVE_VIEWER_COMPOSER_RECOVERED"));
+        assertFalse(repo.loadWorkflowArtifacts(id).has("metaAiSendAttempt"));
+    }
+
     private static void assertSameHome(UiElementInfo expected,UiElementInfo actual) {
         assertTrue(MetaAiViewerControls.sameComposerGeometry(expected,actual));
     }

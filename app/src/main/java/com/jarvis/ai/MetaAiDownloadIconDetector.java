@@ -99,6 +99,35 @@ final class MetaAiDownloadIconDetector {
         return dark>=11;
     }
 
+    /** Recognize the actual X glyph only alongside the verified Share + Download toolbar.
+     * Coordinates are searched from live pixels and never hardcoded for a device. */
+    static ChatGptSendIconDetector.Bounds findViewerClose(Pixels p,int width,int height,
+        int shareLeft,int shareTop,int shareRight,int shareBottom) {
+        if (find(p,width,height,shareLeft,shareTop,shareRight,shareBottom)==null) return null;
+        int sy=(shareTop+shareBottom)/2,step=Math.max(2,width/220);
+        int bx=0,by=0,br=0,best=0;
+        for(int r=Math.max(12,width*4/100);r<=width*6/100;r+=step) {
+            for(int y=sy-width/45;y<=sy+width/45;y+=step) {
+                for(int x=width*5/100;x<=width*18/100;x+=step) {
+                    if(x-r*115/100<1 || x+r>=width || y-r*115/100<1 || y+r>=height) continue;
+                    if(!darkButton(p,x,y,r)) continue;
+                    int t=Math.max(2,r/12), score=0;
+                    for(int n:new int[]{-34,-20,0,20,34}) {
+                        int off=r*n/100;
+                        if(nearWhite(p,x+off,y+off,t)) score++;
+                        if(nearWhite(p,x+off,y-off,t)) score++;
+                    }
+                    if(score<10) continue;
+                    // X is diagonal, not a plus sign, download, or arrow.
+                    if(nearWhite(p,x,y-r*33/100,t) || nearWhite(p,x+r*33/100,y,t)) continue;
+                    if(best>0 && (Math.abs(x-bx)>r || Math.abs(y-by)>r)) return null;
+                    if(score>best){best=score;bx=x;by=y;br=r;}
+                }
+            }
+        }
+        return best==0?null:new ChatGptSendIconDetector.Bounds(bx-br,by-br,bx+br,by+br);
+    }
+
     static ChatGptSendIconDetector.Bounds find(Pixels p, int width, int height,
         int shareLeft,int shareTop,int shareRight,int shareBottom) {
         if(width<240 || height<400 || shareLeft<width*.65 || shareBottom>height*.22

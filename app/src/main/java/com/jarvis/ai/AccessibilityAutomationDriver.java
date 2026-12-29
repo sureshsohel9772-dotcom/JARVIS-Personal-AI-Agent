@@ -156,6 +156,18 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome findMetaAiVisualClose() {
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.findMetaAiVisualClose(appContext, res -> {
+            ref.set(res); latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome findMetaAiVisualDownload() {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome("meta_ai");
         CountDownLatch latch = new CountDownLatch(1);

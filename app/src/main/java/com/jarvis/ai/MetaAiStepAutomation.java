@@ -626,6 +626,27 @@ public class MetaAiStepAutomation {
             audit.effectiveCheckpoint, "COMPOSER_CHECK", "IDLE", existingSummary.verifiedCount,
             "", audit.summary);
 
+        // The just-verified image may leave the native fullscreen viewer open.
+        // Close it before history seeking or keyboard inspection for the next scene.
+        if (nativeRecovery && !pending && !unresolvedSend && nextPromptIndex>0
+            && MetaAiViewerControls.isViewer(fg.elements)) {
+            emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_PROMPT_PENDING,
+                "RECOVERING_COMPOSER","IDLE","IDLE",existingSummary.verifiedCount,"",
+                "Close verified native image viewer and recheck composer");
+            ActionOutcome recovered=MetaAiComposerRecovery.recover(driver,pollIntervalMs);
+            diag.actualForegroundApp=recovered.targetPackage;
+            if (!safeNativeScreen(recovered) || MetaAiViewerControls.chatComposer(recovered.elements)==null) {
+                emitDiag(diagnosticsListener,diag,currentSceneNumber,CHECKPOINT_PROMPT_PENDING,
+                    "RECOVERING_COMPOSER","IDLE","IDLE",existingSummary.verifiedCount,
+                    "META_AI_RETURN_TO_PROMPT_COMPOSER",recovered.detail);
+                return StepOutcome.waitingUser("पिछली image verified है; Meta AI composer अभी verify नहीं हुआ ("+recovered.detail+")।",
+                    "META_AI_RETURN_TO_PROMPT_COMPOSER","Meta AI viewer में ऊपर X दबाएँ या chat खोलें, फिर Resume दबाएँ।");
+            }
+            fg=recovered;
+            emitEvent(diagnosticsListener,diag,"NATIVE_VIEWER_COMPOSER_RECOVERED",currentSceneNumber,
+                CHECKPOINT_PROMPT_PENDING,"COMPOSER_READY","IDLE",existingSummary.verifiedCount,"",
+                "Viewer closed; previous scene preserved; verify current scene before entry");
+        }
         boolean hadStaleAttemptOrLegacyTurn = unresolvedSend || pending
             || audit.staleSendAttemptMismatch || audit.staleSendAttemptForEarlierScene;
         NativeTurnRecovery initialTurn = null;

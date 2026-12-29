@@ -1906,6 +1906,53 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }catch(JSONException e){return ActionResult.error(ResultCode.ACTION_FAILED,"Image bounds unavailable.",pkg);}
     }
 
+    public static void findMetaAiVisualClose(Context context, ActionCallback callback) {
+        runWorkerTask(context, callback, service -> service.performFindMetaAiVisualClose());
+    }
+
+    private ActionResult performFindMetaAiVisualClose() {
+        String pkg=getVerifiedTargetPackage(getApplicationContext(),"meta_ai");
+        if (Build.VERSION.SDK_INT<30 || !"com.facebook.stella".equals(pkg))
+            return ActionResult.error(ResultCode.UNSUPPORTED_ON_API_LEVEL,"Native viewer close unavailable.",pkg);
+        ChatGptSendIconDetector.Bounds hit=null;
+        for (int i=0;i<2;i++) {
+            ActionResult screen=performInspectVisibleElements(pkg);
+            if (!screen.ok) return screen;
+            List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(screen.elements);
+            AutomationDriver.UiElementInfo share=MetaAiViewerControls.shareAnchor(nodes);
+            if (share==null || !MetaAiViewerControls.isViewer(nodes) || UiCheckHelper.containsLoginOrCaptcha(nodes)
+                || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty() || isAutomationOperationCancelled())
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Native viewer toolbar unverified.",pkg);
+            Bitmap bitmap=captureEphemeralScreen();
+            if (bitmap==null) return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer screenshot unavailable.",pkg);
+            ChatGptSendIconDetector.Bounds next;
+            try {next=MetaAiDownloadIconDetector.findViewerClose(bitmap::getPixel,bitmap.getWidth(),bitmap.getHeight(),
+                share.left,share.top,share.right,share.bottom);}
+            finally {bitmap.recycle();}
+            if (next==null || (hit!=null && (Math.abs(hit.left+hit.right-next.left-next.right)>24
+                || Math.abs(hit.top+hit.bottom-next.top-next.bottom)>24)))
+                return ActionResult.error(ResultCode.ELEMENT_NOT_FOUND,"Viewer X not stable/unique.",pkg);
+            hit=next;
+        }
+        ActionResult after=performInspectVisibleElements(pkg);
+        if (!after.ok) return after;
+        List<AutomationDriver.UiElementInfo> nodes=AccessibilityAutomationDriver.toElementsList(after.elements);
+        if (!MetaAiViewerControls.isViewer(nodes) || MetaAiViewerControls.shareAnchor(nodes)==null
+            || UiCheckHelper.containsLoginOrCaptcha(nodes) || !UiCheckHelper.detectBlockingErrorText(nodes).isEmpty()
+            || isAutomationOperationCancelled())
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer changed.",pkg);
+        try {
+            JSONArray result=new JSONArray();
+            JSONObject item=new JSONObject();
+            item.put("className","MetaAiVisualClose");item.put("enabled",true);item.put("clickable",true);
+            item.put("left",hit.left);item.put("top",hit.top);item.put("right",hit.right);item.put("bottom",hit.bottom);
+            result.put(item);
+            return ActionResult.successWithElements("Verified native viewer X.",pkg,result);
+        } catch(JSONException e) {
+            return ActionResult.error(ResultCode.ACTION_FAILED,"Viewer X bounds unavailable.",pkg);
+        }
+    }
+
     public static void findMetaAiVisualDownload(Context context, ActionCallback callback) {
         runWorkerTask(context, callback, service -> service.performFindMetaAiVisualDownload());
     }

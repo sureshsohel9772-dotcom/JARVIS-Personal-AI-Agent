@@ -846,6 +846,60 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return started;
     }
 
+    // Only the verified WhatsApp Chats home may be sampled. The detector
+    // reads the lower-right controls strip in memory; no screenshot is retained.
+    WhatsAppMetaAiEntryVision.Hit findCloneHomeMetaEntry(int window, java.util.function.BooleanSupplier authorized) {
+        if (Build.VERSION.SDK_INT < 30 || serviceInterrupted || !authorized.getAsBoolean()
+            || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) return null;
+        Bitmap shot = captureEphemeralScreen();
+        if (shot == null) return null;
+        try {
+            if (serviceInterrupted || !authorized.getAsBoolean()
+                || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) return null;
+            return WhatsAppMetaAiEntryVision.find(shot::getPixel, shot.getWidth(), shot.getHeight());
+        } finally { shot.recycle(); }
+    }
+
+    // One gesture, with a fresh verified home window and exact screenshot/display
+    // size agreement. No generic WhatsApp click or private-chat authorization.
+    String tapCloneHomeMetaEntry(int window, WhatsAppMetaAiEntryVision.Hit hit,
+                                 long captured, java.util.function.BooleanSupplier authorized) {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean expired = new AtomicBoolean(false);
+        AtomicReference<String> result = new AtomicReference<>("VISUAL_ENTRY_GESTURE_TIMEOUT");
+        getMainHandler().post(() -> {
+            try {
+                long age = SystemClock.elapsedRealtime()-captured;
+                if (expired.get() || serviceInterrupted || age<0 || age>1800L
+                    || hit==null || !authorized.getAsBoolean()
+                    || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {
+                    result.set("VISUAL_ENTRY_WINDOW_CHANGED"); latch.countDown(); return;
+                }
+                android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+                WindowManager wm = (WindowManager)getSystemService(Context.WINDOW_SERVICE);
+                if (wm==null) {result.set("VISUAL_ENTRY_DISPLAY_UNAVAILABLE");latch.countDown();return;}
+                wm.getDefaultDisplay().getRealMetrics(m);
+                if (m.widthPixels!=hit.width || m.heightPixels!=hit.height
+                    || hit.x<=0 || hit.y<=0 || hit.x>=hit.width || hit.y>=hit.height
+                    || expired.get() || !authorized.getAsBoolean()) {
+                    result.set("VISUAL_ENTRY_DISPLAY_CHANGED"); latch.countDown(); return;
+                }
+                Path path = new Path(); path.moveTo(hit.x,hit.y);
+                boolean sent = dispatchGesture(new GestureDescription.Builder().addStroke(
+                    new GestureDescription.StrokeDescription(path,0,60)).build(),new GestureResultCallback(){
+                        @Override public void onCompleted(GestureDescription g){
+                            result.set("GESTURE_COMPLETED");latch.countDown();}
+                        @Override public void onCancelled(GestureDescription g){
+                            result.set("VISUAL_ENTRY_GESTURE_CANCELLED");latch.countDown();}
+                    },getMainHandler());
+                if(!sent){result.set("VISUAL_ENTRY_GESTURE_REJECTED");latch.countDown();}
+            } catch(RuntimeException e){result.set("VISUAL_ENTRY_GESTURE_EXCEPTION");latch.countDown();}
+        });
+        try {latch.await(2200L,TimeUnit.MILLISECONDS);return result.get();}
+        catch(InterruptedException e){Thread.currentThread().interrupt();return "VISUAL_ENTRY_GESTURE_INTERRUPTED";}
+        finally {expired.set(true);}
+    }
+
     // Scope screen capture to a live, user-selected Meta AI chat only.
     Bitmap captureCloneChatScreen(int windowId){
         if(!WhatsAppCloneSceneAssist.isRunning()||serviceInterrupted

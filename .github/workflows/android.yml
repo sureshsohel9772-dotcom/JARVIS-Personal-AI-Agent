@@ -72,6 +72,8 @@ jobs:
             --tests "com.jarvis.ai.MetaAiV1542CrossViewportRecoveryTest" \
             --tests "com.jarvis.ai.MetaAiV1547ForegroundRecoveryTest" \
             --tests "com.jarvis.ai.MetaAiV1551NativeTransactionTest" \
+            --tests "com.jarvis.ai.WhatsAppMetaAiAutoOpenTest" \
+            --tests "com.jarvis.ai.WhatsAppMetaAiEntryVisionTest" \
             --no-daemon --stacktrace
           python3 -c '
           import glob, sys, xml.etree.ElementTree as ET
@@ -88,6 +90,8 @@ jobs:
               "MetaAiV1542CrossViewportRecoveryTest",
               "MetaAiV1547ForegroundRecoveryTest",
               "MetaAiV1551NativeTransactionTest",
+              "WhatsAppMetaAiAutoOpenTest",
+              "WhatsAppMetaAiEntryVisionTest",
           ]
           found = {}
           for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):

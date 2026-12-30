@@ -49,6 +49,8 @@ final class WhatsAppMetaAiAutoOpen {
         }
 
         long deadline = SystemClock.elapsedRealtime() + 15000L;
+        int visualAttempts = 0;
+        String visualResult = "NOT_RUN";
         boolean tapped = false, homeSeen = false, entrySeen = false, clickAccepted = false, windowSeen = false;
         while (authorized.getAsBoolean() && SystemClock.elapsedRealtime() < deadline) {
             AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
@@ -75,6 +77,28 @@ final class WhatsAppMetaAiAutoOpen {
                                     clickAccepted = entry.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                                 }
                             } finally { JarvisAccessibilityService.safeRecycle(entry); }
+                            // Accessibility may omit the FAB entirely. Verify it on
+                            // two live frames, then dispatch one scoped gesture.
+                            if (!tapped && entry == null && visualAttempts++ < 2
+                                && authorized.getAsBoolean()) {
+                                int window = root.getWindowId();
+                                WhatsAppMetaAiEntryVision.Hit first = service.findCloneHomeMetaEntry(window, authorized);
+                                if (first == null) {
+                                    visualResult = "VISUAL_ENTRY_NOT_FOUND_OR_SCREEN_UNAVAILABLE";
+                                } else {
+                                    Thread.sleep(250L);
+                                    WhatsAppMetaAiEntryVision.Hit second = service.findCloneHomeMetaEntry(window, authorized);
+                                    if (!first.agrees(second)) {
+                                        visualResult = "VISUAL_ENTRY_UNSTABLE";
+                                    } else if (authorized.getAsBoolean()) {
+                                        tapped = true; // never repeat an uncertain dispatch
+                                        visualResult = service.tapCloneHomeMetaEntry(window, second,
+                                            SystemClock.elapsedRealtime(), authorized);
+                                        clickAccepted = "GESTURE_COMPLETED".equals(visualResult);
+                                        deadline = Math.max(deadline, SystemClock.elapsedRealtime()+10000L);
+                                    }
+                                }
+                            }
                         }
                     }
                 } finally { JarvisAccessibilityService.safeRecycle(root); }
@@ -82,9 +106,10 @@ final class WhatsAppMetaAiAutoOpen {
             Thread.sleep(500L);
         }
         if (!authorized.getAsBoolean()) return "CANCELLED";
-        if (tapped) return clickAccepted ? "META_CHAT_HEADER_NOT_VERIFIED" : "META_AI_ENTRY_CLICK_FAILED";
+        if (tapped) return clickAccepted ? "META_CHAT_HEADER_NOT_VERIFIED" :
+            ("NOT_RUN".equals(visualResult) ? "META_AI_ENTRY_CLICK_FAILED" : visualResult);
         if (entrySeen) return "META_AI_ENTRY_STALE";
-        if (homeSeen) return "META_AI_ENTRY_NOT_FOUND";
+        if (homeSeen) return "NOT_RUN".equals(visualResult) ? "META_AI_ENTRY_NOT_FOUND" : visualResult;
         return windowSeen ? "WHATSAPP_HOME_NOT_VERIFIED" : "WHATSAPP_WINDOW_UNAVAILABLE";
     }
 
@@ -121,7 +146,7 @@ final class WhatsAppMetaAiAutoOpen {
             (r.left-bounds.left)/w, (r.top-bounds.top)/h, r.width()/w, r.height()/h);
     }
 
-    private static boolean sameHomeWindow(JarvisAccessibilityService service, int window) {
+    static boolean sameHomeWindow(JarvisAccessibilityService service, int window) {
         AccessibilityNodeInfo fresh = WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
         if (fresh == null) return false;
         try {

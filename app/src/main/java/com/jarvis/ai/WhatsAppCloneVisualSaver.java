@@ -66,6 +66,11 @@ final class WhatsAppCloneVisualSaver {
                 Thread.sleep(600);continue;
             }
             sawWhatsApp=true;sawCandidate=true;
+            // V1545: Inspect actual viewer accessibility hierarchy before choosing controls.
+            WhatsAppCloneChatNavigator.ViewerControlPlan viewerPlan =
+                WhatsAppCloneChatNavigator.inspectLiveViewer(service, window);
+            latest=report("VIEWER_HIERARCHY_INSPECTED",scene,
+                "Viewer hierarchy inspected: " + viewerPlan.summary);
             Bitmap first=service.captureCloneViewerScreen(window);
             WhatsAppViewerDownloadDetector.Hit hit=null;
             Fingerprint preview=null;

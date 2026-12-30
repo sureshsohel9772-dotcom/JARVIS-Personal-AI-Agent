@@ -412,7 +412,14 @@ public class MetaAiStepAutomation {
                 boolean stuckInJarvis = !r.foregroundPackage.isEmpty()
                     && UiCheckHelper.isWrongForegroundForMetaAi(r.foregroundPackage)
                     && !r.foregroundVerified;
-                // Never treat WHATSAPP_CLONE_AUTO_ACTIVE as proof that WhatsApp is running if JARVIS stays foreground.
+                // Never treat WHATSAPP_CLONE_AUTO_ACTIVE as a terminal waiting state if JARVIS stays foreground
+                // OR right after foreground verification while Chats discovery / composer handling is in progress.
+                boolean postLaunchPending = r.foregroundVerified
+                    && (WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE.equals(stage)
+                        || WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED.equals(stage)
+                        || WhatsAppCloneChatNavigator.EVENT_CHATS_SCREEN_DETECTED.equals(stage)
+                        || WhatsAppCloneChatNavigator.EVENT_META_AI_ROW_FOUND.equals(stage)
+                        || WhatsAppCloneChatNavigator.EVENT_META_AI_ROW_CLICKED.equals(stage));
                 String reason;
                 if (!r.failureReason.isEmpty()) {
                     reason = r.failureReason;
@@ -420,6 +427,8 @@ public class MetaAiStepAutomation {
                     reason = WhatsAppCloneLauncher.REASON_PROFILE_RESTRICTED;
                 } else if (stuckInJarvis) {
                     reason = WhatsAppCloneLauncher.REASON_STAYED_BACKGROUND;
+                } else if (postLaunchPending) {
+                    reason = WhatsAppCloneChatNavigator.REASON_CHAT_DISCOVERY_PENDING;
                 } else {
                     reason = MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON;
                 }

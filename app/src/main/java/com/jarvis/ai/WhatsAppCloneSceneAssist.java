@@ -114,6 +114,26 @@ final class WhatsAppCloneSceneAssist {
         lastHeartbeatElapsedMs = 0L;
         return true;
     }
+    private static final Object uiSignal = new Object();
+    private static volatile long uiSignalSeq;
+
+    static void notifyUiTransition() {
+        uiSignalSeq++;
+        synchronized (uiSignal) {
+            uiSignal.notifyAll();
+        }
+    }
+
+    private static void awaitUiTransition(long timeoutMs) throws InterruptedException {
+        long seqBefore = uiSignalSeq;
+        long waitMs = Math.max(50L, timeoutMs);
+        synchronized (uiSignal) {
+            if (uiSignalSeq == seqBefore && !cancelled) {
+                uiSignal.wait(waitMs);
+            }
+        }
+    }
+
     private static void touchHeartbeat() {
         lastHeartbeatElapsedMs = SystemClock.elapsedRealtime();
     }
@@ -291,9 +311,12 @@ final class WhatsAppCloneSceneAssist {
         boolean sawAnyWhatsApp = lastForegroundVerified;
         boolean sawHeaderMeta = false;
         boolean sawComposer = false;
+        int chatRowClickAttempts = 0;
+        int chatListScrollAttempts = 0;
+        boolean welcomeEventRecorded = false;
 
-        // Stage 1: Verify official Meta AI chat + select real multiline composer + fill if truly empty
-        // (or accept exact existing pending draft via refreshed node OR safe clipboard read-back).
+        // Stage 1 (V1545): Event-driven transition from WhatsApp Chats list -> exact verified Meta AI row ->
+        // Meta AI conversation OR empty-history welcome screen -> click composer -> insert & verify full prompt.
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
             touchHeartbeat();
             if (WhatsAppCloneAccessProbe.activeWhatsAppVisible(service)) sawAnyWhatsApp = true;
@@ -315,8 +338,14 @@ final class WhatsAppCloneSceneAssist {
                         sawComposer = true;
                         window = c.window;
                         updateComposerDiag(c.composerDiag);
+                        if (c.isWelcomeScreen && !welcomeEventRecorded) {
+                            welcomeEventRecorded = true;
+                            recordStage(WhatsAppCloneChatNavigator.EVENT_WELCOME_SCREEN_VERIFIED, "WELCOME_SCREEN_VERIFIED", scene, "",
+                                "Empty-history Meta AI welcome screen verified (suggested prompts + Message composer; no prior history required).", "", "", "");
+                        }
                         recordStage(STAGE_META_CHAT_VERIFIED, "META_CHAT_VERIFIED", scene, "",
                             "Official Meta AI chat window verified (badgeNode=" + c.badge
+                                + ", welcome=" + c.isWelcomeScreen
                                 + ", candidates=" + c.composerDiag.candidatesFound + ").", "", "", "");
                         recordStage(STAGE_COMPOSER_CANDIDATES_FOUND, "COMPOSER_CANDIDATES_FOUND", scene, "",
                             "Editable candidates=" + c.composerDiag.candidatesFound
@@ -351,7 +380,15 @@ final class WhatsAppCloneSceneAssist {
                             }
                         }
                         if (!canAct(service, projectId, scene)) { stop(scene); return; }
-                        Thread.sleep(400);
+                        // V1545: Click the verified Message composer first so focus/keyboard open naturally.
+                        boolean composerClicked = false;
+                        try {
+                            composerClicked = c.composer.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        } catch (RuntimeException ignored) {}
+                        recordStage(WhatsAppCloneChatNavigator.EVENT_COMPOSER_CLICKED, "COMPOSER_CLICKED", scene, "",
+                            "Clicked verified Message composer (actionClick=" + composerClicked
+                                + ", bounds=" + c.composerBoundsString() + ").", "", "", "");
+                        awaitUiTransition(400L);
                         Bundle args = new Bundle();
                         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prompt);
                         boolean changed = false;
@@ -368,11 +405,43 @@ final class WhatsAppCloneSceneAssist {
                             return;
                         }
                         filled = true;
+                        recordStage(WhatsAppCloneChatNavigator.EVENT_PROMPT_INSERTED, "PROMPT_INSERTED", scene, "",
+                            "Inserted full Scene " + scene + " prompt (len=" + prompt.length()
+                                + ") into Message composer. Keeping keyboard open for Send detection.", "", "", "");
                         break;
+                    }
+                } else if (sawAnyWhatsApp && chatRowClickAttempts < 2) {
+                    // V1545: Automatically detect Chats screen & click the exact verified Meta AI row.
+                    String navResult = WhatsAppCloneChatNavigator.tryOpenMetaAiFromChatsScreen(
+                        service, projectId, scene,
+                        (ev, detail) -> {
+                            touchHeartbeat();
+                            recordStage(ev, ev, scene, "", detail, "", "", "");
+                        }
+                    );
+                    if ("ROW_CLICKED".equals(navResult)) {
+                        chatRowClickAttempts++;
+                        awaitUiTransition(850L);
+                        continue;
+                    } else if ("SCROLLED_CHATS_LIST".equals(navResult)) {
+                        chatListScrollAttempts++;
+                        if (chatListScrollAttempts >= 2) {
+                            recordStage("CHAT_NOT_VERIFIED", "CHAT_NOT_VERIFIED", scene,
+                                WhatsAppCloneChatNavigator.REASON_META_AI_ROW_NOT_FOUND,
+                                "Meta AI verified conversation row was not found in WhatsApp Clone Chats list.", "", "", "");
+                            return;
+                        }
+                        awaitUiTransition(650L);
+                        continue;
+                    } else if (WhatsAppCloneChatNavigator.REASON_AMBIGUOUS_META_AI_ROW.equals(navResult)
+                        || WhatsAppCloneChatNavigator.REASON_CHAT_ROW_CLICK_FAILED.equals(navResult)) {
+                        recordStage("CHAT_NOT_VERIFIED", "CHAT_NOT_VERIFIED", scene, navResult,
+                            "Unable to safely open verified Meta AI row (" + navResult + "). No personal chat clicked.", "", "", "");
+                        return;
                     }
                 }
             }
-            Thread.sleep(500);
+            awaitUiTransition(450L);
         }
 
         if (!canAct(service, projectId, scene)) { stop(scene); return; }
@@ -1127,7 +1196,14 @@ final class WhatsAppCloneSceneAssist {
         if (WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED.equals(stage)
             || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(stage)
             || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(stage)
-            || WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED.equals(stage)) {
+            || WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_CHATS_SCREEN_DETECTED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_META_AI_ROW_FOUND.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_META_AI_ROW_CLICKED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_WELCOME_SCREEN_VERIFIED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_COMPOSER_CLICKED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_PROMPT_INSERTED.equals(stage)
+            || WhatsAppCloneChatNavigator.EVENT_VIEWER_HIERARCHY_INSPECTED.equals(stage)) {
             return stage;
         }
         return "";
@@ -1206,6 +1282,8 @@ final class WhatsAppCloneSceneAssist {
             WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, top);
             if (!header.meta) return null;
             out = new Chat(root.getWindowId(), header.badge, r);
+            boolean sawWelcomeSuggestion = false;
+            boolean sawHistoryBubble = false;
             q.add(AccessibilityNodeInfo.obtain(root));
             int visited = 0;
             final int maxNodes = 1200;
@@ -1254,6 +1332,15 @@ final class WhatsAppCloneSceneAssist {
                             }
                             String cls = n.getClassName() == null ? "" : n.getClassName().toString();
                             String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim().toLowerCase(Locale.ROOT);
+                            String vidAll = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName().toLowerCase(Locale.ROOT);
+                            if (WhatsAppCloneChatNavigator.isWelcomeSuggestionLabel(value == null ? "" : value.toString().toLowerCase(Locale.ROOT))
+                                || WhatsAppCloneChatNavigator.isWelcomeSuggestionLabel(desc)) {
+                                sawWelcomeSuggestion = true;
+                            }
+                            if (vidAll.endsWith(":id/message_text") || vidAll.endsWith(":id/conversation_row_image")
+                                || vidAll.endsWith(":id/image_thumb") || vidAll.contains("msg_bubble")) {
+                                sawHistoryBubble = true;
+                            }
                             if ((cls.endsWith("ImageView") || desc.equals("image") || desc.equals("photo") || desc.equals("generated image"))
                                 && b.width() >= r.width() * 0.43f) {
                                 out.images.add(new Rect(b));
@@ -1306,6 +1393,7 @@ final class WhatsAppCloneSceneAssist {
                 return null;
             }
             out.composer = AccessibilityNodeInfo.obtain(editableNodes.get(selected.index));
+            out.isWelcomeScreen = sawWelcomeSuggestion && !sawHistoryBubble && out.count == 0 && out.images.isEmpty();
             out.composerDiag.selectedSummary = selected.summaryLine();
             out.composerDiag.composerTextLength = selected.text.length();
             out.composerDiag.expectedPromptLength = WhatsAppComposerVerifier.normalizePromptText(prompt).length();
@@ -1452,7 +1540,7 @@ final class WhatsAppCloneSceneAssist {
         final Rect screenBounds;
         final WhatsAppComposerVerifier.ComposerDiagnostics composerDiag = new WhatsAppComposerVerifier.ComposerDiagnostics();
         AccessibilityNodeInfo composer, send;
-        boolean ambiguous, limit, mic, visualMic;
+        boolean ambiguous, limit, mic, visualMic, isWelcomeScreen;
         String visualEmptySnapshot;
         Bitmap screen;
         int count, promptBottom;

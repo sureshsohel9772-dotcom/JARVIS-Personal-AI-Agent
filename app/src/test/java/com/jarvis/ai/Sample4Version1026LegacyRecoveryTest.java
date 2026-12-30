@@ -344,8 +344,8 @@ public class Sample4Version1026LegacyRecoveryTest {
     public void versionConstantsGalleryPublisherHtmlSyncAndCheckpointsMatchV1026() throws Exception {
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1544, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1544", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1545, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1545", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals("Movies/JARVIS/", LocalFinalVideoPublisher.FOLDER);
 

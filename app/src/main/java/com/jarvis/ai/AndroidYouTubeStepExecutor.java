@@ -125,18 +125,22 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     launchFailure = "ACCESSIBILITY_SERVICE_UNAVAILABLE";
                     launchDetail = "Accessibility Service unavailable or another Clone session is actively running. Enable JARVIS Accessibility and press Resume.";
                 } else {
-                    // Wait briefly for real discovery/launch/foreground verification (or immediate profile restriction)
-                    // so Resume reports authoritative launch status instead of a premature WAITING_CHAT flag.
-                    long waitEnd = System.currentTimeMillis() + 4500L;
+                    // V1545: Do not stop at mere foregroundVerified; keep observing post-launch
+                    // chat discovery -> Meta AI row click -> welcome/chat -> composer -> Send/error.
+                    long waitEnd = System.currentTimeMillis() + 10000L;
                     while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
                         JSONObject cur = WhatsAppCloneSceneAssist.result();
                         String curStage = cur != null ? cur.optString("stage", "") : "";
-                        boolean fgVerified = cur != null && cur.optBoolean("foregroundVerified", false);
+                        String curErr = cur != null ? cur.optString("failureReason", "") : "";
                         boolean restricted = cur != null && cur.optBoolean("profileRestricted", false);
-                        if (fgVerified || restricted
+                        if (restricted
+                            || !curErr.isEmpty()
                             || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(curStage)
                             || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(curStage)
-                            || WhatsAppCloneSceneAssist.STAGE_META_CHAT_VERIFIED.equals(curStage)) {
+                            || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(curStage)
+                            || WhatsAppCloneSceneAssist.STAGE_SEND_GESTURE_COMPLETED.equals(curStage)
+                            || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(curStage)
+                            || "ALL_IMAGES_VERIFIED".equals(curStage)) {
                             break;
                         }
                         try {

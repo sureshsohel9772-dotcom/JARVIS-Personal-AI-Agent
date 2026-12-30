@@ -69,6 +69,7 @@ jobs:
             --tests "com.jarvis.ai.MetaAiV1542CrossViewportRecoveryTest" \
             --tests "com.jarvis.ai.MetaAiV1543ImageEditOverflowSaveTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1544LaunchAndContinuationTest" \
+            --tests "com.jarvis.ai.WhatsAppCloneV1545ChatsNavigationTest" \
             --no-daemon --stacktrace
           python3 -c '
           import glob, sys, xml.etree.ElementTree as ET
@@ -85,6 +86,7 @@ jobs:
               "MetaAiV1542CrossViewportRecoveryTest",
               "MetaAiV1543ImageEditOverflowSaveTest",
               "WhatsAppCloneV1544LaunchAndContinuationTest",
+              "WhatsAppCloneV1545ChatsNavigationTest",
           ]
           found = {}
           for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
@@ -108,9 +110,9 @@ jobs:
 
       - name: Build Debug APK with increasing version code
         run: |
-          # Keep CI version codes strictly >= 1544 (V1544 baseline) and monotonically increasing.
+          # Keep CI version codes strictly >= 1545 (V1545 baseline) and monotonically increasing.
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1544 ]; then VERSION_CODE=1544; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1545 ]; then VERSION_CODE=1545; else VERSION_CODE="$RUN_CODE"; fi
           echo "Using VERSION_CODE=$VERSION_CODE"
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
@@ -147,7 +149,7 @@ jobs:
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1544 ]; then VERSION_CODE=1544; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1545 ]; then VERSION_CODE=1545; else VERSION_CODE="$RUN_CODE"; fi
           ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"

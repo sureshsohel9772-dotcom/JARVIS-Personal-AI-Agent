@@ -611,6 +611,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (pkg != null && !isBlank(pkg.toString())) {
                 String newPkg = pkg.toString();
                 activeWindowPackage = newPkg;
+                if (UiCheckHelper.isWhatsAppPackage(newPkg)) {
+                    WhatsAppCloneSceneAssist.notifyUiTransition();
+                }
                 String expectedTarget = activeSessionTargetAlias;
                 if (!isBlank(expectedTarget)
                     && !getPackageName().equals(newPkg)
@@ -623,9 +626,16 @@ public class JarvisAccessibilityService extends AccessibilityService {
         } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             UI_TRANSITION_SEQ.incrementAndGet();
             updateActivePackageFromRoot();
+            if (UiCheckHelper.isWhatsAppPackage(activeWindowPackage)) {
+                WhatsAppCloneSceneAssist.notifyUiTransition();
+            }
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            // Lightweight transition signal for single-activity Compose apps (e.g. Google Flow)
+            // Lightweight transition signal for single-activity Compose apps & WhatsApp Clone chat transitions.
             UI_TRANSITION_SEQ.incrementAndGet();
+            CharSequence pkg = event.getPackageName();
+            if (pkg != null && UiCheckHelper.isWhatsAppPackage(pkg.toString())) {
+                WhatsAppCloneSceneAssist.notifyUiTransition();
+            }
         } else if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             CharSequence pkgCs = event.getPackageName();
             String pkg = pkgCs != null ? pkgCs.toString() : "";
@@ -1147,6 +1157,90 @@ public class JarvisAccessibilityService extends AccessibilityService {
      * Returns explicit outcome code: GESTURE_COMPLETED, GESTURE_CANCELLED, GESTURE_DISPATCH_FAILED,
      * WINDOW_CHANGED, SESSION_STOPPED, STALE_CAPTURE, DISPLAY_UNAVAILABLE, OUT_OF_BOUNDS, or TIMEOUT.
      */
+    /**
+     * Dispatches a single verified gesture tap on the matched Meta AI conversation row
+     * in the WhatsApp Clone Chats list when ACTION_CLICK returns false.
+     */
+    String tapCloneChatRow(int windowId, int x, int y, int sourceWidth, int sourceHeight,
+                           long capturedElapsedMs, String projectId, int scene) {
+        if (Build.VERSION.SDK_INT < 24) return "GESTURE_API_UNSUPPORTED";
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> outcome = new AtomicReference<>("TIMEOUT");
+        AtomicBoolean expired = new AtomicBoolean(false);
+        getMainHandler().post(() -> {
+            long age = android.os.SystemClock.elapsedRealtime() - capturedElapsedMs;
+            if (expired.get()) { latch.countDown(); return; }
+            if (age < 0 || age > 3500L) { outcome.set("STALE_CAPTURE"); latch.countDown(); return; }
+            if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) { outcome.set("SESSION_STOPPED"); latch.countDown(); return; }
+            if (!WhatsAppCloneSceneAssist.sameForeground(this, windowId)) {
+                outcome.set("WINDOW_CHANGED");
+                latch.countDown();
+                return;
+            }
+            try {
+                int dispW = 0, dispH = 0;
+                WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        Rect b = wm.getCurrentWindowMetrics().getBounds();
+                        dispW = b.width();
+                        dispH = b.height();
+                    } else {
+                        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+                        wm.getDefaultDisplay().getRealMetrics(m);
+                        dispW = m.widthPixels;
+                        dispH = m.heightPixels;
+                    }
+                }
+                if (dispW <= 0 || dispH <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
+                    outcome.set("DISPLAY_UNAVAILABLE");
+                    latch.countDown();
+                    return;
+                }
+                float tapX = (x / (float) sourceWidth) * dispW;
+                float tapY = (y / (float) sourceHeight) * dispH;
+                if (tapX <= 0f || tapY <= 0f || tapX >= dispW || tapY >= dispH) {
+                    outcome.set("OUT_OF_BOUNDS");
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(tapX, tapY);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 70))
+                    .build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        outcome.set("GESTURE_COMPLETED");
+                        latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) {
+                        outcome.set("GESTURE_CANCELLED");
+                        latch.countDown();
+                    }
+                }, getMainHandler());
+                if (!dispatched) {
+                    outcome.set("GESTURE_DISPATCH_FAILED");
+                    latch.countDown();
+                }
+            } catch (RuntimeException e) {
+                outcome.set("GESTURE_EXCEPTION_" + e.getClass().getSimpleName());
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(2500L, TimeUnit.MILLISECONDS)) {
+                expired.set(true);
+                return "TIMEOUT";
+            }
+            return outcome.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            expired.set(true);
+            return "GESTURE_INTERRUPTED";
+        }
+    }
+
     String tapCloneChatSend(int windowId, int x, int y, int sourceWidth, int sourceHeight,
                             long capturedElapsedMs, String projectId, int scene) {
         if (Build.VERSION.SDK_INT < 24) return "GESTURE_API_UNSUPPORTED";

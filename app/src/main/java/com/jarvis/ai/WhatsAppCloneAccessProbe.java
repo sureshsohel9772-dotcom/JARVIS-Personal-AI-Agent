@@ -287,6 +287,7 @@ final class WhatsAppCloneAccessProbe {
             || v.equals("verified business") || v.equals("verified business account")
             || v.equals("official business account") || v.equals("meta ai, verified")
             || v.equals("meta ai, verified business") || v.equals("meta ai, verified account")
+            || v.equals("meta ai, verified badge") || v.equals("meta ai, verified business account")
             || v.equals("meta ai verified") || v.equals("meta ai • verified")
             || v.equals("सत्यापित") || v.equals("सत्यापित बिज़नेस");
     }

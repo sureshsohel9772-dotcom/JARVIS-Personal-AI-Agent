@@ -869,7 +869,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         AtomicReference<String> result = new AtomicReference<>("VISUAL_ENTRY_GESTURE_TIMEOUT");
         getMainHandler().post(() -> {
             try {
-                long age = SystemClock.elapsedRealtime()-captured;
+                long age = android.os.SystemClock.elapsedRealtime()-captured;
                 if (expired.get() || serviceInterrupted || age<0 || age>1800L
                     || hit==null || !authorized.getAsBoolean()
                     || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {

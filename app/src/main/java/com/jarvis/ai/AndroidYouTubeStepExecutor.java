@@ -124,6 +124,41 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     launchDetail = "Accessibility Service unavailable or another Clone session is already running. Enable JARVIS Accessibility and press Resume.";
                 }
             }
+            // This session belongs to the currently executing Step 6. Returning
+            // WAITING_USER while it is live causes TaskEngine's normal end-of-step
+            // cancellation to stop it before the WhatsApp launch can finish.
+            if (active) {
+                try {
+                    awaitCloneWorker(WhatsAppCloneSceneAssist::isRunning, () -> {
+                        JSONObject info = WhatsAppCloneSceneAssist.result();
+                        DiagnosticsSink liveSink = diagnosticsSink;
+                        if (info == null || liveSink == null) return;
+                        JSONObject current = projectRepository.loadWorkflowArtifacts(projectId);
+                        TaskModels.LiveDiagnostics live = new TaskModels.LiveDiagnostics();
+                        live.expectedTargetApp = "whatsapp_clone_auto";
+                        live.resolvedTargetPackage = "com.whatsapp";
+                        live.actualForegroundApp = automationDriver.getObservedForegroundPackage();
+                        live.currentScene = info.optInt("scene", sceneNumber);
+                        live.totalScenes = MetaAiStepAutomation.readSavedImagePrompts(current).size();
+                        JSONArray images = current == null ? null : current.optJSONArray("generatedImages");
+                        live.verifiedImageCount = images == null ? 0 : images.length();
+                        live.currentAction = info.optString("stage", WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE);
+                        live.promptSubmissionStatus = live.currentAction;
+                        live.imageGenerationStatus = info.optString("status", "");
+                        live.downloadDetectionStatus = "CLONE_AUTO_ACTIVE";
+                        live.lastError = info.optString("failureReason", "");
+                        live.nextAction = info.optString("detail", "");
+                        live.updatedAtMs = System.currentTimeMillis();
+                        liveSink.onDiagnosticsUpdated(projectId, live);
+                    });
+                } catch (InterruptedException interrupted) {
+                    WhatsAppCloneSceneAssist.cancel();
+                    Thread.currentThread().interrupt();
+                    launchFailure = "CANCELLED";
+                    launchDetail = "WhatsApp automation stopped by a workflow interruption.";
+                }
+            }
+            active = WhatsAppCloneSceneAssist.isRunning();
             JSONObject res = WhatsAppCloneSceneAssist.result();
             String stage = res != null ? res.optString("stage", WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE) : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
             String status = res != null ? res.optString("status", "") : "";
@@ -168,6 +203,15 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         });
         finalEditor=new LocalFinalVideoService(projectRepository,artifactVerifier,new AndroidLocalFinalExporter(appContext),appContext.getCacheDir());
         finalPublisher=new LocalFinalVideoPublisher(appContext);
+    }
+
+    /** Keep ownership of the running scene worker until it actually settles. */
+    static void awaitCloneWorker(java.util.function.BooleanSupplier running, Runnable progress)
+        throws InterruptedException {
+        while (running.getAsBoolean()) {
+            progress.run();
+            Thread.sleep(500L);
+        }
     }
 
     public interface DiagnosticsSink {

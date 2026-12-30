@@ -504,6 +504,48 @@ public class TaskEngineTest {
             }finally{actual.shutdown();}
     }
 
+    @Test public void whatsappAutoWorkerIsNotCancelledBeforeItsTerminalResult() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        AtomicInteger cancels = new AtomicInteger();
+        CountDownLatch opening = new CountDownLatch(1), waiting = new CountDownLatch(1);
+        TaskEngine engine = new TaskEngine(new TaskStateStore(tempFolder.newFolder("clone_lifetime")),
+            new StepExecutor() {
+                @Override public StepOutcome execute(TaskRecord task, TaskStepRecord step) {
+                    try {
+                        AndroidYouTubeStepExecutor.awaitCloneWorker(active::get, opening::countDown);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return StepOutcome.waitingUser("Interrupted", "CANCELLED", "Resume");
+                    }
+                    return StepOutcome.waitingUser("Actual opening result", "META_CHAT_NOT_VERIFIED", "Check result");
+                }
+                @Override public void cancelCurrentStep() {
+                    cancels.incrementAndGet();
+                    active.set(false);
+                }
+            }, 10L);
+        try {
+            engine.addListener(snapshot -> {
+                if (snapshot.currentTask != null && snapshot.currentTask.state == TaskState.WAITING_USER)
+                    waiting.countDown();
+            });
+            engine.enqueueCustomTask("WhatsApp Auto", "TEST", "p55",
+                simpleSteps(ProductionStepType.META_AI_IMAGE_GENERATION.name()));
+            assertTrue(opening.await(3, TimeUnit.SECONDS));
+            assertEquals(TaskState.RUNNING, engine.getSnapshot().currentTask.state);
+            assertEquals("Engine must not cancel the live opener", 0, cancels.get());
+            assertFalse("No premature WAITING_USER while opener is live",
+                waiting.await(650, TimeUnit.MILLISECONDS));
+            active.set(false);
+            assertTrue(waiting.await(3, TimeUnit.SECONDS));
+            assertEquals("META_CHAT_NOT_VERIFIED", engine.getSnapshot().currentTask.waitingReason);
+            assertEquals("Only settled work is cancelled", 1, cancels.get());
+        } finally {
+            active.set(false);
+            engine.shutdown();
+        }
+    }
+
     private static boolean awaitCurrentTaskState(
         TaskEngine engine,
         String projectId,

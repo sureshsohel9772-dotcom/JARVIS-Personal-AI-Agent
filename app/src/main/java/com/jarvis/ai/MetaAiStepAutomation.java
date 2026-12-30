@@ -342,7 +342,10 @@ public class MetaAiStepAutomation {
         if (MetaAiSourcePolicy.isClone(artifacts)) {
             if (MetaAiSourcePolicy.isCloneAuto(artifacts) && cloneAutoLauncher != null) {
                 diag.expectedTargetApp = "whatsapp_clone_auto";
-                diag.resolvedTargetPackage = "";
+                diag.resolvedTargetPackage = "com.whatsapp";
+                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                    "WHATSAPP_AUTO_STARTING", "WAITING_CHAT", "CLONE_AUTO_ACTIVE",
+                    existingSummary.verifiedCount, "", "Opening verified WhatsApp Meta AI chat");
                 CloneAutoLaunchResult r = cloneAutoLauncher.ensureRunning(
                     projectId, currentSceneNumber, prompts.get(nextPromptIndex));
                 if (r == null) {
@@ -350,10 +353,23 @@ public class MetaAiStepAutomation {
                         "CLONE_AUTO_LAUNCH_FAILED", "CLONE_AUTO_LAUNCH_FAILED",
                         "Unable to start WhatsApp Meta AI Auto session.", "", "", "", "");
                 }
+                // Re-check persisted files after the batch, never finish from an
+                // in-memory success label alone. A partial failure keeps the next scene pending.
+                JSONObject afterBatch = projectRepository.loadWorkflowArtifacts(projectId);
+                ImageVerificationSummary afterSummary = verifyPersistedImages(
+                    projectRepository, artifactVerifier, projectId, afterBatch);
+                if (afterSummary.failureDetail.isEmpty() && afterSummary.verifiedCount == prompts.size()
+                    && afterSummary.allValid) {
+                    return StepOutcome.continueStep("WhatsApp image batch saved; verifying every image before Step 7.");
+                }
+                int verifiedAfter = afterSummary.failureDetail.isEmpty()
+                    ? afterSummary.verifiedCount : existingSummary.verifiedCount;
+                int sceneAfter = Math.min(prompts.size(), verifiedAfter + 1);
+                diag.actualForegroundApp = driver.getObservedForegroundPackage();
                 String stage = !r.stage.isEmpty() ? r.stage : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
                 String reason = !r.failureReason.isEmpty()
                     ? r.failureReason
-                    : MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON;
+                    : (r.active ? MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON : "WHATSAPP_CLONE_AUTO_STOPPED");
                 String detail = !r.detail.isEmpty()
                     ? r.detail
                     : "Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + currentSceneNumber + ".";
@@ -366,12 +382,12 @@ public class MetaAiStepAutomation {
                     + (r.sendBounds.isEmpty() ? "" : " · bounds=" + r.sendBounds)
                     + (r.gestureResult.isEmpty() ? "" : " · gesture=" + r.gestureResult)
                     + (r.stagesSummary.isEmpty() ? "" : " · trace=" + r.stagesSummary);
-                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
+                emitDiag(diagnosticsListener, diag, sceneAfter, CHECKPOINT_PROMPT_PENDING,
                     stage, r.status.isEmpty() ? "WAITING_CHAT" : r.status,
                     r.active ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
-                    existingSummary.verifiedCount, reason, nextActionText);
+                    verifiedAfter, reason, nextActionText);
                 return StepOutcome.waitingUser(
-                    "WhatsApp Meta AI Auto · Scene " + currentSceneNumber + "/" + prompts.size()
+                    "WhatsApp Meta AI Auto · Scene " + sceneAfter + "/" + prompts.size()
                         + " [" + stage + "]: " + detail,
                     reason,
                     nextActionText

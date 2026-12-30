@@ -69,7 +69,7 @@ final class WhatsAppCloneSceneAssist {
         stageHistory.clear();
         latestComposerDiag = new JSONObject();
         recordStage(STAGE_AUTO_MODE_ACTIVE, "WAITING_CHAT", scene, "",
-            "45 seconds: open only the official Meta AI chat in Clone WhatsApp. Automatic workflow stays inside that chat.", "", "", "");
+            "Opening the official WhatsApp Meta AI chat if accessible. Automatic workflow stays inside that verified chat.", "", "", "");
         Thread t = new Thread(() -> {
             try {
                 runBatch(service, projectId, scene, prompt);
@@ -99,6 +99,15 @@ final class WhatsAppCloneSceneAssist {
         JarvisAgentRuntime rt = JarvisAgentRuntime.getInstance(service);
         boolean anyVerified = false;
         try {
+            final int openingScene = scene;
+            String openResult = WhatsAppMetaAiAutoOpen.open(service,
+                () -> canAct(service, projectId, openingScene));
+            if (!"META_CHAT_VERIFIED".equals(openResult)) {
+                recordStage("CHAT_NOT_VERIFIED", "CHAT_NOT_VERIFIED", scene, openResult,
+                    "Automatic WhatsApp open stopped: " + openResult
+                    + ". No prompt sent and no private chat selected.", "", "", "");
+                return;
+            }
             while (canAct(service, projectId, scene)) {
                 WhatsAppCloneChatVision.Candidate[] saved = {null};
                 execute(service, projectId, scene, prompt, saved);

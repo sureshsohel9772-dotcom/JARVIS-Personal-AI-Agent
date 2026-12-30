@@ -1939,7 +1939,7 @@ public class JarvisBridge {
                             } catch (JSONException ignored) {}
                         });
                         ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
-                        detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। JARVIS matching prompt, new image, Download और verification के बाद उसी chat में अगले scene पर बढ़ेगा। पहचान असफल हो या limit आए तो रुकेगा।"
+                        detail=ok?"Scene "+p.scene+": JARVIS official WhatsApp Meta AI खोलने का प्रयास करेगा। JARVIS matching prompt, new image, Download और verification के बाद उसी chat में अगले scene पर बढ़ेगा। पहचान असफल हो या limit आए तो रुकेगा।"
                             :"Accessibility unavailable or another session running.";
                     }
                 }
@@ -2038,10 +2038,11 @@ public class JarvisBridge {
                     artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY);
                     artifacts.remove(MetaAiSourcePolicy.MODE_KEY);
                     artifacts.remove("whatsappCloneAutoConfirmedOfficialChat");
+                    artifacts.put(MetaAiSourcePolicy.AUTO_FALLBACK_KEY, json.optBoolean("autoFallback", false));
                 });
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
                     saved ? "NATIVE_META_SELECTED" : "SOURCE_SAVE_FAILED",
-                    saved ? "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।" : "Source save failed."));
+                    saved ? (json.optBoolean("autoFallback", false) ? "Native Meta AI चुना गया। Native limit पर WhatsApp Meta AI स्वतः खोलने का प्रयास होगा।" : "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।") : "Source save failed."));
                 return;
             }
             if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()){

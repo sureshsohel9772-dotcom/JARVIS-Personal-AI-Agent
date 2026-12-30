@@ -9,6 +9,7 @@ final class MetaAiSourcePolicy {
     static final String SOURCE_KEY = "metaAiImageSource";
     static final String MODE_KEY = "whatsappCloneMode";
     static final String MODE_AUTO = "AUTO";
+    static final String AUTO_FALLBACK_KEY = "metaAiAutomaticWhatsAppFallback";
     static final String MODE_MANUAL = "MANUAL";
     static final String WHATSAPP_CLONE = "WHATSAPP_CLONE_HANDOFF";
     static final String LIMIT_REASON = "META_AI_LIMIT_REACHED";
@@ -17,6 +18,10 @@ final class MetaAiSourcePolicy {
     static final String LIMIT_HINT = "Meta AI की limit खत्म है। Limit reset होने तक रुकें, या अगर आपके WhatsApp Meta AI में image सुविधा उपलब्ध है तो Clone mode चुनें।";
 
     private MetaAiSourcePolicy() {}
+
+    static boolean isAutomaticFallbackAuthorized(JSONObject artifacts) {
+        return artifacts != null && !isClone(artifacts) && artifacts.optBoolean(AUTO_FALLBACK_KEY, false);
+    }
 
     static boolean isClone(JSONObject artifacts) {
         return artifacts != null && WHATSAPP_CLONE.equals(artifacts.optString(SOURCE_KEY, ""));

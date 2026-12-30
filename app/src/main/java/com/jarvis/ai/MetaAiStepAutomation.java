@@ -569,6 +569,8 @@ public class MetaAiStepAutomation {
         }
 
         if (MetaAiSourcePolicy.isQuotaExhausted(fg.elements)) {
+            StepOutcome handoff = automaticWhatsAppHandoff(projectId, currentSceneNumber);
+            if (handoff != null) return handoff;
             reconcileStaleCheckpointsForScene(projectId, currentSceneNumber);
             emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
                 "META_AI_LIMIT_REACHED", "LIMIT_REACHED", "NOT_GENERATED",
@@ -1466,6 +1468,8 @@ public class MetaAiStepAutomation {
 
             if (dlDiscovery.blockingReason != null) {
                 if (MetaAiSourcePolicy.LIMIT_REASON.equals(dlDiscovery.blockingReason)) {
+                    StepOutcome handoff = automaticWhatsAppHandoff(projectId, currentSceneNumber);
+                    if (handoff != null) return handoff;
                     reconcileStaleCheckpointsForScene(projectId, currentSceneNumber);
                 }
                 return StepOutcome.waitingUser(
@@ -1712,6 +1716,34 @@ public class MetaAiStepAutomation {
     private String safeVerifiedPackage(String alias) {
         String pkg = driver.getVerifiedPackage(alias);
         return pkg != null ? pkg : "";
+    }
+
+    // Explicit project opt-in. Preserve verified files and move only the refused scene.
+    // Never alternate back to native Meta AI when the WhatsApp provider also refuses.
+    private StepOutcome automaticWhatsAppHandoff(String projectId, int sceneNumber) {
+        JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
+        if (!MetaAiSourcePolicy.isAutomaticFallbackAuthorized(artifacts) || cloneAutoLauncher == null)
+            return null;
+        boolean saved = projectRepository.updateWorkflowArtifacts(projectId, current -> {
+            if (!MetaAiSourcePolicy.isAutomaticFallbackAuthorized(current))
+                throw new org.json.JSONException("Handoff no longer authorized");
+            ImageVerificationSummary verified = verifyPersistedImages(projectRepository, artifactVerifier, projectId, current);
+            if (!verified.failureDetail.isEmpty() || verified.verifiedCount != sceneNumber - 1)
+                throw new org.json.JSONException("Scene verification changed");
+            current.put(MetaAiSourcePolicy.SOURCE_KEY, MetaAiSourcePolicy.WHATSAPP_CLONE);
+            current.put(MetaAiSourcePolicy.MODE_KEY, MetaAiSourcePolicy.MODE_AUTO);
+            current.put("whatsappCloneAutoConfirmedOfficialChat", true);
+            current.put("metaAiNextPromptIndex", sceneNumber - 1);
+            current.remove("metaAiPendingDownload");
+            current.remove("metaAiPendingPromptIndex");
+            current.remove("metaAiPendingPromptText");
+            current.remove("metaAiSendAttempt");
+            clearAmbiguityRecoveryCountersLocked(current);
+            upsertSceneCheckpointLocked(current, sceneNumber, CHECKPOINT_PROMPT_PENDING);
+        });
+        return saved ? StepOutcome.continueStep(
+            "Native Meta AI limit; authorized WhatsApp handoff for Scene " + sceneNumber
+            + ". Previously verified images preserved.") : null;
     }
 
     private void reconcileStaleCheckpointsForScene(String projectId, int sceneNumber) {

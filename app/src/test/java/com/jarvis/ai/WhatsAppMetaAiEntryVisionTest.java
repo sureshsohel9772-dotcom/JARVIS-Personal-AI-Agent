@@ -51,4 +51,25 @@ public class WhatsAppMetaAiEntryVisionTest {
         assertFalse(a.agrees(new WhatsAppMetaAiEntryVision.Hit(484,899,540,1200)));
         assertFalse(a.agrees(null));
     }
+    @Test public void windowCaptureMapsCroppedSystemBarsToExactDisplayCoordinates() {
+        var h=WhatsAppMetaAiEntryVision.findInWindow(
+            (x,y)->fixture(x/2,(y+90)/2,484,899,true,true,false),
+            1080,2190,1080,2400,0,90,1080,2280);
+        assertNotNull(h); assertEquals(968,h.x,5); assertEquals(1798,h.y,5);
+        assertEquals(1080,h.width); assertEquals(2400,h.height);
+    }
+    @Test public void unsafeGeometryIsRejectedBeforePixelReads() {
+        WhatsAppMetaAiEntryVision.Pixels never=(x,y)->{throw new AssertionError("unexpected pixel read");};
+        assertNull(WhatsAppMetaAiEntryVision.findInWindow(never,540,1095,1080,2400,0,90,1080,2280));
+        assertNull(WhatsAppMetaAiEntryVision.findInWindow(never,540,1200,1080,2400,540,0,1080,1200));
+        assertNull(WhatsAppMetaAiEntryVision.findInWindow(never,1080,2400,1080,2400,0,90,1080,2280));
+    }
+    @Test public void alternateCaptureDoesNotBypassExplicitDenial() {
+        for(String code:new String[]{"1","3","4"}) assertTrue(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("Android screenshot errorCode="+code));
+        assertTrue(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("Android screenshot callback timeout"));
+        for(String code:new String[]{"2","5","6","30"}) assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("Android screenshot errorCode="+code));
+        assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("request cancelled"));
+        assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("request failed: SecurityException"));
+        assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture(null));
+    }
 }

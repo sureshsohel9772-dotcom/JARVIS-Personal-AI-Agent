@@ -30,6 +30,30 @@ final class WhatsAppMetaAiEntryVision {
         return g>145 && g-r>85 && g-b>50;}
     private static boolean dark(int p){int r=(p>>16)&255,g=(p>>8)&255,b=p&255;
         return r<85&&g<85&&b<85;}
+    // A scoped capture may be cropped by the status/navigation bars.
+    // Map exactly into display coordinates; reject scaling or multi-window ambiguity.
+    static boolean isExactWindowGeometry(int w,int h,int dw,int dh,int l,int t,int r,int b) {
+        return dw>=320 && dh>0 && l>=0 && t>=0 && r<=dw && b<=dh
+            && r>l && b>t && w==r-l && h==b-t
+            && l<=dw*.05 && r>=dw*.95 && t<=dh*.12 && b>=dh*.90;
+    }
+    static Hit findInWindow(Pixels pixels,int w,int h,int dw,int dh,int l,int t,int r,int b) {
+        if(pixels==null || !isExactWindowGeometry(w,h,dw,dh,l,t,r,b))return null;
+        Hit hit=find((x,y)->x>=l&&x<r&&y>=t&&y<b?pixels.get(x-l,y-t):0,dw,dh);
+        return hit!=null && hit.x>=l && hit.x<r && hit.y>=t && hit.y<b ? hit:null;
+    }
+    // Never work around an explicit platform denial, secure window or cancellation.
+    static boolean mayTryAlternateCapture(String failure) {
+        if(failure==null)return false;
+        return failure.equals("Android screenshot errorCode=1")
+            || failure.equals("Android screenshot errorCode=3")
+            || failure.equals("Android screenshot errorCode=4")
+            || failure.equals("Android screenshot callback timeout")
+            || failure.equals("empty callback")
+            || failure.equals("bitmap copy unavailable")
+            || failure.startsWith("bitmap copy failed:");
+    }
+
     static Hit find(Pixels pixels,int w,int h){
         if(pixels==null||w<320||h<w*1.55||h>w*2.65)return null;
         // Work in a canonical 540-wide grid. Every lookup is within the

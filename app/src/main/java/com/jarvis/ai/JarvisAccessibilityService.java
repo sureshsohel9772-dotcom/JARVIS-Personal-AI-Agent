@@ -848,16 +848,121 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     // Only the verified WhatsApp Chats home may be sampled. The detector
     // reads the lower-right controls strip in memory; no screenshot is retained.
-    WhatsAppMetaAiEntryVision.Hit findCloneHomeMetaEntry(int window, java.util.function.BooleanSupplier authorized) {
-        if (Build.VERSION.SDK_INT < 30 || serviceInterrupted || !authorized.getAsBoolean()
-            || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) return null;
-        Bitmap shot = captureEphemeralScreen();
-        if (shot == null) return null;
+    private final ThreadLocal<String> cloneHomeEntryFailure = new ThreadLocal<>();
+
+    String cloneHomeMetaEntryFailure() {
+        String reason = cloneHomeEntryFailure.get();
+        return reason == null ? "VISUAL_ENTRY_UNKNOWN" : reason;
+    }
+
+    // The window bounds and visible display coordinates must agree exactly;
+    // never infer a tap from a scaled or unidentified screenshot.
+    private Rect cloneHomeWindowBounds(int window, int x, int y) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows == null) return null;
         try {
-            if (serviceInterrupted || !authorized.getAsBoolean()
-                || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) return null;
-            return WhatsAppMetaAiEntryVision.find(shot::getPixel, shot.getWidth(), shot.getHeight());
-        } finally { shot.recycle(); }
+            AccessibilityWindowInfo target = null;
+            for (AccessibilityWindowInfo w : windows) {
+                if (w != null && w.getId() == window && w.isActive()
+                    && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                    && w.getDisplayId() == Display.DEFAULT_DISPLAY) {
+                    if (target != null) return null;
+                    target = w;
+                }
+            }
+            if (target == null) return null;
+            Rect b = new Rect();
+            target.getBoundsInScreen(b);
+            if (b.isEmpty()) return null;
+            if (x >= 0 && y >= 0) {
+                if (!b.contains(x,y)) return null;
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null || w.getId() == window || w.getDisplayId() != Display.DEFAULT_DISPLAY
+                        || w.getLayer() <= target.getLayer()) continue;
+                    Rect overlay = new Rect(); w.getBoundsInScreen(overlay);
+                    if (overlay.contains(x,y)) return null;
+                }
+            }
+            return b;
+        } finally {
+            for (AccessibilityWindowInfo w : windows) if (w != null) w.recycle();
+        }
+    }
+
+    WhatsAppMetaAiEntryVision.Hit findCloneHomeMetaEntry(int window, java.util.function.BooleanSupplier authorized) {
+        cloneHomeEntryFailure.remove();
+        if (Build.VERSION.SDK_INT < 30) {
+            cloneHomeEntryFailure.set("VISUAL_ENTRY_API_UNSUPPORTED"); return null;
+        }
+        if (serviceInterrupted || !authorized.getAsBoolean()
+            || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {
+            cloneHomeEntryFailure.set("VISUAL_ENTRY_HOME_CHANGED"); return null;
+        }
+        try {
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            WindowManager wm = (WindowManager)getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) {
+                cloneHomeEntryFailure.set("VISUAL_ENTRY_DISPLAY_UNAVAILABLE"); return null;
+            }
+            wm.getDefaultDisplay().getRealMetrics(m);
+            // Try the actual visible display first. On Android 14+ a scoped
+            // window capture is a second, independently validated route.
+            String firstFailure = "";
+            for (int mode = 0; mode < (Build.VERSION.SDK_INT >= 34 ? 2 : 1); mode++) {
+                if (serviceInterrupted || !authorized.getAsBoolean()
+                    || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {
+                    cloneHomeEntryFailure.set("VISUAL_ENTRY_HOME_CHANGED"); return null;
+                }
+                Rect before = cloneHomeWindowBounds(window,-1,-1);
+                if (before == null) {
+                    cloneHomeEntryFailure.set("VISUAL_ENTRY_WINDOW_BOUNDS_UNAVAILABLE"); return null;
+                }
+                Bitmap shot = captureEphemeralScreen(mode == 0 ? -1 : window, true);
+                String origin = mode == 0 ? "DISPLAY" : "WINDOW";
+                String failure;
+                if (shot == null) {
+                    String detail = screenshotFailure.get();
+                    failure = origin + "_CAPTURE_FAILED:" + (detail == null ? "unknown" : detail);
+                    if (!WhatsAppMetaAiEntryVision.mayTryAlternateCapture(detail)) {
+                        cloneHomeEntryFailure.set(failure); return null;
+                    }
+                } else {
+                    try {
+                        if (serviceInterrupted || !authorized.getAsBoolean()
+                            || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {
+                            cloneHomeEntryFailure.set("VISUAL_ENTRY_HOME_CHANGED"); return null;
+                        }
+                        Rect after = cloneHomeWindowBounds(window,-1,-1);
+                        if (!before.equals(after)) {
+                            cloneHomeEntryFailure.set("VISUAL_ENTRY_WINDOW_MOVED"); return null;
+                        }
+                        boolean exact = mode == 0
+                            ? shot.getWidth() == m.widthPixels && shot.getHeight() == m.heightPixels
+                            : WhatsAppMetaAiEntryVision.isExactWindowGeometry(shot.getWidth(),shot.getHeight(),
+                                m.widthPixels,m.heightPixels,before.left,before.top,before.right,before.bottom);
+                        WhatsAppMetaAiEntryVision.Hit hit = null;
+                        if (exact) {
+                            hit = mode == 0
+                                ? WhatsAppMetaAiEntryVision.find(shot::getPixel,shot.getWidth(),shot.getHeight())
+                                : WhatsAppMetaAiEntryVision.findInWindow(shot::getPixel,shot.getWidth(),shot.getHeight(),
+                                    m.widthPixels,m.heightPixels,before.left,before.top,before.right,before.bottom);
+                        }
+                        if (!exact) failure = origin + "_CAPTURE_GEOMETRY_MISMATCH";
+                        else if (hit == null) failure = origin + "_META_ICON_NOT_FOUND";
+                        else if (cloneHomeWindowBounds(window,hit.x,hit.y) == null) {
+                            cloneHomeEntryFailure.set("VISUAL_ENTRY_POINT_OBSCURED"); return null;
+                        } else {
+                            cloneHomeEntryFailure.set(origin + "_META_ICON_FOUND"); return hit;
+                        }
+                    } finally { shot.recycle(); }
+                }
+                if (mode == 0) firstFailure = failure;
+                cloneHomeEntryFailure.set(mode == 0 ? failure : firstFailure + " | " + failure);
+            }
+        } catch (RuntimeException e) {
+            cloneHomeEntryFailure.set("VISUAL_ENTRY_INSPECTION_FAILED:" + e.getClass().getSimpleName());
+        }
+        return null;
     }
 
     // One gesture, with a fresh verified home window and exact screenshot/display
@@ -872,7 +977,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 long age = android.os.SystemClock.elapsedRealtime()-captured;
                 if (expired.get() || serviceInterrupted || age<0 || age>1800L
                     || hit==null || !authorized.getAsBoolean()
-                    || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)) {
+                    || !WhatsAppMetaAiAutoOpen.sameHomeWindow(this, window)
+                    || cloneHomeWindowBounds(window,hit.x,hit.y)==null) {
                     result.set("VISUAL_ENTRY_WINDOW_CHANGED"); latch.countDown(); return;
                 }
                 android.util.DisplayMetrics m = new android.util.DisplayMetrics();
@@ -2313,7 +2419,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     @TargetApi(30)
-    private synchronized Bitmap captureEphemeralScreen() {
+    private Bitmap captureEphemeralScreen() {
+        return captureEphemeralScreen(-1,false);
+    }
+
+    @TargetApi(30)
+    private synchronized Bitmap captureEphemeralScreen(int windowId, boolean directCallback) {
         // Never save/transmit screenshots: process in memory, release the hardware buffer.
         screenshotFailure.remove();
         CountDownLatch latch=new CountDownLatch(1);
@@ -2328,7 +2439,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return null;
             }
             lastScreenshotRequestElapsedMs=android.os.SystemClock.elapsedRealtime();
-            takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback() {
+            TakeScreenshotCallback callback = new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult result) {
                     HardwareBuffer buffer=result.getHardwareBuffer();
                     Bitmap hardware=null;
@@ -2354,7 +2465,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     failure.set("Android screenshot errorCode="+errorCode);
                     latch.countDown();
                 }
-            });
+            };
+            java.util.concurrent.Executor executor = directCallback ? Runnable::run : getMainExecutor();
+            if (windowId >= 0 && Build.VERSION.SDK_INT >= 34) {
+                takeScreenshotOfWindow(windowId,executor,callback);
+            } else {
+                takeScreenshot(Display.DEFAULT_DISPLAY,executor,callback);
+            }
             if(latch.await(1800,TimeUnit.MILLISECONDS)) {
                 Bitmap result=bitmap.getAndSet(null);
                 if(result==null) screenshotFailure.set(failure.get()==null?"empty callback":failure.get());

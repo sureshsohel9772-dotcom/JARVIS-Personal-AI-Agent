@@ -48,7 +48,7 @@ final class WhatsAppMetaAiAutoOpen {
             } catch (RuntimeException denied) { return "WHATSAPP_LAUNCH_BLOCKED"; }
         }
 
-        long deadline = SystemClock.elapsedRealtime() + 15000L;
+        long deadline = SystemClock.elapsedRealtime() + 25000L;
         int visualAttempts = 0;
         String visualResult = "NOT_RUN";
         boolean tapped = false, homeSeen = false, entrySeen = false, clickAccepted = false, windowSeen = false;
@@ -84,11 +84,17 @@ final class WhatsAppMetaAiAutoOpen {
                                 int window = root.getWindowId();
                                 WhatsAppMetaAiEntryVision.Hit first = service.findCloneHomeMetaEntry(window, authorized);
                                 if (first == null) {
-                                    visualResult = "VISUAL_ENTRY_NOT_FOUND_OR_SCREEN_UNAVAILABLE";
+                                    visualResult = service.cloneHomeMetaEntryFailure();
+                                    if (visualResult.contains("errorCode=2") || visualResult.contains("errorCode=6")
+                                        || visualResult.contains("SecurityException")) return visualResult;
                                 } else {
                                     Thread.sleep(250L);
                                     WhatsAppMetaAiEntryVision.Hit second = service.findCloneHomeMetaEntry(window, authorized);
-                                    if (!first.agrees(second)) {
+                                    if (second == null) {
+                                        visualResult = "SECOND_FRAME:" + service.cloneHomeMetaEntryFailure();
+                                        if (visualResult.contains("errorCode=2") || visualResult.contains("errorCode=6")
+                                            || visualResult.contains("SecurityException")) return visualResult;
+                                    } else if (!first.agrees(second)) {
                                         visualResult = "VISUAL_ENTRY_UNSTABLE";
                                     } else if (authorized.getAsBoolean()) {
                                         tapped = true; // never repeat an uncertain dispatch

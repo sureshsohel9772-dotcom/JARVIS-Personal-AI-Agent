@@ -187,7 +187,7 @@ final class WhatsAppCloneSceneAssist {
                         window = c.window;
                         updateComposerDiag(c.composerDiag);
                         recordStage(STAGE_META_CHAT_VERIFIED, "META_CHAT_VERIFIED", scene, "",
-                            "Official Meta AI chat window verified (badgeNode=" + c.badge
+                            "Official Meta AI chat window verified (badgeVerified=" + c.badge
                                 + ", candidates=" + c.composerDiag.candidatesFound + ").", "", "", "");
                         recordStage(STAGE_COMPOSER_CANDIDATES_FOUND, "COMPOSER_CANDIDATES_FOUND", scene, "",
                             "Editable candidates=" + c.composerDiag.candidatesFound
@@ -420,7 +420,7 @@ final class WhatsAppCloneSceneAssist {
                                 Rect cb = c.composerBounds();
                                 WhatsAppComposerVerifier.IntRect scaledCrop = WhatsAppComposerVerifier.computeComposerCrop(
                                     cb.left, cb.top, cb.right, cb.bottom,
-                                    c.screenBounds.left, c.screenBounds.top, c.screenBounds.right, c.screenBounds.bottom,
+                                    0, 0, screenBmp.getWidth(), screenBmp.getHeight(),
                                     screenBmp.getWidth(), screenBmp.getHeight(),
                                     WhatsAppComposerVerifier.CLASS_PLACEHOLDER_STALE_HINT_FALSE.equals(cd.placeholderClassification)
                                 );
@@ -552,8 +552,8 @@ final class WhatsAppCloneSceneAssist {
                         sendBoundsStr = freshSendRect.toShortString();
                         nodeClicked = fresh.send.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                         gestureFallbackBounds = freshSendRect;
-                        gestureSrcW = fresh.screenBounds.width();
-                        gestureSrcH = fresh.screenBounds.height();
+                        gestureSrcW = service.cloneDisplayWidth();
+                        gestureSrcH = service.cloneDisplayHeight();
                         gestureCaptureMs = SystemClock.elapsedRealtime();
                     } else if (fresh.composer != null && sameForeground(service, window)) {
                         VisualSendHit freshHit = findVisualSendHit(service, window, fresh.composerBounds(), fresh.screenBounds);
@@ -564,16 +564,6 @@ final class WhatsAppCloneSceneAssist {
                             gestureSrcW = freshHit.screenW;
                             gestureSrcH = freshHit.screenH;
                             gestureCaptureMs = freshHit.capturedElapsedMs;
-                        } else if (nodeSendBounds != null) {
-                            gestureFallbackBounds = nodeSendBounds;
-                            gestureSrcW = fresh.screenBounds.width();
-                            gestureSrcH = fresh.screenBounds.height();
-                            gestureCaptureMs = SystemClock.elapsedRealtime();
-                        } else if (visualHit != null) {
-                            gestureFallbackBounds = visualHit.bounds;
-                            gestureSrcW = visualHit.screenW;
-                            gestureSrcH = visualHit.screenH;
-                            gestureCaptureMs = visualHit.capturedElapsedMs;
                         }
                     }
                 }
@@ -791,14 +781,11 @@ final class WhatsAppCloneSceneAssist {
         try {
             int w = screen.getWidth();
             int h = screen.getHeight();
+            // captureCloneChatScreen returns full-display pixels. Accessibility
+            // bounds are already display coordinates, even with IME resizing.
             Rect mappedComposer = composerBounds;
-            if (windowBounds != null && !windowBounds.isEmpty()
-                && (windowBounds.width() != w || windowBounds.height() != h || windowBounds.left != 0 || windowBounds.top != 0)) {
-                WhatsAppComposerVerifier.IntRect mc = WhatsAppComposerVerifier.mapBoundsToBitmap(
-                    composerBounds.left, composerBounds.top, composerBounds.right, composerBounds.bottom,
-                    windowBounds.left, windowBounds.top, windowBounds.right, windowBounds.bottom, w, h);
-                mappedComposer = new Rect(mc.left, mc.top, mc.right, mc.bottom);
-            }
+            if(mappedComposer.left<0||mappedComposer.top<0
+                ||mappedComposer.right>w||mappedComposer.bottom>h)return null;
             int searchL = Math.max(Math.round(w * 0.60f), Math.min(mappedComposer.right - w / 10, Math.round(w * 0.72f)));
             int searchT = Math.max(0, mappedComposer.top - w / 6);
             int searchR = w;
@@ -831,10 +818,7 @@ final class WhatsAppCloneSceneAssist {
     }
 
     private static boolean visualBadge(JarvisAccessibilityService service, int window) {
-        Bitmap b = service.captureCloneChatScreen(window);
-        if (b == null) return false;
-        try { return WhatsAppCloneChatVision.badge(b); }
-        finally { b.recycle(); }
+        return service.verifyCloneChatVisualBadge(window);
     }
 
     private static WhatsAppCloneChatVision.Candidate tryOpenArtwork(
@@ -1037,7 +1021,11 @@ final class WhatsAppCloneSceneAssist {
             int sendMinX = r.left + (int) (r.width() * 0.72f);
             WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, top);
             if (!header.meta) return null;
-            out = new Chat(root.getWindowId(), header.badge, r);
+            if (!header.badge && !service.verifyCloneChatVisualBadge(root.getWindowId())) return null;
+            if (!sameForeground(service,root.getWindowId())) return null;
+            // Badge is rechecked at each inspection; never treat a prior chat
+            // open or a matching window ID as permission to read or send.
+            out = new Chat(root.getWindowId(), true, r);
             q.add(AccessibilityNodeInfo.obtain(root));
             int visited = 0;
             final int maxNodes = 1200;

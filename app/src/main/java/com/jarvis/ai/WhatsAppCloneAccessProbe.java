@@ -73,6 +73,7 @@ final class WhatsAppCloneAccessProbe {
     // getWindows(). Never select an inactive/background WhatsApp window.
     static AccessibilityNodeInfo activeWhatsAppRoot(AccessibilityService service) {
         AccessibilityNodeInfo root = null;
+        int foregroundOtherWindow = -1;
         try {
             root = service.getRootInActiveWindow();
             if (root != null && root.getPackageName() != null) {
@@ -82,8 +83,10 @@ final class WhatsAppCloneAccessProbe {
                     root = null;
                     return found;
                 }
-                // A different live foreground package is a hard stop.
-                return null;
+                // Only a confirmed input-method window may obscure the app root.
+                // Never fall back from an unrelated application or system dialog.
+                foregroundOtherWindow = root.getWindowId();
+                if(foregroundOtherWindow<0)return null;
             }
         } catch (RuntimeException ignored) {
         } finally { JarvisAccessibilityService.safeRecycle(root); }
@@ -92,12 +95,23 @@ final class WhatsAppCloneAccessProbe {
         try {
             windows = service.getWindows();
             if (windows == null) return null;
+            boolean imeForeground=false;
+            if(foregroundOtherWindow>=0){
+                for(android.view.accessibility.AccessibilityWindowInfo w:windows){
+                    if(w!=null&&w.getId()==foregroundOtherWindow
+                        &&w.getType()==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                        &&w.isActive())imeForeground=true;
+                }
+                if(!imeForeground)return null;
+            }
             for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
-                if (w == null || !w.isActive()
+                if (w == null || !(w.isActive()||(imeForeground&&w.isFocused()))
                     || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
                 AccessibilityNodeInfo candidate = null;
                 try {
                     candidate = w.getRoot();
+                    if(imeForeground && (candidate==null||candidate.getPackageName()==null
+                        ||!UiCheckHelper.isWhatsAppPackage(candidate.getPackageName().toString())))return null;
                     if (candidate != null && candidate.getPackageName() != null
                         && UiCheckHelper.isWhatsAppPackage(candidate.getPackageName().toString())) {
                         if (found != null) {
@@ -262,7 +276,8 @@ final class WhatsAppCloneAccessProbe {
     static boolean isMetaLabel(CharSequence value) {
         String v = normalize(value).replaceAll("\\s+", " ");
         return v.equals("meta ai") || v.equals("meta ai, verified") || v.equals("meta ai, verified business")
-            || v.equals("meta ai, verified account") || v.equals("meta ai verified")
+            || v.equals("meta ai, verified account") || v.equals("meta ai, verified badge")
+            || v.equals("meta ai, verified business account") || v.equals("meta ai verified")
             || v.equals("meta ai • verified") || v.equals("meta ai, today") || v.equals("meta ai today");
     }
 

@@ -7,6 +7,9 @@ public class WhatsAppCloneAccessProbeTest {
     @Test public void headerLabelsAreExactNotMessageText() {
         assertTrue(WhatsAppCloneAccessProbe.isMetaLabel("Meta AI"));
         assertTrue(WhatsAppCloneAccessProbe.isMetaLabel("Meta AI, verified"));
+        assertTrue(WhatsAppCloneAccessProbe.isMetaLabel("Meta AI, verified badge"));
+        assertTrue(WhatsAppCloneAccessProbe.isVerifiedLabel("Meta AI, verified business account"));
+        assertFalse(WhatsAppCloneAccessProbe.isMetaLabel("Meta AI, not verified"));
         assertFalse(WhatsAppCloneAccessProbe.isMetaLabel("Ask Meta AI"));
         assertFalse(WhatsAppCloneAccessProbe.isMetaLabel("Open Meta AI"));
         assertFalse(WhatsAppCloneAccessProbe.isMetaLabel("My Meta AI chat"));

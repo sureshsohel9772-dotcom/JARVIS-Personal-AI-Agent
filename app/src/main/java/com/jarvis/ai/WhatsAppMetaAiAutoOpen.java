@@ -52,6 +52,7 @@ final class WhatsAppMetaAiAutoOpen {
         int visualAttempts = 0;
         String visualResult = "NOT_RUN";
         boolean tapped = false, homeSeen = false, entrySeen = false, clickAccepted = false, windowSeen = false;
+        boolean titleSeen = false, visualBadgeSeen = false;
         while (authorized.getAsBoolean() && SystemClock.elapsedRealtime() < deadline) {
             AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
             if (root != null) {
@@ -62,7 +63,19 @@ final class WhatsAppMetaAiAutoOpen {
                     if (!bounds.isEmpty()) {
                         WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(
                             root, bounds.top + (int)(bounds.height() * 0.15f));
-                        if (header.meta && header.badge) return "META_CHAT_VERIFIED";
+                        if (header.meta) {
+                            titleSeen = true;
+                            if (header.badge) return "META_CHAT_VERIFIED";
+                            // The visible verified tick is sometimes not exposed in the
+                            // accessibility tree. Require the exact title AND two live
+                            // header-only visual matches before proceeding.
+                            if (authorized.getAsBoolean() && service.verifyCloneChatVisualBadge(root.getWindowId())) {
+                                visualBadgeSeen = true;
+                                Thread.sleep(250L);
+                                if (authorized.getAsBoolean() && service.verifyCloneChatVisualBadge(root.getWindowId()))
+                                    return "META_CHAT_VERIFIED";
+                            }
+                        }
                         // Do not tap in a conversation having a Meta-like header without proof.
                         if (!header.meta && !tapped && authorized.getAsBoolean() && isChatsHome(root, bounds)) {
                             homeSeen = true;
@@ -112,7 +125,8 @@ final class WhatsAppMetaAiAutoOpen {
             Thread.sleep(500L);
         }
         if (!authorized.getAsBoolean()) return "CANCELLED";
-        if (tapped) return clickAccepted ? "META_CHAT_HEADER_NOT_VERIFIED" :
+        if (tapped || titleSeen) return (clickAccepted || titleSeen) ?
+            (!titleSeen ? "META_CHAT_TITLE_NODE_NOT_VERIFIED" : visualBadgeSeen ? "META_CHAT_BADGE_UNSTABLE" : "META_CHAT_BADGE_NOT_VERIFIED") :
             ("NOT_RUN".equals(visualResult) ? "META_AI_ENTRY_CLICK_FAILED" : visualResult);
         if (entrySeen) return "META_AI_ENTRY_STALE";
         if (homeSeen) return "NOT_RUN".equals(visualResult) ? "META_AI_ENTRY_NOT_FOUND" : visualResult;

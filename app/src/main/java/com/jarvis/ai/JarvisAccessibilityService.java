@@ -1006,15 +1006,64 @@ public class JarvisAccessibilityService extends AccessibilityService {
         finally {expired.set(true);}
     }
 
+    // No prompt body is inspected here. An exact accessible title and current
+    // foreground identity are required before and after each header-only capture.
+    // Call on worker threads; the screenshot callback must not depend on the UI thread.
+    boolean verifyCloneChatVisualBadge(int windowId) {
+        if(Build.VERSION.SDK_INT<30||serviceInterrupted||!WhatsAppCloneSceneAssist.isRunning()
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return false;
+        try {
+            android.util.DisplayMetrics m=new android.util.DisplayMetrics();
+            WindowManager wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
+            if(wm==null)return false;
+            wm.getDefaultDisplay().getRealMetrics(m);
+            for(int mode=0;mode<(Build.VERSION.SDK_INT>=34?2:1);mode++){
+                if(serviceInterrupted||!WhatsAppCloneSceneAssist.isRunning()
+                    ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return false;
+                Rect before=mode==0?null:cloneHomeWindowBounds(windowId,-1,-1);
+                if(mode==1 && before==null) return false;
+                Bitmap b=captureEphemeralScreen(mode==0?-1:windowId,true);
+                if(b==null){
+                    if(!WhatsAppMetaAiEntryVision.mayTryAlternateCapture(screenshotFailure.get()))return false;
+                    continue;
+                }
+                try{
+                    if(serviceInterrupted||!WhatsAppCloneSceneAssist.isRunning()
+                        ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return false;
+                    if(mode==0){
+                        if(b.getWidth()!=m.widthPixels||b.getHeight()!=m.heightPixels)continue;
+                        if(WhatsAppMetaAiHeaderVision.matches(b::getPixel,b.getWidth(),b.getHeight(),0,0))return true;
+                    }else{
+                        Rect after=cloneHomeWindowBounds(windowId,-1,-1);
+                        if(!before.equals(after)||before.left!=0||before.width()!=m.widthPixels
+                            ||b.getWidth()!=before.width()||b.getHeight()!=before.height())return false;
+                        if(WhatsAppMetaAiHeaderVision.matches(b::getPixel,b.getWidth(),b.getHeight(),0,before.top))return true;
+                    }
+                }finally{b.recycle();}
+            }
+        }catch(RuntimeException ignored){}
+        return false;
+    }
+
     // Scope screen capture to a live, user-selected Meta AI chat only.
     Bitmap captureCloneChatScreen(int windowId){
         if(!WhatsAppCloneSceneAssist.isRunning()||serviceInterrupted
             ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
             ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return null;
-        Bitmap b=captureEphemeralScreen();
+        Bitmap b=captureEphemeralScreen(-1,true);
         if(b!=null&&(!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
-            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))){b.recycle();return null;}
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)
+            ||b.getWidth()!=cloneDisplayWidth()||b.getHeight()!=cloneDisplayHeight())){b.recycle();return null;}
         return b;
+    }
+
+    int cloneDisplayWidth(){return cloneDisplayMetrics().widthPixels;}
+    int cloneDisplayHeight(){return cloneDisplayMetrics().heightPixels;}
+    private android.util.DisplayMetrics cloneDisplayMetrics(){
+        android.util.DisplayMetrics m=new android.util.DisplayMetrics();
+        WindowManager wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
+        if(wm!=null)wm.getDefaultDisplay().getRealMetrics(m);
+        return m;
     }
 
     boolean startCloneAutomaticSave(String projectId,int scene,WhatsAppCloneChatVision.Candidate expected){
@@ -1236,27 +1285,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return;
             }
             try {
-                int dispW = 0, dispH = 0;
-                WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-                if (wm != null) {
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        Rect b = wm.getCurrentWindowMetrics().getBounds();
-                        dispW = b.width();
-                        dispH = b.height();
-                    } else {
-                        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-                        wm.getDefaultDisplay().getRealMetrics(m);
-                        dispW = m.widthPixels;
-                        dispH = m.heightPixels;
-                    }
-                }
+                android.util.DisplayMetrics metrics=cloneDisplayMetrics();
+                int dispW=metrics.widthPixels,dispH=metrics.heightPixels;
                 if (dispW <= 0 || dispH <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
                     outcome.set("DISPLAY_UNAVAILABLE");
                     latch.countDown();
                     return;
                 }
-                float tapX = (x / (float) sourceWidth) * dispW;
-                float tapY = (y / (float) sourceHeight) * dispH;
+                if(dispW!=sourceWidth||dispH!=sourceHeight){
+                    outcome.set("DISPLAY_CHANGED");latch.countDown();return;
+                }
+                float tapX=x, tapY=y;
                 if (tapX <= 0f || tapY <= 0f || tapX >= dispW || tapY >= dispH) {
                     outcome.set("OUT_OF_BOUNDS");
                     latch.countDown();

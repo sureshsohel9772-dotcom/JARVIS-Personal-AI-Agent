@@ -47,6 +47,13 @@ public class WhatsAppCloneChatVisionTest{
             return dx*dx+dy*dy<=400?0xff1ca657:0xffffffff;
         };
         assertTrue(WhatsAppCloneChatVision.emptyMic(mic,360,800,468));
+        WhatsAppViewerDownloadDetector.Pixels darkMic=(x,y)->{
+            int dx=x-332,dy=y-468;
+            if(dx>=-6&&dx<=6&&dy>=-7&&dy<=7&&mask[dy+7].charAt(dx+6)=='#')return 0xff0b1015;
+            return dx*dx+dy*dy<=400?0xff1ca657:0xff0b1015;
+        };
+        assertTrue(WhatsAppCloneChatVision.emptyMic(darkMic,360,800,468));
+        assertFalse(WhatsAppCloneChatVision.emptyMic(darkMic,360,800,510));
         assertFalse(WhatsAppCloneChatVision.emptyMic(mic,360,800,350));
         assertFalse(WhatsAppCloneChatVision.emptyMic((x,y)->0xff1ca657,360,800,468));
     }

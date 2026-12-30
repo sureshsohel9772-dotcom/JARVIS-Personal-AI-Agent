@@ -13,27 +13,7 @@ final class WhatsAppCloneChatVision {
         return badge(b::getPixel,b.getWidth(),b.getHeight());
     }
     static boolean badge(WhatsAppViewerDownloadDetector.Pixels pixels,int w,int h){
-        if(pixels==null||w<240||h<w*1.3)return false;
-        // Reference device normalized to 360 wide: purple Meta AI ring and
-        // adjacent blue verified check in the white chat header.
-        int purple=0;
-        for(int y=39;y<=69;y++)for(int x=43;x<=77;x++){
-            int c=pixel(pixels,w,h,x,y),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
-            if(b>120&&r>90&&b>g+40&&r>g+30)purple++;
-        }
-        if(purple<35)return false;
-        int hits=0;
-        for(int cy=43;cy<=65;cy++)for(int cx=127;cx<=158;cx++){
-            int blue=0,white=0,around=0;
-            for(int dy=-6;dy<=6;dy++)for(int dx=-6;dx<=6;dx++){
-                int c=pixel(pixels,w,h,cx+dx,cy+dy),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
-                if(r<110&&b>150&&g>r+25&&b>g+15)blue++;
-                if(Math.abs(dx)<=2&&Math.abs(dy)<=2&&r>180&&g>180&&b>180)white++;
-                if((Math.abs(dx)==6||Math.abs(dy)==6)&&r>218&&g>218&&b>218)around++;
-            }
-            if(blue>=53&&blue<=115&&white>=1&&around>=22)hits++;
-        }
-        return hits>=2;
+        return pixels != null && WhatsAppMetaAiHeaderVision.matches(pixels::color,w,h,0,0);
     }
     private static int pixel(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int x,int y){
         return p.color(Math.max(0,Math.min(w-1,Math.round(x*w/360f))),Math.max(0,Math.min(h-1,Math.round(y*w/360f))));
@@ -64,14 +44,16 @@ final class WhatsAppCloneChatVision {
                     if(g>105&&g>r+40&&g>b+10)green++;
                 }
                 if(green<5)continue;
-                int white=0,matched=0,background=0,clean=0;
+                int white=0,matched=0,darkMatched=0,background=0,clean=0,darkClean=0;
                 for(int iy=0;iy<MIC.length;iy++)for(int ix=0;ix<13;ix++){
                     int c=pixel(p,w,h,x-6+ix,y-7+iy),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
                     boolean light=Math.min(r,Math.min(g,b))>185;
-                    if(MIC[iy].charAt(ix)=='#'){white++;if(light)matched++;}
-                    else{background++;if(!light)clean++;}
+                    boolean dark=Math.max(r,Math.max(g,b))<95;
+                    if(MIC[iy].charAt(ix)=='#'){white++;if(light)matched++;if(dark)darkMatched++;}
+                    else{background++;if(!light)clean++;if(!dark)darkClean++;}
                 }
-                if(matched>=white*.73&&clean>=background*.84)return Math.round(y*w/360f);
+                if((matched>=white*.73&&clean>=background*.84)
+                    ||(darkMatched>=white*.68&&darkClean>=background*.80))return Math.round(y*w/360f);
             }
         return -1;
     }

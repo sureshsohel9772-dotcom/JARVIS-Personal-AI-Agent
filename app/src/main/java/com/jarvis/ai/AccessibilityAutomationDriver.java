@@ -769,6 +769,33 @@ public class AccessibilityAutomationDriver implements AutomationDriver {
     }
 
     @Override
+    public ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
+        final String target = "meta_ai";
+        if (Thread.currentThread().isInterrupted()) return cancelledOutcome(target);
+        if (!MetaAiViewerControls.hasBounds(container) || !MetaAiViewerControls.hasBounds(reply)) {
+            return scroll("forward", target);
+        }
+        int safeBottom = Math.min(container.bottom, reply.top) - 24;
+        int safeTop = Math.max(container.top + 48, 120);
+        int height = safeBottom - safeTop;
+        if (height < 240) {
+            return scroll("forward", target);
+        }
+        // Drag upward inside conversation_history_list to reveal content below the current viewport.
+        float x = (container.left + container.right) / 2f;
+        float startY = safeBottom - height * 0.25f;
+        float endY = Math.max(safeTop + 24f, startY - Math.min(480f, height * 0.45f));
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JarvisAccessibilityService.ActionResult> ref = new AtomicReference<>();
+        JarvisAccessibilityService.performSwipe(appContext, null, x, startY, x, endY, 650, target, res -> {
+            ref.set(res);
+            latch.countDown();
+        });
+        if (!awaitLatch(latch)) return awaitFailure();
+        return convertResult(ref.get(), false);
+    }
+
+    @Override
     public ActionOutcome scroll(String direction, String targetAlias) {
         if (Thread.currentThread().isInterrupted()) return cancelledOutcome(targetAlias);
         String normalized = direction == null ? "forward" : direction.trim().toLowerCase(Locale.ROOT);

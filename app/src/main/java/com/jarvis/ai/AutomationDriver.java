@@ -518,6 +518,11 @@ public interface AutomationDriver {
         return scrollMetaAiToPreviousMessage(reply);
     }
 
+    /** Scroll forward specifically inside the verified conversation_history_list container when available. */
+    default ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
+        return scroll("forward", "meta_ai");
+    }
+
     ActionOutcome swipe(String direction, String targetAlias);
 
     ActionOutcome goBack(String targetAlias);

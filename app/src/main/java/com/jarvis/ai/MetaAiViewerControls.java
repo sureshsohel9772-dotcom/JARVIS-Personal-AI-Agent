@@ -115,6 +115,73 @@ final class MetaAiViewerControls {
         }
         return count;
     }
+
+    /** Deterministic conversation identity fingerprint built from package, non-volatile header
+     * title above the history list, scrollable container ID, and composer field identity. */
+    static String conversationIdentity(List<UiElementInfo> nodes, String targetPackage) {
+        String pkg = targetPackage == null ? "" : targetPackage.trim();
+        if (nodes == null || nodes.isEmpty()) return "pkg=" + pkg + "|empty";
+        UiElementInfo history = findConversationHistoryList(nodes);
+        UiElementInfo composer = chatComposer(nodes);
+        int headerLimit = hasBounds(history) ? history.top + 8
+            : (hasBounds(composer) ? Math.min(260, Math.max(120, composer.top / 6)) : 260);
+        String headerTitle = "";
+        int bestHeaderLen = 0;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.bottom > headerLimit + 100 || e.top > headerLimit) continue;
+            String id = e.viewId.toLowerCase(Locale.ROOT);
+            if (id.contains("back") || id.contains("close") || id.contains("menu")
+                || id.contains("more") || id.contains("avatar") || id.contains("profile")
+                || id.contains("share") || id.contains("download")) continue;
+            String candidate = normalized(!e.text.trim().isEmpty() ? e.text : e.contentDesc);
+            if (candidate.isEmpty() || candidate.length() < 3) continue;
+            String low = candidate.toLowerCase(Locale.ROOT);
+            if (low.equals("back") || low.equals("menu") || low.equals("more")
+                || low.equals("more options") || low.equals("new chat")
+                || low.equals("collapse prompt") || low.equals("expand prompt")
+                || low.matches("^\\d{1,2}:\\d{2}.*")) continue;
+            if (candidate.length() > bestHeaderLen) {
+                bestHeaderLen = candidate.length();
+                headerTitle = candidate;
+            }
+        }
+        String listId = history != null ? history.viewId : "";
+        String composerKey = composer != null
+            ? (normalized(composer.viewId) + "#" + normalized(composer.hintText) + "#" + normalized(composer.contentDesc))
+            : "";
+        // Avoid raw long text; normalize and keep stable compact identity.
+        if (headerTitle.length() > 64) headerTitle = headerTitle.substring(0, 64);
+        return "pkg=" + pkg
+            + "|header=" + headerTitle.toLowerCase(Locale.ROOT)
+            + "|list=" + listId.toLowerCase(Locale.ROOT)
+            + "|composer=" + composerKey.toLowerCase(Locale.ROOT);
+    }
+
+    static boolean sameConversation(String baseline, String current) {
+        if (baseline == null || current == null || baseline.isEmpty() || current.isEmpty()) return false;
+        String bPkg = extractIdentityField(baseline, "pkg=");
+        String cPkg = extractIdentityField(current, "pkg=");
+        if (bPkg.isEmpty() || !bPkg.equals(cPkg)) return false;
+        String bHeader = extractIdentityField(baseline, "header=");
+        String cHeader = extractIdentityField(current, "header=");
+        if (!bHeader.isEmpty() && !cHeader.isEmpty() && !bHeader.equals(cHeader)) return false;
+        String bList = extractIdentityField(baseline, "list=");
+        String cList = extractIdentityField(current, "list=");
+        if (!bList.isEmpty() && !cList.isEmpty() && !bList.equals(cList)) return false;
+        String bComposer = extractIdentityField(baseline, "composer=");
+        String cComposer = extractIdentityField(current, "composer=");
+        if (!bComposer.isEmpty() && !cComposer.isEmpty() && !bComposer.equals(cComposer)) return false;
+        return true;
+    }
+
+    private static String extractIdentityField(String identity, String key) {
+        int start = identity.indexOf(key);
+        if (start < 0) return "";
+        int valStart = start + key.length();
+        int end = identity.indexOf('|', valStart);
+        return end < 0 ? identity.substring(valStart) : identity.substring(valStart, end);
+    }
     static UiElementInfo shareAnchor(List<UiElementInfo> nodes) {
         if (nodes == null) return null;
         UiElementInfo best = null;
@@ -139,8 +206,223 @@ final class MetaAiViewerControls {
             || label(e).contains("describe changes"))) return true;
         return false;
     }
+    /** Recognizes the confirmed Meta AI "Image edit" screen (title "Image edit" plus
+     * top-left X/Close and/or top-right overflow menu, or edit composer). */
+    static boolean isImageEditScreen(List<UiElementInfo> nodes) {
+        if (nodes == null || nodes.isEmpty()) return false;
+        boolean hasTitle = false;
+        int screenWidth = 0;
+        int screenHeight = 0;
+        for (UiElementInfo e : nodes) if (hasBounds(e)) {
+            screenWidth = Math.max(screenWidth, e.right);
+            screenHeight = Math.max(screenHeight, e.bottom);
+        }
+        int titleBottomLimit = screenHeight >= 400 ? (int) (screenHeight * 0.24f) : 320;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable) continue;
+            if (e.bottom > titleBottomLimit) continue;
+            String t = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String d = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            if ("image edit".equals(t) || "image edit".equals(d)
+                || t.equals("edit image") || d.equals("edit image")) {
+                hasTitle = true;
+                break;
+            }
+        }
+        if (hasTitle) {
+            return findImageEditCloseButton(nodes) != null
+                || findImageEditOverflowButton(nodes) != null
+                || isImageEditOverflowMenuOpen(nodes)
+                || hasImageEditComposer(nodes);
+        }
+        return false;
+    }
+
+    /** Locates the top-left X (Close) control on the Image edit / viewer screen. */
+    static UiElementInfo findImageEditCloseButton(List<UiElementInfo> nodes) {
+        if (nodes == null || nodes.isEmpty()) return null;
+        int screenWidth = 0;
+        int screenHeight = 0;
+        for (UiElementInfo e : nodes) if (hasBounds(e)) {
+            screenWidth = Math.max(screenWidth, e.right);
+            screenHeight = Math.max(screenHeight, e.bottom);
+        }
+        if (screenWidth < 200 || screenHeight < 400) return null;
+        UiElementInfo best = null;
+        int bestScore = 0;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.left > screenWidth * 0.28f || e.bottom > screenHeight * 0.22f) continue;
+            int w = e.right - e.left;
+            int h = e.bottom - e.top;
+            if (w <= 0 || h <= 0 || w > screenWidth * 0.25f || h > screenHeight * 0.14f) continue;
+            String txt = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String vid = e.viewId == null ? "" : e.viewId.trim().toLowerCase(Locale.ROOT);
+            boolean explicitClose = "close".equals(txt) || "close".equals(desc)
+                || "x".equals(txt) || "\u00d7".equals(txt) || "\u2715".equals(txt)
+                || "dismiss".equals(desc) || desc.contains("close")
+                || vid.contains("close") || vid.contains("dismiss");
+            boolean navBack = "navigate up".equals(desc) || "back".equals(desc);
+            if (!explicitClose && !navBack) continue;
+            int score = (explicitClose ? 4 : 2) + (e.clickable ? 2 : 0) + (!vid.isEmpty() ? 1 : 0);
+            if (score > bestScore || (score == bestScore && best != null && e.clickable && !best.clickable)) {
+                best = e;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    /** True when the confirmed Image edit overflow popup (Save, Copy, Share) is currently displayed. */
+    static boolean isImageEditOverflowMenuOpen(List<UiElementInfo> nodes) {
+        if (nodes == null || nodes.isEmpty()) return false;
+        boolean hasSave = false;
+        boolean hasCopy = false;
+        boolean hasShare = false;
+        for (UiElementInfo e : nodes) {
+            if (e == null || !e.enabled || e.editable) continue;
+            String txt = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String val = !txt.isEmpty() ? txt : desc;
+            if (val.equals("save") || val.equals("save photo") || val.equals("save image") || val.equals("save to device")) {
+                hasSave = true;
+            } else if (val.equals("copy") || val.equals("copy image")) {
+                hasCopy = true;
+            } else if (val.equals("share") || val.equals("share image")) {
+                hasShare = true;
+            }
+        }
+        return hasSave && (hasCopy || hasShare);
+    }
+
+    /** Locates the exact Save option inside the Image edit overflow menu (Save, Copy, Share).
+     * Prefers the Save entry positioned first above Copy/Share and supports non-clickable
+     * child TextView labels wrapped by a clickable menu row. */
+    static UiElementInfo findImageEditOverflowSaveOption(List<UiElementInfo> nodes) {
+        if (nodes == null || nodes.isEmpty()) return null;
+        int copyOrShareTop = Integer.MAX_VALUE;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable) continue;
+            String txt = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String val = !txt.isEmpty() ? txt : desc;
+            if (val.equals("copy") || val.equals("copy image") || val.equals("share") || val.equals("share image")) {
+                if (e.top < copyOrShareTop) copyOrShareTop = e.top;
+            }
+        }
+        UiElementInfo best = null;
+        int bestScore = 0;
+        for (UiElementInfo e : nodes) {
+            if (e == null || !e.enabled || e.editable || e.scrollable) continue;
+            String txt = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String vid = e.viewId == null ? "" : e.viewId.trim().toLowerCase(Locale.ROOT);
+            String combined = (txt + " " + desc + " " + vid).trim();
+            if (combined.contains("save draft") || combined.contains("unsave")
+                || combined.contains("saved") || combined.contains("cancel")
+                || combined.contains("copy") || combined.contains("share")) {
+                continue;
+            }
+            boolean exactSave = "save".equals(txt) || "save".equals(desc);
+            boolean explicitSaveImage = "save image".equals(txt) || "save image".equals(desc)
+                || "save photo".equals(txt) || "save photo".equals(desc)
+                || "save to device".equals(txt) || "save to device".equals(desc);
+            if (!exactSave && !explicitSaveImage) continue;
+            boolean aboveCopyOrShare = hasBounds(e) && copyOrShareTop != Integer.MAX_VALUE && e.top <= copyOrShareTop + 12;
+            int score = (explicitSaveImage ? 6 : 5)
+                + (aboveCopyOrShare ? 4 : 0)
+                + (e.clickable ? 2 : 0)
+                + (hasBounds(e) ? 1 : 0);
+            if (score > bestScore) {
+                best = e;
+                bestScore = score;
+            } else if (score == bestScore && best != null && hasBounds(e) && hasBounds(best)) {
+                if (e.top < best.top) best = e;
+            }
+        }
+        return best;
+    }
+
+    /** Locates the top-right three-dot overflow menu (⋮) on the Image edit / viewer screen.
+     * Falls back to an explicit top-right toolbar button aligned with Image edit / Close (X)
+     * only when the Image edit screen itself is verified (never clicking Share or Close). */
+    static UiElementInfo findImageEditOverflowButton(List<UiElementInfo> nodes) {
+        if (nodes == null || nodes.isEmpty()) return null;
+        UiElementInfo labeled = UiCheckHelper.findMoreOptionsAction(nodes);
+        if (labeled != null) return labeled;
+        int screenWidth = 0;
+        int screenHeight = 0;
+        for (UiElementInfo e : nodes) if (hasBounds(e)) {
+            screenWidth = Math.max(screenWidth, e.right);
+            screenHeight = Math.max(screenHeight, e.bottom);
+        }
+        if (screenWidth < 200 || screenHeight < 400) return null;
+        UiElementInfo bestNamed = null;
+        int bestNamedScore = 0;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.left < screenWidth * 0.70f || e.bottom > screenHeight * 0.22f) continue;
+            String txt = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String vid = e.viewId == null ? "" : e.viewId.trim().toLowerCase(Locale.ROOT);
+            String id = (txt + " " + desc + " " + vid).trim();
+            if (id.contains("share") || id.contains("close") || id.contains("download")
+                || id.contains("save") || id.contains("done") || id.contains("cancel")) continue;
+            boolean overflowHint = id.contains("more options") || id.contains("more_options")
+                || id.contains("overflow") || id.contains("more_vert")
+                || id.contains("options") || id.contains("menu")
+                || "\u22ee".equals(txt) || "\u22ee".equals(desc)
+                || "more".equals(txt) || "more".equals(desc);
+            if (!overflowHint) continue;
+            int score = (e.clickable ? 4 : 1) + (!vid.isEmpty() ? 2 : 0) + (!desc.isEmpty() ? 1 : 0);
+            if (score > bestNamedScore) {
+                bestNamed = e;
+                bestNamedScore = score;
+            }
+        }
+        if (bestNamed != null) return bestNamed;
+        // Geometry fallback ONLY when an explicit "Image edit" header AND top-left Close button exist.
+        boolean hasImageEditTitle = false;
+        int titleCenterY = -1;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable) continue;
+            if (e.bottom > screenHeight * 0.24f) continue;
+            String t = e.text == null ? "" : e.text.trim().toLowerCase(Locale.ROOT);
+            String d = e.contentDesc == null ? "" : e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            if ("image edit".equals(t) || "image edit".equals(d)
+                || "edit image".equals(t) || "edit image".equals(d)) {
+                hasImageEditTitle = true;
+                titleCenterY = (e.top + e.bottom) / 2;
+                break;
+            }
+        }
+        UiElementInfo closeBtn = findImageEditCloseButton(nodes);
+        if (!hasImageEditTitle || closeBtn == null) return null;
+        int bandY = titleCenterY >= 0 ? titleCenterY : (closeBtn.top + closeBtn.bottom) / 2;
+        int bandHalf = Math.max(64, (closeBtn.bottom - closeBtn.top));
+        UiElementInfo uniqueCandidate = null;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable || !e.clickable) continue;
+            if (e.left < screenWidth * 0.78f || e.bottom > screenHeight * 0.22f) continue;
+            int cy = (e.top + e.bottom) / 2;
+            if (Math.abs(cy - bandY) > bandHalf) continue;
+            int w = e.right - e.left;
+            int h = e.bottom - e.top;
+            if (w < 36 || h < 36 || w > screenWidth * 0.20f || h > screenHeight * 0.14f) continue;
+            String id = label(e);
+            if (id.contains("share") || id.contains("close") || id.contains("download")
+                || id.contains("save") || id.contains("done") || id.contains("cancel")) continue;
+            if (uniqueCandidate != null) return null;
+            uniqueCandidate = e;
+        }
+        return uniqueCandidate;
+    }
+
     static boolean isViewer(List<UiElementInfo> nodes) {
         if (hasImageEditComposer(nodes)) return true;
+        if (isImageEditScreen(nodes)) return true;
+        if (isImageEditOverflowMenuOpen(nodes)) return true;
         UiElementInfo share = shareAnchor(nodes);
         if (share == null) return false;
         for (UiElementInfo e : nodes) {
@@ -284,19 +566,140 @@ final class MetaAiViewerControls {
         return exactPrompt(node,expected)||partialPrompt(node,expected);
     }
 
-    /** An expanded message can extend behind the fixed Reply composer. Only its exact
-     * full accessibility text may be considered in that case; a visible prefix never
-     * authorizes a scene, and none of the obscured area is a valid gesture target. */
+    /** Package-visible wrapper for exact raw-readback or full-text prompt verification. */
+    static boolean isExactPrompt(UiElementInfo node, String expected) {
+        return exactPrompt(node, expected);
+    }
+
+    /** Reports the exact viewport/eligibility rejection reason for diagnostics. Empty string means accepted. */
+    static String inspectPromptViewportReason(UiElementInfo node, UiElementInfo composer,
+                                              List<String> prompts, int beforeY) {
+        if (!hasBounds(node)) return "promptWithinViewport: invalid_or_empty_bounds";
+        if (!node.enabled) return "promptWithinViewport: node_disabled";
+        if (node.editable) return "promptWithinViewport: node_editable_composer";
+        if (node.scrollable) return "promptWithinViewport: node_scrollable_container";
+        int limit = hasBounds(composer) ? Math.min(beforeY, composer.top) : beforeY;
+        if (node.bottom <= limit) return "";
+        if (beforeY != Integer.MAX_VALUE) {
+            return "promptWithinViewport: node.bottom(" + node.bottom + ")>beforeY(" + beforeY + ")";
+        }
+        if (node.left < 0 || node.top < 0) {
+            return "promptWithinViewport: negative_origin(" + node.left + "," + node.top + ")";
+        }
+        // V1542: Never reject an otherwise exact-verified prompt solely because it extends
+        // past the top header band or behind the bottom Reply composer.
+        for (String expected : prompts) {
+            if (exactPrompt(node, expected)) return "";
+        }
+        if (!hasBounds(composer)) return "promptWithinViewport: no_composer_for_unverified_overflow";
+        if (node.top + 48 >= composer.top) {
+            return "promptWithinViewport: below_composer_top(" + node.top + ">=" + (composer.top - 48) + ")";
+        }
+        return "promptWithinViewport: bottom_behind_composer_unverified(bottom=" + node.bottom + ",composerTop=" + composer.top + ")";
+    }
+
+    /** An expanded message can extend behind the fixed Reply composer or top header edge.
+     * Only its exact full accessibility text/fingerprint may be considered in that case;
+     * a visible prefix never authorizes a scene, and obscured area is never a gesture target. */
     private static boolean promptWithinViewport(UiElementInfo node, UiElementInfo composer,
                                                 List<String> prompts, int beforeY) {
-        if (!hasBounds(node) || !node.enabled || node.editable || node.scrollable) return false;
-        int limit = hasBounds(composer) ? Math.min(beforeY, composer.top) : beforeY;
-        if (node.bottom <= limit) return true;
-        if (!hasBounds(composer) || beforeY != Integer.MAX_VALUE
-            || node.top < composer.top * .02f || node.top + 48 >= composer.top
-            || node.left < 0) return false;
-        for (String expected : prompts) if (exactPrompt(node,expected)) return true;
-        return false;
+        return inspectPromptViewportReason(node, composer, prompts, beforeY).isEmpty();
+    }
+
+    /** Locate the exact verified outgoing prompt for index across full/clipped viewports.
+     * Rejects duplicate identical saved prompts so cross-viewport identity stays unambiguous. */
+    static UiElementInfo findExactPromptNode(List<UiElementInfo> nodes, List<String> prompts, int index) {
+        if (nodes == null || prompts == null || index < 0 || index >= prompts.size()) return null;
+        String expected = normalized(prompts.get(index));
+        if (expected.length() < 18) return null;
+        int copies = 0;
+        for (String p : prompts) if (expected.equals(normalized(p))) copies++;
+        if (copies != 1) return null;
+        UiElementInfo best = null;
+        for (UiElementInfo n : nodes) {
+            if (n == null || !n.enabled || n.editable || n.scrollable) continue;
+            if (!exactPrompt(n, expected)) continue;
+            if (best == null || (hasBounds(n) && !hasBounds(best))
+                || (hasBounds(n) && hasBounds(best) && (n.bottom > best.bottom
+                    || (n.bottom == best.bottom && verifiedTextLength(n) > verifiedTextLength(best))))) {
+                best = n;
+            }
+        }
+        return best;
+    }
+
+    /** Match a visible node to a scene index (-1 if none or ambiguous across multiple prompts). */
+    static int findMatchedPromptIndex(UiElementInfo node, List<String> prompts) {
+        if (node == null || prompts == null || !node.enabled || node.editable || node.scrollable) return -1;
+        int exactCount = 0, exactIdx = -1, partialCount = 0, partialIdx = -1;
+        for (int i = 0; i < prompts.size(); i++) {
+            String p = prompts.get(i);
+            if (exactPrompt(node, p)) {
+                exactCount++;
+                exactIdx = i;
+            } else if (partialPrompt(node, p)) {
+                partialCount++;
+                partialIdx = i;
+            }
+        }
+        if (exactCount == 1) return exactIdx;
+        if (exactCount > 1) return -1;
+        return partialCount == 1 ? partialIdx : -1;
+    }
+
+    static boolean isOutgoingPromptLike(UiElementInfo e, List<String> prompts, int width) {
+        if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) return false;
+        if (prompts != null) {
+            for (String p : prompts) {
+                if (candidatePrompt(e, p)) return true;
+            }
+        }
+        return e.metaAiMessageReadback != null && width >= 320
+            && e.left >= width * .125f && e.right >= width * .76f && verifiedTextLength(e) >= 18
+            && (e.className.toLowerCase(Locale.ROOT).contains("text")
+                || !e.text.trim().isEmpty()
+                || e.metaAiMessageReadback.hasDescription());
+    }
+
+    /** Returns the lowest bottom edge of any known other-scene prompt above beforeY (or -1). */
+    static UiElementInfo findOtherScenePromptAbove(List<UiElementInfo> nodes, List<String> prompts,
+                                                   int beforeY, int currentIndex) {
+        if (nodes == null || prompts == null) return null;
+        UiElementInfo best = null;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.top >= beforeY) continue;
+            int idx = findMatchedPromptIndex(e, prompts);
+            if (idx >= 0 && idx != currentIndex) {
+                if (best == null || e.bottom > best.bottom) best = e;
+            }
+        }
+        return best;
+    }
+
+    /** Returns the top edge of the first subsequent outgoing prompt below fromY (ignoring currentIndex). */
+    static int findResponseBoundaryBelow(List<UiElementInfo> nodes, List<String> prompts,
+                                         int fromY, int currentIndex) {
+        UiElementInfo composer = chatComposer(nodes);
+        int limit = hasBounds(composer) ? composer.top : Integer.MAX_VALUE;
+        int width = hasBounds(composer) ? composer.right + Math.max(0, composer.left) : 0;
+        if (nodes != null) {
+            for (UiElementInfo e : nodes) if (hasBounds(e)) width = Math.max(width, e.right);
+        }
+        if (nodes == null) return limit;
+        int boundary = limit;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.top < fromY + 12 || e.top >= boundary) continue;
+            int matched = findMatchedPromptIndex(e, prompts);
+            if (matched == currentIndex) continue;
+            boolean otherKnown = matched >= 0 && matched != currentIndex;
+            boolean unknownOutgoing = matched < 0 && isOutgoingPromptLike(e, null, width);
+            if (otherKnown || unknownOutgoing) {
+                boundary = e.top;
+            }
+        }
+        return boundary;
     }
 
     /** Find the latest visible scene message (including an ambiguous collapsed prefix).
@@ -626,5 +1029,86 @@ final class MetaAiViewerControls {
             }
         }
         return best;
+    }
+
+    /** True when a media card sits completely inside the safe visible area above Reply. */
+    static boolean isMediaCardFullyVisible(UiElementInfo card, List<UiElementInfo> nodes) {
+        if (!hasBounds(card) || nodes == null) return false;
+        UiElementInfo composer = chatComposer(nodes);
+        UiElementInfo history = findConversationHistoryList(nodes);
+        int safeTop = hasBounds(history) ? Math.max(0, history.top) : 0;
+        int safeBottom = hasBounds(composer) ? composer.top : Integer.MAX_VALUE;
+        int h = card.bottom - card.top;
+        return card.top >= safeTop && card.bottom <= safeBottom && h >= 150;
+    }
+
+    /** Finds a fully OR partially visible identified response media card within [fromY, toY]
+     * (allowing bottom clipping behind the Reply composer so recovery can scroll it into view). */
+    static UiElementInfo findPartialOrFullMediaCard(List<UiElementInfo> nodes, int fromY, int toY) {
+        if (nodes == null || isViewer(nodes)) return null;
+        UiElementInfo composer = chatComposer(nodes);
+        int width = 0;
+        int composerTop = hasBounds(composer) ? composer.top : Integer.MAX_VALUE;
+        for (UiElementInfo e : nodes) if (hasBounds(e)) width = Math.max(width, e.right);
+        UiElementInfo bestFull = null;
+        UiElementInfo bestPartial = null;
+        for (UiElementInfo e : nodes) {
+            if (!hasBounds(e) || !e.enabled || e.editable || e.scrollable) continue;
+            if (e.top < fromY || e.top >= Math.min(toY, composerTop)) continue;
+            String id = label(e), cls = e.className.toLowerCase(Locale.ROOT);
+            if (id.contains("avatar") || id.contains("profile") || id.contains("logo")
+                || id.contains("attachment") || id.contains("upload") || id.contains("send")
+                || id.contains("prompt") || id.contains("share")) continue;
+            String viewId = e.viewId.toLowerCase(Locale.ROOT);
+            String desc = e.contentDesc.trim().toLowerCase(Locale.ROOT);
+            String txt = e.text.trim().toLowerCase(Locale.ROOT);
+            boolean mediaItem = viewId.contains("conversation_media_item_")
+                || desc.matches("^image\\s+\\d+$")
+                || txt.matches("^image\\s+\\d+$");
+            boolean identified = mediaItem || cls.contains("image") || id.contains("generated image")
+                || id.contains("generated photo") || id.contains("image preview") || id.contains("image result");
+            boolean unlabeledCard = e.clickable && e.text.trim().isEmpty()
+                && e.contentDesc.trim().isEmpty() && cls.endsWith("view");
+            int w = e.right - e.left;
+            int visibleBottom = Math.min(e.bottom, Math.min(toY, composerTop));
+            int visibleH = visibleBottom - e.top;
+            int fullH = e.bottom - e.top;
+            int minW = mediaItem ? Math.max(160, (int) (width * .30f)) : Math.max(180, (int) (width * .55f));
+            if (w < minW || visibleH < 48 || fullH < 120) continue;
+            if (!identified && (!unlabeledCard || w < fullH * 1.35 || w > fullH * 2.25)) continue;
+            boolean full = e.bottom <= Math.min(toY, composerTop) && fullH >= 150
+                && (long) w * fullH >= (mediaItem ? 36000 : 60000)
+                && w >= fullH * (mediaItem ? 0.55 : 0.65) && w <= fullH * 2.50;
+            if (full) {
+                bestFull = pickPreferredMediaNode(bestFull, e, viewId);
+            } else if (e.bottom <= toY || e.top < composerTop) {
+                // Only treat a card extending beyond composerTop as partial if it doesn't cross a known next turn boundary.
+                if (toY >= composerTop || e.top < toY) {
+                    bestPartial = pickPreferredMediaNode(bestPartial, e, viewId);
+                }
+            }
+        }
+        return bestFull != null ? bestFull : bestPartial;
+    }
+
+    private static UiElementInfo pickPreferredMediaNode(UiElementInfo current, UiElementInfo candidate, String candidateViewId) {
+        if (current == null) return candidate;
+        boolean sameSpot = Math.abs(candidate.left - current.left) <= 48
+            && Math.abs(candidate.right - current.right) <= 48
+            && Math.abs(candidate.top - current.top) <= 48
+            && Math.abs(candidate.bottom - current.bottom) <= 48;
+        if (sameSpot) {
+            if (candidate.clickable && !current.clickable) return candidate;
+            if (candidate.clickable == current.clickable && candidateViewId.contains("conversation_media_item_")) {
+                return candidate;
+            }
+            return current;
+        }
+        // Prefer the earliest (topmost) media card after the verified prompt so later responses are not skipped ahead.
+        if (candidate.top < current.top
+            || (candidate.top == current.top && (candidate.right - candidate.left) > (current.right - current.left))) {
+            return candidate;
+        }
+        return current;
     }
 }

@@ -88,8 +88,8 @@ public class Sample4Version1018SyncAndAnimationTest {
         assertEquals(0, report.estimatedWordCount);
         assertTrue(report.toJson().getBoolean("exactWordSyncClaimed"));
         assertTrue(report.toJson().getBoolean("usesVoskTimestamps"));
-        assertEquals(1541, report.toJson().getInt("apkVersionCode"));
-        assertEquals("1.0.1541", report.toJson().getString("apkVersion"));
+        assertEquals(1543, report.toJson().getInt("apkVersionCode"));
+        assertEquals("1.0.1543", report.toJson().getString("apkVersion"));
     }
 
     @Test

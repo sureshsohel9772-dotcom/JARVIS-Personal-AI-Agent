@@ -35,9 +35,9 @@ public class WhatsAppImageEditVisionTest {
         assertNull(WhatsAppImageEditVision.find((x,y)->0xfff5f5f5,W,H));
     }
     @Test public void exactMenuLabelsOnly(){
-        for(String s:new String[]{"Save","Save image","Save to gallery","Download","Download image"})
+        for(String s:new String[]{"Save","Save copy","Save a copy","Save image","Save to gallery","Download","Download image"})
             assertTrue(WhatsAppImageEditVision.saveLabel(s));
-        for(String s:new String[]{"Forward","Share","Save changes","Save to chat","Report","Download another image",
+        for(String s:new String[]{"Forward","Copy","Share","Save changes","Save to chat","Report","Download another image",
             "Auto save settings","Unsave","Save or share","Cancel"})
             assertFalse(WhatsAppImageEditVision.saveLabel(s));
     }

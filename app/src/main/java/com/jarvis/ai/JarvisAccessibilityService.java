@@ -1393,6 +1393,76 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    /** Resume may restore an Image edit activity instead of the chat.
+     * Verify two fresh editor frames and close it once; do not save, send,
+     * or bind the open image to a scene here. The caller must independently
+     * verify the chat and the saved outgoing prompt after this navigation. */
+    String recoverCloneImageEditForOpen(int windowId,java.util.function.BooleanSupplier authorized)
+        throws InterruptedException {
+        if(Build.VERSION.SDK_INT<30||!isServiceRunning()||serviceInterrupted
+            ||!authorized.getAsBoolean()||!WhatsAppCloneSceneAssist.isRunning()
+            ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=windowId
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return "NOT_IMAGE_EDITOR";
+        Bitmap first=captureEphemeralScreen(-1,true);
+        if(first==null)return "EDITOR_SCREEN_RETRY";
+        WhatsAppImageEditVision.Hit a;
+        WhatsAppCloneVisualSaver.Fingerprint fa;
+        boolean firstIdentity;
+        int width=first.getWidth(),height=first.getHeight();
+        try {
+            if(width!=cloneDisplayWidth()||height!=cloneDisplayHeight()
+                ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=windowId)return "EDITOR_SCREEN_RETRY";
+            a=WhatsAppImageEditVision.find(first::getPixel,width,height);
+            if(a==null)return WhatsAppCloneAccessProbe.hasImageEditHeader(this,windowId)
+                ?"EDITOR_SCREEN_RETRY":"NOT_IMAGE_EDITOR";
+            firstIdentity=WhatsAppCloneAccessProbe.hasImageEditHeader(this,windowId)
+                ||WhatsAppCloneHeaderOcr.matchesImageEdit(first);
+            fa=firstIdentity?WhatsAppCloneVisualSaver.Fingerprint.fromEditor(first):null;
+        } finally {first.recycle();}
+        if(!firstIdentity||fa==null)return "EDITOR_SCREEN_RETRY";
+        Thread.sleep(300L);
+        if(!authorized.getAsBoolean()||serviceInterrupted
+            ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=windowId)
+            return "EDITOR_RECOVERY_WINDOW_CHANGED";
+        Bitmap second=captureEphemeralScreen(-1,true);
+        if(second==null)return "EDITOR_SCREEN_RETRY";
+        long captured=android.os.SystemClock.elapsedRealtime();
+        boolean stable=false;
+        try {
+            if(second.getWidth()!=width||second.getHeight()!=height)return "EDITOR_RECOVERY_WINDOW_CHANGED";
+            WhatsAppImageEditVision.Hit b=WhatsAppImageEditVision.find(second::getPixel,width,height);
+            boolean identity=b!=null&&(WhatsAppCloneAccessProbe.hasImageEditHeader(this,windowId)
+                ||WhatsAppCloneHeaderOcr.matchesImageEdit(second));
+            WhatsAppCloneVisualSaver.Fingerprint fb=identity?WhatsAppCloneVisualSaver.Fingerprint.fromEditor(second):null;
+            stable=WhatsAppResumeOpenPolicy.mayClose(authorized.getAsBoolean(),
+                WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)==windowId,
+                inputMethodTopOnScreen()==Integer.MAX_VALUE,firstIdentity,identity,fa.matches(fb,5.0),
+                WhatsAppImageEditVision.same(a,b,width),android.os.SystemClock.elapsedRealtime()-captured<=4500L);
+        } finally {second.recycle();}
+        if(!stable)return "EDITOR_SCREEN_RETRY";
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicBoolean done=new AtomicBoolean(false),expired=new AtomicBoolean(false);
+        getMainHandler().post(()->{
+            try{
+                long age=android.os.SystemClock.elapsedRealtime()-captured;
+                if(expired.get()||serviceInterrupted||!authorized.getAsBoolean()
+                    ||!WhatsAppCloneSceneAssist.isRunning()||age<0||age>4500L
+                    ||cloneDisplayWidth()!=width||cloneDisplayHeight()!=height
+                    ||inputMethodTopOnScreen()!=Integer.MAX_VALUE
+                    ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=windowId
+                    ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return;
+                done.set(performGlobalAction(GLOBAL_ACTION_BACK));
+            }catch(RuntimeException ignored){}finally{latch.countDown();}
+        });
+        try{
+            // Once Back is dispatched or times out, never dispatch again in
+            // this run; the open loop will wait for a real verified chat.
+            boolean returned=latch.await(1800L,TimeUnit.MILLISECONDS)&&done.get();
+            expired.set(true);
+            return returned?"EDITOR_RETURNED":"EDITOR_RECOVERY_CLOSE_NOT_CONFIRMED";
+        }catch(InterruptedException e){expired.set(true);throw e;}
+    }
+
     // Return only from the just-saved, visually matched Meta AI viewer;
     // never navigate any chat list or open any other chat.
     boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)

@@ -102,7 +102,11 @@ final class WhatsAppCloneSceneAssist {
             final int openingScene = scene;
             String openResult = WhatsAppMetaAiAutoOpen.open(service,
                 () -> canAct(service, projectId, openingScene));
-            if (!"META_CHAT_VERIFIED".equals(openResult)) {
+            boolean editorResume = "META_CHAT_VERIFIED_AFTER_EDITOR_RETURN".equals(openResult);
+            if (editorResume) {
+                recordStage("EDITOR_RETURNED_TO_VERIFIED_CHAT","META_CHAT_VERIFIED",scene,"",
+                    "Recovered from the already-open Meta AI Image edit; actual chat verified. Recovering saved scene checkpoint without duplicate Send.", "", "", "");
+            } else if (!"META_CHAT_VERIFIED".equals(openResult)) {
                 recordStage("CHAT_NOT_VERIFIED", "CHAT_NOT_VERIFIED", scene, openResult,
                     "Automatic WhatsApp open stopped: " + openResult
                     + ". No prompt sent and no private chat selected.", "", "", "");
@@ -110,7 +114,8 @@ final class WhatsAppCloneSceneAssist {
             }
             while (canAct(service, projectId, scene)) {
                 WhatsAppCloneChatVision.Candidate[] saved = {null};
-                execute(service, projectId, scene, prompt, saved);
+                execute(service, projectId, scene, prompt, saved, editorResume);
+                editorResume=false;
                 if (saved[0] == null) return;
                 anyVerified = true;
                 if (cancelled) return;
@@ -166,7 +171,8 @@ final class WhatsAppCloneSceneAssist {
         String projectId,
         int scene,
         String prompt,
-        WhatsAppCloneChatVision.Candidate[] saved
+        WhatsAppCloneChatVision.Candidate[] saved,
+        boolean editorResume
     ) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + 45000L;
         int window = -1;
@@ -177,7 +183,10 @@ final class WhatsAppCloneSceneAssist {
         boolean sawComposer = false;
         JSONObject savedArtifacts = JarvisAgentRuntime.getInstance(service).getProjectRepository().loadWorkflowArtifacts(projectId);
         List<String> scenePrompts = MetaAiStepAutomation.readSavedImagePrompts(savedArtifacts);
-        boolean priorAttempt = savedArtifacts != null && savedArtifacts.optInt(ATTEMPT_KEY, 0) == scene;
+        // Even if a migration lost a reservation, a recovered open editor
+        // may be the pending scene's already-generated response. This first
+        // pass is recover-only; never refill/Send on mere editor navigation.
+        boolean priorAttempt = editorResume || (savedArtifacts != null && savedArtifacts.optInt(ATTEMPT_KEY, 0) == scene);
 
         // Stage 1: Verify official Meta AI chat + select real multiline composer + fill if truly empty
         // (or accept exact existing pending draft via refreshed node OR safe clipboard read-back).

@@ -12,7 +12,7 @@ final class WhatsAppImageEditVision {
     private WhatsAppImageEditVision(){}
     static boolean saveLabel(String value){
         String v=value==null?"":value.trim().toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+"," ");
-        return v.equals("save")||v.equals("save image")||v.equals("save to device")
+        return v.equals("save")||v.equals("save copy")||v.equals("save a copy")||v.equals("save image")||v.equals("save to device")
             ||v.equals("save to gallery")||v.equals("download")||v.equals("download image")
             ||v.equals("डाउनलोड")||v.equals("इमेज सेव करें");
     }

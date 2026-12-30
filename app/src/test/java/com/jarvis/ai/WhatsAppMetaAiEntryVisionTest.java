@@ -72,4 +72,31 @@ public class WhatsAppMetaAiEntryVisionTest {
         assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture("request failed: SecurityException"));
         assertFalse(WhatsAppMetaAiEntryVision.mayTryAlternateCapture(null));
     }
+    private static int varied(int x,int y,int cx,int cy,double scale,int bg,int fg,int gc,int gap) {
+        if(Math.abs(x-cx)<=25 && y>=cy+gap && y<=cy+gap+45)return gc;
+        int a=(int)Math.round((x-cx)/scale)+13,b=(int)Math.round((y-cy)/scale)+13;
+        if(a>=0&&a<27&&b>=0&&b<27&&GLYPH[b].charAt(a)=='#')return fg;
+        return bg;
+    }
+    @Test public void lightThemeAndDifferentDensity() {
+        var i=WhatsAppMetaAiEntryVision.inspect((x,y)->varied(x,y,489,879,1.4,0xffe3e8eb,0xff6355ce,0xff168c49,58),540,1200);
+        assertNotNull(i.hit);assertEquals(489,i.hit.x,5);assertEquals(879,i.hit.y,5);
+    }
+    @Test public void smallerDimmedIconWithCompactSpacing() {
+        var i=WhatsAppMetaAiEntryVision.inspect((x,y)->varied(x,y,477,960,.78,0xff252b2d,0xff65378f,0xff177a40,33),540,1200);
+        assertNotNull(i.hit);assertEquals(477,i.hit.x,5);assertEquals(960,i.hit.y,5);
+    }
+    @Test public void blankCaptureIsNotAControl() {
+        var i=WhatsAppMetaAiEntryVision.inspect((x,y)->0xff000000,1080,2400);
+        assertNull(i.hit);assertTrue(i.detail.startsWith("FLAT_OR_BLANK_CAPTURE"));
+    }
+    @Test public void greenAndPurpleSolidDecoyNeverQualifies() {
+        var i=WhatsAppMetaAiEntryVision.inspect((x,y)->fixture(x,y,484,899,false,true,true),540,1200);
+        assertNull(i.hit);
+    }
+    @Test public void distinctMatchingControlsAreAmbiguous() {
+        var i=WhatsAppMetaAiEntryVision.inspect((x,y)->y<900?varied(x,y,484,735,1.0,0xff20272b,0xffaa33ee,0xff21c163,50)
+            :varied(x,y,484,920,1.0,0xff20272b,0xffaa33ee,0xff21c163,50),540,1200);
+        assertNull(i.hit);assertTrue(i.detail.startsWith("AMBIGUOUS"));
+    }
 }

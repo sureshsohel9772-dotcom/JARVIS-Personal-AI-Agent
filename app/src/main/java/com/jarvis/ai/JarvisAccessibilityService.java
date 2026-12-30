@@ -940,15 +940,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                             ? shot.getWidth() == m.widthPixels && shot.getHeight() == m.heightPixels
                             : WhatsAppMetaAiEntryVision.isExactWindowGeometry(shot.getWidth(),shot.getHeight(),
                                 m.widthPixels,m.heightPixels,before.left,before.top,before.right,before.bottom);
-                        WhatsAppMetaAiEntryVision.Hit hit = null;
-                        if (exact) {
-                            hit = mode == 0
-                                ? WhatsAppMetaAiEntryVision.find(shot::getPixel,shot.getWidth(),shot.getHeight())
-                                : WhatsAppMetaAiEntryVision.findInWindow(shot::getPixel,shot.getWidth(),shot.getHeight(),
-                                    m.widthPixels,m.heightPixels,before.left,before.top,before.right,before.bottom);
-                        }
+                        WhatsAppMetaAiEntryVision.Inspection inspection = exact
+                            ? (mode == 0
+                                ? WhatsAppMetaAiEntryVision.inspect(shot::getPixel,shot.getWidth(),shot.getHeight())
+                                : WhatsAppMetaAiEntryVision.inspectInWindow(shot::getPixel,shot.getWidth(),shot.getHeight(),
+                                    m.widthPixels,m.heightPixels,before.left,before.top,before.right,before.bottom))
+                            : null;
+                        WhatsAppMetaAiEntryVision.Hit hit = inspection == null ? null : inspection.hit;
                         if (!exact) failure = origin + "_CAPTURE_GEOMETRY_MISMATCH";
-                        else if (hit == null) failure = origin + "_META_ICON_NOT_FOUND";
+                        else if (hit == null) failure = origin + "_META_ICON_NOT_FOUND:" + inspection.detail;
                         else if (cloneHomeWindowBounds(window,hit.x,hit.y) == null) {
                             cloneHomeEntryFailure.set("VISUAL_ENTRY_POINT_OBSCURED"); return null;
                         } else {

@@ -79,7 +79,7 @@ final class WhatsAppMetaAiAutoOpen {
                             } finally { JarvisAccessibilityService.safeRecycle(entry); }
                             // Accessibility may omit the FAB entirely. Verify it on
                             // two live frames, then dispatch one scoped gesture.
-                            if (!tapped && entry == null && visualAttempts++ < 2
+                            if (!tapped && entry == null && visualAttempts++ < 4
                                 && authorized.getAsBoolean()) {
                                 int window = root.getWindowId();
                                 WhatsAppMetaAiEntryVision.Hit first = service.findCloneHomeMetaEntry(window, authorized);
@@ -148,8 +148,29 @@ final class WhatsAppMetaAiAutoOpen {
         float w = bounds.width(), h = bounds.height();
         CharSequence desc = n.getContentDescription();
         CharSequence label = desc == null || desc.length() == 0 ? n.getText() : desc;
-        return isFloatingMetaEntry(n.getViewIdResourceName(), label, n.getClassName(), true,
-            (r.left-bounds.left)/w, (r.top-bounds.top)/h, r.width()/w, r.height()/h);
+        if (isFloatingMetaEntry(n.getViewIdResourceName(), label, n.getClassName(), true,
+            (r.left-bounds.left)/w, (r.top-bounds.top)/h, r.width()/w, r.height()/h)) return true;
+        // Some React layouts expose the exact AI label on the non-clickable
+        // icon child, not on its clickable narrow floating parent.
+        if (label != null && label.length() > 0) return false;
+        if (!isFloatingMetaEntry(n.getViewIdResourceName(), "Meta AI", n.getClassName(), true,
+            (r.left-bounds.left)/w, (r.top-bounds.top)/h, r.width()/w, r.height()/h)) return false;
+        int matches=0;
+        if(n.getChildCount()>6)return false;
+        for(int i=0;i<n.getChildCount();i++){
+            AccessibilityNodeInfo child=n.getChild(i);
+            if(child==null)continue;
+            try{
+                Rect cb=new Rect(); child.getBoundsInScreen(cb);
+                if(!cb.isEmpty()&&r.contains(cb)&&child.isVisibleToUser()&&!child.isEditable()
+                    &&!child.isPassword()&&!child.isClickable()
+                    && isFloatingMetaEntry(child.getViewIdResourceName(),
+                        child.getContentDescription()==null||child.getContentDescription().length()==0
+                            ?child.getText():child.getContentDescription(),child.getClassName(),true,
+                        (cb.left-bounds.left)/w,(cb.top-bounds.top)/h,cb.width()/w,cb.height()/h))matches++;
+            }finally{JarvisAccessibilityService.safeRecycle(child);}
+        }
+        return matches==1;
     }
 
     static boolean sameHomeWindow(JarvisAccessibilityService service, int window) {

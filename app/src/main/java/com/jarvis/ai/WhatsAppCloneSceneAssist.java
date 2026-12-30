@@ -163,12 +163,15 @@ final class WhatsAppCloneSceneAssist {
         boolean sawAnyWhatsApp = false;
         boolean sawHeaderMeta = false;
         boolean sawComposer = false;
+        JSONObject savedArtifacts = JarvisAgentRuntime.getInstance(service).getProjectRepository().loadWorkflowArtifacts(projectId);
+        List<String> scenePrompts = MetaAiStepAutomation.readSavedImagePrompts(savedArtifacts);
+        boolean priorAttempt = savedArtifacts != null && savedArtifacts.optInt(ATTEMPT_KEY, 0) == scene;
 
         // Stage 1: Verify official Meta AI chat + select real multiline composer + fill if truly empty
         // (or accept exact existing pending draft via refreshed node OR safe clipboard read-back).
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
             if (WhatsAppCloneAccessProbe.activeWhatsAppVisible(service)) sawAnyWhatsApp = true;
-            try (Chat c = inspect(service, prompt)) {
+            try (Chat c = inspect(service, prompt, scenePrompts)) {
                 if (c != null) {
                     sawHeaderMeta = true;
                     if (c.limit) {
@@ -183,6 +186,14 @@ final class WhatsAppCloneSceneAssist {
                         break;
                     }
                     if (c.composer != null && !c.ambiguous) {
+                        // A durable Send reservation can survive a restart, an app switch or a
+                        // collapsed/temporarily offscreen outgoing bubble. Never refill that scene.
+                        if (priorAttempt) {
+                            window = c.window;
+                            recordStage("RECOVERING_SUBMITTED_TURN", "RECOVERING_SUBMITTED_TURN", scene, "",
+                                "Previous Send attempt exists. Recovering its outgoing message and image without refilling or resending.", "", "", "");
+                            break;
+                        }
                         sawComposer = true;
                         window = c.window;
                         updateComposerDiag(c.composerDiag);
@@ -226,7 +237,7 @@ final class WhatsAppCloneSceneAssist {
                         Bundle args = new Bundle();
                         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prompt);
                         boolean changed = false;
-                        try (Chat fresh = inspect(service, prompt)) {
+                        try (Chat fresh = inspect(service, prompt, scenePrompts)) {
                             if (fresh != null && fresh.window == window && !fresh.ambiguous && !fresh.limit && fresh.count == 0
                                 && fresh.empty() && canAct(service, projectId, scene) && sameForeground(service, window)
                                 && fresh.composer.refresh() && fresh.empty()) {
@@ -268,7 +279,7 @@ final class WhatsAppCloneSceneAssist {
         String sendBoundsStr = "";
         String gestureStatus = "";
 
-        try (Chat c = inspect(service, prompt)) {
+        try (Chat c = inspect(service, prompt, scenePrompts)) {
             if (c == null || c.window != window || c.ambiguous) {
                 recordStage("CHAT_NOT_VERIFIED", "CHAT_NOT_VERIFIED", scene,
                     c == null ? "WINDOW_LOST_AFTER_FILL" : (c.window != window ? "CHAT_WINDOW_CHANGED" : "AMBIGUOUS_CHAT_NODES"),
@@ -284,6 +295,9 @@ final class WhatsAppCloneSceneAssist {
                 alreadyOutgoing = true;
                 recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "PROMPT_ALREADY_VISIBLE", scene, "",
                     "Exact Scene " + scene + " prompt already submitted in chat. No duplicate send.", "", "", "");
+            } else if (priorAttempt) {
+                recordStage("RECOVERING_SUBMITTED_TURN", "RECOVERING_SUBMITTED_TURN", scene, "",
+                    "Existing Send reservation preserved; searching for its outgoing message without duplicate Send.", "", "", "");
             } else {
                 WhatsAppComposerVerifier.ComposerDiagnostics cd = c.composerDiag;
                 // Refresh once explicitly after keyboard dismiss / paste.
@@ -531,7 +545,7 @@ final class WhatsAppCloneSceneAssist {
                 int gestureSrcW = 0, gestureSrcH = 0;
                 long gestureCaptureMs = 0L;
 
-                try (Chat fresh = inspect(service, prompt)) {
+                try (Chat fresh = inspect(service, prompt, scenePrompts)) {
                     boolean freshPromptOk = fresh != null && (fresh.exact(prompt)
                         || (verifiedViaReadback && fresh.composer != null && fresh.composerBounds().equals(c.composerBounds())));
                     if (fresh == null || fresh.window != window || fresh.ambiguous || fresh.limit
@@ -561,7 +575,7 @@ final class WhatsAppCloneSceneAssist {
                 // An accepted accessibility click owns the single dispatch; wait for submission evidence.
                 boolean submittedAfterClick = false;
                 if (!alreadyOutgoing && nodeClicked) {
-                    submittedAfterClick = waitBrieflyForSubmission(service, window, prompt, 1800L);
+                    submittedAfterClick = waitBrieflyForSubmission(service, window, prompt, scenePrompts, 1800L);
                     if (submittedAfterClick) {
                         alreadyOutgoing = true;
                         recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
@@ -572,7 +586,7 @@ final class WhatsAppCloneSceneAssist {
 
                 // Only if no node click was accepted: re-resolve a fresh Send target, then dispatch at most one gesture.
                 if (!alreadyOutgoing && !submittedAfterClick && !nodeClicked && canAct(service, projectId, scene)) {
-                    try (Chat recheck = inspect(service, prompt)) {
+                    try (Chat recheck = inspect(service, prompt, scenePrompts)) {
                         boolean recheckPromptOk = recheck != null && recheck.count == 0 && (recheck.exact(prompt)
                             || (verifiedViaReadback && recheck.composer != null && recheck.composerBounds().equals(c.composerBounds())));
                         if (recheck != null && recheck.window == window && recheck.count > 0 && recheck.empty()) {
@@ -641,6 +655,13 @@ final class WhatsAppCloneSceneAssist {
         deadline = SystemClock.elapsedRealtime() + 120000L;
         boolean outgoing = alreadyOutgoing;
         long missingSince = 0L;
+        boolean imeDismissed = false;
+        int recoveryScrolls = 0, responseScrolls = 0;
+        long lastScroll = 0L, lastVisualTurnProbe = 0L;
+        // Even if accessibility has not exposed the outgoing bubble yet, a
+        // recorded attempt plus a verified empty composer permits viewport recovery,
+        // but never authorizes an image association or a second Send.
+        boolean recoveryAllowed = priorAttempt || autoAttempt || alreadyOutgoing;
         if (outgoing) {
             recordStage(STAGE_IMAGE_GENERATING, "WAITING_NEW_IMAGE", scene, "",
                 "Submitted prompt confirmed. Waiting for new 16:9 image below Scene " + scene + " prompt.",
@@ -648,7 +669,7 @@ final class WhatsAppCloneSceneAssist {
         }
 
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
-            try (Chat c = inspect(service, prompt)) {
+            try (Chat c = inspect(service, prompt, scenePrompts)) {
                 if (c != null) {
                     if (c.window != window) {
                         recordStage("CHAT_CHANGED", "CHAT_CHANGED", scene, "CHAT_WINDOW_CHANGED",
@@ -661,6 +682,14 @@ final class WhatsAppCloneSceneAssist {
                             "Meta AI quota warning. No retry and no source switch.", sendBoundsStr, sendMethod, gestureStatus);
                         return;
                     }
+                    if (recoveryAllowed && c.count==0 && c.empty() && !c.ambiguous
+                        && !service.cloneKeyboardAdjacent(c.composerBounds().bottom)
+                        && SystemClock.elapsedRealtime()-lastVisualTurnProbe>4000L) {
+                        lastVisualTurnProbe=SystemClock.elapsedRealtime();
+                        if(recoverVisualTurn(service,c,prompt,scenePrompts))
+                            recordStage("OUTGOING_BUBBLE_VISUALLY_VERIFIED","WAITING_NEW_IMAGE",scene,"",
+                                "Current outgoing prompt uniquely matched in a complete green message bubble.",sendBoundsStr,sendMethod,gestureStatus);
+                    }
                     if (!outgoing && c.count > 0 && c.empty() && !c.ambiguous) {
                         outgoing = true;
                         recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
@@ -670,8 +699,48 @@ final class WhatsAppCloneSceneAssist {
                             "Meta AI is generating Scene " + scene + " image. Waiting for landscape artwork.",
                             sendBoundsStr, sendMethod, gestureStatus);
                     }
+                    if (recoveryAllowed && c.empty() && !c.ambiguous) {
+                        if (!imeDismissed && service.cloneKeyboardAdjacent(c.composerBounds().bottom)) {
+                            imeDismissed = true;
+                            recordStage("POST_SEND_KEYBOARD_DISMISSING", "WAITING_NEW_IMAGE", scene, "",
+                                "Verified empty composer beside an open Android keyboard; hiding only this keyboard to reveal the response.",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            boolean hidden = service.hideCloneKeyboard(c.window, c.composerBounds().bottom, projectId, scene);
+                            recordStage(hidden ? "POST_SEND_KEYBOARD_DISMISSED" : "POST_SEND_KEYBOARD_NOT_DISMISSED",
+                                "WAITING_NEW_IMAGE", scene, "", hidden
+                                    ? "Keyboard dismiss requested. Rechecking current message and image."
+                                    : "Keyboard changed or could not be safely dismissed. No Back retry.",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            Thread.sleep(850L);
+                            continue;
+                        }
+                        int w = service.cloneDisplayWidth();
+                        int h = service.cloneDisplayHeight();
+                        int header = Math.max(c.screenBounds.top + c.screenBounds.height()/8, w/4);
+                        long now = SystemClock.elapsedRealtime();
+                        if (!service.cloneKeyboardAdjacent(c.composerBounds().bottom) && now-lastScroll>1800L
+                            && w>0 && h>0) {
+                            int move=0;
+                            if (c.count==0 && recoveryScrolls<3) {
+                                move=-Math.round(w*.30f); // Reveal original prompt above the image, not other chats.
+                                recoveryScrolls++;
+                            } else if (c.count>0 && responseScrolls<3) {
+                                move=WhatsAppSubmittedTurn.newerScrollDistance(w, header, c.promptBottom, c.composerTop());
+                                if(move>0)responseScrolls++;
+                            }
+                            if(move!=0){
+                                lastScroll=now;
+                                recordStage("CURRENT_TURN_VIEWPORT_RECOVERY", "WAITING_NEW_IMAGE", scene, "",
+                                    "Repositioning the verified chat to find the current scene prompt and its response (bounded scroll).",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                service.scrollCloneResponse(c.window, header, c.composerTop(), move, projectId, scene);
+                                Thread.sleep(650L);
+                                continue;
+                            }
+                        }
+                    }
                     if (outgoing && c.count > 0 && c.empty() && !c.ambiguous && c.promptBottom > 0) {
-                        WhatsAppCloneChatVision.Candidate candidate = tryOpenArtwork(service, projectId, scene, prompt, c);
+                        WhatsAppCloneChatVision.Candidate candidate = tryOpenArtwork(service, projectId, scene, prompt, scenePrompts, c);
                         if (candidate != null) {
                             recordStage("VERIFYING_NEW_IMAGE", "VERIFYING_NEW_IMAGE", scene, "",
                                 "New artwork opened; matching it to the chat image before Download.",
@@ -744,12 +813,13 @@ final class WhatsAppCloneSceneAssist {
         JarvisAccessibilityService service,
         int window,
         String prompt,
+        List<String> scenePrompts,
         long timeoutMs
     ) throws InterruptedException {
         long end = SystemClock.elapsedRealtime() + timeoutMs;
         while (SystemClock.elapsedRealtime() < end && !cancelled) {
             Thread.sleep(350);
-            try (Chat c = inspect(service, prompt)) {
+            try (Chat c = inspect(service, prompt, scenePrompts)) {
                 if (c == null || c.window != window) continue;
                 if (c.count > 0 && c.empty() && !c.ambiguous) return true;
             }
@@ -821,11 +891,30 @@ final class WhatsAppCloneSceneAssist {
         return service.verifyCloneChatVisualBadge(window);
     }
 
+    private static boolean recoverVisualTurn(JarvisAccessibilityService service,Chat c,String prompt,
+                                              List<String> scenePrompts)throws InterruptedException {
+        if(c.count>0)return true;
+        if(!c.empty()||c.ambiguous||c.limit||!sameForeground(service,c.window))return false;
+        if(c.screen==null)c.screen=service.captureCloneChatScreen(c.window);
+        if(c.screen==null)return false;
+        int w=c.screen.getWidth(),h=c.screen.getHeight();
+        WhatsAppSubmittedTurnVision.Bounds hit=WhatsAppSubmittedTurnVision.find(c.screen::getPixel,w,h,
+            Math.max(w/4,c.screenBounds.top+c.screenBounds.height()/8),c.composerTop());
+        if(hit==null)return false;
+        Rect bubble=new Rect(hit.left,hit.top,hit.right,hit.bottom);
+        if(!WhatsAppCloneHeaderOcr.matchesSubmittedBubble(c.screen,bubble,prompt,scenePrompts)
+            ||!sameForeground(service,c.window))return false;
+        c.count=1;
+        c.promptBottom=Math.min(c.composerTop(),hit.bottom+w/55);
+        return true;
+    }
+
     private static WhatsAppCloneChatVision.Candidate tryOpenArtwork(
         JarvisAccessibilityService service,
         String projectId,
         int scene,
         String prompt,
+        List<String> scenePrompts,
         Chat c
     ) throws InterruptedException {
         Bitmap b = c.takeScreen();
@@ -840,10 +929,11 @@ final class WhatsAppCloneSceneAssist {
         }
         if (first == null) return null;
         Thread.sleep(500);
-        try (Chat fresh = inspect(service, prompt)) {
-            if (fresh == null || fresh.window != c.window || fresh.count == 0 || !fresh.empty() || fresh.ambiguous || fresh.limit) {
+        try (Chat fresh = inspect(service, prompt, scenePrompts)) {
+            if (fresh == null || fresh.window != c.window || !fresh.empty() || fresh.ambiguous || fresh.limit) {
                 return null;
             }
+            if(fresh.count==0&&!recoverVisualTurn(service,fresh,prompt,scenePrompts))return null;
             Bitmap second = fresh.takeScreen();
             if (second == null) second = service.captureCloneChatScreen(c.window);
             if (second == null) return null;
@@ -857,7 +947,8 @@ final class WhatsAppCloneSceneAssist {
                 second.recycle();
             }
             if (!first.stable(chosen) || !canAct(service, projectId, scene)) return null;
-            service.tapCloneChatArtwork(c.window, chosen.bounds.centerX(), chosen.bounds.centerY(), w, h, captured, projectId, scene);
+            if (!service.tapCloneChatArtwork(c.window, chosen.bounds.centerX(), chosen.bounds.centerY(),
+                w, h, captured, projectId, scene)) return null;
             return chosen;
         }
     }
@@ -1004,7 +1095,7 @@ final class WhatsAppCloneSceneAssist {
     // Message contents are never logged/stored. Body is scanned only after exact Meta AI header match.
     // Enumerates ALL editable candidates (up to 1200 nodes), refreshes snapshots, and selects the real
     // expanded multiline composer via WhatsAppComposerVerifier instead of blindly grabbing the first node.
-    private static Chat inspect(JarvisAccessibilityService service, String prompt) throws InterruptedException {
+    private static Chat inspect(JarvisAccessibilityService service, String prompt, List<String> scenePrompts) throws InterruptedException {
         AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(service);
         if (root == null) return null;
         Chat out = null;
@@ -1029,6 +1120,9 @@ final class WhatsAppCloneSceneAssist {
             q.add(AccessibilityNodeInfo.obtain(root));
             int visited = 0;
             final int maxNodes = 1200;
+            String expectedNormalized=WhatsAppSubmittedTurn.normalize(prompt);
+            List<Rect> readMoreBounds = new ArrayList<>();
+            List<Rect> possibleCollapsedBounds = new ArrayList<>();
             while (!q.isEmpty() && visited++ < maxNodes) {
                 AccessibilityNodeInfo n = q.removeFirst();
                 try {
@@ -1066,11 +1160,25 @@ final class WhatsAppCloneSceneAssist {
                                 out.window, parentClass, parentId, n.getChildCount(),
                                 r.left, r.top, r.right, r.bottom, prompt
                             ));
-                        } else if (b.top >= top) {
+                        } else if (b.bottom > top && b.top < r.bottom) {
                             CharSequence value = n.getText();
-                            if (isSubmittedPrompt(prompt, value)) {
+                            // A clipped top edge is common when the image scrolls into view.
+                            // Match only the scene's exact text or its uniquely identifiable
+                            // explicit collapsed WhatsApp bubble, never an arbitrary prefix.
+                            boolean rightAlignedBody = b.right >= r.left + r.width()*.80f
+                                && b.left >= r.left + r.width()*.07f;
+                            String normalized = WhatsAppSubmittedTurn.normalize(value);
+                            boolean exactText = !normalized.isEmpty()
+                                && expectedNormalized.equals(normalized);
+                            if (exactText || (rightAlignedBody && normalized.length()>=350 && WhatsAppSubmittedTurn.matches(prompt,value,false,scenePrompts))) {
                                 out.count++;
                                 out.promptBottom = Math.max(out.promptBottom, b.bottom);
+                            } else if (rightAlignedBody && normalized.length()>=350 && WhatsAppSubmittedTurn.matches(prompt,value,true,scenePrompts)) {
+                                possibleCollapsedBounds.add(new Rect(b));
+                            }
+                            if (WhatsAppSubmittedTurn.readMoreLabel(value)
+                                || WhatsAppSubmittedTurn.readMoreLabel(n.getContentDescription())) {
+                                readMoreBounds.add(new Rect(b));
                             }
                             String cls = n.getClassName() == null ? "" : n.getClassName().toString();
                             String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString().trim().toLowerCase(Locale.ROOT);
@@ -1110,6 +1218,22 @@ final class WhatsAppCloneSceneAssist {
                 } finally {
                     JarvisAccessibilityService.safeRecycle(n);
                 }
+            }
+            // Read more may be a separate sibling instead of part of the TextView.
+            // Associate only a label directly at the bottom of the matching bubble.
+            for (Rect candidate : possibleCollapsedBounds) {
+                for (Rect label : readMoreBounds) {
+                    if (label.left >= candidate.left-r.width()/25
+                        && label.left < candidate.right && label.top >= candidate.bottom-r.width()/12
+                        && label.top <= candidate.bottom+r.width()/10) {
+                        out.count++;
+                        out.promptBottom = Math.max(out.promptBottom, Math.max(candidate.bottom,label.bottom));
+                        break;
+                    }
+                }
+            }
+            if(out.count>0) for(Rect label:readMoreBounds) {
+                if (Math.abs(label.top-out.promptBottom)<=r.width()/9)out.promptBottom=Math.max(out.promptBottom,label.bottom);
             }
             WhatsAppComposerVerifier.ComposerCandidate selected = WhatsAppComposerVerifier.selectBestComposer(editableCandidates);
             out.composerDiag.candidatesFound = editableCandidates.size();

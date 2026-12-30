@@ -110,7 +110,19 @@ final class WhatsAppCloneChatVision {
             fp.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,r.left,r.top,r.right,r.bottom));
             return new Candidate(r,fp);
         }
-        int scale=Math.max(1,w/360),left=(int)(w*.055),right=(int)(w*.85);
+        // On the observed WhatsApp UI the incoming artwork card spans nearly
+        // the full screen width (.89w). Detect its complete white bounds first,
+        // rather than assuming a smaller crop around the blue ink.
+        WhatsAppImageCardBounds.Bounds card=WhatsAppImageCardBounds.find(b::getPixel,w,h,minY,maxY);
+        if(card!=null){
+            Rect r=new Rect(card.left,card.top,card.right,card.bottom);
+            if(hasInk(b,r)){
+                ArrayList<WhatsAppCloneVisualSaver.Fingerprint> fps=new ArrayList<>();
+                fps.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,r.left,r.top,r.right,r.bottom));
+                return new Candidate(r,fps);
+            }
+        }
+        int scale=Math.max(1,w/360),left=(int)(w*.055),right=(int)(w*.94);
         int first=-1,last=-1,groups=0,total=0,spanMin=w,spanMax=0;
         for(int y=minY;y<maxY;y+=scale){
             int n=0,rowMin=w,rowMax=0;
@@ -122,7 +134,7 @@ final class WhatsAppCloneChatVision {
         if(first<0||last-first<w*.065||last-first>w*.50||groups!=0||total<75||spanMax-spanMin<w*.07)return null;
         int center=(first+last)/2;
         List<WhatsAppCloneVisualSaver.Fingerprint> fps=new ArrayList<>();
-        for(double xFrac:new double[]{.045,.055,.065})for(double widthFrac:new double[]{.76,.79,.82}){
+        for(double xFrac:new double[]{.04,.05,.055,.065})for(double widthFrac:new double[]{.76,.79,.82,.86,.89,.91}){
             int l=(int)(w*xFrac),rw=(int)(w*widthFrac),rh=(int)(rw*9.0/16);
             for(double offset:new double[]{-.09,-.045,0,.045,.09}){
                 int t=(int)(center-rh/2+w*offset),bot=t+rh;

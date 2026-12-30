@@ -1074,6 +1074,63 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return started;
     }
 
+    /** Only close a real, currently visible IME adjacent to the verified empty
+     * WhatsApp composer. Never use an unconditional global Back. */
+    boolean cloneKeyboardAdjacent(int composerBottom) {
+        return WhatsAppSubmittedTurn.keyboardAdjacent(cloneDisplayWidth(), cloneDisplayHeight(),
+            composerBottom, inputMethodTopOnScreen());
+    }
+
+    boolean hideCloneKeyboard(int windowId,int composerBottom,String projectId,int scene) {
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicBoolean hidden=new AtomicBoolean(false),expired=new AtomicBoolean(false);
+        getMainHandler().post(()->{
+            try{
+                if(expired.get()||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene)
+                    ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+                    ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)
+                    ||!cloneKeyboardAdjacent(composerBottom))return;
+                hidden.set(performGlobalAction(GLOBAL_ACTION_BACK));
+            }catch(RuntimeException ignored){}finally{latch.countDown();}
+        });
+        try{boolean result=latch.await(1800L,TimeUnit.MILLISECONDS)&&hidden.get();expired.set(true);return result;}
+        catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
+    }
+
+    /** Bounded swipe inside only the verified chat transcript. No coordinate taps
+     * on messages, Read more, the keyboard, navigation, or other applications. */
+    boolean scrollCloneResponse(int windowId,int headerBottom,int composerTop,int distance,
+                                String projectId,int scene) {
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicBoolean completed=new AtomicBoolean(false),expired=new AtomicBoolean(false);
+        getMainHandler().post(()->{
+            try{
+                int w=cloneDisplayWidth(),h=cloneDisplayHeight();
+                if(expired.get()||w<=0||h<=0||Math.abs(distance)<w/12||Math.abs(distance)>w*.40
+                    ||inputMethodTopOnScreen()!=Integer.MAX_VALUE
+                    ||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene)
+                    ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+                    ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)){
+                    latch.countDown();return;
+                }
+                int top=Math.max(headerBottom+w/12,w/3),bottom=Math.min(composerTop-w/8,h-w/6);
+                if(bottom-top<Math.abs(distance)+w/10){latch.countDown();return;}
+                int x=Math.round(w*.43f),y=distance>0?bottom:top;
+                int end=y-distance;
+                if(end<top||end>bottom){latch.countDown();return;}
+                Path path=new Path();path.moveTo(x,y);path.lineTo(x,end);
+                boolean dispatched=dispatchGesture(new GestureDescription.Builder().addStroke(
+                    new GestureDescription.StrokeDescription(path,0,560)).build(),new GestureResultCallback(){
+                        @Override public void onCompleted(GestureDescription g){completed.set(true);latch.countDown();}
+                        @Override public void onCancelled(GestureDescription g){latch.countDown();}
+                    },getMainHandler());
+                if(!dispatched)latch.countDown();
+            }catch(RuntimeException ignored){latch.countDown();}
+        });
+        try{boolean ok=latch.await(2200L,TimeUnit.MILLISECONDS)&&completed.get();expired.set(true);return ok;}
+        catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
+    }
+
     // Only the artwork located after the exact submitted prompt may be
     // tapped, and only once after matching two live frames.
     boolean tapCloneChatArtwork(int windowId,int x,int y,int width,int height,long captured,

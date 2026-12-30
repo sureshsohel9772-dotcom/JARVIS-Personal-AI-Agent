@@ -89,6 +89,29 @@ final class WhatsAppCloneHeaderOcr {
             }
         }
     }
+    // Only a geometrically identified green outgoing bubble in the verified
+    // Meta AI chat. Return a boolean exact/unique-prefix match, never OCR text.
+    static boolean matchesSubmittedBubble(Bitmap screen,Rect bounds,String expected,
+                                           java.util.List<String> scenePrompts)throws InterruptedException{
+        Bitmap crop=null;
+        TextRecognizer recognizer=null;
+        Task<Text> task=null;
+        try{
+            crop=Bitmap.createBitmap(screen,bounds.left,bounds.top,bounds.width(),bounds.height());
+            recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            task=recognizer.process(InputImage.fromBitmap(crop,0));
+            Text result=Tasks.await(task,3500L,TimeUnit.MILLISECONDS);
+            return result!=null&&WhatsAppSubmittedTurn.matchesOcr(expected,result.getText(),scenePrompts);
+        }catch(InterruptedException e){throw e;}
+        catch(Exception ignored){return false;}
+        finally{
+            final TextRecognizer client=recognizer;
+            final Bitmap img=crop;
+            if(task!=null&&!task.isComplete()){
+                task.addOnCompleteListener(Runnable::run,done->{if(client!=null)client.close();if(img!=null)img.recycle();});
+            }else{if(client!=null)client.close();if(img!=null)img.recycle();}
+        }
+    }
     private static boolean recognize(Bitmap screen,Rect bounds,boolean composer)throws InterruptedException{
         Bitmap crop=null;
         TextRecognizer recognizer=null;

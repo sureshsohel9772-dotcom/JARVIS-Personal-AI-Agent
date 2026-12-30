@@ -1404,9 +1404,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if(b==null)return false;
         boolean verified;
         try{
-            verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
+            boolean direct=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
                 &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
                 &&expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0);
+            verified=direct||(WhatsAppImageEditVision.find(b::getPixel,b.getWidth(),b.getHeight())!=null
+                &&(WhatsAppCloneAccessProbe.hasImageEditHeader(this,window)||WhatsAppCloneHeaderOcr.matchesImageEdit(b))
+                &&expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromEditor(b),12.0));
         }finally{b.recycle();}
         if(!verified||!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)
             ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=window)return false;
@@ -1425,8 +1428,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return bitmap;
     }
 
-    // Dedicated one-shot user-authorized action, never routed through the
-    // generic WhatsApp allowlist. Recheck the viewer on the dispatch thread.
+    // Dedicated screen-verified viewer control action, never routed through the
+    // generic WhatsApp allowlist. Used only for a matched Download glyph or a
+    // verified Image edit overflow/Save item. Recheck the viewer on dispatch.
     boolean tapCloneViewerDownload(int windowId, int x, int y, int screenWidth, int screenHeight,
                                    long screenshotElapsedMs, String projectId, int scene) {
         CountDownLatch latch = new CountDownLatch(1);

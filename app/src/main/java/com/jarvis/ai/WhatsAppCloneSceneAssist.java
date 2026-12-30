@@ -131,7 +131,8 @@ final class WhatsAppCloneSceneAssist {
                     return;
                 }
                 Thread.sleep(950);
-                if (!service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
+                if (!alreadyReturnedToMetaChat(service,projectId,next.scene,next.prompt)
+                    && !service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
                     recordStage("RETURN_CHAT_NOT_VERIFIED", "RETURN_CHAT_NOT_VERIFIED", scene, "RETURN_CHAT_NOT_VERIFIED",
                         "Image saved and verified; unable to safely return from the same viewer. Open official chat and press Resume.", "", "", "");
                     return;
@@ -146,6 +147,17 @@ final class WhatsAppCloneSceneAssist {
             if (anyVerified && !cancelled) {
                 rt.getTaskEngine().recheckWaitingStep("WhatsApp automatic verified images updated.");
             }
+        }
+    }
+
+    // Some WhatsApp builds close the editor automatically after Save.
+    // Never issue Back if the verified Meta AI composer is already ready.
+    private static boolean alreadyReturnedToMetaChat(JarvisAccessibilityService service,String projectId,
+            int scene,String prompt)throws InterruptedException{
+        if(!canAct(service,projectId,scene))return false;
+        JSONObject artifacts=JarvisAgentRuntime.getInstance(service).getProjectRepository().loadWorkflowArtifacts(projectId);
+        try(Chat chat=inspect(service,prompt,MetaAiStepAutomation.readSavedImagePrompts(artifacts))){
+            return chat!=null&&chat.composer!=null&&!chat.ambiguous&&!chat.limit&&chat.empty();
         }
     }
 

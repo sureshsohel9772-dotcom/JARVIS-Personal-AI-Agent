@@ -176,6 +176,56 @@ final class WhatsAppCloneAccessProbe {
         finally{JarvisAccessibilityService.safeRecycle(root);}
     }
 
+
+    static boolean hasImageEditHeader(AccessibilityService service,int windowId){
+        AccessibilityNodeInfo root=activeWhatsAppRoot(service);
+        if(root==null)return false;
+        try{
+            if(root.getWindowId()!=windowId)return false;
+            Rect b=new Rect();root.getBoundsInScreen(b);
+            Header header=inspectHeader(root,b.top+Math.round(b.height()*.15f));
+            return header.meta&&header.imageEdit;
+        }catch(RuntimeException ignored){return false;}
+        finally{JarvisAccessibilityService.safeRecycle(root);}
+    }
+
+    /** Exact Save/Download label within the verified editor's top-right
+     * overflow region. Caller already opened the matched menu and compared
+     * the unchanged current artwork. No other controls are eligible. */
+    static Rect findImageEditSaveNode(AccessibilityService service,int windowId,int width,int artworkTop){
+        AccessibilityNodeInfo root=activeWhatsAppRoot(service);
+        if(root==null)return null;
+        ArrayDeque<AccessibilityNodeInfo> queue=new ArrayDeque<>();
+        Rect found=null;
+        try{
+            if(root.getWindowId()!=windowId)return null;
+            queue.add(AccessibilityNodeInfo.obtain(root));
+            int visited=0;
+            int bottom=Math.min(artworkTop-5,Math.round(width*.65f));
+            while(!queue.isEmpty()&&visited++<MAX_NODES){
+                AccessibilityNodeInfo node=queue.removeFirst();
+                try{
+                    Rect r=new Rect();node.getBoundsInScreen(r);
+                    if(node.isVisibleToUser()&&node.isEnabled()&&!node.isEditable()&&!node.isPassword()
+                        &&r.left>=width*.38&&r.right<=width&&r.top>=width*.08&&r.bottom<=bottom
+                        &&r.width()>width*.035&&r.height()>width*.012
+                        &&r.height()<width*.18
+                        &&(WhatsAppImageEditVision.saveLabel(node.getText()==null?null:node.getText().toString())
+                        ||WhatsAppImageEditVision.saveLabel(node.getContentDescription()==null?null:node.getContentDescription().toString()))){
+                        if(found!=null&&!Rect.intersects(found,r))return null;
+                        if(found==null||r.width()*r.height()<found.width()*found.height())found=new Rect(r);
+                    }
+                    addChildren(node,queue,MAX_NODES-visited);
+                }finally{JarvisAccessibilityService.safeRecycle(node);}
+            }
+            return found;
+        }catch(RuntimeException ignored){return null;}
+        finally{
+            while(!queue.isEmpty())JarvisAccessibilityService.safeRecycle(queue.removeFirst());
+            JarvisAccessibilityService.safeRecycle(root);
+        }
+    }
+
     private static Snapshot sample(AccessibilityService service) {
         AccessibilityNodeInfo root = null;
         try {
@@ -222,6 +272,8 @@ final class WhatsAppCloneAccessProbe {
                     // Only compare fixed labels on nodes entirely in the header.
                     if (!r.isEmpty() && r.bottom <= topLimit && node.isVisibleToUser() && !node.isEditable() && !node.isPassword()) {
                         out.meta |= isMetaLabel(node.getText()) || isMetaLabel(node.getContentDescription());
+                        out.imageEdit |= WhatsAppImageEditVision.headerTitle(node.getText()==null?null:node.getText().toString())
+                            ||WhatsAppImageEditVision.headerTitle(node.getContentDescription()==null?null:node.getContentDescription().toString());
                         out.badge |= isVerifiedLabel(node.getContentDescription()) || isVerifiedLabel(node.getText());
                     }
                     addChildren(node, queue, MAX_NODES - visited);
@@ -302,7 +354,7 @@ final class WhatsAppCloneAccessProbe {
         return v == null ? "" : v.toString().trim().toLowerCase(Locale.ROOT);
     }
 
-    static final class Header { boolean meta, badge; }
+    static final class Header { boolean meta, badge, imageEdit; }
     private static final class Controls { boolean composer, download; }
     private static final class Snapshot {
         final String status;

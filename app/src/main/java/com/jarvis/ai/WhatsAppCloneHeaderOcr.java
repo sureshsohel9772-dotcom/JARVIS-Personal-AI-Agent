@@ -112,6 +112,66 @@ final class WhatsAppCloneHeaderOcr {
             }else{if(client!=null)client.close();if(img!=null)img.recycle();}
         }
     }
+
+    /** Image-edit title/subtitle are centered, unlike the normal viewer.
+     * Only look at the two fixed toolbar lines. */
+    static boolean matchesImageEdit(Bitmap screen)throws InterruptedException{
+        if(screen==null||screen.getWidth()<240)return false;
+        int w=screen.getWidth();
+        Rect area=new Rect(Math.round(w*.36f),Math.round(w*.115f),
+            Math.round(w*.66f),Math.min(screen.getHeight(),Math.round(w*.24f)));
+        return editorOcr(screen,area,false)!=null;
+    }
+
+    /** Only an exact Save/Download menu label is eligible. OCR crop is
+     * confined to the top-right popup, above the matched artwork. */
+    static Rect findImageEditSave(Bitmap screen,int artworkTop)throws InterruptedException{
+        if(screen==null||screen.getWidth()<240)return null;
+        int w=screen.getWidth();
+        Rect area=new Rect(Math.round(w*.38f),Math.round(w*.08f),w,
+            Math.min(artworkTop-5,Math.round(w*.65f)));
+        if(area.height()<w*.10)return null;
+        return editorOcr(screen,area,true);
+    }
+
+    private static Rect editorOcr(Bitmap screen,Rect area,boolean menu)throws InterruptedException{
+        Bitmap crop=null;TextRecognizer recognizer=null;Task<Text> task=null;
+        try{
+            crop=Bitmap.createBitmap(screen,area.left,area.top,area.width(),area.height());
+            recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            task=recognizer.process(InputImage.fromBitmap(crop,0));
+            Text result=Tasks.await(task,3500L,TimeUnit.MILLISECONDS);
+            if(result==null)return null;
+            boolean title=false,subtitle=false;
+            Rect found=null;
+            for(Text.TextBlock block:result.getTextBlocks())for(Text.Line line:block.getLines()){
+                String value=line.getText().trim();
+                if(menu){
+                    if(!WhatsAppImageEditVision.saveLabel(value))continue;
+                    Rect r=line.getBoundingBox();
+                    if(r==null||r.isEmpty())continue;
+                    r=new Rect(r);r.offset(area.left,area.top);
+                    if(r.width()<screen.getWidth()*.035||r.height()<screen.getWidth()*.012
+                        ||r.right>screen.getWidth()||r.bottom>area.bottom)continue;
+                    if(found!=null&&!Rect.intersects(found,r))return null;
+                    found=r;
+                }else{
+                    title|=WhatsAppImageEditVision.headerTitle(value);
+                    // A Meta Al OCR variant is permitted only together with the
+                    // distinct Image edit title and matching artwork geometry.
+                    subtitle|=WhatsAppImageEditVision.headerSubtitle(value);
+                }
+            }
+            return menu?found:title&&subtitle?new Rect(area):null;
+        }catch(InterruptedException e){throw e;}
+        catch(Exception e){return null;}
+        finally{
+            final TextRecognizer client=recognizer;final Bitmap img=crop;
+            if(task!=null&&!task.isComplete()){
+                task.addOnCompleteListener(Runnable::run,done->{if(client!=null)client.close();if(img!=null)img.recycle();});
+            }else{if(client!=null)client.close();if(img!=null)img.recycle();}
+        }
+    }
     private static boolean recognize(Bitmap screen,Rect bounds,boolean composer)throws InterruptedException{
         Bitmap crop=null;
         TextRecognizer recognizer=null;

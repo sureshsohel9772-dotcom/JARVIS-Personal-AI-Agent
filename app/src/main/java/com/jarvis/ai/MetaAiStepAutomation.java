@@ -138,6 +138,16 @@ public class MetaAiStepAutomation {
         public final String sendMethod;
         public final String gestureResult;
         public final String stagesSummary;
+        public final String resolvedPackage;
+        public final String foregroundPackage;
+        public final int retryCount;
+        public final int verifiedCount;
+        public final boolean allScenesCompleted;
+        public final boolean staleStateRecovered;
+        public final boolean profileRestricted;
+        public final boolean launchAttempted;
+        public final boolean foregroundVerified;
+        public final String eventsSummary;
 
         public CloneAutoLaunchResult(
             boolean active,
@@ -150,6 +160,31 @@ public class MetaAiStepAutomation {
             String gestureResult,
             String stagesSummary
         ) {
+            this(active, stage, status, failureReason, detail, sendBounds, sendMethod,
+                gestureResult, stagesSummary, "", "", 0, 0, false, false, false, false, false, "");
+        }
+
+        public CloneAutoLaunchResult(
+            boolean active,
+            String stage,
+            String status,
+            String failureReason,
+            String detail,
+            String sendBounds,
+            String sendMethod,
+            String gestureResult,
+            String stagesSummary,
+            String resolvedPackage,
+            String foregroundPackage,
+            int retryCount,
+            int verifiedCount,
+            boolean allScenesCompleted,
+            boolean staleStateRecovered,
+            boolean profileRestricted,
+            boolean launchAttempted,
+            boolean foregroundVerified,
+            String eventsSummary
+        ) {
             this.active = active;
             this.stage = stage != null ? stage : "";
             this.status = status != null ? status : "";
@@ -159,6 +194,16 @@ public class MetaAiStepAutomation {
             this.sendMethod = sendMethod != null ? sendMethod : "";
             this.gestureResult = gestureResult != null ? gestureResult : "";
             this.stagesSummary = stagesSummary != null ? stagesSummary : "";
+            this.resolvedPackage = resolvedPackage != null ? resolvedPackage : "";
+            this.foregroundPackage = foregroundPackage != null ? foregroundPackage : "";
+            this.retryCount = Math.max(0, retryCount);
+            this.verifiedCount = Math.max(0, verifiedCount);
+            this.allScenesCompleted = allScenesCompleted;
+            this.staleStateRecovered = staleStateRecovered;
+            this.profileRestricted = profileRestricted;
+            this.launchAttempted = launchAttempted;
+            this.foregroundVerified = foregroundVerified;
+            this.eventsSummary = eventsSummary != null ? eventsSummary : "";
         }
     }
 
@@ -341,30 +386,84 @@ public class MetaAiStepAutomation {
                 CloneAutoLaunchResult r = cloneAutoLauncher.ensureRunning(
                     projectId, currentSceneNumber, prompts.get(nextPromptIndex));
                 if (r == null) {
-                    r = new CloneAutoLaunchResult(false, WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE,
-                        "CLONE_AUTO_LAUNCH_FAILED", "CLONE_AUTO_LAUNCH_FAILED",
+                    r = new CloneAutoLaunchResult(false, WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED,
+                        "CLONE_AUTO_LAUNCH_FAILED", WhatsAppCloneLauncher.REASON_LAUNCH_FAILED,
                         "Unable to start WhatsApp Meta AI Auto session.", "", "", "", "");
                 }
+
+                // Refresh authoritative verified image count from repo in case Clone Auto just finished scene(s).
+                JSONObject refreshedArtifacts = projectRepository.loadWorkflowArtifacts(projectId);
+                ImageVerificationSummary refreshedSummary = verifyPersistedImages(
+                    projectRepository, artifactVerifier, projectId, refreshedArtifacts);
+                int reportedVerified = Math.max(refreshedSummary.verifiedCount, Math.max(existingSummary.verifiedCount, r.verifiedCount));
+                if (refreshedSummary.verifiedCount >= prompts.size()
+                    && refreshedSummary.allValid
+                    && (refreshedSummary.failureDetail == null || refreshedSummary.failureDetail.isEmpty())) {
+                    emitDiag(diagnosticsListener, diag, prompts.size(), CHECKPOINT_IMAGE_VERIFIED,
+                        "ALL_IMAGES_VERIFIED", "COMPLETED", "VERIFIED",
+                        refreshedSummary.verifiedCount, "NONE",
+                        "Continue to JARVIS Sample 4 animation");
+                    return StepOutcome.completed(
+                        "All " + prompts.size() + " WhatsApp Clone Meta AI images are saved and SHA-256 verified."
+                    );
+                }
+
                 String stage = !r.stage.isEmpty() ? r.stage : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
-                String reason = !r.failureReason.isEmpty()
-                    ? r.failureReason
-                    : MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON;
+                boolean stuckInJarvis = !r.foregroundPackage.isEmpty()
+                    && UiCheckHelper.isWrongForegroundForMetaAi(r.foregroundPackage)
+                    && !r.foregroundVerified;
+                // Never treat WHATSAPP_CLONE_AUTO_ACTIVE as proof that WhatsApp is running if JARVIS stays foreground.
+                String reason;
+                if (!r.failureReason.isEmpty()) {
+                    reason = r.failureReason;
+                } else if (r.profileRestricted) {
+                    reason = WhatsAppCloneLauncher.REASON_PROFILE_RESTRICTED;
+                } else if (stuckInJarvis) {
+                    reason = WhatsAppCloneLauncher.REASON_STAYED_BACKGROUND;
+                } else {
+                    reason = MetaAiSourcePolicy.CLONE_AUTO_WAIT_REASON;
+                }
+
                 String detail = !r.detail.isEmpty()
                     ? r.detail
-                    : "Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + currentSceneNumber + ".";
+                    : (stuckInJarvis
+                        ? ("WhatsApp Clone did not enter foreground (actualForeground=" + r.foregroundPackage
+                            + "). Stale WAITING_CHAT state was NOT treated as active.")
+                        : ("Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + currentSceneNumber + "."));
+
+                diag.resolvedTargetPackage = r.resolvedPackage;
+                diag.actualForegroundApp = r.foregroundPackage;
+                diag.retryCount = r.retryCount;
                 diag.promptSubmissionStatus = stage;
                 diag.clickResult = r.gestureResult.isEmpty() ? r.sendMethod : (r.sendMethod + "/" + r.gestureResult);
-                diag.lastSuccessfulUiTransition = r.stagesSummary;
+                String combinedTrace = r.eventsSummary.isEmpty()
+                    ? r.stagesSummary
+                    : (r.stagesSummary.isEmpty() ? r.eventsSummary : (r.eventsSummary + " | " + r.stagesSummary));
+                if (r.staleStateRecovered && !combinedTrace.contains(WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED)) {
+                    combinedTrace = WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED
+                        + (combinedTrace.isEmpty() ? "" : " > " + combinedTrace);
+                }
+                diag.lastSuccessfulUiTransition = combinedTrace;
                 diag.selectionEvidence = r.sendBounds;
                 String nextActionText = stage
+                    + (r.resolvedPackage.isEmpty() ? "" : " · pkg=" + r.resolvedPackage)
+                    + (r.foregroundPackage.isEmpty() ? "" : " · fg=" + r.foregroundPackage)
+                    + (r.retryCount > 0 ? " · retry=" + r.retryCount : "")
                     + (r.sendMethod.isEmpty() ? "" : " · method=" + r.sendMethod)
                     + (r.sendBounds.isEmpty() ? "" : " · bounds=" + r.sendBounds)
                     + (r.gestureResult.isEmpty() ? "" : " · gesture=" + r.gestureResult)
-                    + (r.stagesSummary.isEmpty() ? "" : " · trace=" + r.stagesSummary);
-                emitDiag(diagnosticsListener, diag, currentSceneNumber, CHECKPOINT_PROMPT_PENDING,
-                    stage, r.status.isEmpty() ? "WAITING_CHAT" : r.status,
-                    r.active ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
-                    existingSummary.verifiedCount, reason, nextActionText);
+                    + (combinedTrace.isEmpty() ? "" : " · trace=" + combinedTrace);
+                boolean genuinelyActive = r.active && !stuckInJarvis && !r.profileRestricted && r.failureReason.isEmpty();
+                String statusLabel = r.status.isEmpty()
+                    ? (stuckInJarvis ? "LAUNCH_NOT_VERIFIED" : "WAITING_CHAT")
+                    : r.status;
+                int reportedScene = Math.min(prompts.size(), Math.max(currentSceneNumber, refreshedSummary.verifiedCount + 1));
+                emitDiag(diagnosticsListener, diag,
+                    reportedScene,
+                    CHECKPOINT_PROMPT_PENDING,
+                    stage, statusLabel,
+                    genuinelyActive ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
+                    reportedVerified, reason, nextActionText);
                 return StepOutcome.waitingUser(
                     "WhatsApp Meta AI Auto · Scene " + currentSceneNumber + "/" + prompts.size()
                         + " [" + stage + "]: " + detail,

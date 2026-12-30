@@ -113,6 +113,8 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             new ImageArtifactImporter(appContext, projectRepository, artifactVerifier)
         );
         this.metaAiAutomation.setCloneAutoLauncher((projectId, sceneNumber, prompt) -> {
+            String liveFg = JarvisAccessibilityService.getLiveForegroundPackageStatic();
+            boolean staleRecovered = WhatsAppCloneSceneAssist.recoverIfStale(projectId, sceneNumber, liveFg);
             boolean active = WhatsAppCloneSceneAssist.isRunning();
             String launchFailure = "";
             String launchDetail = "";
@@ -121,7 +123,30 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 active = started;
                 if (!started) {
                     launchFailure = "ACCESSIBILITY_SERVICE_UNAVAILABLE";
-                    launchDetail = "Accessibility Service unavailable or another Clone session is already running. Enable JARVIS Accessibility and press Resume.";
+                    launchDetail = "Accessibility Service unavailable or another Clone session is actively running. Enable JARVIS Accessibility and press Resume.";
+                } else {
+                    // Wait briefly for real discovery/launch/foreground verification (or immediate profile restriction)
+                    // so Resume reports authoritative launch status instead of a premature WAITING_CHAT flag.
+                    long waitEnd = System.currentTimeMillis() + 4500L;
+                    while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
+                        JSONObject cur = WhatsAppCloneSceneAssist.result();
+                        String curStage = cur != null ? cur.optString("stage", "") : "";
+                        boolean fgVerified = cur != null && cur.optBoolean("foregroundVerified", false);
+                        boolean restricted = cur != null && cur.optBoolean("profileRestricted", false);
+                        if (fgVerified || restricted
+                            || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(curStage)
+                            || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(curStage)
+                            || WhatsAppCloneSceneAssist.STAGE_META_CHAT_VERIFIED.equals(curStage)) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(250L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    active = WhatsAppCloneSceneAssist.isRunning();
                 }
             }
             JSONObject res = WhatsAppCloneSceneAssist.result();
@@ -136,6 +161,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
             String sendBounds = res != null ? res.optString("sendBounds", "") : "";
             String sendMethod = res != null ? res.optString("sendMethod", "") : "";
             String gestureResult = res != null ? res.optString("gestureResult", "") : "";
+            String resolvedPkg = res != null ? res.optString("resolvedPackage", "") : "";
+            String fgPkg = res != null ? res.optString("foregroundPackage", "") : "";
+            if (fgPkg.isEmpty()) fgPkg = JarvisAccessibilityService.getLiveForegroundPackageStatic();
+            int retryCount = res != null ? res.optInt("retryCount", 0) : 0;
+            int verifiedCount = res != null ? res.optInt("verifiedCount", 0) : 0;
+            boolean allDone = res != null && res.optBoolean("allScenesCompleted", false);
+            boolean restricted = res != null && res.optBoolean("profileRestricted", false);
+            boolean launchAttempted = res != null && res.optBoolean("launchAttempted", false);
+            boolean fgVerified = res != null && res.optBoolean("foregroundVerified", false);
+            boolean anyStaleRecovered = staleRecovered || (res != null && res.optBoolean("staleStateRecovered", false));
             JSONObject cd = res != null ? res.optJSONObject("composerDiagnostics") : null;
             if (cd != null && cd.length() > 0 && launchDetail.isEmpty()) {
                 detail = detail + " [cand=" + cd.optInt("candidatesFound")
@@ -154,6 +189,14 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     trace.append(stages.optString(i, ""));
                 }
             }
+            StringBuilder evTrace = new StringBuilder();
+            JSONArray events = res != null ? res.optJSONArray("events") : null;
+            if (events != null) {
+                for (int i = 0; i < events.length(); i++) {
+                    if (i > 0) evTrace.append(" > ");
+                    evTrace.append(events.optString(i, ""));
+                }
+            }
             return new MetaAiStepAutomation.CloneAutoLaunchResult(
                 active,
                 stage,
@@ -163,7 +206,17 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 sendBounds,
                 sendMethod,
                 gestureResult,
-                trace.toString()
+                trace.toString(),
+                resolvedPkg,
+                fgPkg,
+                retryCount,
+                verifiedCount,
+                allDone,
+                anyStaleRecovered,
+                restricted,
+                launchAttempted,
+                fgVerified,
+                evTrace.toString()
             );
         });
         finalEditor=new LocalFinalVideoService(projectRepository,artifactVerifier,new AndroidLocalFinalExporter(appContext),appContext.getCacheDir());

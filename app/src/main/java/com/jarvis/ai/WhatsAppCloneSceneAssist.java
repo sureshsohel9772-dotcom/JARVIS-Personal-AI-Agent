@@ -21,11 +21,27 @@ import org.json.JSONObject;
  */
 final class WhatsAppCloneSceneAssist {
     private static volatile boolean running, cancelled;
+    private static volatile long startedAtElapsedMs;
+    private static volatile long lastHeartbeatElapsedMs;
+    private static volatile String activeProjectId = "";
+    private static volatile int activeSceneNumber;
+    private static volatile String lastResolvedPackage = "";
+    private static volatile String lastForegroundPackage = "";
+    private static volatile int lastRetryCount;
+    private static volatile boolean lastStaleRecovered;
+    private static volatile boolean lastProfileRestricted;
+    private static volatile boolean lastLaunchAttempted;
+    private static volatile boolean lastForegroundVerified;
+    private static volatile boolean lastAllScenesCompleted;
+    private static volatile int lastVerifiedCount;
     private static volatile JSONObject latest = report("NOT_RUN", "IDLE", 0, "", "No scene assistance started.", "", "", "", new JSONObject());
     private static final List<String> stageHistory = Collections.synchronizedList(new ArrayList<>());
+    private static final List<String> v1544Events = Collections.synchronizedList(new ArrayList<>());
     private static volatile JSONObject latestComposerDiag = new JSONObject();
     private static final String ATTEMPT_KEY = "whatsappCloneAutoSendScene";
     private static final String ATTEMPT_METHOD_KEY = "whatsappCloneAutoSendMethod";
+    private static final long STALE_HEARTBEAT_TIMEOUT_MS = 12000L;
+    private static final long RESUME_JARVIS_FG_GRACE_MS = 2500L;
 
     // Explicit live diagnostic stages requested for physical-device troubleshooting.
     static final String STAGE_AUTO_MODE_ACTIVE = "AUTO_MODE_ACTIVE";
@@ -54,9 +70,68 @@ final class WhatsAppCloneSceneAssist {
     private WhatsAppCloneSceneAssist() {}
 
     static boolean isRunning() { return running; }
+    static boolean wasLastStaleRecovered() { return lastStaleRecovered; }
     static synchronized void cancel() {
         cancelled = true;
         if (running) WhatsAppCloneVisualSaver.cancel();
+    }
+    static synchronized void resetForModeSwitch() {
+        cancelled = true;
+        running = false;
+        activeProjectId = "";
+        activeSceneNumber = 0;
+        lastHeartbeatElapsedMs = 0L;
+        lastLaunchAttempted = false;
+        lastForegroundVerified = false;
+        lastProfileRestricted = false;
+        lastAllScenesCompleted = false;
+        WhatsAppCloneVisualSaver.cancel();
+        recordEvent(WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED, "mode_switch_reset");
+        latest = report("RESET", "MODE_SWITCH_RESET", 0, "", "Clone session cleared for mode switch.", "", "", "", new JSONObject());
+    }
+    static synchronized boolean recoverIfStale(String expectedProjectId, int expectedScene, String actualForegroundPackage) {
+        long now = SystemClock.elapsedRealtime();
+        boolean stale = WhatsAppCloneLauncher.isStaleSession(
+            running, activeProjectId, activeSceneNumber, lastHeartbeatElapsedMs,
+            expectedProjectId, expectedScene, actualForegroundPackage,
+            now, STALE_HEARTBEAT_TIMEOUT_MS, RESUME_JARVIS_FG_GRACE_MS
+        );
+        if (!stale) return false;
+        cancelled = true;
+        running = false;
+        WhatsAppCloneVisualSaver.cancel();
+        lastStaleRecovered = true;
+        lastForegroundPackage = actualForegroundPackage != null ? actualForegroundPackage : "";
+        recordEvent(WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED,
+            "prevProject=" + activeProjectId + ",prevScene=" + activeSceneNumber
+                + ",expectedProject=" + expectedProjectId + ",expectedScene=" + expectedScene
+                + ",fg=" + lastForegroundPackage);
+        latest = report("RECOVERED", WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED,
+            expectedScene, "", "Recovered stale WHATSAPP_CLONE_AUTO_ACTIVE state (fg=" + lastForegroundPackage + ").",
+            "", "", "", latestComposerDiag);
+        activeProjectId = "";
+        activeSceneNumber = 0;
+        lastHeartbeatElapsedMs = 0L;
+        return true;
+    }
+    private static void touchHeartbeat() {
+        lastHeartbeatElapsedMs = SystemClock.elapsedRealtime();
+    }
+    private static void recordEvent(String eventName, String detail) {
+        if (eventName == null || eventName.isEmpty()) return;
+        String entry = detail != null && !detail.isEmpty() ? (eventName + "(" + detail + ")") : eventName;
+        synchronized (v1544Events) {
+            if (v1544Events.isEmpty() || !v1544Events.get(v1544Events.size() - 1).equals(eventName)) {
+                v1544Events.add(eventName);
+                if (v1544Events.size() > 64) v1544Events.remove(0);
+            }
+        }
+        synchronized (stageHistory) {
+            if (stageHistory.isEmpty() || !stageHistory.get(stageHistory.size() - 1).equals(entry)) {
+                stageHistory.add(entry);
+                if (stageHistory.size() > 64) stageHistory.remove(0);
+            }
+        }
     }
     static JSONObject result() { return latest; }
 
@@ -66,22 +141,38 @@ final class WhatsAppCloneSceneAssist {
         }
         running = true;
         cancelled = false;
+        activeProjectId = projectId != null ? projectId : "";
+        activeSceneNumber = scene;
+        startedAtElapsedMs = SystemClock.elapsedRealtime();
+        lastHeartbeatElapsedMs = startedAtElapsedMs;
+        lastResolvedPackage = "";
+        lastForegroundPackage = service.getLiveForegroundPackageName();
+        lastRetryCount = 0;
+        lastStaleRecovered = false;
+        lastProfileRestricted = false;
+        lastLaunchAttempted = false;
+        lastForegroundVerified = false;
+        lastAllScenesCompleted = false;
+        lastVerifiedCount = Math.max(0, scene - 1);
         stageHistory.clear();
+        v1544Events.clear();
         latestComposerDiag = new JSONObject();
-        recordStage(STAGE_AUTO_MODE_ACTIVE, "WAITING_CHAT", scene, "",
-            "45 seconds: open only the official Meta AI chat in Clone WhatsApp. Automatic workflow stays inside that chat.", "", "", "");
+        recordStage(STAGE_AUTO_MODE_ACTIVE, "LAUNCHING_CLONE", scene, "",
+            "Discovering and launching verified WhatsApp Clone profile for Scene " + scene + ".", "", "", "");
         Thread t = new Thread(() -> {
             try {
                 runBatch(service, projectId, scene, prompt);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                recordStage("STOPPED", "STOPPED", scene, "TASK_INTERRUPTED",
+                recordStage("STOPPED", "STOPPED", activeSceneNumber > 0 ? activeSceneNumber : scene, "TASK_INTERRUPTED",
                     "Stopped. Check the draft or existing sent prompt before continuing.", "", "", "");
             } catch (RuntimeException e) {
-                recordStage("ASSIST_FAILED", "ASSIST_FAILED", scene, "RUNTIME_EXCEPTION_" + e.getClass().getSimpleName(),
+                recordStage("ASSIST_FAILED", "ASSIST_FAILED", activeSceneNumber > 0 ? activeSceneNumber : scene,
+                    "RUNTIME_EXCEPTION_" + e.getClass().getSimpleName(),
                     "Stopped without retry: " + safeMsg(e.getMessage()), "", "", "");
             } finally {
                 running = false;
+                touchHeartbeat();
                 if (finished != null) finished.run();
             }
         }, "jarvis-clone-scene-assist");
@@ -100,18 +191,23 @@ final class WhatsAppCloneSceneAssist {
         boolean anyVerified = false;
         try {
             while (canAct(service, projectId, scene)) {
+                activeSceneNumber = scene;
+                touchHeartbeat();
                 WhatsAppCloneChatVision.Candidate[] saved = {null};
                 execute(service, projectId, scene, prompt, saved);
                 if (saved[0] == null) return;
                 anyVerified = true;
+                lastVerifiedCount = Math.max(lastVerifiedCount, scene);
                 if (cancelled) return;
                 MetaAiStepAutomation.ClonePrompt next = MetaAiStepAutomation.prepareClonePrompt(
                     rt.getProjectRepository(), new ArtifactVerifier(), projectId
                 );
                 if (!next.ok()) {
-                    String status = next.total == scene ? "ALL_IMAGES_VERIFIED" : "NEXT_SCENE_UNAVAILABLE";
-                    recordStage(status, status, scene, next.total == scene ? "" : "NEXT_SCENE_PREP_FAILED",
-                        next.total == scene
+                    boolean allDone = next.total > 0 && next.total == scene;
+                    lastAllScenesCompleted = allDone;
+                    String status = allDone ? "ALL_IMAGES_VERIFIED" : "NEXT_SCENE_UNAVAILABLE";
+                    recordStage(status, status, scene, allDone ? "" : "NEXT_SCENE_PREP_FAILED",
+                        allDone
                             ? "All " + next.total + " images verified. Continuing JARVIS internal Sample 4 video render without Google Flow."
                             : next.error, "", "", "");
                     return;
@@ -128,7 +224,9 @@ final class WhatsAppCloneSceneAssist {
                     return;
                 }
                 scene = next.scene;
+                activeSceneNumber = scene;
                 prompt = next.prompt;
+                recordEvent(WhatsAppCloneLauncher.EVENT_NEXT_SCENE_STARTED, "scene=" + scene + "/" + next.total);
                 recordStage(STAGE_AUTO_MODE_ACTIVE, "NEXT_SCENE", scene, "",
                     "Previous image verified; preparing Scene " + scene + " in the same Meta AI chat.", "", "", "");
                 Thread.sleep(600);
@@ -147,17 +245,57 @@ final class WhatsAppCloneSceneAssist {
         String prompt,
         WhatsAppCloneChatVision.Candidate[] saved
     ) throws InterruptedException {
+        touchHeartbeat();
+        lastForegroundPackage = service.getLiveForegroundPackageName();
+
+        // Stage 0 (V1544): Actively discover & launch verified WhatsApp Clone profile when not already foreground!
+        if (!WhatsAppCloneAccessProbe.activeWhatsAppVisible(service)) {
+            WhatsAppCloneLauncher.LaunchOutcome launch = WhatsAppCloneLauncher.launchOnAndroid(
+                service,
+                service,
+                scene,
+                WhatsAppCloneLauncher.DEFAULT_MAX_LAUNCH_RETRIES,
+                WhatsAppCloneLauncher.DEFAULT_FOREGROUND_TIMEOUT_MS,
+                WhatsAppCloneLauncher.DEFAULT_POLL_INTERVAL_MS,
+                (eventName, detail) -> {
+                    touchHeartbeat();
+                    recordEvent(eventName, detail);
+                }
+            );
+            lastResolvedPackage = launch.targetPackage;
+            lastForegroundPackage = launch.actualForegroundPackage;
+            lastRetryCount = launch.retryCount;
+            lastLaunchAttempted = launch.launchAttempted;
+            lastProfileRestricted = launch.profileRestricted;
+            lastForegroundVerified = launch.foregroundVerified;
+            if (!launch.foregroundVerified) {
+                String failStage = launch.profileRestricted
+                    ? WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED
+                    : WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED;
+                recordStage(failStage, failStage, scene, launch.failureReason, launch.detail, "", "", "");
+                return;
+            }
+            recordStage(WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED, "FOREGROUND_VERIFIED", scene, "",
+                launch.detail, "", "", "");
+        } else {
+            lastForegroundVerified = true;
+            lastResolvedPackage = lastForegroundPackage;
+            recordEvent(WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED,
+                "scene=" + scene + ",pkg=" + lastForegroundPackage + ",alreadyForeground=true");
+        }
+
         long deadline = SystemClock.elapsedRealtime() + 45000L;
         int window = -1;
         boolean filled = false;
         boolean verifiedViaReadback = false;
-        boolean sawAnyWhatsApp = false;
+        boolean sawAnyWhatsApp = lastForegroundVerified;
         boolean sawHeaderMeta = false;
         boolean sawComposer = false;
 
         // Stage 1: Verify official Meta AI chat + select real multiline composer + fill if truly empty
         // (or accept exact existing pending draft via refreshed node OR safe clipboard read-back).
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
+            touchHeartbeat();
             if (WhatsAppCloneAccessProbe.activeWhatsAppVisible(service)) sawAnyWhatsApp = true;
             try (Chat c = inspect(service, prompt)) {
                 if (c != null) {
@@ -675,6 +813,7 @@ final class WhatsAppCloneSceneAssist {
                     if (outgoing && c.count > 0 && c.empty() && !c.ambiguous && c.promptBottom > 0) {
                         WhatsAppCloneChatVision.Candidate candidate = tryOpenArtwork(service, projectId, scene, prompt, c);
                         if (candidate != null) {
+                            recordEvent(WhatsAppCloneLauncher.EVENT_IMAGE_GENERATED, "scene=" + scene + ",pkg=" + lastForegroundPackage);
                             recordStage("VERIFYING_NEW_IMAGE", "VERIFYING_NEW_IMAGE", scene, "",
                                 "New artwork opened; matching it to the chat image before Download.",
                                 sendBoundsStr, sendMethod, gestureStatus);
@@ -959,15 +1098,39 @@ final class WhatsAppCloneSceneAssist {
         String gestureResult
     ) {
         if (stage != null && !stage.isEmpty()) {
+            String mappedEvent = mapStageToV1544Event(stage);
+            if (!mappedEvent.isEmpty()) {
+                synchronized (v1544Events) {
+                    if (v1544Events.isEmpty() || !v1544Events.get(v1544Events.size() - 1).equals(mappedEvent)) {
+                        v1544Events.add(mappedEvent);
+                        if (v1544Events.size() > 64) v1544Events.remove(0);
+                    }
+                }
+            }
             String entry = stage + (failureReason != null && !failureReason.isEmpty() ? ":" + failureReason : "");
             synchronized (stageHistory) {
                 if (stageHistory.isEmpty() || !stageHistory.get(stageHistory.size() - 1).equals(entry)) {
                     stageHistory.add(entry);
-                    if (stageHistory.size() > 48) stageHistory.remove(0);
+                    if (stageHistory.size() > 64) stageHistory.remove(0);
                 }
             }
         }
         latest = report(status, stage, scene, failureReason, detail, sendBounds, sendMethod, gestureResult, latestComposerDiag);
+    }
+
+    private static String mapStageToV1544Event(String stage) {
+        if (STAGE_META_CHAT_VERIFIED.equals(stage)) return WhatsAppCloneLauncher.EVENT_META_AI_CHAT_VERIFIED;
+        if (STAGE_PROMPT_VERIFIED.equals(stage)) return WhatsAppCloneLauncher.EVENT_PROMPT_VERIFIED;
+        if (STAGE_SEND_SUBMISSION_VERIFIED.equals(stage)) return WhatsAppCloneLauncher.EVENT_SEND_CONFIRMED;
+        if (STAGE_IMAGE_DOWNLOADED.equals(stage)) return WhatsAppCloneLauncher.EVENT_IMAGE_SAVED;
+        if (STAGE_IMAGE_VERIFIED.equals(stage)) return WhatsAppCloneLauncher.EVENT_IMAGE_VERIFIED;
+        if (WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED.equals(stage)
+            || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(stage)
+            || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(stage)
+            || WhatsAppCloneLauncher.EVENT_STALE_AUTO_STATE_RECOVERED.equals(stage)) {
+            return stage;
+        }
+        return "";
     }
 
     private static JSONObject report(
@@ -991,6 +1154,15 @@ final class WhatsAppCloneSceneAssist {
             j.put("sendBounds", sendBounds != null ? sendBounds : "");
             j.put("sendMethod", sendMethod != null ? sendMethod : "");
             j.put("gestureResult", gestureResult != null ? gestureResult : "");
+            j.put("resolvedPackage", lastResolvedPackage != null ? lastResolvedPackage : "");
+            j.put("foregroundPackage", lastForegroundPackage != null ? lastForegroundPackage : "");
+            j.put("retryCount", lastRetryCount);
+            j.put("staleStateRecovered", lastStaleRecovered);
+            j.put("profileRestricted", lastProfileRestricted);
+            j.put("launchAttempted", lastLaunchAttempted);
+            j.put("foregroundVerified", lastForegroundVerified);
+            j.put("allScenesCompleted", lastAllScenesCompleted);
+            j.put("verifiedCount", lastVerifiedCount);
             if (composerDiag != null && composerDiag.length() > 0) {
                 j.put("composerDiagnostics", composerDiag);
             }
@@ -999,6 +1171,11 @@ final class WhatsAppCloneSceneAssist {
                 for (String s : stageHistory) arr.put(s);
             }
             j.put("stages", arr);
+            JSONArray evArr = new JSONArray();
+            synchronized (v1544Events) {
+                for (String e : v1544Events) evArr.put(e);
+            }
+            j.put("events", evArr);
         } catch (Exception ignored) {}
         return j;
     }

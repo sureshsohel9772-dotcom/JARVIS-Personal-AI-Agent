@@ -380,8 +380,8 @@ public class Sample4Version1023ColorCalibrationTest {
         // Version, checkpoint preservation, exporter hooks & byte-identical HTML sync.
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1543, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1543", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1544, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1544", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
 
         File root = resolveProjectRoot();
         String rootHtml = new String(Files.readAllBytes(new File(root, "index.html").toPath()), StandardCharsets.UTF_8);

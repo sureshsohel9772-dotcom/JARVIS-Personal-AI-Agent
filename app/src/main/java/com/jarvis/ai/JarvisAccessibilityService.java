@@ -821,11 +821,101 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return started;
     }
 
-    // User opens the official Meta AI chat; only this one scene may be acted on.
+    // User/auto Meta AI Clone session; V1544 launches Clone via verified profile launcher
+    // and safely recovers stale sessions instead of staying stuck on WHATSAPP_CLONE_AUTO_ACTIVE.
+    static String getLiveForegroundPackageStatic() {
+        JarvisAccessibilityService service = instance;
+        if (!isServiceRunning() || serviceInterrupted || service == null) return "";
+        return service.getLiveForegroundPackageName();
+    }
+
+    String getLiveForegroundPackageName() {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                return root.getPackageName().toString().trim();
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            safeRecycle(root);
+        }
+        java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = null;
+        try {
+            windows = getWindows();
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                    if (w == null || !w.isActive()
+                        || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo wr = null;
+                    try {
+                        wr = w.getRoot();
+                        if (wr != null && wr.getPackageName() != null) {
+                            return wr.getPackageName().toString().trim();
+                        }
+                    } finally {
+                        safeRecycle(wr);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                    if (w != null) try { w.recycle(); } catch (RuntimeException ignored) {}
+                }
+            }
+        }
+        return "";
+    }
+
+    String getLiveForegroundWindowSummary() {
+        AccessibilityNodeInfo root = null;
+        try {
+            root = getRootInActiveWindow();
+            if (root != null) {
+                String pkg = root.getPackageName() != null ? root.getPackageName().toString().trim() : "";
+                return "pkg=" + pkg + ",winId=" + root.getWindowId();
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            safeRecycle(root);
+        }
+        java.util.List<android.view.accessibility.AccessibilityWindowInfo> windows = null;
+        try {
+            windows = getWindows();
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                    if (w == null || !w.isActive()
+                        || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo wr = null;
+                    try {
+                        wr = w.getRoot();
+                        if (wr != null) {
+                            String pkg = wr.getPackageName() != null ? wr.getPackageName().toString().trim() : "";
+                            return "pkg=" + pkg + ",winId=" + wr.getWindowId() + ",via=getWindows";
+                        }
+                    } finally {
+                        safeRecycle(wr);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            if (windows != null) {
+                for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                    if (w != null) try { w.recycle(); } catch (RuntimeException ignored) {}
+                }
+            }
+        }
+        return "NO_ACTIVE_WINDOW";
+    }
+
     static boolean startCloneSceneAssist(String projectId,int scene,String prompt) {
         JarvisAccessibilityService service=instance;
         if(!isServiceRunning()||serviceInterrupted||service==null||Build.VERSION.SDK_INT<30
             ||WhatsAppCloneAccessProbe.isRunning()||WhatsAppCloneVisualSaver.isRunning())return false;
+        WhatsAppCloneSceneAssist.recoverIfStale(projectId, scene, service.getLiveForegroundPackageName());
         boolean started=WhatsAppCloneSceneAssist.start(service,projectId,scene,prompt,
             ()->getMainHandler().post(service::syncConfiguredPackageNames));
         if(started)getMainHandler().post(service::syncConfiguredPackageNames);

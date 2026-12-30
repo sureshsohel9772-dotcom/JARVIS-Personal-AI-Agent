@@ -1886,22 +1886,33 @@ public class JarvisBridge {
                     ||!MetaAiSourcePolicy.isClone(repo.loadWorkflowArtifacts(projectId))
                     ||!json.optBoolean("confirmedOfficialChat",false)){
                     ok=false;detail="Active Step 6 Clone mode and explicit pending-scenes authorization required.";
-                }else if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()
-                    ||WhatsAppCloneAccessProbe.isRunning()){
-                    ok=false;detail="Another Clone session is running; check its result first.";
                 }else{
                     MetaAiStepAutomation.ClonePrompt p=MetaAiStepAutomation.prepareClonePrompt(repo,new ArtifactVerifier(),projectId);
                     if(!p.ok()){ok=false;detail=p.error;}
                     else{
-                        repo.updateWorkflowArtifacts(projectId, artifacts -> {
-                            try {
-                                artifacts.put(MetaAiSourcePolicy.MODE_KEY, MetaAiSourcePolicy.MODE_AUTO);
-                                artifacts.put("whatsappCloneAutoConfirmedOfficialChat", true);
-                            } catch (JSONException ignored) {}
-                        });
-                        ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
-                        detail=ok?"Scene "+p.scene+": 45 seconds में खुद official Clone Meta AI chat खोलें। JARVIS matching prompt, new image, Download और verification के बाद उसी chat में अगले scene पर बढ़ेगा। पहचान असफल हो या limit आए तो रुकेगा।"
-                            :"Accessibility unavailable or another session running.";
+                        String liveFg=JarvisAccessibilityService.getLiveForegroundPackageStatic();
+                        boolean recoveredStale=WhatsAppCloneSceneAssist.recoverIfStale(projectId,p.scene,liveFg);
+                        if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()
+                            ||WhatsAppCloneAccessProbe.isRunning()){
+                            ok=false;detail="Another Clone session is actively running; check its result first.";
+                        }else{
+                            repo.updateWorkflowArtifacts(projectId, artifacts -> {
+                                try {
+                                    artifacts.put(MetaAiSourcePolicy.MODE_KEY, MetaAiSourcePolicy.MODE_AUTO);
+                                    artifacts.put("whatsappCloneAutoConfirmedOfficialChat", true);
+                                    // Preserve generatedImages, metaAiNextPromptIndex, prompts, script, voice-over.
+                                    // Clear only stale native-side transient attempt flags when switching into Clone Auto.
+                                    artifacts.remove("metaAiSendAttempt");
+                                    artifacts.remove("metaAiPendingPromptIndex");
+                                    artifacts.remove("metaAiPendingPromptText");
+                                } catch (JSONException ignored) {}
+                            });
+                            ok=JarvisAccessibilityService.startCloneSceneAssist(projectId,p.scene,p.prompt);
+                            detail=ok
+                                ? ((recoveredStale?"Stale Clone state recovered. ":"")
+                                    +"Scene "+p.scene+": JARVIS WhatsApp Clone profile खोजकर launch करेगा और verified Meta AI chat में prompt, image download व SHA-256 verification पूरा करके अगले scene पर बढ़ेगा। यदि Android 16 cross-profile launch रोके तो exact reason दिखेगा।")
+                                :"Accessibility unavailable or another session running.";
+                        }
                     }
                 }
             }
@@ -1994,15 +2005,18 @@ public class JarvisBridge {
             if (ACTION_NATIVE_META_SOURCE.equals(action)) {
                 WhatsAppCloneAccessProbe.cancel();
                 WhatsAppCloneVisualSaver.cancel();
-                WhatsAppCloneSceneAssist.cancel();
+                WhatsAppCloneSceneAssist.resetForModeSwitch();
                 boolean saved = repo.updateWorkflowArtifacts(projectId, artifacts -> {
+                    // Preserve generatedImages, metaAiNextPromptIndex, prompts, script, voice-over, and alignment.
                     artifacts.remove(MetaAiSourcePolicy.SOURCE_KEY);
                     artifacts.remove(MetaAiSourcePolicy.MODE_KEY);
                     artifacts.remove("whatsappCloneAutoConfirmedOfficialChat");
+                    artifacts.remove("whatsappCloneAutoSendScene");
+                    artifacts.remove("whatsappCloneAutoSendMethod");
                 });
                 deliverResponse(replyProxy, buildSimplePayload(requestId, action, saved,
                     saved ? "NATIVE_META_SELECTED" : "SOURCE_SAVE_FAILED",
-                    saved ? "Native Meta AI चुना गया। Limit reset होने पर Resume दबाएँ।" : "Source save failed."));
+                    saved ? "Native Meta AI चुना गया। सभी verified images सुरक्षित हैं; Resume दबाएँ।" : "Source save failed."));
                 return;
             }
             if(WhatsAppCloneSceneAssist.isRunning()||WhatsAppCloneVisualSaver.isRunning()){

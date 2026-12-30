@@ -21,6 +21,8 @@
         <package android:name="com.google.android.apps.labs.whisk" />
         <package android:name="com.facebook.stella" />
         <package android:name="com.meta.ai" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
         <package android:name="com.frontrow.vlog" />
         <intent>
             <action android:name="android.intent.action.VIEW" />

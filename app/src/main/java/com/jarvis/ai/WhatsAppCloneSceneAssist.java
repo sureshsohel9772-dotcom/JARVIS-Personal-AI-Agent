@@ -329,11 +329,11 @@ final class WhatsAppCloneSceneAssist {
                         cd.sendVisualStatus = "FOUND:" + sendBoundsStr + " (bmp=" + visualHit.screenW + "x" + visualHit.screenH + ")";
                         cd.sendDetectedBounds = sendBoundsStr;
                         recordStage(STAGE_SEND_VISUAL_FOUND, "SEND_VISUAL_FOUND", scene, "",
-                            "Detected green circular Send button with white arrow at " + sendBoundsStr
+                            "Detected green circular Send button with right-pointing contrast arrow at " + sendBoundsStr
                                 + " (screen=" + visualHit.screenW + "x" + visualHit.screenH + ").",
                             sendBoundsStr, sendMethod, "");
                     } else {
-                        cd.sendVisualStatus = "NOT_FOUND";
+                        cd.sendVisualStatus = visualSendDiagnostic.get();
                     }
                 } else {
                     cd.sendVisualStatus = "SKIPPED_NODE_FOUND";
@@ -555,20 +555,10 @@ final class WhatsAppCloneSceneAssist {
                         gestureSrcW = service.cloneDisplayWidth();
                         gestureSrcH = service.cloneDisplayHeight();
                         gestureCaptureMs = SystemClock.elapsedRealtime();
-                    } else if (fresh.composer != null && sameForeground(service, window)) {
-                        VisualSendHit freshHit = findVisualSendHit(service, window, fresh.composerBounds(), fresh.screenBounds);
-                        if (freshHit != null) {
-                            sendMethod = "VISUAL_GREEN_SEND";
-                            sendBoundsStr = freshHit.bounds.toShortString();
-                            gestureFallbackBounds = freshHit.bounds;
-                            gestureSrcW = freshHit.screenW;
-                            gestureSrcH = freshHit.screenH;
-                            gestureCaptureMs = freshHit.capturedElapsedMs;
-                        }
                     }
                 }
 
-                // If accessibility ACTION_CLICK succeeded, wait briefly to see if the prompt left the composer before considering gesture fallback.
+                // An accepted accessibility click owns the single dispatch; wait for submission evidence.
                 boolean submittedAfterClick = false;
                 if (!alreadyOutgoing && nodeClicked) {
                     submittedAfterClick = waitBrieflyForSubmission(service, window, prompt, 1800L);
@@ -580,12 +570,11 @@ final class WhatsAppCloneSceneAssist {
                     }
                 }
 
-                // If node click was unavailable, returned false, OR left the EXACT prompt unchanged in composer,
-                // execute AT MOST ONE verified dynamic dispatchGesture tap on the detected Send button bounds.
-                if (!alreadyOutgoing && !submittedAfterClick && canAct(service, projectId, scene)) {
+                // Only if no node click was accepted: re-resolve a fresh Send target, then dispatch at most one gesture.
+                if (!alreadyOutgoing && !submittedAfterClick && !nodeClicked && canAct(service, projectId, scene)) {
                     try (Chat recheck = inspect(service, prompt)) {
-                        boolean recheckPromptOk = recheck != null && (recheck.exact(prompt)
-                            || (verifiedViaReadback && recheck.composer != null && recheck.count == 0));
+                        boolean recheckPromptOk = recheck != null && recheck.count == 0 && (recheck.exact(prompt)
+                            || (verifiedViaReadback && recheck.composer != null && recheck.composerBounds().equals(c.composerBounds())));
                         if (recheck != null && recheck.window == window && recheck.count > 0 && recheck.empty()) {
                             alreadyOutgoing = true;
                             recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
@@ -593,8 +582,16 @@ final class WhatsAppCloneSceneAssist {
                                 sendBoundsStr, sendMethod, "NODE_CLICK_DELAYED_OK");
                         } else if (recheck != null && recheck.window == window && !recheck.limit
                             && !recheck.ambiguous && recheckPromptOk && (recheck.badge || visualBadge(service, window))) {
-                            if (gestureFallbackBounds == null || gestureSrcW <= 0 || gestureSrcH <= 0
-                                || (SystemClock.elapsedRealtime() - gestureCaptureMs) > 3500L) {
+                            // Never use stale pre-reservation coordinates after keyboard or viewport changes.
+                            gestureFallbackBounds = null;
+                            if (recheck.send != null && recheck.send.refresh() && recheck.safeSend()) {
+                                gestureFallbackBounds = new Rect();
+                                recheck.send.getBoundsInScreen(gestureFallbackBounds);
+                                gestureSrcW = service.cloneDisplayWidth();
+                                gestureSrcH = service.cloneDisplayHeight();
+                                gestureCaptureMs = SystemClock.elapsedRealtime();
+                                sendBoundsStr = gestureFallbackBounds.toShortString();
+                            } else {
                                 VisualSendHit freshHit = findVisualSendHit(service, window, recheck.composerBounds(), recheck.screenBounds);
                                 if (freshHit != null) {
                                     sendMethod = "VISUAL_GREEN_SEND";
@@ -605,11 +602,13 @@ final class WhatsAppCloneSceneAssist {
                                     gestureCaptureMs = freshHit.capturedElapsedMs;
                                 }
                             }
-                            if (gestureFallbackBounds != null && gestureSrcW > 0 && gestureSrcH > 0) {
+                            if (gestureFallbackBounds != null && gestureSrcW > 0 && gestureSrcH > 0
+                                && recheck.composer != null && recheck.composer.refresh()
+                                && (recheck.exact(prompt) || (verifiedViaReadback && recheck.composerBounds().equals(c.composerBounds())))
+                                && sameForeground(service, window)) {
                                 int tapX = gestureFallbackBounds.centerX();
                                 int tapY = gestureFallbackBounds.centerY();
-                                String methodUsed = nodeClicked ? "NODE_CLICK_THEN_GESTURE"
-                                    : (hasSendNode ? "NODE_FALLBACK_GESTURE" : "VISUAL_GREEN_SEND_GESTURE");
+                                String methodUsed = "VISUAL_GREEN_SEND".equals(sendMethod) ? "VISUAL_GREEN_SEND_GESTURE" : "NODE_FALLBACK_GESTURE";
                                 sendMethod = methodUsed;
                                 gestureStatus = service.tapCloneChatSend(
                                     window, tapX, tapY, gestureSrcW, gestureSrcH, gestureCaptureMs, projectId, scene
@@ -628,7 +627,7 @@ final class WhatsAppCloneSceneAssist {
                                 }
                             } else {
                                 recordStage("SEND_NOT_FOUND", "SEND_NOT_FOUND", scene, "SEND_GESTURE_BOUNDS_UNAVAILABLE",
-                                    "Node click did not submit and fresh Send button bounds could not be re-verified. No blind tap performed.",
+                                    "Fresh Send button or composer could not be re-verified. No blind tap performed.",
                                     sendBoundsStr, sendMethod, "NO_BOUNDS");
                                 return;
                             }
@@ -772,12 +771,15 @@ final class WhatsAppCloneSceneAssist {
         }
     }
 
+    private static final ThreadLocal<String> visualSendDiagnostic = ThreadLocal.withInitial(() -> "NOT_FOUND");
+
     private static VisualSendHit findVisualSendHit(JarvisAccessibilityService service, int window,
                                                    Rect composerBounds, Rect windowBounds) {
+        visualSendDiagnostic.set("COMPOSER_BOUNDS_INVALID");
         if (composerBounds == null || composerBounds.isEmpty()) return null;
         Bitmap screen = service.captureCloneChatScreen(window);
         long capturedMs = SystemClock.elapsedRealtime();
-        if (screen == null) return null;
+        if (screen == null) { visualSendDiagnostic.set("SCREENSHOT_UNAVAILABLE"); return null; }
         try {
             int w = screen.getWidth();
             int h = screen.getHeight();
@@ -786,20 +788,18 @@ final class WhatsAppCloneSceneAssist {
             Rect mappedComposer = composerBounds;
             if(mappedComposer.left<0||mappedComposer.top<0
                 ||mappedComposer.right>w||mappedComposer.bottom>h)return null;
-            int searchL = Math.max(Math.round(w * 0.60f), Math.min(mappedComposer.right - w / 10, Math.round(w * 0.72f)));
-            int searchT = Math.max(0, mappedComposer.top - w / 6);
-            int searchR = w;
-            int searchB = Math.min(h, mappedComposer.bottom + w / 6);
-            ChatGptSendIconDetector.Bounds hit = ChatGptSendIconDetector.findWhatsAppMetaSend(
-                screen::getPixel, w, h, searchL, searchT, searchR, searchB
+            ChatGptSendIconDetector.Bounds hit = ChatGptSendIconDetector.findWhatsAppComposerSend(
+                screen::getPixel, w, h, mappedComposer.left, mappedComposer.top, mappedComposer.right, mappedComposer.bottom
             );
-            if (hit == null) return null;
+            if (hit == null) { visualSendDiagnostic.set("SEND_SHAPE_NOT_FOUND"); return null; }
             Rect r = new Rect(hit.left, hit.top, hit.right, hit.bottom);
             if (!isSafeSendBounds(r.left, r.top, r.right, r.bottom,
                 mappedComposer.left, mappedComposer.top, mappedComposer.right, mappedComposer.bottom,
                 0, 0, w, h)) {
+                visualSendDiagnostic.set("UNSAFE_SEND_BOUNDS");
                 return null;
             }
+            visualSendDiagnostic.set("FOUND");
             return new VisualSendHit(r, w, h, capturedMs);
         } finally {
             screen.recycle();
@@ -1149,7 +1149,7 @@ final class WhatsAppCloneSceneAssist {
                         out.mic = true;
                     }
                 }
-                if (!out.empty()) {
+                if (!out.empty() && !out.matchPrompt(prompt).exact) {
                     Bitmap screen = service.captureCloneChatScreen(out.window);
                     if (screen != null) {
                         out.screen = screen;

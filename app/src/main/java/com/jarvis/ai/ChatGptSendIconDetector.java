@@ -41,7 +41,7 @@ final class ChatGptSendIconDetector {
             }
         return false;
     }
-    /** Visual fallback for WhatsApp / WhatsApp Clone green circular Send button with white paper-plane arrow. */
+    /** Visual fallback for WhatsApp / WhatsApp Clone green circular Send button with a contrast paper-plane arrow. */
     static Bounds findWhatsAppMetaSend(Pixels p, int width, int height, int left, int top, int right, int bottom) {
         left=Math.max(0,left); top=Math.max(0,top); right=Math.min(width,right); bottom=Math.min(height,bottom);
         if (right-left<20 || bottom-top<20) return null;
@@ -75,19 +75,83 @@ final class ChatGptSendIconDetector {
             if(minX==0||minY==0||maxX==cols-1||maxY==rows-1) continue;
             int cx=left+(minX+maxX)*step/2,cy=top+(minY+maxY)*step/2;
             int tol=Math.max(2,w/14);
-            // White right-pointing Send/paper-plane glyph requires bright pixels across center and left/right wing.
+            // Light theme has a white arrow. Dark theme on current WhatsApp
+            // renders a near-black right-pointing paper plane on the green disc.
+            // The dark branch matches the actual silhouette, including the
+            // left-side notch and surrounding green. A dark mic is not Send.
             int whiteHits=0;
             if(nearLight(p,cx,cy,tol)) whiteHits++;
             if(nearLight(p,cx-w/5,cy-h/6,tol)) whiteHits++;
             if(nearLight(p,cx-w/5,cy+h/6,tol)) whiteHits++;
             if(nearLight(p,cx+w/5,cy,tol)) whiteHits++;
-            if(whiteHits<3) continue;
+            if(whiteHits<3 && !whatsappDarkPlane(p,cx,cy,w,h)) continue;
             Bounds b=new Bounds(left+minX*step,top+minY*step,left+(maxX+1)*step,top+(maxY+1)*step);
             if(found!=null) return null;
             found=b;
         }
         return found;
     }
+    // Normalize to the measured green disc, not to a device-specific screen
+    // coordinate. The asymmetric arrow and its green negative space distinguish
+    // Send from microphone, camera, blank, checkmark and generic play buttons.
+    private static final String[] DARK_SEND_PLANE={
+        ".................",
+        ".................",
+        ".##..............",
+        ".####............",
+        ".#######.........",
+        ".#########.......",
+        ".###########.....",
+        "....###########..",
+        ".......########..",
+        "...###########...",
+        ".###########.....",
+        ".########........",
+        ".######..........",
+        ".###?............",
+        ".#...............",
+        ".................",
+        "................."
+    };
+    private static boolean whatsappDarkPlane(Pixels p,int cx,int cy,int w,int h) {
+        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+            int fg=0,bg=0,fgMatch=0,bgMatch=0;
+            for(int y=0;y<17;y++)for(int x=0;x<17;x++){
+                char expected=DARK_SEND_PLANE[y].charAt(x);
+                if(expected=='?')continue;
+                int c=p.color(cx+Math.round((x-8+dx)*w/40f),cy+Math.round((y-8+dy)*h/40f));
+                if(expected=='#'){
+                    fg++;
+                    int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+                    if(Math.max(r,Math.max(g,b))<=100)fgMatch++;
+                }else{
+                    bg++;
+                    if(whatsappGreen(c))bgMatch++;
+                }
+            }
+            // A filled triangular play glyph overlaps the plane silhouette
+            // but lacks the concave left notch between the two wings.
+            boolean notch=whatsappGreen(p.color(cx+Math.round((-4+dx)*w/40f),cy+Math.round(dy*h/40f)))
+                &&whatsappGreen(p.color(cx+Math.round((-3+dx)*w/40f),cy+Math.round(dy*h/40f)));
+            if(notch&&fgMatch>=fg*.78&&bgMatch>=bg*.90)return true;
+        }
+        return false;
+    }
+
+    /** Restrict lookup to the right-hand action slot at the bottom of the
+     * verified multiline composer. All dimensions are physical screen pixels. */
+    static Bounds findWhatsAppComposerSend(Pixels p,int w,int h,int cl,int ct,int cr,int cb){
+        if(p==null||w<=0||h<=0||cl<0||ct<0||cr>w||cb>h||cr<=cl||cb<=ct)return null;
+        int l=Math.max(Math.round(w*.72f),cr-w/12);
+        int t=Math.max(0,Math.max(ct-w/12,cb-w/4));
+        int b=Math.min(h,cb+w/9);
+        Bounds hit=findWhatsAppMetaSend(p,w,h,l,t,w,b);
+        if(hit==null)return null;
+        int cx=(hit.left+hit.right)/2,cy=(hit.top+hit.bottom)/2,sh=hit.bottom-hit.top;
+        if(cx<cr||cy<ct-sh/2||Math.abs(cy-cb)>Math.max(sh,w/10))return null;
+        return hit;
+    }
+
     private static boolean whatsappGreen(int c) {
         int r=(c>>16)&255, g=(c>>8)&255, b=c&255;
         return g>120 && r<115 && b<155 && g>r+35 && g>b+15;

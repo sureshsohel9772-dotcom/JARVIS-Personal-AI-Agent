@@ -86,6 +86,22 @@ final class WhatsAppCloneKeyboardChevron {
             && top >= h * 0.35f && bottom < h * 0.82f;
     }
 
+    enum ComposerPosition { LIFTED, RETURNED, UNKNOWN }
+
+    /** Missing or mid-animation bounds must never be mistaken for keyboard closed. */
+    static ComposerPosition composerPosition(int left, int top, int right, int bottom, int w, int h) {
+        if (isLiftedComposer(left, top, right, bottom, w, h)) return ComposerPosition.LIFTED;
+        if (w > 0 && h > 0 && right > left && bottom > top && right - left >= w * 0.25f
+            && top >= 0 && bottom >= h * 0.82f && bottom <= h * 1.02f) {
+            return ComposerPosition.RETURNED;
+        }
+        return ComposerPosition.UNKNOWN;
+    }
+
+    static int nextClosedObservation(int previous, ComposerPosition position, boolean alignedIme) {
+        return position == ComposerPosition.RETURNED && !alignedIme ? Math.min(2, previous + 1) : 0;
+    }
+
     /** Two independent live geometry signals for the actual docked IME. */
     static boolean imeAlignedWithComposer(int composerBottom, int imeTop, int displayHeight) {
         return displayHeight > 0 && imeTop >= displayHeight * 0.35f

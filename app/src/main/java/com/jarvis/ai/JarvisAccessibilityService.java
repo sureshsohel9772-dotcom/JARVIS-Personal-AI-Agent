@@ -1483,7 +1483,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 composer.getBoundsInScreen(b);
                 if (!b.isEmpty()) return b;
             }
-        } catch (RuntimeException ignored) { return null; }
+        } catch (RuntimeException ignored) {
+            // A replaced EditText can throw during refresh; reacquire it below.
+            try { windowId = composer.getWindowId(); } catch (RuntimeException stale) { return null; }
+        }
 
         // Sending can replace the old EditText node. Reacquire the live Message box in the
         // same already-verified chat rather than treating a stale refresh as keyboard closed.
@@ -1506,11 +1509,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
         finally { safeRecycle(root); }
     }
 
-    boolean isCloneKeyboardComposerLifted(AccessibilityNodeInfo composer) {
+    WhatsAppCloneKeyboardChevron.ComposerPosition cloneKeyboardComposerPosition(AccessibilityNodeInfo composer) {
         Rect b = liveCloneKeyboardComposerBounds(composer);
         android.graphics.Point size = cloneKeyboardDisplaySize();
-        return b != null && WhatsAppCloneKeyboardChevron.isLiftedComposer(
-            b.left, b.top, b.right, b.bottom, size.x, size.y);
+        return b == null ? WhatsAppCloneKeyboardChevron.ComposerPosition.UNKNOWN
+            : WhatsAppCloneKeyboardChevron.composerPosition(b.left, b.top, b.right, b.bottom, size.x, size.y);
+    }
+
+    boolean isCloneKeyboardComposerLifted(AccessibilityNodeInfo composer) {
+        return cloneKeyboardComposerPosition(composer) == WhatsAppCloneKeyboardChevron.ComposerPosition.LIFTED;
     }
 
     private boolean hasAlignedCloneIme(AccessibilityNodeInfo composer) {
@@ -1617,8 +1624,30 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)
             || composer == null || composer.getWindowId() != expectedChatWindowId) return "CHAT_MISMATCH";
         if (!isCloneKeyboardComposerLifted(composer)) {
-            cloneKeyboardDismissDiagnostic += " composerNotLifted";
-            return "NOT_OPEN";
+            // Missing/stale composer is UNKNOWN, never proof that the keyboard closed.
+            WhatsAppCloneKeyboardChevron.ComposerPosition position = cloneKeyboardComposerPosition(composer);
+            cloneKeyboardDismissDiagnostic += " composer=" + position;
+            return position == WhatsAppCloneKeyboardChevron.ComposerPosition.RETURNED
+                ? "NOT_OPEN" : "KEYBOARD_NOT_PROVEN";
+        }
+
+        // An exposed System UI hide node with a live aligned IME is the fastest safe path.
+        // Do not wait for Android's screenshot throttle before trying the actual marked control.
+        boolean alignedBeforeCapture = hasAlignedCloneIme(composer);
+        if (attempt == 1 && alignedBeforeCapture) {
+            AccessibilityNodeInfo nav = findCloneKeyboardHideNavNode(null);
+            boolean clickedNode = false;
+            try {
+                if (nav != null && nav.refresh() && nav.isVisibleToUser() && nav.isEnabled()
+                    && nav.isClickable() && cloneKeyboardActionAllowed(expectedChatWindowId, projectId, scene, composer, false)) {
+                    clickedNode = nav.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                }
+            } catch (RuntimeException ignored) {}
+            finally { safeRecycle(nav); }
+            if (clickedNode) {
+                cloneKeyboardDismissDiagnostic += " method=SYSTEM_UI_NODE_CLICK accepted=true";
+                return awaitCloneKeyboardClosed(expectedChatWindowId, projectId, scene, composer);
+            }
         }
 
         int[] arrow = captureCloneKeyboardChevron(expectedChatWindowId);
@@ -1680,19 +1709,33 @@ public class JarvisAccessibilityService extends AccessibilityService {
         cloneKeyboardDismissDiagnostic += " method=" + method + " accepted=" + clicked;
         if (!clicked) return "TAP_FAILED";
 
-        Thread.sleep(600L);
-        if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
-        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
-        int[] after = captureCloneKeyboardChevron(expectedChatWindowId);
-        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
-        boolean liftedAfter = isCloneKeyboardComposerLifted(composer);
-        cloneKeyboardDismissDiagnostic += " liftedAfter=" + liftedAfter + " after="
-            + (after == null ? "CAPTURE_FAILED" : after.length == 0 ? "NO_CHEVRON" : "CHEVRON_STILL_VISIBLE");
-        if (!liftedAfter && isGenuineMetaAiChatWithComposerVisible()
-            && ((after != null && after.length == 0) || (after == null && !isCloneSoftKeyboardOpen()))) {
-            return "DISMISSED";
-        }
-        return "STILL_OPEN";
+        return awaitCloneKeyboardClosed(expectedChatWindowId, projectId, scene, composer);
+    }
+
+    /** Wait for two consecutive live, returned composer observations; a tap callback alone
+     * is not a dismissal. IME/window animations may briefly expose stale accessibility nodes. */
+    private String awaitCloneKeyboardClosed(int windowId, String projectId, int scene,
+        AccessibilityNodeInfo composer) throws InterruptedException {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 2600L;
+        int consecutiveClosed = 0;
+        do {
+            Thread.sleep(200L);
+            if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
+            if (!isExpectedGenuineMetaAiChatForeground(windowId)) {
+                // Transient accessibility-tree replacement during IME animation is read-only.
+                consecutiveClosed = 0;
+                continue;
+            }
+            WhatsAppCloneKeyboardChevron.ComposerPosition position = cloneKeyboardComposerPosition(composer);
+            boolean aligned = hasAlignedCloneIme(composer);
+            consecutiveClosed = WhatsAppCloneKeyboardChevron.nextClosedObservation(consecutiveClosed, position, aligned);
+            if (consecutiveClosed >= 2 && isGenuineMetaAiChatWithComposerVisible()) {
+                cloneKeyboardDismissDiagnostic += " confirmed=RETURNED_COMPOSER_TWICE";
+                return "DISMISSED";
+            }
+        } while (android.os.SystemClock.elapsedRealtime() < deadline);
+        cloneKeyboardDismissDiagnostic += " confirmed=NO_STABLE_RETURN";
+        return isExpectedGenuineMetaAiChatForeground(windowId) ? "STILL_OPEN" : "CHAT_EXITED";
     }
 
     /**

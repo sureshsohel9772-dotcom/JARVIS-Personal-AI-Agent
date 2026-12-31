@@ -1134,6 +1134,8 @@ final class WhatsAppCloneSceneAssist {
         boolean keyboardOpenLogged = false;
         boolean partialImageLogged = false;
         int keyboardDismissAttempts = 0;
+        int keyboardProofMisses = 0;
+        int closedKeyboardObservations = 0;
         int scrollBottomClicks = 0;
         int scrollAttempts = 0;
         int tapAttempts = 0;
@@ -1214,8 +1216,31 @@ final class WhatsAppCloneSceneAssist {
                     if (outgoing && !c.ambiguous) {
                         // Only after verified submission: a raised compact Message box can
                         // reveal the docked keyboard even when Android omits its IME window.
-                        boolean keyboardLifted = service.isCloneKeyboardComposerLifted(c.composer);
-                        boolean keyboardNeedsDismiss = c.keyboardOpen || keyboardLifted;
+                        WhatsAppCloneKeyboardChevron.ComposerPosition keyboardPosition =
+                            service.cloneKeyboardComposerPosition(c.composer);
+                        boolean keyboardLifted = keyboardPosition == WhatsAppCloneKeyboardChevron.ComposerPosition.LIFTED;
+                        boolean keyboardReturned = keyboardPosition == WhatsAppCloneKeyboardChevron.ComposerPosition.RETURNED;
+                        boolean keyboardNeedsDismiss = keyboardLifted || (c.keyboardOpen && !keyboardReturned);
+                        // Missing or animating composer geometry is not a closed keyboard.
+                        // Wait for a new live snapshot, without consuming a physical-tap retry.
+                        if (!keyboardLifted && !keyboardReturned) {
+                            closedKeyboardObservations = 0;
+                            Thread.sleep(200L);
+                            continue;
+                        }
+                        closedKeyboardObservations = WhatsAppCloneKeyboardChevron.nextClosedObservation(
+                            closedKeyboardObservations, keyboardPosition, false);
+                        if (keyboardReturned) {
+                            // The IME may be briefly listed even after the composer returns.
+                            // Allow image recovery only after stable returned geometry.
+                            if (closedKeyboardObservations < 2) {
+                                Thread.sleep(200L);
+                                continue;
+                            }
+                            keyboardDismissAttempts = 0;
+                            keyboardProofMisses = 0;
+                            keyboardOpenLogged = false;
+                        }
                         if (keyboardNeedsDismiss && !keyboardOpenLogged) {
                             keyboardOpenLogged = true;
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED, "IMAGE_SEARCH", scene, "",
@@ -1246,11 +1271,27 @@ final class WhatsAppCloneSceneAssist {
                             String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer, keyboardDismissAttempts);
                             String keyboardDiag = service.getCloneKeyboardDismissDiagnostic();
                             if ("DISMISSED".equals(kbRes)) {
+                                // A later IME reopen gets its own bounded hide attempts.
+                                keyboardDismissAttempts = 0;
+                                keyboardProofMisses = 0;
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED, "IMAGE_SEARCH", scene, "",
                                     "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + "). " + keyboardDiag,
                                     sendBoundsStr, sendMethod, gestureStatus);
-                                Thread.sleep(550L);
+                                Thread.sleep(150L);
                                 continue;
+                            } else if ("NOT_OPEN".equals(kbRes)) {
+                                // Never fall through using this pre-dismiss snapshot.
+                                keyboardDismissAttempts = 0;
+                                Thread.sleep(200L);
+                                continue;
+                            } else if ("KEYBOARD_NOT_PROVEN".equals(kbRes) && keyboardProofMisses++ < 3) {
+                                // Android may briefly omit the IME window or throttle screenshots.
+                                // No action was dispatched; retry proof, not a blind tap.
+                                keyboardDismissAttempts--;
+                                Thread.sleep(250L);
+                                continue;
+                            } else if ("CANCELLED".equals(kbRes)) {
+                                return;
                             } else if ("CHAT_EXITED".equals(kbRes)) {
                                 recordStage("CHAT_RECOVERY_PENDING", "IMAGE_SEARCH", scene, "",
                                     "Keyboard dismiss left chat window; attempting safe verified Meta AI row recovery without resending.",
@@ -1258,7 +1299,7 @@ final class WhatsAppCloneSceneAssist {
                                 missingSince = 0L;
                                 Thread.sleep(450L);
                                 continue;
-                            } else if (!"NOT_OPEN".equals(kbRes)) {
+                            } else {
                                 recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene, "",
                                     "Keyboard dismiss returned " + kbRes + "; re-inspecting keyboard before image recovery. " + keyboardDiag,
                                     sendBoundsStr, sendMethod, gestureStatus);

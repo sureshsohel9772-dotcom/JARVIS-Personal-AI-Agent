@@ -170,6 +170,47 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
     }
 
     @Test
+    public void postSendKeyboardRequiresStableReturnedComposerAndAllowsReopen() {
+        WhatsAppCloneKeyboardChevron.ComposerPosition open =
+            WhatsAppCloneKeyboardChevron.composerPosition(140, 1342, 699, 1462, 1080, 2400);
+        WhatsAppCloneKeyboardChevron.ComposerPosition closed =
+            WhatsAppCloneKeyboardChevron.composerPosition(140, 2147, 699, 2267, 1080, 2400);
+        WhatsAppCloneKeyboardChevron.ComposerPosition unknown =
+            WhatsAppCloneKeyboardChevron.composerPosition(0, 0, 0, 0, 1080, 2400);
+        assertEquals(WhatsAppCloneKeyboardChevron.ComposerPosition.LIFTED, open);
+        assertEquals(WhatsAppCloneKeyboardChevron.ComposerPosition.RETURNED, closed);
+        assertEquals(WhatsAppCloneKeyboardChevron.ComposerPosition.UNKNOWN, unknown);
+        assertEquals(0, WhatsAppCloneKeyboardChevron.nextClosedObservation(0, unknown, false));
+        assertEquals(0, WhatsAppCloneKeyboardChevron.nextClosedObservation(1, open, false));
+        assertEquals(0, WhatsAppCloneKeyboardChevron.nextClosedObservation(1, closed, true));
+        int first = WhatsAppCloneKeyboardChevron.nextClosedObservation(0, closed, false);
+        assertEquals(1, first);
+        assertEquals(2, WhatsAppCloneKeyboardChevron.nextClosedObservation(first, closed, false));
+        // Real sequence: keyboard closes, immediately reappears, then closes again.
+        assertEquals(0, WhatsAppCloneKeyboardChevron.nextClosedObservation(2, open, true));
+        assertEquals(1, WhatsAppCloneKeyboardChevron.nextClosedObservation(0, closed, false));
+    }
+
+    @Test
+    public void postSendKeyboardRetriesTransientProofAndNeverUsesStaleSnapshotForImageSearch() throws Exception {
+        File f = resolveProjectFile("app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java",
+            "src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        String src = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        int start = src.indexOf("// Stage 3 (V1548-V1553)");
+        int search = src.indexOf("recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_SEARCH_STARTED", start);
+        assertTrue(start >= 0 && search > start);
+        String gate = src.substring(start, search);
+        assertTrue(gate.contains("if (!keyboardLifted && !keyboardReturned)"));
+        assertTrue(gate.contains("if (closedKeyboardObservations < 2)"));
+        assertTrue(gate.contains("keyboardDismissAttempts--"));
+        assertTrue(gate.contains("if (\"DISMISSED\".equals(kbRes))"));
+        assertTrue(gate.contains("keyboardDismissAttempts = 0;"));
+        int notOpen = gate.indexOf("else if (\"NOT_OPEN\".equals(kbRes))");
+        assertTrue(notOpen >= 0);
+        assertTrue(gate.substring(notOpen, gate.indexOf("else if", notOpen + 8)).contains("continue;"));
+    }
+
+    @Test
     public void systemKeyboardActionRequiresLiveComposerAndConfirmedKeyboardProof() {
         // Real attached screenshot: Message box just above Gboard, display 1080x2400.
         assertTrue(WhatsAppCloneKeyboardChevron.isLiftedComposer(140, 1342, 699, 1462, 1080, 2400));

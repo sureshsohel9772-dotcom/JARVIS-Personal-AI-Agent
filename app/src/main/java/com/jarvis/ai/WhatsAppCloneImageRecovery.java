@@ -47,7 +47,26 @@ final class WhatsAppCloneImageRecovery {
     static final String KEY_ATTEMPT_SCENE = "whatsappCloneAutoSendScene";
 
     static final int MAX_SCROLL_ATTEMPTS = 4;
-    static final int MAX_TAP_ATTEMPTS_PER_CARD = 2;
+    static final int MAX_TAP_ATTEMPTS_PER_CARD = 3;
+    static final int MAX_DOWNLOAD_RETRIES = 2;
+
+    // Explicit V1550 strict-sequence blocking reasons.
+    static final String REASON_PREVIOUS_IMAGE_NOT_VERIFIED = "PREVIOUS_IMAGE_NOT_VERIFIED";
+    static final String REASON_NEXT_PROMPT_BLOCKED_PREV_IMAGE_PENDING = "NEXT_PROMPT_BLOCKED_PREV_IMAGE_PENDING";
+    static final String REASON_CURRENT_SCENE_ALREADY_SUBMITTED = "CURRENT_SCENE_ALREADY_SUBMITTED";
+    static final String REASON_IMAGE_FILE_OR_SHA256_INVALID = "IMAGE_FILE_OR_SHA256_INVALID";
+
+    static final class FillSendDecision {
+        final boolean allowed;
+        final String reason;
+        final String detail;
+
+        FillSendDecision(boolean allowed, String reason, String detail) {
+            this.allowed = allowed;
+            this.reason = reason != null ? reason : "";
+            this.detail = detail != null ? detail : "";
+        }
+    }
 
     enum State {
         PROMPT_SUBMISSION_VERIFIED,
@@ -323,6 +342,155 @@ final class WhatsAppCloneImageRecovery {
         String storedHash = artifacts.optString(KEY_SUBMITTED_PROMPT_HASH, "");
         return expectedPromptHash == null || expectedPromptHash.isEmpty()
             || storedHash.isEmpty() || expectedPromptHash.equals(storedHash);
+    }
+
+    /**
+     * V1550: Returns true if the scene has a durable submission, a persisted single-attempt send lock,
+     * OR an active post-send recovery checkpoint (must recover image instead of filling/resending!).
+     */
+    static boolean hasPersistedAttemptOrSubmissionForScene(JSONObject artifacts, int scene, String expectedPromptHash) {
+        if (artifacts == null || scene <= 0) return false;
+        if (hasPersistedSubmissionForScene(artifacts, scene, expectedPromptHash)) return true;
+        int attemptedScene = artifacts.optInt(KEY_ATTEMPT_SCENE, 0);
+        if (attemptedScene == scene) return true;
+        int submittedScene = artifacts.optInt(KEY_SUBMITTED_SCENE, 0);
+        String ckpt = artifacts.optString(KEY_SCENE_CHECKPOINT, "");
+        boolean activeCkpt = MetaAiStepAutomation.CHECKPOINT_PROMPT_SUBMITTED.equals(ckpt)
+            || MetaAiStepAutomation.CHECKPOINT_IMAGE_GENERATING.equals(ckpt)
+            || MetaAiStepAutomation.CHECKPOINT_IMAGE_READY.equals(ckpt)
+            || MetaAiStepAutomation.CHECKPOINT_DOWNLOAD_PENDING.equals(ckpt)
+            || MetaAiStepAutomation.CHECKPOINT_IMAGE_DOWNLOADED.equals(ckpt);
+        return activeCkpt && (submittedScene == scene || attemptedScene == scene);
+    }
+
+    /** Exact 64-hex SHA-256 validator. */
+    static boolean isValidSha256Hex(String sha) {
+        if (sha == null || sha.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = sha.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    /**
+     * V1550 strict invariant: returns true ONLY when the composer holds text belonging to the NEXT
+     * scene prompt (not the current scene prompt). If true while the current image is unverified,
+     * JARVIS must NOT send it and must recover the current image first.
+     */
+    static boolean isComposerHoldingNextScenePrompt(String composerText, String currentPrompt, String nextPrompt) {
+        if (composerText == null || nextPrompt == null) return false;
+        String comp = WhatsAppComposerVerifier.normalizePromptText(composerText);
+        String next = WhatsAppComposerVerifier.normalizePromptText(nextPrompt);
+        String cur = currentPrompt == null ? "" : WhatsAppComposerVerifier.normalizePromptText(currentPrompt);
+        if (comp.isEmpty() || next.isEmpty() || WhatsAppComposerVerifier.isPlaceholderLiteral(comp)) return false;
+        if (!cur.isEmpty() && comp.equals(cur)) return false;
+        if (comp.equals(next)) return true;
+        if (comp.length() >= 48 && next.startsWith(comp) && (cur.isEmpty() || !cur.startsWith(comp))) {
+            return true;
+        }
+        return comp.length() >= 48 && comp.startsWith(next.substring(0, Math.min(next.length(), 48)))
+            && (cur.isEmpty() || !cur.startsWith(next.substring(0, Math.min(next.length(), 48))));
+    }
+
+    /**
+     * Single unbypassable V1550 gate guarding EVERY prompt fill (ACTION_SET_TEXT) and Send.
+     * Guarantees: IMAGE TAP -> DOWNLOAD -> SAVE -> VERIFY -> NEXT PROMPT.
+     */
+    static FillSendDecision canFillOrSendScenePrompt(
+        int scene,
+        int verifiedImagesCount,
+        boolean prevSceneFileVerified,
+        boolean prevSceneSha256Valid,
+        boolean currentSceneSubmittedOrAttempted,
+        boolean nextPromptInComposer
+    ) {
+        if (scene <= 0) {
+            return new FillSendDecision(false, REASON_PREVIOUS_IMAGE_NOT_VERIFIED, "invalid_scene=" + scene);
+        }
+        if (verifiedImagesCount != scene - 1) {
+            return new FillSendDecision(false, REASON_PREVIOUS_IMAGE_NOT_VERIFIED,
+                "verified=" + verifiedImagesCount + ",expected=" + (scene - 1));
+        }
+        if (scene > 1 && (!prevSceneFileVerified || !prevSceneSha256Valid)) {
+            return new FillSendDecision(false, REASON_IMAGE_FILE_OR_SHA256_INVALID,
+                "prevScene=" + (scene - 1) + ",fileOk=" + prevSceneFileVerified + ",shaOk=" + prevSceneSha256Valid);
+        }
+        if (nextPromptInComposer) {
+            return new FillSendDecision(false, REASON_NEXT_PROMPT_BLOCKED_PREV_IMAGE_PENDING,
+                "next_prompt_present_while_scene_" + scene + "_unverified");
+        }
+        if (currentSceneSubmittedOrAttempted) {
+            return new FillSendDecision(false, REASON_CURRENT_SCENE_ALREADY_SUBMITTED,
+                "scene_" + scene + "_already_submitted_recover_image_first");
+        }
+        return new FillSendDecision(true, "", "ready_for_scene_" + scene);
+    }
+
+    /** Validates that workflowArtifacts contains a complete verified record for {@code scene} matching disk evidence. */
+    static boolean isSceneImageRecordVerified(JSONObject artifacts, int scene, boolean fileExists, long fileSizeBytes) {
+        if (artifacts == null || scene <= 0 || !fileExists || fileSizeBytes <= 0L) return false;
+        org.json.JSONArray images = artifacts.optJSONArray("generatedImages");
+        if (images == null || images.length() < scene) return false;
+        JSONObject target = null;
+        for (int i = 0; i < images.length(); i++) {
+            JSONObject obj = images.optJSONObject(i);
+            if (obj != null && obj.optInt("sceneNumber", i + 1) == scene) {
+                target = obj;
+                break;
+            }
+        }
+        if (target == null) return false;
+        String filePath = target.optString("filePath", "").trim();
+        String sha256 = target.optString("sha256", "").trim();
+        return !filePath.isEmpty() && isValidSha256Hex(sha256);
+    }
+
+    /**
+     * Pure-Java V1550 download retry policy:
+     * Retries transient viewer/tap failures WITHOUT regenerating the prompt,
+     * while never double-clicking Download after a Download tap was already dispatched.
+     */
+    static boolean shouldRetryDownload(String saverStatus, boolean downloadAlreadyTapped, int retriesDone, int maxRetries) {
+        if (downloadAlreadyTapped || retriesDone >= maxRetries) return false;
+        if (saverStatus == null || saverStatus.isEmpty()) return true;
+        return !"VERIFIED".equals(saverStatus)
+            && !"STOPPED".equals(saverStatus)
+            && !"IMPORT_REQUIRED".equals(saverStatus)
+            && !"DOWNLOAD_TAPPED".equals(saverStatus);
+    }
+
+    /**
+     * Recognizes exact or WhatsApp-collapsed outgoing prompt bubbles while rejecting collisions
+     * with neighboring scenes that share a common prefix.
+     */
+    static boolean isSubmittedPromptWithNeighbors(
+        String prompt,
+        CharSequence visible,
+        String prevPrompt,
+        String nextPrompt
+    ) {
+        if (visible == null || prompt == null) return false;
+        if (WhatsAppCloneSceneAssist.isSubmittedPrompt(prompt, visible)) return true;
+        String p = prompt.trim().replaceAll("\\s+", " ");
+        String v = visible.toString().trim().replaceAll("\\s+", " ");
+        if (p.isEmpty() || v.isEmpty()) return false;
+        String suffix = v.toLowerCase(Locale.ROOT);
+        String prefix = "";
+        if (suffix.endsWith("read more")) {
+            prefix = v.substring(0, v.length() - "read more".length()).trim().replaceFirst("(?:\\.\\.\\.|…)$", "").trim();
+        } else if (v.endsWith("और पढ़ें")) {
+            prefix = v.substring(0, v.length() - "और पढ़ें".length()).trim().replaceFirst("(?:\\.\\.\\.|…)$", "").trim();
+        } else if (v.endsWith("…") || v.endsWith("...")) {
+            prefix = v.replaceFirst("(?:\\.\\.\\.|…)$", "").trim();
+        }
+        if (prefix.length() < 70 || !p.startsWith(prefix)) return false;
+        String prev = prevPrompt == null ? "" : prevPrompt.trim().replaceAll("\\s+", " ");
+        String next = nextPrompt == null ? "" : nextPrompt.trim().replaceAll("\\s+", " ");
+        if (!prev.isEmpty() && prev.startsWith(prefix)) return false;
+        if (!next.isEmpty() && next.startsWith(prefix)) return false;
+        return !prev.isEmpty() || !next.isEmpty();
     }
 
     /**

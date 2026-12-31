@@ -87,6 +87,11 @@ final class WhatsAppCloneVisualSaver {
                     List<MediaStoreImageScanner.DiscoveredImage> aRows=aScanner.findNewImagesSince(aBaseline,18000);
                     List<MediaStoreImageScanner.DiscoveredImage> aCands=new ArrayList<>();
                     for(MediaStoreImageScanner.DiscoveredImage row:aRows)if(isWhatsAppOrigin(row))aCands.add(row);
+                    if(aCands.isEmpty()&&canAct(service,projectId,scene)){
+                        Thread.sleep(1500);
+                        aRows=aScanner.findNewImagesSince(aBaseline,10000);
+                        for(MediaStoreImageScanner.DiscoveredImage row:aRows)if(isWhatsAppOrigin(row))aCands.add(row);
+                    }
                     if(aCands.size()!=1){
                         latest=report("IMPORT_REQUIRED",scene,
                             "Download clicked; no uniquely attributable fresh WhatsApp file ("+aCands.size()+"). Select the correct image using Import Images.");return;
@@ -105,6 +110,9 @@ final class WhatsAppCloneVisualSaver {
                         }
                         if(!canAct(service,projectId,scene)){latest=report("IMPORT_REQUIRED",scene,"Project changed before commit.");return;}
                         String shaHex = safeSha256(aProbe.cachedTempFile);
+                        if(!WhatsAppCloneImageRecovery.isValidSha256Hex(shaHex)){
+                            latest=report("IMPORT_REQUIRED",scene,"Fresh file failed SHA-256 integrity verification; next prompt blocked.");return;
+                        }
                         ImageArtifactImporter.ImageImportCandidate aChecked=new ImageArtifactImporter.ImageImportCandidate(
                             null,aRow.displayName,"whatsapp_clone_visual_save",aRow.mediaStoreId,aRow.dateAddedSec,
                             aProbe.openCachedStreamSupplier(),aRow.updatedExistingRow,aRow.volumeName);
@@ -176,6 +184,11 @@ final class WhatsAppCloneVisualSaver {
             if(!canAct(service,projectId,scene)){latest=report("IMPORT_REQUIRED",scene,"Download tapped; project changed. Import manually.");return;}
             List<MediaStoreImageScanner.DiscoveredImage> candidates=new ArrayList<>();
             for(MediaStoreImageScanner.DiscoveredImage row:rows)if(isWhatsAppOrigin(row))candidates.add(row);
+            if(candidates.isEmpty()&&canAct(service,projectId,scene)){
+                Thread.sleep(1500);
+                rows=scanner.findNewImagesSince(baseline,10000);
+                for(MediaStoreImageScanner.DiscoveredImage row:rows)if(isWhatsAppOrigin(row))candidates.add(row);
+            }
             if(candidates.size()!=1){latest=report("IMPORT_REQUIRED",scene,
                 "Download tapped; no uniquely attributable fresh WhatsApp file ("+candidates.size()+"). Select the correct image using Import Images.");return;}
             MediaStoreImageScanner.DiscoveredImage row=candidates.get(0);
@@ -199,6 +212,9 @@ final class WhatsAppCloneVisualSaver {
                     latest=report("IMPORT_REQUIRED",scene,"Saved image could not be matched confidently to the open artwork; import manually.");return;
                 }
                 String shaHex = safeSha256(probe.cachedTempFile);
+                if(!WhatsAppCloneImageRecovery.isValidSha256Hex(shaHex)){
+                    latest=report("IMPORT_REQUIRED",scene,"Fresh file failed SHA-256 integrity verification; next prompt blocked.");return;
+                }
                 // Copy the EXACT preverified file, not a second mutable MediaStore read.
                 ImageArtifactImporter.ImageImportCandidate checked=new ImageArtifactImporter.ImageImportCandidate(
                     null,row.displayName,"whatsapp_clone_visual_save",row.mediaStoreId,row.dateAddedSec,

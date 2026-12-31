@@ -313,21 +313,21 @@ public class WhatsAppCloneV1547BadgeCoordsAndHandoffTest {
             deleteRecursive(root);
         }
 
-        assertEquals(1549, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1549", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1550, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1550", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
         File gradleFile = new File("build.gradle");
         if (!gradleFile.exists()) gradleFile = new File("app/build.gradle");
         String gradle = new String(Files.readAllBytes(gradleFile.toPath()), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1549')"));
+        assertTrue(gradle.contains("getOrElse('1550')"));
 
         File ymlFile = new File("../.github/workflows/android.yml");
         if (!ymlFile.exists()) ymlFile = new File(".github/workflows/android.yml");
         String yml = new String(Files.readAllBytes(ymlFile.toPath()), StandardCharsets.UTF_8);
         assertTrue(yml.contains("WhatsAppCloneV1547BadgeCoordsAndHandoffTest"));
-        assertTrue(yml.contains("1549"));
+        assertTrue(yml.contains("1550"));
     }
 
     private static void deleteRecursive(File f) {

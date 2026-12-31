@@ -286,6 +286,16 @@ final class WhatsAppCloneChatNavigator {
     }
 
     /**
+     * Post-save return proof. Reuse the keyboard-aware chat classifier, not the legacy
+     * viewer test which treats a composer above 65% of the display as absent.
+     */
+    static boolean isReturnedMetaAiChat(List<NodeSnapshot> nodes, int winW, int winH, boolean genuineHeader) {
+        if (!genuineHeader) return false;
+        ScreenKind kind = detectScreenKind(nodes, winW, winH);
+        return kind == ScreenKind.META_AI_CHAT || kind == ScreenKind.META_AI_WELCOME;
+    }
+
+    /**
      * Finds the exact verified Meta AI conversation row in the Chats list.
      * Strictly rejects personal chats, groups, search bars, and ambiguous matches.
      * Never falls back to index 0.

@@ -1369,6 +1369,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
     boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)
         throws InterruptedException {
         if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene))return false;
+        // Genuine chat + Message composer is positive proof of a completed viewer return,
+        // including the keyboard-lifted composer that the old 65% viewer heuristic misses.
+        if (isCloneReturnChatVerified()) return true;
+        if (isGenuineMetaAiChatWithComposerVisible()) return awaitReturnToMetaAiChat(projectId, nextScene, 2200L);
         int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
         if (window < 0) {
             // Already exiting viewer — allow brief transition settle to verify genuine Meta AI chat + composer without pressing Back!
@@ -1381,7 +1385,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         boolean verified = accessibilityViewer;
         if (!verified) {
             Bitmap b=captureEphemeralScreen();
-            if(b==null)return false;
+            if(b==null)return awaitReturnToMetaAiChat(projectId, nextScene, 2200L);
             try{
                 boolean hasHeader = WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)
                     || WhatsAppCloneHeaderOcr.matches(b);
@@ -1391,8 +1395,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 verified = hasDownload && hasHeader && fpOk;
             }finally{b.recycle();}
         }
-        if(!verified||!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)
-            ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=window)return false;
+        if (!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)) return false;
+        if (isCloneReturnChatVerified()) return true;
+        if (!verified || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != window) {
+            return awaitReturnToMetaAiChat(projectId, nextScene, 2200L);
+        }
+        // Recheck positive chat immediately before the one allowed viewer Back.
+        if (isCloneReturnChatVerified()) return true;
+        if (isGenuineMetaAiChatWithComposerVisible()) return awaitReturnToMetaAiChat(projectId, nextScene, 2200L);
         boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
         if (!backed && plan.closeNode != null) {
             backed = tapViewerCloseNodeOnce(window, plan.closeNode, projectId, nextScene);
@@ -1408,10 +1418,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
      */
     boolean returnFromPreviousVerifiedViewerOnce(String projectId, int scene) throws InterruptedException {
         if (scene <= 1 || !WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return false;
+        if (isCloneReturnChatVerified()) return true;
         int viewerWin = WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
-        if (viewerWin < 0) return false;
-        if (isGenuineMetaAiChatWithComposerVisible()) return false;
+        if (viewerWin < 0) return awaitReturnToMetaAiChat(projectId, scene, 2200L);
+        if (isGenuineMetaAiChatWithComposerVisible()) return awaitReturnToMetaAiChat(projectId, scene, 2200L);
         WhatsAppCloneChatNavigator.ViewerControlPlan plan = WhatsAppCloneChatNavigator.inspectLiveViewer(this, viewerWin);
+        // Resume may see the Compose box while the old viewer test still calls it a viewer.
+        // Never send a second Back to a chat that has already returned.
+        if (isCloneReturnChatVerified()) return true;
         boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
         if (!backed && plan.closeNode != null) {
             backed = tapViewerCloseNodeOnce(viewerWin, plan.closeNode, projectId, scene);
@@ -1809,17 +1823,36 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
-    private boolean awaitReturnToMetaAiChat(String projectId, int scene, long timeoutMs) throws InterruptedException {
+    // Read-only return verification. A genuine chat with its Message composer is sufficient
+    // positive evidence that the fullscreen viewer is closed; don't let the legacy viewer
+    // heuristic veto it just because Android reopened the soft keyboard on return.
+    boolean awaitReturnToMetaAiChat(String projectId, int scene, long timeoutMs) throws InterruptedException {
         long end = android.os.SystemClock.elapsedRealtime() + timeoutMs;
         while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
             Thread.sleep(350L);
-            if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) < 0
-                && isGenuineMetaAiChatWithComposerVisible()) {
-                return true;
-            }
+            if (WhatsAppCloneSceneAssist.canAct(this, projectId, scene) && isCloneReturnChatVerified()) return true;
         }
-        return WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) < 0
-            && isGenuineMetaAiChatWithComposerVisible();
+        return WhatsAppCloneSceneAssist.canAct(this, projectId, scene) && isCloneReturnChatVerified();
+    }
+
+    boolean isCloneReturnChatVerified() {
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return false;
+        try {
+            Rect wb = new Rect();
+            root.getBoundsInScreen(wb);
+            if (wb.width() <= 0 || wb.height() <= 0) return false;
+            int topLimit = wb.top + Math.round(wb.height() * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
+            WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, topLimit);
+            boolean genuineHeader = header.meta && !header.personalOrGroupConflict && !header.fakeTitleVariant;
+            if (!genuineHeader) return false;
+            return WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+                WhatsAppCloneChatNavigator.captureSnapshot(root), wb.width(), wb.height(), genuineHeader);
+        } catch (RuntimeException ignored) {
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
     }
 
     private boolean isGenuineMetaAiChatWithComposerVisible() {

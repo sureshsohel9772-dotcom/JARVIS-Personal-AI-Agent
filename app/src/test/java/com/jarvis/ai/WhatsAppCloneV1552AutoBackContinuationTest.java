@@ -209,6 +209,80 @@ public class WhatsAppCloneV1552AutoBackContinuationTest {
     }
 
     @Test
+    public void scene70ReturnedChatWithKeyboardRaisedComposerContinuesTo71() {
+        // Moto G96 5G / Android 16: after viewer Back, the Message box is near y=1400
+        // (above the old 65%-height cutoff of y=1560), but this is the genuine chat.
+        WhatsAppCloneChatNavigator.NodeSnapshot meta = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/conversation_contact_name", "android.widget.TextView", "Meta AI", "",
+            false, false, true, true, false, 250, 132, 444, 190);
+        WhatsAppCloneChatNavigator.NodeSnapshot liftedMessage = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/entry", "android.widget.EditText", "Message", "",
+            true, true, true, true, false, 140, 1342, 700, 1462);
+        WhatsAppCloneChatNavigator.NodeSnapshot closedKeyboardMessage = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/entry", "android.widget.EditText", "Message", "",
+            true, true, true, true, false, 140, 2147, 700, 2267);
+        WhatsAppCloneChatNavigator.NodeSnapshot image = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/image_thumb", "android.widget.ImageView", "", "",
+            true, false, true, true, false, 56, 1170, 1024, 1336);
+        assertTrue(liftedMessage.top < 2400 * 0.65f);
+        boolean returned = WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+            java.util.Arrays.asList(meta, image, liftedMessage), 1080, 2400, true);
+        assertTrue(returned);
+        assertTrue(WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+            java.util.Arrays.asList(meta, image, closedKeyboardMessage), 1080, 2400, true));
+        assertTrue(WhatsAppCloneImageRecovery.shouldContinueToNextScene(70, 132, 70, true, returned, returned, false));
+        assertFalse(WhatsAppCloneImageRecovery.shouldContinueToNextScene(70, 132, 69, true, returned, returned, false));
+        assertFalse(WhatsAppCloneImageRecovery.shouldAutoPressBackFromViewer(true, true, returned, 0, 1));
+
+        // A real fullscreen viewer has download controls but no Message composer.
+        WhatsAppCloneChatNavigator.NodeSnapshot download = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/download", "android.widget.ImageButton", "", "Download",
+            true, false, true, true, false, 880, 116, 980, 205);
+        assertFalse(WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+            java.util.Arrays.asList(meta, download, image), 1080, 2400, true));
+        // Conflicting/unverified header or a chats-list search box must never authorize continuation.
+        assertFalse(WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+            java.util.Arrays.asList(meta, liftedMessage), 1080, 2400, false));
+        WhatsAppCloneChatNavigator.NodeSnapshot search = new WhatsAppCloneChatNavigator.NodeSnapshot(
+            "com.whatsapp:id/search", "android.widget.EditText", "Search", "Search",
+            true, true, true, true, false, 120, 1342, 700, 1462);
+        assertFalse(WhatsAppCloneChatNavigator.isReturnedMetaAiChat(
+            java.util.Arrays.asList(meta, search), 1080, 2400, true));
+    }
+
+    @Test
+    public void postSaveReturnConfirmationIsReadOnlyAndNeverRepeatsViewerBack() throws Exception {
+        File svcFile = resolveProjectFile(
+            "app/src/main/java/com/jarvis/ai/JarvisAccessibilityService.java",
+            "src/main/java/com/jarvis/ai/JarvisAccessibilityService.java");
+        String svc = new String(Files.readAllBytes(svcFile.toPath()), StandardCharsets.UTF_8);
+        int begin = svc.indexOf("boolean awaitReturnToMetaAiChat(");
+        int end = svc.indexOf("private boolean isGenuineMetaAiChatWithComposerVisible()", begin);
+        assertTrue(begin >= 0 && end > begin);
+        String confirm = svc.substring(begin, end);
+        assertTrue(confirm.contains("isCloneReturnChatVerified()"));
+        assertTrue(confirm.contains("WhatsAppCloneChatNavigator.isReturnedMetaAiChat("));
+        assertFalse(confirm.contains("visibleWhatsAppViewerCandidateWindow("));
+        assertFalse(confirm.contains("GLOBAL_ACTION_BACK"));
+        int returnStart = svc.indexOf("boolean returnFromCloneVerifiedViewer(");
+        int returnEnd = svc.indexOf("boolean returnFromPreviousVerifiedViewerOnce(", returnStart);
+        String returnMethod = svc.substring(returnStart, returnEnd);
+        assertTrue(returnMethod.indexOf("if (isCloneReturnChatVerified()) return true;")
+            < returnMethod.indexOf("performGlobalAction(GLOBAL_ACTION_BACK)"));
+        File assistFile = resolveProjectFile(
+            "app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java",
+            "src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        String assist = new String(Files.readAllBytes(assistFile.toPath()), StandardCharsets.UTF_8);
+        int batchStart = assist.indexOf("private static void runBatch(");
+        int batchEnd = assist.indexOf("private static void execute(", batchStart);
+        assertTrue(batchStart >= 0 && batchEnd > batchStart);
+        String batch = assist.substring(batchStart, batchEnd);
+        assertEquals(1, batch.split("returnFromCloneVerifiedViewer\\(", -1).length - 1);
+        assertTrue(batch.contains("service.awaitReturnToMetaAiChat(projectId, next.scene, 6500L)"));
+        assertTrue(batch.contains("verifyPersistedSceneFileOnDisk(rt, projectId, scene)"));
+    }
+
+    @Test
     public void preservesExecutorObserverTimeoutAndRemovesFireAndForgetViewerSaveBypass() throws Exception {
         File execFile = resolveProjectFile(
             "app/src/main/java/com/jarvis/ai/AndroidYouTubeStepExecutor.java",

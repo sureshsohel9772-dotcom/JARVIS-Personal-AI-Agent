@@ -294,25 +294,26 @@ final class WhatsAppCloneSceneAssist {
                 Thread.sleep(650);
                 lastFailedCondition = "";
                 lastSceneCheckpoint = MetaAiStepAutomation.CHECKPOINT_IMAGE_VERIFIED;
-                boolean viewerWasVisible = WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0;
+                boolean viewerWasVisible = !service.isCloneReturnChatVerified()
+                    && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0;
                 if (viewerWasVisible) {
                     recordStage(WhatsAppCloneImageRecovery.EVENT_VIEWER_BACK_PRESSED, "VIEWER_BACK_PRESSED", scene, "",
-                        "Scene " + scene + " verified on disk. Pressing Back once to exit fullscreen viewer.", "", "", "");
+                        "Scene " + scene + " verified on disk. Pressing Back once to exit fullscreen viewer if still verified.", "", "", "");
                 }
                 if (!service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
-                    // V1553: Reconcile RETURN_CHAT_NOT_VERIFIED if viewer exited directly onto the WhatsApp Clone Chats screen.
-                    boolean recoveredFromChats = false;
-                    if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) < 0) {
+                    // The old no-composer viewer heuristic also misclassifies the Chats list.
+                    // Let the existing safe navigator classify it; never press viewer Back again.
+                    boolean recoveredFromChats = service.isCloneReturnChatVerified();
+                    if (!recoveredFromChats && canAct(service, projectId, next.scene)) {
                         String navRes = WhatsAppCloneChatNavigator.tryOpenMetaAiFromChatsScreen(
                             service, projectId, next.scene,
                             (ev, detail) -> {
                                 touchHeartbeat();
                                 recordStage(ev, ev, next.scene, "", detail, "", "", "");
                             });
-                        if ("ROW_CLICKED".equals(navRes)) {
-                            awaitUiTransition(950L);
-                            if (service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
-                                recoveredFromChats = true;
+                        if ("ROW_CLICKED".equals(navRes) || "ALREADY_IN_META_AI_CHAT".equals(navRes)) {
+                            recoveredFromChats = service.awaitReturnToMetaAiChat(projectId, next.scene, 6500L);
+                            if (recoveredFromChats && "ROW_CLICKED".equals(navRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_CHAT_RECOVERED_FROM_CHATS,
                                     "CHAT_RECOVERED_FROM_CHATS", scene, "",
                                     "Recovered verified Meta AI chat from Chats list after exiting Scene " + scene + " viewer.",

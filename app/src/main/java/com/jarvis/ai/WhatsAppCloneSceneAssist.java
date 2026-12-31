@@ -45,6 +45,9 @@ final class WhatsAppCloneSceneAssist {
     private static volatile String lastFailedCondition = "";
     private static final String ATTEMPT_KEY = "whatsappCloneAutoSendScene";
     private static final String ATTEMPT_METHOD_KEY = "whatsappCloneAutoSendMethod";
+    private static final String ATTEMPT_PHASE_KEY = "whatsappCloneAutoSendPhase";
+    private static final String ATTEMPT_TOKEN_KEY = "whatsappCloneAutoSendToken";
+    private static final String LEGACY_RECOVERY_KEY = "whatsappCloneLegacyRecoveryScene";
     private static final long STALE_HEARTBEAT_TIMEOUT_MS = 12000L;
     private static final long RESUME_JARVIS_FG_GRACE_MS = 2500L;
 
@@ -394,6 +397,11 @@ final class WhatsAppCloneSceneAssist {
                         if (directMatch.exact) {
                             break;
                         }
+                        if (c.empty() && hasUncertainSend(service, projectId, scene)) {
+                            // A previous dispatch might already have submitted this prompt. Observe
+                            // the existing turn instead of filling an empty composer again.
+                            break;
+                        }
                         if (!c.empty()) {
                             // If accessibility reports stale placeholder (e.g. "Message", length=7, hint=false)
                             // or truncated text, run safe read-back BEFORE refusing or overwriting!
@@ -497,7 +505,6 @@ final class WhatsAppCloneSceneAssist {
         // Stage 2: Refresh snapshot, run non-mutating Send detection FIRST (so diagnostics always show it),
         // then verify exact prompt via refreshed accessibility node OR safe clipboard read-back.
         boolean alreadyOutgoing = false;
-        boolean autoAttempt = false;
         boolean manualSendHandoffActive = false;
         String sendMethod = "";
         String sendBoundsStr = "";
@@ -519,6 +526,9 @@ final class WhatsAppCloneSceneAssist {
                 alreadyOutgoing = true;
                 recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "PROMPT_ALREADY_VISIBLE", scene, "",
                     "Exact Scene " + scene + " prompt already submitted in chat. No duplicate send.", "", "", "");
+            } else if (c.empty() && hasUncertainSend(service, projectId, scene)) {
+                recordStage("RECOVERING_PREVIOUS_SEND", "WAITING_FOR_SUBMISSION_EVIDENCE", scene, "",
+                    "Existing Send record with empty composer; observing the current response without refilling or sending.", "", "", "");
             } else {
                 WhatsAppComposerVerifier.ComposerDiagnostics cd = c.composerDiag;
                 // Refresh once explicitly after keyboard dismiss / paste.
@@ -766,169 +776,164 @@ final class WhatsAppCloneSceneAssist {
                 recordStage(STAGE_SEND_BOUNDS_VERIFIED, "SEND_BOUNDS_VERIFIED", scene, "",
                     "Verified Send target bounds " + sendBoundsStr + " via " + sendMethod + ".", sendBoundsStr, sendMethod, "");
 
-                // Check durable duplicate-send reservation BEFORE clicking/tapping.
-                JarvisAgentRuntime rt = JarvisAgentRuntime.getInstance(service);
-                JSONObject existingArtifacts = rt.getProjectRepository().loadWorkflowArtifacts(projectId);
-                boolean notPreviouslyAttempted = existingArtifacts == null
-                    || existingArtifacts.optInt(ATTEMPT_KEY, 0) != scene;
-
-                if (!shouldAutoSendWithVerifiedTarget(filled, true, verifiedBadge, match.exact,
-                    (hasSendNode || visualHit != null), c.limit, c.count > 0, notPreviouslyAttempted)) {
-                    recordStage("DUPLICATE_SEND_GUARDED", "DRAFT_READY_USER_SEND", scene, "SEND_ALREADY_ATTEMPTED_FOR_SCENE",
-                        "A previous automated Send attempt was already recorded for Scene " + scene
-                            + ". Refusing blind retry; verify the chat manually or open its generated image.",
-                        sendBoundsStr, sendMethod, "");
-                    return;
-                }
-
+                // Do not persist an attempted Send while still inspecting screenshots or chat state.
+                // Recheck a second stable snapshot; reuse its actual screenshot for badge AND Send.
+                boolean initialLegacyWelcome = c.strongWelcomeScreen && c.exact(prompt)
+                    && !verifiedViaReadback && verifiedBadge && !filled;
+                Rect initialComposerBounds = c.composerBounds();
+                Thread.sleep(550L);
                 if (!canAct(service, projectId, scene)) { stop(scene); return; }
-
-                // Reserve EXACTLY ONE automated send attempt for this scene BEFORE dispatching any click/gesture.
-                final boolean[] reserved = {false};
-                final String finalMethod = sendMethod;
-                boolean reservationSaved = rt.getProjectRepository().updateWorkflowArtifacts(projectId, a -> {
-                    if (a.optInt(ATTEMPT_KEY, 0) == scene) return;
-                    if (!MetaAiSourcePolicy.isClone(a)) return;
-                    org.json.JSONArray images = a.optJSONArray("generatedImages");
-                    if ((images == null ? 0 : images.length()) != scene - 1) return;
-                    a.put(ATTEMPT_KEY, scene);
-                    a.put(ATTEMPT_METHOD_KEY, finalMethod);
-                    reserved[0] = true;
-                });
-
-                if (!reservationSaved || !reserved[0]) {
-                    recordStage("SEND_RESERVATION_FAILED", "SEND_RESERVATION_FAILED", scene, "SEND_RESERVATION_FAILED",
-                        "Could not persist single-attempt Send lock for Scene " + scene + ". No click performed.",
-                        sendBoundsStr, sendMethod, "");
-                    return;
-                }
-
-                // Re-resolve the live verified chat right after disk write before dispatching Send.
-                autoAttempt = true;
-                recordStage(STAGE_SEND_CLICK_ATTEMPTED, "SEND_CLICK_ATTEMPTED", scene, "",
-                    "Attempting Send for Scene " + scene + " via " + sendMethod + " at " + sendBoundsStr + ".",
-                    sendBoundsStr, sendMethod, "");
-
-                boolean nodeClicked = false;
-                Rect gestureFallbackBounds = null;
-                int gestureSrcW = 0, gestureSrcH = 0;
-                long gestureCaptureMs = 0L;
-
                 try (Chat fresh = inspect(service, prompt)) {
-                    boolean freshPromptOk = fresh != null && (fresh.exact(prompt)
-                        || (verifiedViaReadback && fresh.composer != null && fresh.composerBounds().equals(c.composerBounds())));
-                    WhatsAppMetaAiIdentityVerifier.IdentityResult freshId =
-                        fresh == null ? null : verifyChatIdentity(service, projectId, fresh, null);
-                    if (fresh == null || fresh.window != window || fresh.ambiguous || fresh.limit
-                        || fresh.count > 0 || !freshPromptOk || !canAct(service, projectId, scene)
-                        || freshId == null || !freshId.verified) {
-                        recordStage("SEND_ABORTED_PRE_CLICK", "SEND_ABORTED_PRE_CLICK", scene,
-                            fresh == null ? "WINDOW_LOST_PRE_CLICK"
-                                : (fresh.count > 0 ? "PROMPT_ALREADY_VISIBLE"
-                                : (freshId != null && !freshId.verified ? freshId.failureReason : "CHAT_STATE_CHANGED_PRE_CLICK")),
-                            "Chat state changed right before Send dispatch. No click performed.",
-                            sendBoundsStr, sendMethod, "");
-                        if (fresh != null && fresh.count > 0) alreadyOutgoing = true;
-                        else return;
-                    } else if (fresh.send != null && sameForeground(service, window)
-                        && fresh.send.refresh() && fresh.composer.refresh()
-                        && freshPromptOk && fresh.safeSend()) {
-                        Rect freshSendRect = new Rect();
-                        fresh.send.getBoundsInScreen(freshSendRect);
-                        sendBoundsStr = freshSendRect.toShortString();
-                        nodeClicked = fresh.send.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                        gestureFallbackBounds = freshSendRect;
-                        gestureSrcW = fresh.screenBounds.width();
-                        gestureSrcH = fresh.screenBounds.height();
-                        gestureCaptureMs = SystemClock.elapsedRealtime();
-                    } else if (fresh.composer != null && sameForeground(service, window)) {
-                        VisualSendHit freshHit = findVisualSendHit(service, window, fresh.composerBounds(), fresh.screenBounds);
-                        if (freshHit != null) {
-                            sendMethod = "VISUAL_GREEN_SEND";
-                            sendBoundsStr = freshHit.bounds.toShortString();
-                            gestureFallbackBounds = freshHit.bounds;
-                            gestureSrcW = freshHit.screenW;
-                            gestureSrcH = freshHit.screenH;
-                            gestureCaptureMs = freshHit.capturedElapsedMs;
-                        } else if (nodeSendBounds != null) {
-                            gestureFallbackBounds = nodeSendBounds;
-                            gestureSrcW = fresh.screenBounds.width();
-                            gestureSrcH = fresh.screenBounds.height();
-                            gestureCaptureMs = SystemClock.elapsedRealtime();
-                        } else if (visualHit != null) {
-                            gestureFallbackBounds = visualHit.bounds;
-                            gestureSrcW = visualHit.screenW;
-                            gestureSrcH = visualHit.screenH;
-                            gestureCaptureMs = visualHit.capturedElapsedMs;
-                        }
-                    }
-                }
-
-                // If accessibility ACTION_CLICK succeeded, wait briefly to see if the prompt left the composer before considering gesture fallback.
-                boolean submittedAfterClick = false;
-                if (!alreadyOutgoing && nodeClicked) {
-                    submittedAfterClick = waitBrieflyForSubmission(service, window, prompt, 1800L);
-                    if (submittedAfterClick) {
+                    if (fresh != null && fresh.window == window && fresh.count > 0 && !fresh.ambiguous) {
                         alreadyOutgoing = true;
                         recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
-                            "Prompt submitted via Accessibility Send node click (" + sendBoundsStr + ").",
-                            sendBoundsStr, sendMethod, "NODE_CLICK_OK");
-                    }
-                }
-
-                // If node click was unavailable, returned false, OR left the EXACT prompt unchanged in composer,
-                // execute AT MOST ONE verified dynamic dispatchGesture tap on the detected Send button bounds.
-                if (!alreadyOutgoing && !submittedAfterClick && canAct(service, projectId, scene)) {
-                    try (Chat recheck = inspect(service, prompt)) {
-                        boolean recheckPromptOk = recheck != null && (recheck.exact(prompt)
-                            || (verifiedViaReadback && recheck.composer != null && recheck.count == 0));
-                        if (recheck != null && recheck.window == window && recheck.count > 0 && recheck.empty()) {
-                            alreadyOutgoing = true;
-                            recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
-                                "Prompt submission verified before gesture fallback; no extra tap sent.",
-                                sendBoundsStr, sendMethod, "NODE_CLICK_DELAYED_OK");
-                        } else if (recheck != null && recheck.window == window && !recheck.limit
-                            && !recheck.ambiguous && recheckPromptOk
-                            && verifyChatIdentity(service, projectId, recheck, null).verified) {
-                            if (gestureFallbackBounds == null || gestureSrcW <= 0 || gestureSrcH <= 0
-                                || (SystemClock.elapsedRealtime() - gestureCaptureMs) > 3500L) {
-                                VisualSendHit freshHit = findVisualSendHit(service, window, recheck.composerBounds(), recheck.screenBounds);
-                                if (freshHit != null) {
-                                    sendMethod = "VISUAL_GREEN_SEND";
-                                    sendBoundsStr = freshHit.bounds.toShortString();
-                                    gestureFallbackBounds = freshHit.bounds;
-                                    gestureSrcW = freshHit.screenW;
-                                    gestureSrcH = freshHit.screenH;
-                                    gestureCaptureMs = freshHit.capturedElapsedMs;
-                                }
-                            }
-                            if (gestureFallbackBounds != null && gestureSrcW > 0 && gestureSrcH > 0) {
-                                int tapX = gestureFallbackBounds.centerX();
-                                int tapY = gestureFallbackBounds.centerY();
-                                String methodUsed = nodeClicked ? "NODE_CLICK_THEN_GESTURE"
-                                    : (hasSendNode ? "NODE_FALLBACK_GESTURE" : "VISUAL_GREEN_SEND_GESTURE");
-                                sendMethod = methodUsed;
-                                gestureStatus = service.tapCloneChatSend(
-                                    window, tapX, tapY, gestureSrcW, gestureSrcH, gestureCaptureMs, projectId, scene
-                                );
-                                if ("GESTURE_COMPLETED".equals(gestureStatus)) {
-                                    recordStage(STAGE_SEND_GESTURE_COMPLETED, "SEND_GESTURE_COMPLETED", scene, "",
-                                        "Dynamic dispatchGesture completed at (" + tapX + "," + tapY
-                                            + ") inside " + sendBoundsStr + " (source=" + gestureSrcW + "x" + gestureSrcH + ").",
-                                        sendBoundsStr, sendMethod, gestureStatus);
-                                } else {
-                                    recordStage("SEND_GESTURE_FAILED", "SEND_GESTURE_FAILED", scene, gestureStatus,
-                                        "dispatchGesture did not complete (" + gestureStatus + ") at (" + tapX + "," + tapY
-                                            + ") inside " + sendBoundsStr + ". No blind retry performed.",
-                                        sendBoundsStr, sendMethod, gestureStatus);
-                                    return;
-                                }
-                            } else {
-                                recordStage("SEND_NOT_FOUND", "SEND_NOT_FOUND", scene, "SEND_GESTURE_BOUNDS_UNAVAILABLE",
-                                    "Node click did not submit and fresh Send button bounds could not be re-verified. No blind tap performed.",
-                                    sendBoundsStr, sendMethod, "NO_BOUNDS");
+                            "Current prompt is already visible. No extra Send performed.", "", "", "");
+                    } else {
+                        boolean freshPromptOk = fresh != null && fresh.composer != null
+                            && fresh.composer.refresh() && fresh.exact(prompt);
+                        if (!freshPromptOk && fresh != null && verifiedViaReadback && fresh.composer != null) {
+                            freshPromptOk = WhatsAppComposerVerifier.verifyExactMatch(
+                                prompt, fresh.descendantTextCandidate(prompt), "", false).exact;
+                        }
+                        if (fresh == null || fresh.window != window || fresh.ambiguous || fresh.limit
+                            || !freshPromptOk || !sameForeground(service, window) || !canAct(service, projectId, scene)) {
+                            recordStage("SEND_ABORTED_PRE_CLICK", "SEND_ABORTED_PRE_CLICK", scene,
+                                "CHAT_STATE_CHANGED_PRE_CLICK", "Chat or exact prompt changed before dispatch; no attempt reserved.",
+                                sendBoundsStr, sendMethod, "");
+                            return;
+                        }
+                        Bitmap freshBmp = fresh.screen;
+                        long freshCaptured = fresh.screenCapturedElapsedMs;
+                        boolean ownsFresh = false;
+                        if (freshBmp == null) {
+                            JarvisAccessibilityService.ScreenshotCaptureResult shot =
+                                service.captureCloneChatScreenWithStatus(window);
+                            freshBmp = shot.bitmap;
+                            freshCaptured = SystemClock.elapsedRealtime();
+                            ownsFresh = freshBmp != null;
+                        }
+                        try {
+                            WhatsAppMetaAiIdentityVerifier.IdentityResult freshId =
+                                verifyChatIdentityWithCapture(service, projectId, fresh, freshBmp, "FRESH_PRE_DISPATCH");
+                            boolean nodeReady = fresh.send != null && fresh.send.refresh() && fresh.safeSend();
+                            VisualSendHit freshHit = nodeReady ? null : findVisualSendHitFromBitmap(
+                                freshBmp, fresh.composerBounds(), fresh.screenBounds, freshCaptured);
+                            if (!freshId.verified || (!nodeReady && freshHit == null)) {
+                                recordStage("SEND_ABORTED_PRE_CLICK", "SEND_ABORTED_PRE_CLICK", scene,
+                                    !freshId.verified ? freshId.failureReason : "FRESH_SEND_TARGET_NOT_FOUND",
+                                    "Fresh identity or Send target not verified; no attempt reserved.",
+                                    sendBoundsStr, sendMethod, "");
                                 return;
                             }
+                            boolean stableLegacy = initialLegacyWelcome && fresh.strongWelcomeScreen
+                                && fresh.exact(prompt) && initialComposerBounds.equals(fresh.composerBounds())
+                                && c.packageName.equals(fresh.packageName);
+                            // A prior uncertain live dispatch cannot be recovered merely from a visible draft.
+                            JarvisAgentRuntime rt = JarvisAgentRuntime.getInstance(service);
+                            JSONObject existingArtifacts = rt.getProjectRepository().loadWorkflowArtifacts(projectId);
+                            WhatsAppCloneSendJournal.Decision decision = sendDecision(existingArtifacts, scene,
+                                stableLegacy, lastLaunchAttempted && lastForegroundVerified && !lastProfileRestricted);
+                            if (!shouldAutoSendWithVerifiedTarget(filled, true, freshId.verified, freshPromptOk,
+                                nodeReady || freshHit != null, fresh.limit, fresh.count > 0,
+                                decision != WhatsAppCloneSendJournal.Decision.BLOCKED)) {
+                                recordStage("DUPLICATE_SEND_GUARDED", "DRAFT_READY_USER_SEND", scene,
+                                    "SEND_ALREADY_ATTEMPTED_FOR_SCENE",
+                                    "Previous Send remains uncertain. No blind retry; recover its existing turn or image.",
+                                    sendBoundsStr, sendMethod, "");
+                                return;
+                            }
+
+                            if (nodeReady) {
+                                Rect r = new Rect();
+                                fresh.send.getBoundsInScreen(r);
+                                sendBoundsStr = r.toShortString();
+                                sendMethod = "ACCESSIBILITY_NODE";
+                            } else {
+                                sendBoundsStr = freshHit.bounds.toShortString();
+                                sendMethod = "VISUAL_GREEN_SEND_GESTURE";
+                            }
+                            if (!canAct(service, projectId, scene) || !sameForeground(service, window)
+                                || !fresh.composer.refresh()
+                                || (!fresh.exact(prompt) && !WhatsAppComposerVerifier.verifyExactMatch(
+                                    prompt, fresh.descendantTextCandidate(prompt), "", false).exact)) {
+                                recordStage("SEND_ABORTED_PRE_CLICK", "SEND_ABORTED_PRE_CLICK", scene,
+                                    "CHAT_STATE_CHANGED_PRE_CLICK", "Final preflight failed; no attempt reserved.",
+                                    sendBoundsStr, sendMethod, "");
+                                return;
+                            }
+
+                            // Atomic durable reservation at the last possible point before issuing the action.
+                            // Known pre-dispatch failures may be safely resumed; accepted/unknown actions may not.
+                            final String token = java.util.UUID.randomUUID().toString();
+                            final String finalMethod = sendMethod;
+                            final boolean cloneLaunchVerified = lastLaunchAttempted && lastForegroundVerified && !lastProfileRestricted;
+                            final boolean[] reserved = {false};
+                            boolean reservationSaved = rt.getProjectRepository().updateWorkflowArtifacts(projectId, a -> {
+                                if (!MetaAiSourcePolicy.isClone(a)) return;
+                                org.json.JSONArray images = a.optJSONArray("generatedImages");
+                                if ((images == null ? 0 : images.length()) != scene - 1) return;
+                                WhatsAppCloneSendJournal.Decision now = sendDecision(a, scene, stableLegacy, cloneLaunchVerified);
+                                if (now != decision || now == WhatsAppCloneSendJournal.Decision.BLOCKED) return;
+                                if (now == WhatsAppCloneSendJournal.Decision.LEGACY_WELCOME_RECOVERY) a.put(LEGACY_RECOVERY_KEY, scene);
+                                a.put(ATTEMPT_KEY, scene);
+                                a.put(ATTEMPT_METHOD_KEY, finalMethod);
+                                a.put(ATTEMPT_PHASE_KEY, WhatsAppCloneSendJournal.DISPATCH_STARTED);
+                                a.put(ATTEMPT_TOKEN_KEY, token);
+                                reserved[0] = true;
+                            });
+                            if (!reservationSaved || !reserved[0]) {
+                                recordStage("SEND_RESERVATION_FAILED", "SEND_RESERVATION_FAILED", scene,
+                                    "SEND_RESERVATION_FAILED", "Unable to persist dispatch safely; no click performed.",
+                                    sendBoundsStr, sendMethod, "");
+                                return;
+                            }
+                            if (decision == WhatsAppCloneSendJournal.Decision.LEGACY_WELCOME_RECOVERY) {
+                                recordStage("LEGACY_SEND_RECOVERY", "LEGACY_SEND_RECOVERY", scene, "",
+                                    "One old preflight-era attempt recovered after two verified welcome/draft snapshots.",
+                                    sendBoundsStr, sendMethod, "");
+                            }
+                            recordStage(STAGE_SEND_CLICK_ATTEMPTED, "SEND_CLICK_ATTEMPTED", scene, "",
+                                "Dispatching one Send via " + sendMethod + ".", sendBoundsStr, sendMethod, "");
+
+                            if (!canAct(service, projectId, scene) || !sameForeground(service, window)) {
+                                gestureStatus = "SESSION_STOPPED";
+                            } else if (nodeReady) {
+                                // Never follow a potentially successful node click with another gesture.
+                                if (!fresh.send.refresh() || !fresh.safeSend()) gestureStatus = "WINDOW_CHANGED";
+                                else gestureStatus = fresh.send.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                    ? "NODE_ACTION_ACCEPTED" : "NODE_ACTION_REJECTED";
+                            } else {
+                                gestureStatus = service.tapCloneChatSend(window, freshHit.bounds.centerX(),
+                                    freshHit.bounds.centerY(), freshHit.screenW, freshHit.screenH,
+                                    freshHit.capturedElapsedMs, projectId, scene);
+                            }
+                            if (WhatsAppCloneSendJournal.definitelyNotDispatched(gestureStatus)) {
+                                final boolean[] released = {false};
+                                boolean savedPhase = rt.getProjectRepository().updateWorkflowArtifacts(projectId, a -> {
+                                    if (a.optInt(ATTEMPT_KEY, 0) == scene && token.equals(a.optString(ATTEMPT_TOKEN_KEY, ""))
+                                        && WhatsAppCloneSendJournal.DISPATCH_STARTED.equals(a.optString(ATTEMPT_PHASE_KEY, ""))) {
+                                        a.put(ATTEMPT_PHASE_KEY, WhatsAppCloneSendJournal.NOT_DISPATCHED);
+                                        released[0] = true;
+                                    }
+                                });
+                                recordStage("SEND_NOT_DISPATCHED", "SEND_NOT_DISPATCHED", scene, gestureStatus,
+                                    "No action dispatched (" + gestureStatus + "). "
+                                        + (savedPhase && released[0] ? "Resume will safely recheck." : "Journal update failed; guard retained."),
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                return;
+                            }
+                            // Completion, cancellation, timeouts and exceptions are not proof of submission.
+                            // Stage 3 observes the actual outgoing message; no second tap is attempted.
+                            if ("GESTURE_COMPLETED".equals(gestureStatus)) {
+                                recordStage(STAGE_SEND_GESTURE_COMPLETED, "SEND_GESTURE_COMPLETED", scene, "",
+                                    "Verified Send gesture completed; observing outgoing prompt.", sendBoundsStr, sendMethod, gestureStatus);
+                            } else {
+                                recordStage("SEND_DISPATCH_OBSERVING", "SEND_DISPATCH_OBSERVING", scene, "",
+                                    "Send result " + gestureStatus + "; observing without duplicate dispatch.",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                            }
+                        } finally {
+                            if (ownsFresh && freshBmp != null) freshBmp.recycle();
                         }
                     }
                 }
@@ -1041,6 +1046,38 @@ final class WhatsAppCloneSceneAssist {
                 : ("Send dispatched (" + sendMethod + (gestureStatus.isEmpty() ? "" : ", gesture=" + gestureStatus)
                     + ") but outgoing prompt bubble was not confirmed. Check the chat before retrying."),
             sendBoundsStr, sendMethod, gestureStatus);
+    }
+
+    private static WhatsAppCloneSendJournal.Decision sendDecision(JSONObject artifacts, int scene,
+                                                                  boolean stableLegacy, boolean cloneLaunched) {
+        if (artifacts == null) return WhatsAppCloneSendJournal.Decision.BLOCKED;
+        return WhatsAppCloneSendJournal.decide(scene, artifacts.optInt(ATTEMPT_KEY, 0),
+            artifacts.optString(ATTEMPT_PHASE_KEY, ""), artifacts.optInt(LEGACY_RECOVERY_KEY, 0),
+            stableLegacy, cloneLaunched);
+    }
+
+    private static void noteSubmissionVerified(JarvisAccessibilityService service, String projectId, int scene) {
+        ProjectRepository repository = JarvisAgentRuntime.getInstance(service).getProjectRepository();
+        JSONObject existing = repository.loadWorkflowArtifacts(projectId);
+        if (existing != null && existing.optInt(ATTEMPT_KEY, 0) == scene
+            && WhatsAppCloneSendJournal.SUBMISSION_VERIFIED.equals(existing.optString(ATTEMPT_PHASE_KEY, ""))) return;
+        repository.updateWorkflowArtifacts(projectId, a -> {
+            if (!MetaAiSourcePolicy.isClone(a)) return;
+            org.json.JSONArray images = a.optJSONArray("generatedImages");
+            if ((images == null ? 0 : images.length()) != scene - 1) return;
+            if (a.optInt(ATTEMPT_KEY, 0) != scene) {
+                a.put(ATTEMPT_KEY, scene);
+                a.remove(ATTEMPT_METHOD_KEY);
+                a.remove(ATTEMPT_TOKEN_KEY);
+            }
+            a.put(ATTEMPT_PHASE_KEY, WhatsAppCloneSendJournal.SUBMISSION_VERIFIED);
+        });
+    }
+
+    private static boolean hasUncertainSend(JarvisAccessibilityService service, String projectId, int scene) {
+        JSONObject a = JarvisAgentRuntime.getInstance(service).getProjectRepository().loadWorkflowArtifacts(projectId);
+        return a != null && a.optInt(ATTEMPT_KEY, 0) == scene
+            && !WhatsAppCloneSendJournal.NOT_DISPATCHED.equals(a.optString(ATTEMPT_PHASE_KEY, ""));
     }
 
     private static boolean waitBrieflyForSubmission(
@@ -1218,6 +1255,7 @@ final class WhatsAppCloneSceneAssist {
         WhatsAppCloneChatVision.Candidate first;
         try {
             if (!verifyChatIdentity(service, projectId, c, b).verified) return null;
+            noteSubmissionVerified(service, projectId, scene);
             first = WhatsAppCloneChatVision.find(b, c.promptBottom, c.composerTop(), c.images);
         } finally {
             b.recycle();
@@ -1461,6 +1499,8 @@ final class WhatsAppCloneSceneAssist {
             out = new Chat(root.getWindowId(), header, rootPkg, r);
             boolean sawWelcomeSuggestion = false;
             boolean sawHistoryBubble = false;
+            boolean sawGreeting = false;
+            java.util.Set<String> strictWelcomeSuggestions = new java.util.HashSet<>();
             q.add(AccessibilityNodeInfo.obtain(root));
             int visited = 0;
             final int maxNodes = 1200;
@@ -1514,6 +1554,11 @@ final class WhatsAppCloneSceneAssist {
                                 || WhatsAppCloneChatNavigator.isWelcomeSuggestionLabel(desc)) {
                                 sawWelcomeSuggestion = true;
                             }
+                            String normalizedValue = value == null ? "" : value.toString().trim().toLowerCase(Locale.ROOT);
+                            sawGreeting |= WhatsAppCloneSendJournal.isWelcomeGreeting(normalizedValue)
+                                || WhatsAppCloneSendJournal.isWelcomeGreeting(desc);
+                            if (WhatsAppCloneSendJournal.isStrictWelcomeSuggestion(normalizedValue)) strictWelcomeSuggestions.add(normalizedValue);
+                            if (WhatsAppCloneSendJournal.isStrictWelcomeSuggestion(desc)) strictWelcomeSuggestions.add(desc);
                             if (vidAll.endsWith(":id/message_text") || vidAll.endsWith(":id/conversation_row_image")
                                 || vidAll.endsWith(":id/image_thumb") || vidAll.contains("msg_bubble")) {
                                 sawHistoryBubble = true;
@@ -1570,7 +1615,9 @@ final class WhatsAppCloneSceneAssist {
                 return null;
             }
             out.composer = AccessibilityNodeInfo.obtain(editableNodes.get(selected.index));
-            out.isWelcomeScreen = sawWelcomeSuggestion && !sawHistoryBubble && out.count == 0 && out.images.isEmpty();
+            out.strongWelcomeScreen = WhatsAppCloneSendJournal.strongWelcome(sawGreeting,
+                strictWelcomeSuggestions.size(), sawHistoryBubble, out.count, out.images.size(), q.isEmpty() && visited < maxNodes);
+            out.isWelcomeScreen = out.strongWelcomeScreen || (sawWelcomeSuggestion && !sawHistoryBubble && out.count == 0 && out.images.isEmpty());
             out.composerDiag.selectedSummary = selected.summaryLine();
             out.composerDiag.composerTextLength = selected.text.length();
             out.composerDiag.expectedPromptLength = WhatsAppComposerVerifier.normalizePromptText(prompt).length();
@@ -1598,6 +1645,7 @@ final class WhatsAppCloneSceneAssist {
                     Bitmap screen = service.captureCloneChatScreen(out.window);
                     if (screen != null) {
                         out.screen = screen;
+                        out.screenCapturedElapsedMs = SystemClock.elapsedRealtime();
                         out.visualMic = WhatsAppCloneChatVision.emptyMic(screen, composerBounds);
                         out.mic |= out.visualMic;
                         WhatsAppMetaAiIdentityVerifier.BadgeScanResult emptyScan = out.badge ? null
@@ -1723,7 +1771,8 @@ final class WhatsAppCloneSceneAssist {
         final Rect screenBounds;
         final WhatsAppComposerVerifier.ComposerDiagnostics composerDiag = new WhatsAppComposerVerifier.ComposerDiagnostics();
         AccessibilityNodeInfo composer, send;
-        boolean ambiguous, limit, mic, visualMic, isWelcomeScreen;
+        boolean ambiguous, limit, mic, visualMic, isWelcomeScreen, strongWelcomeScreen;
+        long screenCapturedElapsedMs;
         String visualEmptySnapshot;
         Bitmap screen;
         int count, promptBottom;

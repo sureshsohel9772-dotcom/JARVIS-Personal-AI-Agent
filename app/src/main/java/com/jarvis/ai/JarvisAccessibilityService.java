@@ -1298,32 +1298,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 return;
             }
             try {
-                int dispW = 0, dispH = 0;
                 WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-                if (wm != null) {
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        Rect b = wm.getCurrentWindowMetrics().getBounds();
-                        dispW = b.width();
-                        dispH = b.height();
-                    } else {
-                        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-                        wm.getDefaultDisplay().getRealMetrics(m);
-                        dispW = m.widthPixels;
-                        dispH = m.heightPixels;
-                    }
-                }
-                if (dispW <= 0 || dispH <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
+                if (wm == null || sourceWidth <= 0 || sourceHeight <= 0) {
                     outcome.set("DISPLAY_UNAVAILABLE");
                     latch.countDown();
                     return;
                 }
-                float tapX = (x / (float) sourceWidth) * dispW;
-                float tapY = (y / (float) sourceHeight) * dispH;
-                if (tapX <= 0f || tapY <= 0f || tapX >= dispW || tapY >= dispH) {
+                android.util.DisplayMetrics real = new android.util.DisplayMetrics();
+                wm.getDefaultDisplay().getRealMetrics(real);
+                // Full display screenshot coordinates, not app-window metrics with Android 16 insets.
+                if (!WhatsAppCloneSendJournal.sameDisplayPoint(x, y, sourceWidth, sourceHeight,
+                    real.widthPixels, real.heightPixels)) {
                     outcome.set("OUT_OF_BOUNDS");
                     latch.countDown();
                     return;
                 }
+                if (expired.get()) { latch.countDown(); return; }
+                float tapX = x;
+                float tapY = y;
                 Path path = new Path();
                 path.moveTo(tapX, tapY);
                 GestureDescription gesture = new GestureDescription.Builder()

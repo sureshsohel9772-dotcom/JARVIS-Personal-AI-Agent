@@ -336,6 +336,7 @@ final class WhatsAppCloneChatNavigator {
             return new ViewerControlPlan(ViewerControlStrategy.NONE, null, null, false, false, false, "EMPTY_HIERARCHY");
         }
         NodeSnapshot directDownload = null;
+        boolean ambiguousDownload = false;
         NodeSnapshot overflowMenu = null;
         NodeSnapshot overflowSave = null;
         NodeSnapshot closeBtn = null;
@@ -350,8 +351,9 @@ final class WhatsAppCloneChatNavigator {
             if (closeBtn == null && n.bottom <= topZone && isCloseOrBackNode(idLow, txtLow, descLow)) {
                 closeBtn = n;
             }
-            if (directDownload == null && n.bottom <= topZone && isDirectDownloadNode(idLow, txtLow, descLow)) {
-                directDownload = n;
+            if (n.bottom <= topZone && isDirectDownloadNode(idLow, txtLow, descLow)) {
+                if (directDownload == null) directDownload = n;
+                else if (Math.abs(n.centerX()-directDownload.centerX())>winW*.04 || Math.abs(n.centerY()-directDownload.centerY())>winW*.04) ambiguousDownload = true;
                 continue;
             }
             if (overflowMenu == null && n.bottom <= topZone && isOverflowMenuNode(idLow, txtLow, descLow)) {
@@ -371,7 +373,7 @@ final class WhatsAppCloneChatNavigator {
                 "OVERFLOW_SAVE_NODE(" + overflowSave.boundsString() + ")"
             );
         }
-        if (directDownload != null) {
+        if (directDownload != null && !ambiguousDownload) {
             return new ViewerControlPlan(
                 ViewerControlStrategy.DIRECT_DOWNLOAD_NODE, directDownload, closeBtn,
                 overflowMenu != null, true, false,

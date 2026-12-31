@@ -73,6 +73,7 @@ jobs:
             --tests "com.jarvis.ai.WhatsAppCloneV1546BadgeVerificationTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1547BadgeCoordsAndHandoffTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1548CombinedHeaderBoundsTest" \
+            --tests "com.jarvis.ai.WhatsAppCloneV1550CollapsedTurnDownloadTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1549SendJournalRecoveryTest" \
             --no-daemon --stacktrace
           python3 -c '
@@ -95,6 +96,7 @@ jobs:
               "WhatsAppCloneV1547BadgeCoordsAndHandoffTest",
               "WhatsAppCloneV1548CombinedHeaderBoundsTest",
               "WhatsAppCloneV1549SendJournalRecoveryTest",
+              "WhatsAppCloneV1550CollapsedTurnDownloadTest",
           ]
           found = {}
           for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):

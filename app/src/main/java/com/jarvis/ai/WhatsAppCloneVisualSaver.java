@@ -78,7 +78,7 @@ final class WhatsAppCloneVisualSaver {
             boolean firstHeader=false;
             if(first!=null)try{
                 sawScreen=true;width=first.getWidth();height=first.getHeight();
-                hit=WhatsAppViewerDownloadDetector.find(first::getPixel,width,height);
+                hit=resolveDownloadHit(viewerPlan,first);
                 if(hit!=null){
                     sawGlyph=true;
                     firstHeader=WhatsAppCloneAccessProbe.hasMetaViewerHeader(service,window)
@@ -88,7 +88,7 @@ final class WhatsAppCloneVisualSaver {
                 }
             }finally{first.recycle();}
             if(hit==null||!firstHeader||preview==null||(expected!=null&&!expected.matches(preview,12.0))){Thread.sleep(600);continue;}
-            latest=report("VIEWER_MATCH_FOUND",scene,"Meta AI toolbar and visual Download arrow found. Verifying the same viewer.");
+            latest=report("VIEWER_MATCH_FOUND",scene,"Meta AI toolbar and verified Download control found. Verifying the same viewer.");
             // Baseline is captured before the second, freshest visual match.
             boolean full=MediaPermissionHelper.checkMediaPermission(service)==MediaPermissionHelper.PermissionStatus.FULL_GRANTED;
             MediaStoreImageScanner.MediaScanner scanner=full?MediaStoreImageScanner.createAndroidScanner(service,500):null;
@@ -102,7 +102,7 @@ final class WhatsAppCloneVisualSaver {
             boolean secondHeader=false;
             if(second!=null)try{
                 if(second.getWidth()==width&&second.getHeight()==height) {
-                    confirmed=WhatsAppViewerDownloadDetector.find(second::getPixel,width,height);
+                    confirmed=resolveDownloadHit(WhatsAppCloneChatNavigator.inspectLiveViewer(service,window),second);
                     if(confirmed!=null){
                         secondHeader=WhatsAppCloneAccessProbe.hasMetaViewerHeader(service,window)
                             ||WhatsAppCloneHeaderOcr.matches(second);
@@ -116,7 +116,7 @@ final class WhatsAppCloneVisualSaver {
                 ||secondPreview==null||!preview.matches(secondPreview,5.0)||(expected!=null&&!expected.matches(secondPreview,12.0))){Thread.sleep(550);continue;}
             sawRepeat=true;
             if(!canAct(service,projectId,scene)){latest=report("STOPPED",scene,"No click performed.");return;}
-            latest=report("DOWNLOAD_MATCHED",scene,"Two matching viewer checks; tapping only the Download arrow once.");
+            latest=report("DOWNLOAD_MATCHED",scene,"Two matching viewer checks; tapping only the Download control once.");
             boolean clicked=service.tapCloneViewerDownload(window,confirmed.x,confirmed.y,width,height,secondCaptured,projectId,scene);
             if(!clicked){latest=report("CLICK_NOT_CONFIRMED",scene,"No repeated click. Check whether image was saved; import manually if available.");return;}
             latest=report("DOWNLOAD_TAPPED",scene,"Download tapped once. Verifying fresh Gallery file.");
@@ -171,6 +171,24 @@ final class WhatsAppCloneVisualSaver {
                 +"; repeated match="+sawRepeat+".");
     }
 
+    static WhatsAppViewerDownloadDetector.Hit findDownloadTarget(JarvisAccessibilityService service,int window,Bitmap b){
+        return resolveDownloadHit(WhatsAppCloneChatNavigator.inspectLiveViewer(service,window),b);
+    }
+
+    static WhatsAppViewerDownloadDetector.Hit directDownloadHit(WhatsAppCloneChatNavigator.ViewerControlPlan plan,int w,int h){
+        if(plan==null||plan.strategy!=WhatsAppCloneChatNavigator.ViewerControlStrategy.DIRECT_DOWNLOAD_NODE)return null;
+        WhatsAppCloneChatNavigator.NodeSnapshot n=plan.targetNode;
+        if(n==null||!n.visible||!n.enabled||!n.clickable||n.left<w*.45||n.right>w||n.top<0
+            ||n.bottom>h*.22||n.width()<w*.025||n.height()<w*.025
+            ||n.width()>w*.25||n.height()>w*.25)return null;
+        return new WhatsAppViewerDownloadDetector.Hit(n.centerX(),n.centerY(),100);
+    }
+    private static WhatsAppViewerDownloadDetector.Hit resolveDownloadHit(WhatsAppCloneChatNavigator.ViewerControlPlan plan,Bitmap b){
+        if(b==null)return null;
+        WhatsAppViewerDownloadDetector.Hit node=directDownloadHit(plan,b.getWidth(),b.getHeight());
+        return node!=null?node:WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight());
+    }
+
     static boolean isWhatsAppOrigin(MediaStoreImageScanner.DiscoveredImage row){
         if(row==null||row.isPending||row.sizeBytes<=0)return false;
         String path=row.relativePath.toLowerCase(Locale.ROOT);
@@ -191,6 +209,8 @@ final class WhatsAppCloneVisualSaver {
         Fingerprint(int[] rgb){this.rgb=rgb;}
         static Fingerprint fromViewer(Bitmap b){
             int w=b.getWidth(),h=b.getHeight();
+            WhatsAppCloneTurnEvidence.Box frame=WhatsAppCloneTurnEvidence.viewerArtworkFrame(b::getPixel,w,h);
+            if(frame!=null)return fromImage(b,frame.left,frame.top,frame.right,frame.bottom);
             // Find the bounded white landscape art band, not toolbar or toast.
             int mid=h/2, first=-1,last=-1,step=Math.max(1,w/360);
             for(int y=Math.max(h/5,mid-w/2);y<Math.min(h*4/5,mid+w/2);y+=step){

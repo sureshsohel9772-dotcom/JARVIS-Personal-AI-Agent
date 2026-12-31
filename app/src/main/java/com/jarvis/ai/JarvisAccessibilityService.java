@@ -1362,7 +1362,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if(b==null)return false;
         boolean verified;
         try{
-            verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
+            verified=WhatsAppCloneVisualSaver.findDownloadTarget(this,window,b)!=null
                 &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
                 &&expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0);
         }finally{b.recycle();}
@@ -1375,7 +1375,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (Build.VERSION.SDK_INT < 30 || !isServiceRunning() || serviceInterrupted
             || !WhatsAppCloneVisualSaver.isRunning()
             || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) return null;
-        Bitmap bitmap = captureEphemeralScreen();
+        ScreenshotCaptureResult shot = captureEphemeralScreenWithStatus();
+        if(shot.bitmap==null && shot.errorCode==3) {
+            try { Thread.sleep(1150L); } catch(InterruptedException e){Thread.currentThread().interrupt();return null;}
+            if(!WhatsAppCloneVisualSaver.isRunning()||serviceInterrupted||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=windowId)return null;
+            shot=captureEphemeralScreenWithStatus();
+        }
+        Bitmap bitmap=shot.bitmap;
         if (bitmap != null && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) {
             bitmap.recycle();
             return null;

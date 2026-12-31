@@ -89,6 +89,32 @@ final class WhatsAppCloneHeaderOcr {
             }
         }
     }
+    /** OCR only the already identified outgoing-green bubble, never private chats or response text. */
+    static boolean matchesOutgoingPrompt(Bitmap screen, Rect bounds, String expectedPrompt,
+                                         boolean separateReadMore, java.util.List<String> allPrompts)
+        throws InterruptedException {
+        if (screen==null||bounds==null||bounds.isEmpty()||bounds.left<0||bounds.top<0
+            ||bounds.right>screen.getWidth()||bounds.bottom>screen.getHeight()) return false;
+        Bitmap crop=null;
+        TextRecognizer recognizer=null;
+        Task<Text> task=null;
+        try {
+            crop=Bitmap.createBitmap(screen,bounds.left,bounds.top,bounds.width(),bounds.height());
+            recognizer=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+            task=recognizer.process(InputImage.fromBitmap(crop,0));
+            Text result=Tasks.await(task,3500L,TimeUnit.MILLISECONDS);
+            return result!=null && WhatsAppCloneTurnEvidence.matches(expectedPrompt,result.getText(),
+                separateReadMore,allPrompts);
+        } catch(InterruptedException e){throw e;}
+        catch(Exception ignored){return false;}
+        finally{
+            final TextRecognizer client=recognizer;
+            final Bitmap img=crop;
+            if(task!=null&&!task.isComplete()){
+                task.addOnCompleteListener(Runnable::run,done->{if(client!=null)client.close();if(img!=null)img.recycle();});
+            }else{if(client!=null)client.close();if(img!=null)img.recycle();}
+        }
+    }
     private static boolean recognize(Bitmap screen,Rect bounds,boolean composer)throws InterruptedException{
         Bitmap crop=null;
         TextRecognizer recognizer=null;

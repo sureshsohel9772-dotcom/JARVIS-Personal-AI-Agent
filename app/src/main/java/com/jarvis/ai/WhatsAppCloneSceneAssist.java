@@ -304,6 +304,8 @@ final class WhatsAppCloneSceneAssist {
         WhatsAppCloneChatVision.Candidate[] saved
     ) throws InterruptedException {
         touchHeartbeat();
+        List<String> verifiedScenePrompts = MetaAiStepAutomation.readSavedImagePrompts(
+            JarvisAgentRuntime.getInstance(service).getProjectRepository().loadWorkflowArtifacts(projectId));
         lastForegroundPackage = service.getLiveForegroundPackageName();
 
         // Stage 0 (V1544): Actively discover & launch verified WhatsApp Clone profile when not already foreground!
@@ -367,7 +369,7 @@ final class WhatsAppCloneSceneAssist {
                             "A visible Meta AI quota warning was found. No prompt sent. Stop until the limit resets.", "", "", "");
                         return;
                     }
-                    if (c.count > 0) {
+                    if (c.count > 0 || (c.empty() && resolveOutgoingTurn(service, projectId, c, prompt, verifiedScenePrompts))) {
                         recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "PROMPT_ALREADY_VISIBLE", scene, "",
                             "The exact current prompt is already visible in the chat. Skipping duplicate send and waiting for its new image.", "", "", "");
                         window = c.window;
@@ -522,7 +524,7 @@ final class WhatsAppCloneSceneAssist {
                     "Quota warning visible. No send performed.", "", "", "");
                 return;
             }
-            if (c.count > 0) {
+            if (c.count > 0 || (c.empty() && resolveOutgoingTurn(service, projectId, c, prompt, verifiedScenePrompts))) {
                 alreadyOutgoing = true;
                 recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "PROMPT_ALREADY_VISIBLE", scene, "",
                     "Exact Scene " + scene + " prompt already submitted in chat. No duplicate send.", "", "", "");
@@ -955,6 +957,7 @@ final class WhatsAppCloneSceneAssist {
         }
 
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
+            touchHeartbeat();
             try (Chat c = inspect(service, prompt)) {
                 if (c != null) {
                     if (c.window != window) {
@@ -968,7 +971,9 @@ final class WhatsAppCloneSceneAssist {
                             "Meta AI quota warning. No retry and no source switch.", sendBoundsStr, sendMethod, gestureStatus);
                         return;
                     }
-                    if (!outgoing && c.count > 0 && c.empty() && !c.ambiguous) {
+                    boolean confirmedTurn = c.empty() && !c.ambiguous
+                        && resolveOutgoingTurn(service, projectId, c, prompt, verifiedScenePrompts);
+                    if (!outgoing && confirmedTurn) {
                         outgoing = true;
                         recordStage(STAGE_SEND_SUBMISSION_VERIFIED, "SEND_SUBMISSION_VERIFIED", scene, "",
                             "Exact outgoing Scene " + scene + " prompt confirmed and composer cleared.",
@@ -977,8 +982,15 @@ final class WhatsAppCloneSceneAssist {
                             "Meta AI is generating Scene " + scene + " image. Waiting for landscape artwork.",
                             sendBoundsStr, sendMethod, gestureStatus);
                     }
-                    if (outgoing && c.count > 0 && c.empty() && !c.ambiguous && c.promptBottom > 0) {
-                        WhatsAppCloneChatVision.Candidate candidate = tryOpenArtwork(service, projectId, scene, prompt, c);
+                    if (confirmedTurn && c.promptBottom > 0) {
+                        recordStage("CURRENT_TURN_ARTWORK_SEARCH", "WAITING_NEW_IMAGE", scene, "",
+                            "Verified outgoing bubble (including collapsed Read more); searching only its response area.", "", "", "");
+                        WhatsAppCloneChatVision.Candidate candidate = tryOpenArtwork(service, projectId, scene, prompt, c, verifiedScenePrompts);
+                        if (c.artworkTapFailed) {
+                            recordStage("ARTWORK_TAP_NOT_CONFIRMED", "ARTWORK_TAP_NOT_CONFIRMED", scene, "ARTWORK_TAP_NOT_CONFIRMED",
+                                "Image target verified but viewer transition was not confirmed; no blind Download.", "", "", "");
+                            return;
+                        }
                         if (candidate != null) {
                             recordEvent(WhatsAppCloneLauncher.EVENT_IMAGE_GENERATED, "scene=" + scene + ",pkg=" + lastForegroundPackage);
                             recordStage("VERIFYING_NEW_IMAGE", "VERIFYING_NEW_IMAGE", scene, "",
@@ -993,6 +1005,7 @@ final class WhatsAppCloneSceneAssist {
                             long saveDeadline = SystemClock.elapsedRealtime() + 71000L;
                             while (!cancelled && WhatsAppCloneVisualSaver.isRunning()
                                 && SystemClock.elapsedRealtime() < saveDeadline) {
+                                touchHeartbeat();
                                 Thread.sleep(400);
                             }
                             JSONObject result = WhatsAppCloneVisualSaver.result();
@@ -1016,14 +1029,8 @@ final class WhatsAppCloneSceneAssist {
                         }
                     }
                 } else if (outgoing && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0) {
-                    if (!canAct(service, projectId, scene)) { stop(scene); return; }
-                    boolean started = delegateSave(service, projectId, scene);
-                    recordStage(started ? "VISUAL_SAVE_STARTED" : "VISUAL_SAVE_UNAVAILABLE",
-                        started ? "VISUAL_SAVE_STARTED" : "VISUAL_SAVE_UNAVAILABLE", scene,
-                        started ? "" : "VISUAL_SAVE_UNAVAILABLE",
-                        started ? "New image selected; Visual Save verifying download and SHA-256."
-                            : "Save could not start; use manual Auto Save.",
-                        sendBoundsStr, sendMethod, gestureStatus);
+                    recordStage("UNMATCHED_VIEWER", "UNMATCHED_VIEWER", scene, "UNMATCHED_VIEWER",
+                        "An image viewer is open without a verified chat artwork candidate. No automatic Download.", "", "", "");
                     return;
                 } else {
                     if (missingSince == 0L) missingSince = SystemClock.elapsedRealtime();
@@ -1242,12 +1249,64 @@ final class WhatsAppCloneSceneAssist {
         finally { b.recycle(); }
     }
 
+    /** Match an exact or unique explicitly collapsed outgoing prompt against the actual green bubble. */
+    private static boolean resolveOutgoingTurn(JarvisAccessibilityService service, String projectId,
+                                               Chat c, String prompt, List<String> allPrompts)
+        throws InterruptedException {
+        if (c == null || c.limit || c.ambiguous || !c.empty()) return false;
+        if (c.screen == null) {
+            c.screen = service.captureCloneChatScreen(c.window);
+            c.screenCapturedElapsedMs = SystemClock.elapsedRealtime();
+        }
+        Bitmap b = c.screen;
+        if (b == null || !verifyChatIdentity(service, projectId, c, b).verified) return false;
+        int minY = Math.max(0, b.getWidth() / 5);
+        if (c.header.metaTitleBounds != null && !c.header.metaTitleBounds.isEmpty()) {
+            minY = Math.max(minY, c.header.metaTitleBounds.bottom + b.getWidth()/32);
+        }
+        List<WhatsAppCloneTurnEvidence.Box> bubbles = WhatsAppCloneTurnEvidence.outgoingBubbles(
+            b::getPixel, b.getWidth(), b.getHeight(), minY, c.composerTop());
+        WhatsAppCloneTurnEvidence.Box matched = null;
+        int ocrAttempts=0;
+        for (WhatsAppCloneTurnEvidence.Box bubble : bubbles) {
+            // Only text located within this actual outgoing bubble can be associated with Read more.
+            boolean readMore = false, exact = false;
+            for (ObservedChatText t : c.observedTexts) {
+                if (bubble.containsCenter(t.bounds) && WhatsAppCloneTurnEvidence.readMore(t.text)) readMore = true;
+            }
+            for (ObservedChatText t : c.observedTexts) {
+                if (!bubble.containsCenter(t.bounds)) continue;
+                if (WhatsAppCloneTurnEvidence.matches(prompt, t.text, readMore, allPrompts)) {
+                    exact = true;
+                    break;
+                }
+            }
+            if (!exact && bubble.height()>=b.getWidth()*.13 && ocrAttempts++<3) {
+                Rect crop = new Rect(bubble.left, bubble.top, bubble.right, bubble.bottom);
+                exact = WhatsAppCloneHeaderOcr.matchesOutgoingPrompt(b, crop, prompt, readMore, allPrompts);
+            }
+            if (exact) {
+                if (matched != null) return false;
+                matched = bubble;
+            }
+        }
+        if (matched == null) return false;
+        c.count = 1;
+        c.promptBottom = matched.bottom;
+        c.responseBottom = c.composerTop();
+        for (WhatsAppCloneTurnEvidence.Box bubble : bubbles) {
+            if (bubble.top > matched.bottom) c.responseBottom = Math.min(c.responseBottom, bubble.top);
+        }
+        return true;
+    }
+
     private static WhatsAppCloneChatVision.Candidate tryOpenArtwork(
         JarvisAccessibilityService service,
         String projectId,
         int scene,
         String prompt,
-        Chat c
+        Chat c,
+        List<String> allPrompts
     ) throws InterruptedException {
         Bitmap b = c.takeScreen();
         if (b == null) b = service.captureCloneChatScreen(c.window);
@@ -1256,14 +1315,15 @@ final class WhatsAppCloneSceneAssist {
         try {
             if (!verifyChatIdentity(service, projectId, c, b).verified) return null;
             noteSubmissionVerified(service, projectId, scene);
-            first = WhatsAppCloneChatVision.find(b, c.promptBottom, c.composerTop(), c.images);
+            first = WhatsAppCloneChatVision.find(b, c.promptBottom, Math.min(c.composerTop(), c.responseBottom), c.images);
         } finally {
             b.recycle();
         }
         if (first == null) return null;
         Thread.sleep(500);
         try (Chat fresh = inspect(service, prompt)) {
-            if (fresh == null || fresh.window != c.window || fresh.count == 0 || !fresh.empty() || fresh.ambiguous || fresh.limit) {
+            if (fresh == null || fresh.window != c.window || !fresh.empty() || fresh.ambiguous || fresh.limit
+                || !resolveOutgoingTurn(service, projectId, fresh, prompt, allPrompts)) {
                 return null;
             }
             Bitmap second = fresh.takeScreen();
@@ -1271,15 +1331,23 @@ final class WhatsAppCloneSceneAssist {
             if (second == null) return null;
             WhatsAppCloneChatVision.Candidate chosen;
             int w = second.getWidth(), h = second.getHeight();
-            long captured = SystemClock.elapsedRealtime();
+            long captured = fresh.screenCapturedElapsedMs;
             try {
                 if (!verifyChatIdentity(service, projectId, fresh, second).verified) return null;
-                chosen = WhatsAppCloneChatVision.find(second, fresh.promptBottom, fresh.composerTop(), fresh.images);
+                chosen = WhatsAppCloneChatVision.find(second, fresh.promptBottom,
+                    Math.min(fresh.composerTop(), fresh.responseBottom), fresh.images);
             } finally {
                 second.recycle();
             }
             if (!first.stable(chosen) || !canAct(service, projectId, scene)) return null;
-            service.tapCloneChatArtwork(c.window, chosen.bounds.centerX(), chosen.bounds.centerY(), w, h, captured, projectId, scene);
+            boolean tapped = service.tapCloneChatArtwork(c.window, chosen.bounds.centerX(), chosen.bounds.centerY(), w, h, captured, projectId, scene);
+            if (!tapped) {
+                Thread.sleep(400L);
+                if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) < 0) {
+                    c.artworkTapFailed = true;
+                    return null;
+                }
+            }
             return chosen;
         }
     }
@@ -1541,8 +1609,16 @@ final class WhatsAppCloneSceneAssist {
                                 out.window, parentClass, parentId, n.getChildCount(),
                                 r.left, r.top, r.right, r.bottom, prompt
                             ));
-                        } else if (b.top >= top) {
+                        } else if (b.bottom >= top) {
                             CharSequence value = n.getText();
+                            if (b.width() < r.width() && b.height() < r.height()
+                                && b.bottom > top && b.top < r.bottom) {
+                                WhatsAppCloneTurnEvidence.Box area = new WhatsAppCloneTurnEvidence.Box(b.left,b.top,b.right,b.bottom);
+                                if (value != null && value.length() > 0) out.observedTexts.add(new ObservedChatText(value.toString(), area));
+                                CharSequence description = n.getContentDescription();
+                                if (description != null && description.length() > 0)
+                                    out.observedTexts.add(new ObservedChatText(description.toString(), area));
+                            }
                             if (isSubmittedPrompt(prompt, value)) {
                                 out.count++;
                                 out.promptBottom = Math.max(out.promptBottom, b.bottom);
@@ -1763,6 +1839,12 @@ final class WhatsAppCloneSceneAssist {
             || s.contains("इमेज बनाने की सीमा") || s.contains("लिमिट पूरी हो गई");
     }
 
+    private static final class ObservedChatText {
+        final String text;
+        final WhatsAppCloneTurnEvidence.Box bounds;
+        ObservedChatText(String text, WhatsAppCloneTurnEvidence.Box bounds) { this.text=text; this.bounds=bounds; }
+    }
+
     private static final class Chat implements AutoCloseable {
         final int window;
         final WhatsAppCloneAccessProbe.Header header;
@@ -1775,7 +1857,9 @@ final class WhatsAppCloneSceneAssist {
         long screenCapturedElapsedMs;
         String visualEmptySnapshot;
         Bitmap screen;
-        int count, promptBottom;
+        int count, promptBottom, responseBottom;
+        boolean artworkTapFailed;
+        final List<ObservedChatText> observedTexts = new ArrayList<>();
         final List<Rect> images = new ArrayList<>(), mics = new ArrayList<>();
 
         Chat(int window, WhatsAppCloneAccessProbe.Header header, String packageName, Rect screenBounds) {

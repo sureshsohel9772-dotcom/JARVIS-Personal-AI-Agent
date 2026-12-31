@@ -166,29 +166,16 @@ final class WhatsAppCloneChatVision {
             fp.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,r.left,r.top,r.right,r.bottom));
             return new Candidate(r,fp);
         }
-        int scale=Math.max(1,w/360),left=(int)(w*.055),right=(int)(w*.85);
-        int first=-1,last=-1,groups=0,total=0,spanMin=w,spanMax=0;
-        for(int y=minY;y<maxY;y+=scale){
-            int n=0,rowMin=w,rowMax=0;
-            for(int x=left;x<right;x+=scale)if(blueInk(b.getPixel(x,y))){n++;rowMin=Math.min(rowMin,x);rowMax=Math.max(rowMax,x);}
-            if(n<4)continue;
-            if(last<0||y-last>w*.045){if(first>=0&&last-first>=w*.055)groups++;first=y;total=0;spanMin=w;spanMax=0;}
-            last=y;total+=n;spanMin=Math.min(spanMin,rowMin);spanMax=Math.max(spanMax,rowMax);
-        }
-        if(first<0||last-first<w*.065||last-first>w*.50||groups!=0||total<75||spanMax-spanMin<w*.07)return null;
-        int center=(first+last)/2;
+        WhatsAppCloneTurnEvidence.Box ink=WhatsAppCloneTurnEvidence.artworkInkBand(b::getPixel,w,h,minY,maxY);
+        if(ink==null)return null;
         List<WhatsAppCloneVisualSaver.Fingerprint> fps=new ArrayList<>();
-        for(double xFrac:new double[]{.045,.055,.065})for(double widthFrac:new double[]{.76,.79,.82}){
-            int l=(int)(w*xFrac),rw=(int)(w*widthFrac),rh=(int)(rw*9.0/16);
-            for(double offset:new double[]{-.09,-.045,0,.045,.09}){
-                int t=(int)(center-rh/2+w*offset),bot=t+rh;
-                if(t<minY||bot>maxY||l+rw>w||t>first||bot<last)continue;
-                Rect rect=new Rect(l,t,l+rw,bot);
-                if(hasInk(b,rect))fps.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,l,t,l+rw,bot));
-            }
+        for(WhatsAppCloneTurnEvidence.Box box:WhatsAppCloneTurnEvidence.landscapeCrops(ink,w,h,minY,maxY)){
+            Rect rect=new Rect(box.left,box.top,box.right,box.bottom);
+            if(hasInk(b,rect))fps.add(WhatsAppCloneVisualSaver.Fingerprint.fromImage(b,box.left,box.top,box.right,box.bottom));
         }
         if(fps.isEmpty())return null;
-        return new Candidate(new Rect(left,first,right,last+1),fps);
+        // Ink is inside the image itself; the exact crop will be confirmed against the viewer.
+        return new Candidate(new Rect(ink.left,ink.top,ink.right,ink.bottom),fps);
     }
     private static boolean blueInk(int c){
         int r=(c>>16)&255,g=(c>>8)&255,b=c&255;

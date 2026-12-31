@@ -450,24 +450,30 @@ final class WhatsAppMetaAiIdentityVerifier {
         int minRadius, maxRadius;
         if (anchored) {
             int th = Math.max(16, titleInBitmap.height());
-            sLeft = Math.max(0, titleInBitmap.right - Math.round(th * 0.15f));
-            sRight = Math.min(bmpW - 1, titleInBitmap.right + Math.round(th * 3.00f));
-            sTop = Math.max(0, titleInBitmap.top - Math.round(th * 0.65f));
-            sBottom = Math.min(bmpH - 1, titleInBitmap.bottom + Math.round(th * 0.65f));
-            // Badge diameter is typically ~30%-110% of title line height.
-            minRadius = Math.max(4, Math.round(th * 0.15f));
-            maxRadius = Math.max(minRadius + 2, Math.round(Math.min(bmpW * 0.042f, th * 0.68f)));
+            // Include the trailing edge of titleBounds to catch Android TextView ImageSpan/compound
+            // drawables as well as tight sibling badges immediately right of "Meta AI".
+            int trailingLeft = Math.max(
+                titleInBitmap.left + Math.round(titleInBitmap.width() * 0.55f),
+                titleInBitmap.right - Math.round(th * 0.90f)
+            );
+            sLeft = Math.max(0, trailingLeft);
+            sRight = Math.min(bmpW - 1, titleInBitmap.right + Math.round(th * 3.40f));
+            sTop = Math.max(0, titleInBitmap.top - Math.round(th * 0.70f));
+            sBottom = Math.min(bmpH - 1, titleInBitmap.bottom + Math.round(th * 0.70f));
+            // Badge diameter is typically ~28%-120% of title line height.
+            minRadius = Math.max(4, Math.round(th * 0.14f));
+            maxRadius = Math.max(minRadius + 2, Math.round(Math.min(bmpW * 0.045f, th * 0.72f)));
         } else {
             sLeft = Math.round(bmpW * 0.24f);
             sRight = Math.min(bmpW - 1, Math.round(bmpW * 0.72f));
             sTop = Math.max(0, Math.round(bmpH * 0.02f));
             sBottom = Math.min(bmpH - 1, Math.round(bmpH * 0.18f));
             minRadius = Math.max(4, Math.round(bmpW * 0.010f));
-            maxRadius = Math.max(minRadius + 2, Math.round(bmpW * 0.040f));
+            maxRadius = Math.max(minRadius + 2, Math.round(bmpW * 0.042f));
         }
 
-        // Cover compact & high-DPI Moto G96 5G badge radii without gaps where the rim/ring miss.
-        int rStep = Math.max(2, Math.round((maxRadius - minRadius) / 6f));
+        // Cover compact & high-DPI Moto G96 5G badge radii densely (step <= 3px).
+        int rStep = Math.max(2, Math.min(3, Math.round((maxRadius - minRadius) / 8f)));
         java.util.ArrayList<Integer> radiiList = new java.util.ArrayList<>();
         for (int r = minRadius; r < maxRadius; r += rStep) radiiList.add(r);
         radiiList.add(maxRadius);
@@ -482,20 +488,27 @@ final class WhatsAppMetaAiIdentityVerifier {
         boolean bestLight = true;
         boolean sawSolidBlueNoCheck = false;
         int bestL = 0, bestT = 0, bestR = 0, bestB = 0;
+        int[] ringColors = new int[20];
 
         for (int rad : radii) {
-            int sampleStep = Math.max(1, Math.min(step, rad / 3));
-            int pad = rad + Math.max(2, rad / 2);
-            for (int cy = sTop + pad; cy <= sBottom - pad; cy += step) {
-                for (int cx = sLeft + pad; cx <= sRight - pad; cx += step) {
-                    // Fast center-region pre-check: allow 1 scallop petal notch out of 4 cardinal points.
-                    int rimCheck = Math.max(2, Math.round(rad * 0.72f));
+            int sampleStep = Math.max(1, Math.min(step, Math.max(1, rad / 3)));
+            // Clamp candidate centers strictly against bitmap edges so tight badges immediately
+            // adjacent to title.right (or inside trailing ImageSpan) are NEVER skipped!
+            int cyStart = Math.max(rad + 2, sTop);
+            int cyEnd = Math.min(bmpH - rad - 3, sBottom);
+            int cxStart = Math.max(rad + 2, sLeft);
+            int cxEnd = Math.min(bmpW - rad - 3, sRight);
+            for (int cy = cyStart; cy <= cyEnd; cy += step) {
+                for (int cx = cxStart; cx <= cxEnd; cx += step) {
+                    // Fast center-region pre-check: allow scalloped petal notches or checkmark tips
+                    // on up to 2 of the 4 cardinal points (strict 4-quadrant & rim checks run below).
+                    int rimCheck = Math.max(2, Math.round(rad * 0.68f));
                     int quickBlue = 0;
                     if (isVerifiedBadgeBlue(pixels.color(cx + rimCheck, cy))) quickBlue++;
                     if (isVerifiedBadgeBlue(pixels.color(cx - rimCheck, cy))) quickBlue++;
                     if (isVerifiedBadgeBlue(pixels.color(cx, cy + rimCheck))) quickBlue++;
                     if (isVerifiedBadgeBlue(pixels.color(cx, cy - rimCheck))) quickBlue++;
-                    if (quickBlue < 3) continue;
+                    if (quickBlue < 2) continue;
 
                     int blueCount = 0;
                     int innerWhite = 0;
@@ -504,9 +517,9 @@ final class WhatsAppMetaAiIdentityVerifier {
                     int edgeBlue = 0;
                     int edgeTotal = 0;
                     int qNE = 0, qNW = 0, qSE = 0, qSW = 0;
-                    int innerR = Math.max(2, Math.round(rad * 0.54f));
+                    int innerR = Math.max(2, Math.round(rad * 0.56f));
                     int innerRSq = innerR * innerR;
-                    int edgeMinSq = Math.round((rad * 0.66f) * (rad * 0.66f));
+                    int edgeMinSq = Math.round((rad * 0.64f) * (rad * 0.64f));
                     int outerRing = rad + Math.max(2, Math.round(rad * 0.36f));
 
                     for (int dy = -rad; dy <= rad; dy += sampleStep) {
@@ -538,18 +551,20 @@ final class WhatsAppMetaAiIdentityVerifier {
                     }
 
                     if (diskTotal < 9 || edgeTotal < 4) continue;
-                    // Scalloped + anti-aliased blue rim guard: require blue in ALL 4 quadrants AND >=68% edge blue,
+                    // Scalloped + anti-aliased blue rim guard: require blue in ALL 4 quadrants AND >=60% edge blue,
                     // preventing outside white header background from ever leaking into innerWhite!
                     if (qNE == 0 || qNW == 0 || qSE == 0 || qSW == 0) continue;
-                    if (edgeBlue < Math.ceil(edgeTotal * 0.68f)) continue;
+                    if (edgeBlue < Math.ceil(edgeTotal * 0.60f)) continue;
                     float blueRatio = blueCount / (float) diskTotal;
-                    if (blueRatio < 0.40f) continue;
+                    if (blueRatio < 0.38f) continue;
 
-                    // Measure perimeter background consistency (supports BOTH light & dark headers!).
+                    // Measure perimeter background consistency (supports light, dark, AND solid
+                    // WhatsApp teal/tinted/Material-You headers while rejecting blue banners & photos!).
                     int ringTotal = 0;
                     int ringLight = 0;
                     int ringDark = 0;
                     int ringBlue = 0;
+                    int ringStored = 0;
                     int[] offsets = {-outerRing, -Math.round(outerRing * 0.7f), 0, Math.round(outerRing * 0.7f), outerRing};
                     for (int ox : offsets) {
                         for (int oy : offsets) {
@@ -563,15 +578,22 @@ final class WhatsAppMetaAiIdentityVerifier {
                             int luma = luma(c);
                             if (luma >= 195) ringLight++;
                             else if (luma <= 70) ringDark++;
+                            if (ringStored < ringColors.length) {
+                                ringColors[ringStored++] = c;
+                            }
                         }
                     }
                     if (ringTotal < 10) continue;
                     // Reject large solid blue regions / banners.
                     if (ringBlue > ringTotal * 0.25f) continue;
-                    int uniformBg = Math.max(ringLight, ringDark);
+                    int maxCluster = computeDominantColorClusterCount(ringColors, ringStored);
+                    int uniformBg = Math.max(maxCluster, Math.max(ringLight, ringDark));
                     boolean lightBg = ringLight >= ringDark;
-                    // Require at least 62% of perimeter to be uniform light or uniform dark header background.
-                    if (uniformBg < Math.ceil(ringTotal * 0.62f)) continue;
+                    if (uniformBg == maxCluster && ringLight == 0 && ringDark == 0 && ringStored > 0) {
+                        lightBg = luma(ringColors[0]) >= 140;
+                    }
+                    // Require at least 60% of perimeter to be a uniform solid header color.
+                    if (uniformBg < Math.ceil(ringTotal * 0.60f)) continue;
 
                     if (blueCount > bestBlue) {
                         bestBlue = blueCount;
@@ -620,10 +642,17 @@ final class WhatsAppMetaAiIdentityVerifier {
         int minAvatarThreshold = Math.max(18, Math.round(28 * (bmpW / 360f)));
         boolean avatarFound = avatarAccent >= minAvatarThreshold;
 
-        String note = bestFound
-            ? ((anchored ? "ANCHORED_BLUE_BADGE" : "GLOBAL_BLUE_BADGE")
-                + (bestLight ? "_LIGHT" : "_DARK"))
-            : (sawSolidBlueNoCheck ? "REJECTED_SOLID_BLUE_NO_CHECK" : "NO_BLUE_BADGE_CLUSTER");
+        String note;
+        if (bestFound) {
+            note = (anchored ? "ANCHORED_BLUE_BADGE" : "GLOBAL_BLUE_BADGE")
+                + (bestLight ? "_LIGHT" : "_DARK");
+        } else if (sawSolidBlueNoCheck) {
+            note = "REJECTED_SOLID_BLUE_NO_CHECK";
+        } else {
+            int rawBlue = countRawHeaderBluePixels(pixels, bmpW, bmpH, sLeft, sTop, sRight, sBottom, step);
+            note = "NO_BLUE_BADGE_CLUSTER(rawBlue=" + rawBlue
+                + ",search=[" + sLeft + "," + sTop + "][" + sRight + "," + sBottom + "])";
+        }
 
         return new BadgeScanResult(
             bestFound,
@@ -661,12 +690,71 @@ final class WhatsAppMetaAiIdentityVerifier {
         return count;
     }
 
+    private static int computeDominantColorClusterCount(int[] colors, int count) {
+        int best = 0;
+        for (int i = 0; i < count; i++) {
+            int ci = colors[i];
+            if (isVerifiedBadgeBlue(ci)) continue;
+            int ri = (ci >> 16) & 255;
+            int gi = (ci >> 8) & 255;
+            int bi = ci & 255;
+            int matches = 0;
+            for (int j = 0; j < count; j++) {
+                int cj = colors[j];
+                if (isVerifiedBadgeBlue(cj)) continue;
+                int dist = Math.abs(ri - ((cj >> 16) & 255))
+                    + Math.abs(gi - ((cj >> 8) & 255))
+                    + Math.abs(bi - (cj & 255));
+                if (dist <= 55) matches++;
+            }
+            if (matches > best) best = matches;
+        }
+        return best;
+    }
+
+    static int countRawHeaderBluePixels(
+        WhatsAppViewerDownloadDetector.Pixels pixels,
+        int bmpW, int bmpH,
+        int left, int top, int right, int bottom,
+        int step
+    ) {
+        if (pixels == null || right <= left || bottom <= top) return 0;
+        int s = Math.max(1, step);
+        int count = 0;
+        for (int y = Math.max(0, top); y < Math.min(bmpH, bottom); y += s) {
+            for (int x = Math.max(0, left); x < Math.min(bmpW, right); x += s) {
+                if (isVerifiedBadgeBlue(pixels.color(x, y))) count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * V1551 guard: returns true when a reused screenshot failed badge verification on an exact,
+     * conflict-free "Meta AI" header and MUST be retried once with a fresh screenshot immediately
+     * before deciding whether to auto-Send or fall back to manual Send handoff.
+     */
+    static boolean shouldRetryBadgeWithFreshScreenshot(
+        String captureNote,
+        IdentityResult identity,
+        HeaderSignals header
+    ) {
+        if (identity == null || identity.verified || header == null) return false;
+        if (!REASON_BADGE_NOT_VERIFIED.equals(identity.failureReason)) return false;
+        if (!header.hasExactMetaTitle || header.hasFakeTitleVariant || header.hasPersonalOrGroupConflict) {
+            return false;
+        }
+        return captureNote != null && (captureNote.startsWith("REUSED_CHAT_BMP") || captureNote.startsWith("REUSED("));
+    }
+
     static boolean isVerifiedBadgeBlue(int argb) {
         int r = (argb >> 16) & 255;
         int g = (argb >> 8) & 255;
         int b = argb & 255;
-        // Covers Meta AI / WhatsApp official blues: #0082FB, #1D9BF0, #0095F6, #138FE9, #0A84FF, #3897F0.
-        return b >= 145 && r <= 125 && b > r + 40 && g > r + 15 && b >= g - 10;
+        // Covers Meta AI / WhatsApp official & Display-P3 blues (#0082FB, #0866FF, #1877F2,
+        // #0064E0, #1D9BF0, #0095F6, #138FE9, #0A84FF, #3897F0, #1A73E8, #2B7CE9).
+        // Rejects purple avatar rings (r > g+25), WhatsApp teal (#008069, b<135), green, white, gray, dark.
+        return b >= 135 && r <= 135 && b > r + 35 && g > r + 10 && b >= g - 15;
     }
 
     static boolean isCheckmarkWhite(int argb) {
@@ -677,7 +765,7 @@ final class WhatsAppMetaAiIdentityVerifier {
         if (r >= 180 && g >= 180 && b >= 180) return true;
         // Anti-aliased thin white checkmark strokes blended onto saturated Meta AI blue (#0082FB/#1D9BF0).
         int lum = (r * 299 + g * 587 + b * 114) / 1000;
-        return lum >= 182 && r >= 135 && g >= 185 && b >= 210;
+        return lum >= 175 && r >= 120 && g >= 175 && b >= 200;
     }
 
     /**

@@ -805,11 +805,31 @@ final class WhatsAppCloneSceneAssist {
                     "Exact Scene " + scene + " prompt verified in composer (multilineHeight=" + c.composerHeight() + "px).",
                     sendBoundsStr, sendMethod, "");
 
-                WhatsAppMetaAiIdentityVerifier.IdentityResult identity =
-                    verifyChatIdentityWithCapture(service, projectId, c, sharedStage2Bmp, stage2CaptureSummary);
+                // V1551: If clipboard read-back ran, the pre-readback REUSED_CHAT_BMP may be stale
+                // or briefly covered by a selection/copy toolbar. Capture a fresh screenshot right
+                // before badge verification so we never reject a genuine visible badge on a stale frame.
+                Bitmap badgeBmp = sharedStage2Bmp;
+                String badgeCaptureSummary = stage2CaptureSummary;
+                boolean ownsBadgeBmp = false;
+                if (verifiedViaReadback && stage2CaptureSummary.startsWith("REUSED_CHAT_BMP")) {
+                    JarvisAccessibilityService.ScreenshotCaptureResult postRbShot =
+                        service.captureCloneChatScreenWithStatus(window);
+                    if (postRbShot.bitmap != null) {
+                        badgeBmp = postRbShot.bitmap;
+                        ownsBadgeBmp = true;
+                        badgeCaptureSummary = "FRESH_POST_READBACK(" + postRbShot.summary() + ")";
+                        lastCaptureStatus = badgeCaptureSummary;
+                    }
+                }
+                WhatsAppMetaAiIdentityVerifier.IdentityResult identity;
+                try {
+                    identity = verifyChatIdentityWithCapture(service, projectId, c, badgeBmp, badgeCaptureSummary);
+                } finally {
+                    if (ownsBadgeBmp && badgeBmp != null) badgeBmp.recycle();
+                }
                 lastBadgeMethod = identity.primaryMethod;
                 lastFailedCondition = identity.failedCondition;
-                lastBadgeDiagnostics = "capture=" + stage2CaptureSummary + "," + identity.candidateDiagnostics;
+                lastBadgeDiagnostics = "capture=" + lastCaptureStatus + "," + identity.candidateDiagnostics;
                 recordStage(WhatsAppMetaAiIdentityVerifier.EVENT_BADGE_DIAGNOSTICS,
                     WhatsAppMetaAiIdentityVerifier.EVENT_BADGE_DIAGNOSTICS, scene, "",
                     lastBadgeDiagnostics, sendBoundsStr, sendMethod, "");
@@ -1383,7 +1403,11 @@ final class WhatsAppCloneSceneAssist {
         Chat c,
         Bitmap existingBitmap
     ) {
-        return verifyChatIdentityWithCapture(service, projectId, c, existingBitmap, "NOT_CAPTURED");
+        Bitmap candidate = existingBitmap != null ? existingBitmap : (c != null ? c.screen : null);
+        String note = candidate != null
+            ? ("REUSED_CHAT_BMP(" + candidate.getWidth() + "x" + candidate.getHeight() + ")")
+            : "NOT_CAPTURED";
+        return verifyChatIdentityWithCapture(service, projectId, c, existingBitmap, note);
     }
 
     private static WhatsAppMetaAiIdentityVerifier.IdentityResult verifyChatIdentityWithCapture(
@@ -1423,7 +1447,49 @@ final class WhatsAppCloneSceneAssist {
                 ? WhatsAppCloneChatVision.scanHeaderBadge(bmp, c.header.metaTitleBounds, c.screenBounds)
                 : WhatsAppMetaAiIdentityVerifier.BadgeScanResult.empty(
                     effectiveNote.isEmpty() ? "SCREEN_CAPTURE_UNAVAILABLE" : ("SCREEN_CAPTURE_" + effectiveNote));
-            return WhatsAppMetaAiIdentityVerifier.evaluate(signals, scan, continuity);
+            WhatsAppMetaAiIdentityVerifier.IdentityResult firstResult =
+                WhatsAppMetaAiIdentityVerifier.evaluate(signals, scan, continuity);
+
+            // V1551: Never reject Send solely on a stale reused screenshot (e.g. captured inside
+            // inspect() before composer refresh / clipboard readback / header redraw). Take ONE fresh
+            // screenshot immediately before deciding whether to auto-Send or hand off to the user.
+            if (service != null && WhatsAppMetaAiIdentityVerifier.shouldRetryBadgeWithFreshScreenshot(
+                effectiveNote, firstResult, signals)) {
+                JarvisAccessibilityService.ScreenshotCaptureResult freshShot =
+                    service.captureCloneChatScreenWithStatus(c.window);
+                Bitmap freshBmp = freshShot.bitmap;
+                String freshNote = "FRESH_BADGE_RETRY(" + freshShot.summary() + ")";
+                try {
+                    if (freshBmp != null) {
+                        WhatsAppMetaAiIdentityVerifier.BadgeScanResult freshScan =
+                            WhatsAppCloneChatVision.scanHeaderBadge(freshBmp, c.header.metaTitleBounds, c.screenBounds);
+                        WhatsAppMetaAiIdentityVerifier.IdentityResult freshResult =
+                            WhatsAppMetaAiIdentityVerifier.evaluate(signals, freshScan, continuity);
+                        lastCaptureStatus = freshNote;
+                        String mergedDiag = "reusedFailed=true,freshCapture=" + freshNote + "," + freshResult.candidateDiagnostics;
+                        return new WhatsAppMetaAiIdentityVerifier.IdentityResult(
+                            freshResult.verified, freshResult.primaryMethod, freshResult.failureReason,
+                            freshResult.failedCondition, freshResult.hasExactMetaTitle,
+                            freshResult.hasAccessibleBadgeLabel, freshResult.hasBadgeResourceId,
+                            freshResult.hasAdjacentUnlabeledBadgeNode, freshResult.hasVisualBlueBadge,
+                            freshResult.hasVisualAvatarRing, freshResult.hasTrustedRowClickContinuity,
+                            mergedDiag
+                        );
+                    }
+                    String mergedDiag = "reusedFailed=true,freshCapture=" + freshNote + "," + firstResult.candidateDiagnostics;
+                    return new WhatsAppMetaAiIdentityVerifier.IdentityResult(
+                        firstResult.verified, firstResult.primaryMethod, firstResult.failureReason,
+                        firstResult.failedCondition, firstResult.hasExactMetaTitle,
+                        firstResult.hasAccessibleBadgeLabel, firstResult.hasBadgeResourceId,
+                        firstResult.hasAdjacentUnlabeledBadgeNode, firstResult.hasVisualBlueBadge,
+                        firstResult.hasVisualAvatarRing, firstResult.hasTrustedRowClickContinuity,
+                        mergedDiag
+                    );
+                } finally {
+                    if (freshBmp != null) freshBmp.recycle();
+                }
+            }
+            return firstResult;
         } finally {
             if (owned && bmp != null) bmp.recycle();
         }

@@ -387,21 +387,21 @@ public class WhatsAppCloneV1548ImageRecoveryAndTapTest {
             assertFalse(ev.isEmpty());
         }
 
-        assertEquals(1550, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1550", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1551, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1551", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
         File gradleFile = new File("build.gradle");
         if (!gradleFile.exists()) gradleFile = new File("app/build.gradle");
         String gradle = new String(Files.readAllBytes(gradleFile.toPath()), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1550')"));
+        assertTrue(gradle.contains("getOrElse('1551')"));
 
         File ymlFile = new File("../.github/workflows/android.yml");
         if (!ymlFile.exists()) ymlFile = new File(".github/workflows/android.yml");
         String yml = new String(Files.readAllBytes(ymlFile.toPath()), StandardCharsets.UTF_8);
         assertTrue(yml.contains("WhatsAppCloneV1548ImageRecoveryAndTapTest"));
-        assertTrue(yml.contains("1550"));
+        assertTrue(yml.contains("1551"));
     }
 
     private static JSONArray seedProject(ProjectRepository repo, String projectId, int totalScenes, int verifiedCount)

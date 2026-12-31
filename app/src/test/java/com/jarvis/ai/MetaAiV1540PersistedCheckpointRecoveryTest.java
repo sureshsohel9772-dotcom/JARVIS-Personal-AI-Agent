@@ -522,8 +522,8 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
 
     @Test
     public void verifiesVersion1540EngineV1028AndMandatoryCiGateIncludesV1540Suite() throws Exception {
-        assertEquals(1550, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1550", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1551, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1551", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -531,9 +531,9 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
         String yml = new String(Files.readAllBytes(new File(root, ".github/workflows/android.yml").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(yml.contains("MetaAiV1540PersistedCheckpointRecoveryTest"));
-        assertTrue(yml.contains("1550"));
+        assertTrue(yml.contains("1551"));
         assertTrue(new String(Files.readAllBytes(new File(root, "app/build.gradle").toPath()),
-            StandardCharsets.UTF_8).contains("getOrElse('1550')"));
+            StandardCharsets.UTF_8).contains("getOrElse('1551')"));
     }
 
     @Test

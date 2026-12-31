@@ -1364,31 +1364,144 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     // Return only from the just-saved, visually or accessibility-verified Meta AI viewer;
-    // never navigate any chat list or open any other chat.
+    // press Back AT MOST ONCE, confirm viewer exited AND genuine Meta AI chat + composer returned,
+    // and never navigate any chat list or accidentally exit the Meta AI chat.
     boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)
         throws InterruptedException {
-        if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)||expected==null)return false;
+        if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene))return false;
         int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
-        if(window<0)return false;
+        if(window<0){
+            // Already back in chat — verify genuine Meta AI chat + composer without pressing Back!
+            return isGenuineMetaAiChatWithComposerVisible();
+        }
         WhatsAppCloneChatNavigator.ViewerControlPlan plan = WhatsAppCloneChatNavigator.inspectLiveViewer(this, window);
         boolean accessibilityViewer = plan.strategy == WhatsAppCloneChatNavigator.ViewerControlStrategy.DIRECT_DOWNLOAD_NODE
             || plan.strategy == WhatsAppCloneChatNavigator.ViewerControlStrategy.OVERFLOW_SAVE_NODE
             || plan.closeNode != null;
-        boolean verified = false;
-        if (accessibilityViewer) {
-            verified = true;
-        } else {
+        boolean verified = accessibilityViewer;
+        if (!verified) {
             Bitmap b=captureEphemeralScreen();
             if(b==null)return false;
             try{
-                verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
-                    &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
-                    &&(!expected.hasFingerprints()||expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0));
+                boolean hasHeader = WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)
+                    || WhatsAppCloneHeaderOcr.matches(b);
+                boolean hasDownload = WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null;
+                boolean fpOk = expected == null || !expected.hasFingerprints()
+                    || expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0);
+                verified = hasDownload && hasHeader && fpOk;
             }finally{b.recycle();}
         }
         if(!verified||!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)
             ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=window)return false;
-        return performGlobalAction(GLOBAL_ACTION_BACK);
+        boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
+        if (!backed && plan.closeNode != null) {
+            backed = tapViewerCloseNodeOnce(window, plan.closeNode, projectId, nextScene);
+        }
+        if (!backed) return false;
+        return awaitReturnToMetaAiChat(projectId, nextScene, 4500L);
+    }
+
+    /**
+     * V1552 recovery helper: when resuming Scene N where Scene N-1 is already verified on disk and
+     * WhatsApp Clone is still stuck in the fullscreen image viewer, press Back AT MOST ONCE and
+     * confirm the viewer closed and genuine Meta AI chat + composer returned.
+     */
+    boolean returnFromPreviousVerifiedViewerOnce(String projectId, int scene) throws InterruptedException {
+        if (scene <= 1 || !WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return false;
+        int viewerWin = WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
+        if (viewerWin < 0) return false;
+        if (isGenuineMetaAiChatWithComposerVisible()) return false;
+        WhatsAppCloneChatNavigator.ViewerControlPlan plan = WhatsAppCloneChatNavigator.inspectLiveViewer(this, viewerWin);
+        boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
+        if (!backed && plan.closeNode != null) {
+            backed = tapViewerCloseNodeOnce(viewerWin, plan.closeNode, projectId, scene);
+        }
+        if (!backed) return false;
+        return awaitReturnToMetaAiChat(projectId, scene, 4500L);
+    }
+
+    private boolean tapViewerCloseNodeOnce(
+        int windowId,
+        WhatsAppCloneChatNavigator.NodeSnapshot closeNode,
+        String projectId,
+        int scene
+    ) {
+        if (closeNode == null || closeNode.width() <= 0 || closeNode.height() <= 0) return false;
+        final int cx = closeNode.centerX();
+        final int cy = closeNode.centerY();
+        if (cx <= 0 || cy <= 0) return false;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+        getMainHandler().post(() -> {
+            try {
+                if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+                    || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) != windowId) {
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(cx, cy);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 70))
+                    .build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        ok.set(true);
+                        latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) {
+                        latch.countDown();
+                    }
+                }, getMainHandler());
+                if (!dispatched) latch.countDown();
+            } catch (RuntimeException ignored) {
+                latch.countDown();
+            }
+        });
+        try {
+            return latch.await(2000L, TimeUnit.MILLISECONDS) && ok.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private boolean awaitReturnToMetaAiChat(String projectId, int scene, long timeoutMs) throws InterruptedException {
+        long end = android.os.SystemClock.elapsedRealtime() + timeoutMs;
+        while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
+            Thread.sleep(350L);
+            if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) < 0
+                && isGenuineMetaAiChatWithComposerVisible()) {
+                return true;
+            }
+        }
+        return WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) < 0
+            && isGenuineMetaAiChatWithComposerVisible();
+    }
+
+    private boolean isGenuineMetaAiChatWithComposerVisible() {
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return false;
+        try {
+            Rect wb = new Rect();
+            root.getBoundsInScreen(wb);
+            if (wb.width() <= 0 || wb.height() <= 0) return false;
+            int topLimit = wb.top + Math.round(wb.height() * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
+            int bottomStart = wb.top + Math.round(wb.height() * 0.45f);
+            WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, topLimit);
+            if (!header.meta || header.personalOrGroupConflict || header.fakeTitleVariant) return false;
+            List<WhatsAppCloneChatNavigator.NodeSnapshot> nodes = WhatsAppCloneChatNavigator.captureSnapshot(root);
+            for (WhatsAppCloneChatNavigator.NodeSnapshot n : nodes) {
+                if (n != null && n.visible && n.editable && n.top >= bottomStart && n.width() > 0 && n.height() > 0) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException ignored) {
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
     }
 
     /**

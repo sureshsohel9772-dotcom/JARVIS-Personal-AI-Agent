@@ -124,36 +124,42 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 if (!started) {
                     launchFailure = "ACCESSIBILITY_SERVICE_UNAVAILABLE";
                     launchDetail = "Accessibility Service unavailable or another Clone session is actively running. Enable JARVIS Accessibility and press Resume.";
-                } else {
-                    // V1548: Keep observing through automatic image recovery, card tap, viewer verify,
-                    // download, and SHA-256 verification — do NOT break prematurely on SEND_SUBMISSION_VERIFIED!
-                    long waitEnd = System.currentTimeMillis() + 25000L;
-                    while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
-                        JSONObject cur = WhatsAppCloneSceneAssist.result();
-                        String curStage = cur != null ? cur.optString("stage", "") : "";
-                        String curErr = cur != null ? cur.optString("failureReason", "") : "";
-                        boolean restricted = cur != null && cur.optBoolean("profileRestricted", false);
-                        if (restricted
-                            || !curErr.isEmpty()
-                            || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(curStage)
-                            || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(curStage)
-                            || WhatsAppCloneSceneAssist.STAGE_MANUAL_SEND_HANDOFF.equals(curStage)
-                            || "ALL_IMAGES_VERIFIED".equals(curStage)
-                            || "NEW_IMAGE_NOT_OPENED".equals(curStage)
-                            || "SEND_SUBMISSION_NOT_VERIFIED".equals(curStage)
-                            || WhatsAppCloneImageRecovery.REASON_IMAGE_VIEWER_NOT_OPENED.equals(curStage)
-                            || WhatsAppCloneImageRecovery.REASON_IMAGE_TAP_FAILED.equals(curStage)) {
-                            break;
-                        }
-                        try {
-                            Thread.sleep(250L);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
-                    active = WhatsAppCloneSceneAssist.isRunning();
                 }
+            }
+            if (active && launchFailure.isEmpty()) {
+                // V1548/V1552: Keep observing whether newly started OR already running through
+                // automatic image recovery, card tap, viewer verify, download, SHA-256 verification,
+                // automatic Back, and next-scene continuation!
+                long waitEnd = System.currentTimeMillis() + 180000L;
+                while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
+                    JSONObject cur = WhatsAppCloneSceneAssist.result();
+                    String curStage = cur != null ? cur.optString("stage", "") : "";
+                    String curErr = cur != null ? cur.optString("failureReason", "") : "";
+                    boolean restricted = cur != null && cur.optBoolean("profileRestricted", false);
+                    if (restricted
+                        || !curErr.isEmpty()
+                        || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(curStage)
+                        || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(curStage)
+                        || WhatsAppCloneSceneAssist.STAGE_MANUAL_SEND_HANDOFF.equals(curStage)
+                        || "ALL_IMAGES_VERIFIED".equals(curStage)
+                        || "NEXT_SCENE_UNAVAILABLE".equals(curStage)
+                        || "RETURN_CHAT_NOT_VERIFIED".equals(curStage)
+                        || "AUTO_SAVE_STOPPED".equals(curStage)
+                        || "AUTO_SAVE_UNAVAILABLE".equals(curStage)
+                        || "NEW_IMAGE_NOT_OPENED".equals(curStage)
+                        || "SEND_SUBMISSION_NOT_VERIFIED".equals(curStage)
+                        || WhatsAppCloneImageRecovery.REASON_IMAGE_VIEWER_NOT_OPENED.equals(curStage)
+                        || WhatsAppCloneImageRecovery.REASON_IMAGE_TAP_FAILED.equals(curStage)) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(250L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                active = WhatsAppCloneSceneAssist.isRunning();
             }
             JSONObject res = WhatsAppCloneSceneAssist.result();
             String stage = res != null ? res.optString("stage", WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE) : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;

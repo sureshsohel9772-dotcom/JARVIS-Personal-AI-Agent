@@ -542,8 +542,8 @@ public class MetaAiV1543ImageEditOverflowSaveTest {
 
     @Test
     public void verifiesVersion1543EngineV1028AndMandatoryCiGateIncludesV1543Suite() throws Exception {
-        assertEquals(1551, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1551", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1552, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1552", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -551,10 +551,10 @@ public class MetaAiV1543ImageEditOverflowSaveTest {
         String yml = new String(Files.readAllBytes(new File(root, ".github/workflows/android.yml").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(yml.contains("MetaAiV1543ImageEditOverflowSaveTest"));
-        assertTrue(yml.contains("1551"));
+        assertTrue(yml.contains("1552"));
         String gradle = new String(Files.readAllBytes(new File(root, "app/build.gradle").toPath()),
             StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1551')"));
+        assertTrue(gradle.contains("getOrElse('1552')"));
     }
 
     private static UiElementInfo closeXButton() {

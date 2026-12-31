@@ -56,6 +56,12 @@ final class WhatsAppCloneImageRecovery {
     static final String REASON_CURRENT_SCENE_ALREADY_SUBMITTED = "CURRENT_SCENE_ALREADY_SUBMITTED";
     static final String REASON_IMAGE_FILE_OR_SHA256_INVALID = "IMAGE_FILE_OR_SHA256_INVALID";
 
+    // Explicit V1552 automatic viewer Back & next-scene continuation events/constants.
+    static final String EVENT_VIEWER_BACK_PRESSED = "VIEWER_BACK_PRESSED";
+    static final String EVENT_CHAT_RETURN_VERIFIED = "CHAT_RETURN_VERIFIED";
+    static final String REASON_RETURN_CHAT_NOT_VERIFIED = "RETURN_CHAT_NOT_VERIFIED";
+    static final int MAX_AUTO_BACK_ATTEMPTS = 1;
+
     static final class FillSendDecision {
         final boolean allowed;
         final String reason;
@@ -494,8 +500,9 @@ final class WhatsAppCloneImageRecovery {
     }
 
     /**
-     * Returns true when a live stage represents active automated image recovery or post-send
-     * progression (must NOT be misreported as a terminal WHATSAPP_CLONE_AUTO_ACTIVE error!).
+     * Returns true when a live stage represents an IN-PROGRESS automated image recovery step.
+     * V1552: Completed stages (IMAGE_VERIFIED, IMAGE_SHA256_VERIFIED, NEXT_SCENE_STARTED) are
+     * explicitly NOT active recovery so stale IMAGE_RECOVERY_IN_PROGRESS is never emitted!
      */
     static boolean isActiveRecoveryStage(String stage) {
         if (stage == null || stage.isEmpty()) return false;
@@ -510,12 +517,83 @@ final class WhatsAppCloneImageRecovery {
             || EVENT_IMAGE_GESTURE_TAP_RESULT.equals(stage)
             || EVENT_IMAGE_VIEWER_VERIFIED.equals(stage)
             || EVENT_IMAGE_DOWNLOAD_CONFIRMED.equals(stage)
-            || EVENT_IMAGE_SHA256_VERIFIED.equals(stage)
-            || EVENT_NEXT_SCENE_STARTED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(stage)
-            || WhatsAppCloneSceneAssist.STAGE_IMAGE_DOWNLOADED.equals(stage)
-            || WhatsAppCloneSceneAssist.STAGE_IMAGE_VERIFIED.equals(stage);
+            || WhatsAppCloneSceneAssist.STAGE_IMAGE_DOWNLOADED.equals(stage);
+    }
+
+    static boolean isCompletedRecoveryStage(String stage) {
+        if (stage == null || stage.isEmpty()) return false;
+        return EVENT_IMAGE_SHA256_VERIFIED.equals(stage)
+            || WhatsAppCloneSceneAssist.STAGE_IMAGE_VERIFIED.equals(stage)
+            || "SCENE_COMPLETED".equals(stage)
+            || "ALL_IMAGES_VERIFIED".equals(stage)
+            || EVENT_NEXT_SCENE_STARTED.equals(stage);
+    }
+
+    /**
+     * V1552: Returns true when a stale IMAGE_RECOVERY_IN_PROGRESS / IMAGE_VIEWER_VERIFIED status
+     * must be cleared because the scene image is already verified on disk and the saver is done.
+     */
+    static boolean shouldClearStaleRecoveryStatus(
+        int currentScene,
+        int verifiedImagesCount,
+        boolean prevSceneFileVerified,
+        String lastStage,
+        boolean saverRunning
+    ) {
+        if (saverRunning || currentScene <= 0) return false;
+        boolean currentOrPrevVerified = verifiedImagesCount >= currentScene
+            || (currentScene > 1 && verifiedImagesCount >= currentScene - 1 && prevSceneFileVerified);
+        if (!currentOrPrevVerified) return false;
+        return REASON_IMAGE_RECOVERY_IN_PROGRESS.equals(lastStage)
+            || EVENT_IMAGE_VIEWER_VERIFIED.equals(lastStage)
+            || EVENT_IMAGE_SHA256_VERIFIED.equals(lastStage)
+            || WhatsAppCloneSceneAssist.STAGE_IMAGE_VERIFIED.equals(lastStage)
+            || WhatsAppCloneSceneAssist.STAGE_IMAGE_DOWNLOADED.equals(lastStage)
+            || "VIEWER_VERIFIED".equals(lastStage)
+            || "FILE_VERIFIED".equals(lastStage)
+            || "SCENE_COMPLETED".equals(lastStage);
+    }
+
+    /**
+     * V1552 strict single-Back policy: press Back AT MOST ONCE strictly when a verified saved image
+     * is sitting in the fullscreen viewer (NEVER when the Meta AI chat composer is already visible).
+     */
+    static boolean shouldAutoPressBackFromViewer(
+        boolean sceneFileVerified,
+        boolean viewerVisible,
+        boolean chatComposerVisible,
+        int backAttemptsDone,
+        int maxBackAttempts
+    ) {
+        return sceneFileVerified
+            && viewerVisible
+            && !chatComposerVisible
+            && backAttemptsDone >= 0
+            && backAttemptsDone < Math.max(0, maxBackAttempts);
+    }
+
+    /**
+     * V1552 strict continuation gate: advance to next scene ONLY after the saved file is verified,
+     * the fullscreen viewer is closed, and the genuine Meta AI chat + composer are visible again.
+     */
+    static boolean shouldContinueToNextScene(
+        int savedScene,
+        int totalScenes,
+        int verifiedCount,
+        boolean savedFileVerified,
+        boolean viewerClosed,
+        boolean chatComposerVerified,
+        boolean cancelled
+    ) {
+        return !cancelled
+            && savedScene > 0
+            && totalScenes > savedScene
+            && verifiedCount >= savedScene
+            && savedFileVerified
+            && viewerClosed
+            && chatComposerVerified;
     }
 
     /** True if a node looks like a WhatsApp Meta AI generated-image card (generic View, ImageView, or media container). */

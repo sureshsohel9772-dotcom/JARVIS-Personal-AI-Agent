@@ -412,7 +412,15 @@ public class MetaAiStepAutomation {
                 String currentPromptHash = WhatsAppComposerVerifier.shortSha256(prompts.get(nextPromptIndex));
                 String effectiveCheckpoint = WhatsAppCloneImageRecovery.resolveEffectiveCheckpoint(
                     currentSceneNumber, currentPromptHash, reportedVerified, refreshedArtifacts, stage);
-                boolean activeRecovery = r.active && WhatsAppCloneImageRecovery.isActiveRecoveryStage(stage)
+                boolean sceneAlreadyVerified = reportedVerified >= currentSceneNumber;
+                boolean prevFileOk = currentSceneNumber <= 1 || refreshedSummary.verifiedCount >= currentSceneNumber - 1;
+                boolean staleRecoveryCleared = sceneAlreadyVerified
+                    || WhatsAppCloneImageRecovery.shouldClearStaleRecoveryStatus(
+                        currentSceneNumber, reportedVerified, prevFileOk, stage, r.active);
+                boolean activeRecovery = r.active
+                    && !sceneAlreadyVerified
+                    && !WhatsAppCloneImageRecovery.isCompletedRecoveryStage(stage)
+                    && WhatsAppCloneImageRecovery.isActiveRecoveryStage(stage)
                     && r.failureReason.isEmpty() && !r.profileRestricted;
                 boolean stuckInJarvis = !r.foregroundPackage.isEmpty()
                     && UiCheckHelper.isWrongForegroundForMetaAi(r.foregroundPackage)
@@ -434,6 +442,8 @@ public class MetaAiStepAutomation {
                     reason = WhatsAppCloneLauncher.REASON_STAYED_BACKGROUND;
                 } else if (activeRecovery) {
                     reason = WhatsAppCloneImageRecovery.REASON_IMAGE_RECOVERY_IN_PROGRESS;
+                } else if (staleRecoveryCleared) {
+                    reason = "NEXT_SCENE_READY";
                 } else if (postLaunchPending) {
                     reason = WhatsAppCloneChatNavigator.REASON_CHAT_DISCOVERY_PENDING;
                 } else {

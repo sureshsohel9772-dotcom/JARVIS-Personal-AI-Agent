@@ -72,6 +72,7 @@ jobs:
             --tests "com.jarvis.ai.WhatsAppCloneV1545ChatsNavigationTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1546BadgeVerificationTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1547BadgeCoordsAndHandoffTest" \
+            --tests "com.jarvis.ai.WhatsAppCloneV1548ImageRecoveryAndTapTest" \
             --no-daemon --stacktrace
           python3 -c '
           import glob, sys, xml.etree.ElementTree as ET
@@ -91,6 +92,7 @@ jobs:
               "WhatsAppCloneV1545ChatsNavigationTest",
               "WhatsAppCloneV1546BadgeVerificationTest",
               "WhatsAppCloneV1547BadgeCoordsAndHandoffTest",
+              "WhatsAppCloneV1548ImageRecoveryAndTapTest",
           ]
           found = {}
           for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):
@@ -114,9 +116,9 @@ jobs:
 
       - name: Build Debug APK with increasing version code
         run: |
-          # Keep CI version codes strictly >= 1547 (V1547 baseline) and monotonically increasing.
+          # Keep CI version codes strictly >= 1548 (V1548 baseline) and monotonically increasing.
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1547 ]; then VERSION_CODE=1547; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1548 ]; then VERSION_CODE=1548; else VERSION_CODE="$RUN_CODE"; fi
           echo "Using VERSION_CODE=$VERSION_CODE"
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
@@ -153,7 +155,7 @@ jobs:
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1547 ]; then VERSION_CODE=1547; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1548 ]; then VERSION_CODE=1548; else VERSION_CODE="$RUN_CODE"; fi
           ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"

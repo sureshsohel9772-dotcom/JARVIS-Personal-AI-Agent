@@ -1004,31 +1004,35 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     // Only the artwork located after the exact submitted prompt may be
-    // tapped, and only once after matching two live frames.
+    // tapped, and only once after verification of the live WhatsApp Meta AI chat.
     boolean tapCloneChatArtwork(int windowId,int x,int y,int width,int height,long captured,
                                 String projectId,int scene){
         CountDownLatch latch=new CountDownLatch(1);
         AtomicBoolean clicked=new AtomicBoolean(false),expired=new AtomicBoolean(false);
         getMainHandler().post(()->{
             long age=android.os.SystemClock.elapsedRealtime()-captured;
-            if(expired.get()||age<0||age>2500||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene)
+            if(expired.get()||age<0||age>4500L||!WhatsAppCloneSceneAssist.canAct(this,projectId,scene)
                 ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
                 ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)){latch.countDown();return;}
             try{
                 android.util.DisplayMetrics m=new android.util.DisplayMetrics();
                 WindowManager wm=(WindowManager)getSystemService(Context.WINDOW_SERVICE);
-                if(wm==null){latch.countDown();return;}wm.getDefaultDisplay().getRealMetrics(m);
-                if(m.widthPixels!=width||m.heightPixels!=height||x<=0||y<=0||x>=width||y>=height){latch.countDown();return;}
-                Path path=new Path();path.moveTo(x,y);
+                if(wm==null){latch.countDown();return;}
+                wm.getDefaultDisplay().getRealMetrics(m);
+                if(m.widthPixels<=0||m.heightPixels<=0||width<=0||height<=0){latch.countDown();return;}
+                int tx = (m.widthPixels == width && m.heightPixels == height) ? x : Math.round(x * (m.widthPixels / (float) width));
+                int ty = (m.widthPixels == width && m.heightPixels == height) ? y : Math.round(y * (m.heightPixels / (float) height));
+                if(tx<=0||ty<=0||tx>=m.widthPixels||ty>=m.heightPixels){latch.countDown();return;}
+                Path path=new Path();path.moveTo(tx,ty);
                 boolean sent=dispatchGesture(new GestureDescription.Builder().addStroke(
-                    new GestureDescription.StrokeDescription(path,0,60)).build(),new GestureResultCallback(){
+                    new GestureDescription.StrokeDescription(path,0,70)).build(),new GestureResultCallback(){
                         @Override public void onCompleted(GestureDescription g){clicked.set(true);latch.countDown();}
                         @Override public void onCancelled(GestureDescription g){latch.countDown();}
                     },getMainHandler());
                 if(!sent)latch.countDown();
             }catch(RuntimeException e){latch.countDown();}
         });
-        try{boolean ok=latch.await(2000,TimeUnit.MILLISECONDS)&&clicked.get();expired.set(true);return ok;}
+        try{boolean ok=latch.await(2500L,TimeUnit.MILLISECONDS)&&clicked.get();expired.set(true);return ok;}
         catch(InterruptedException e){expired.set(true);Thread.currentThread().interrupt();return false;}
     }
 
@@ -1359,24 +1363,166 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
-    // Return only from the just-saved, visually matched Meta AI viewer;
+    // Return only from the just-saved, visually or accessibility-verified Meta AI viewer;
     // never navigate any chat list or open any other chat.
     boolean returnFromCloneVerifiedViewer(String projectId,int nextScene,WhatsAppCloneChatVision.Candidate expected)
         throws InterruptedException {
         if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)||expected==null)return false;
         int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
         if(window<0)return false;
-        Bitmap b=captureEphemeralScreen();
-        if(b==null)return false;
-        boolean verified;
-        try{
-            verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
-                &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
-                &&expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0);
-        }finally{b.recycle();}
+        WhatsAppCloneChatNavigator.ViewerControlPlan plan = WhatsAppCloneChatNavigator.inspectLiveViewer(this, window);
+        boolean accessibilityViewer = plan.strategy == WhatsAppCloneChatNavigator.ViewerControlStrategy.DIRECT_DOWNLOAD_NODE
+            || plan.strategy == WhatsAppCloneChatNavigator.ViewerControlStrategy.OVERFLOW_SAVE_NODE
+            || plan.closeNode != null;
+        boolean verified = false;
+        if (accessibilityViewer) {
+            verified = true;
+        } else {
+            Bitmap b=captureEphemeralScreen();
+            if(b==null)return false;
+            try{
+                verified=WhatsAppViewerDownloadDetector.find(b::getPixel,b.getWidth(),b.getHeight())!=null
+                    &&(WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,window)||WhatsAppCloneHeaderOcr.matches(b))
+                    &&(!expected.hasFingerprints()||expected.matches(WhatsAppCloneVisualSaver.Fingerprint.fromViewer(b),12.0));
+            }finally{b.recycle();}
+        }
         if(!verified||!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene)
             ||WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this)!=window)return false;
         return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
+    /**
+     * V1548: Clicks a verified Download / Save / Overflow -> Save control inside an open
+     * WhatsApp Clone fullscreen image viewer using fresh AccessibilityNodeInfo lookup.
+     */
+    boolean performCloneViewerDownloadClick(int windowId, String projectId, int scene) {
+        if (!WhatsAppCloneVisualSaver.canAct(this, projectId, scene)) return false;
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return false;
+        try {
+            if (root.getWindowId() != windowId) return false;
+            Rect wb = new Rect();
+            root.getBoundsInScreen(wb);
+            int topZone = wb.top + Math.round(wb.height() * 0.22f);
+            // Pass 1: direct Download/Save button or already-open overflow Save menu item.
+            AccessibilityNodeInfo direct = findViewerActionNode(root, topZone, wb.top + Math.round(wb.height() * 0.65f), false);
+            if (direct != null) {
+                try {
+                    if (direct.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                    Rect db = new Rect();
+                    direct.getBoundsInScreen(db);
+                    if (!db.isEmpty()) {
+                        return tapCloneViewerDownload(windowId, db.centerX(), db.centerY(),
+                            wb.width(), wb.height(), android.os.SystemClock.elapsedRealtime(), projectId, scene);
+                    }
+                } finally {
+                    safeRecycle(direct);
+                }
+            }
+            // Pass 2: Overflow menu (three dots) -> wait briefly -> click Save menu item.
+            AccessibilityNodeInfo overflow = findViewerActionNode(root, topZone, topZone, true);
+            if (overflow != null) {
+                boolean opened = false;
+                try {
+                    opened = overflow.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    if (!opened) {
+                        Rect ob = new Rect();
+                        overflow.getBoundsInScreen(ob);
+                        if (!ob.isEmpty()) {
+                            opened = tapCloneViewerDownload(windowId, ob.centerX(), ob.centerY(),
+                                wb.width(), wb.height(), android.os.SystemClock.elapsedRealtime(), projectId, scene);
+                        }
+                    }
+                } finally {
+                    safeRecycle(overflow);
+                }
+                if (opened) {
+                    try { Thread.sleep(550L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+                    AccessibilityNodeInfo menuRoot = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+                    if (menuRoot != null) {
+                        try {
+                            Rect mb = new Rect();
+                            menuRoot.getBoundsInScreen(mb);
+                            AccessibilityNodeInfo saveItem = findViewerActionNode(
+                                menuRoot, mb.top + Math.round(mb.height() * 0.22f),
+                                mb.top + Math.round(mb.height() * 0.70f), false);
+                            if (saveItem != null) {
+                                try {
+                                    if (saveItem.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                                    Rect sb = new Rect();
+                                    saveItem.getBoundsInScreen(sb);
+                                    if (!sb.isEmpty()) {
+                                        return tapCloneViewerDownload(windowId, sb.centerX(), sb.centerY(),
+                                            mb.width(), mb.height(), android.os.SystemClock.elapsedRealtime(), projectId, scene);
+                                    }
+                                } finally {
+                                    safeRecycle(saveItem);
+                                }
+                            }
+                        } finally {
+                            safeRecycle(menuRoot);
+                        }
+                    }
+                }
+            }
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
+    }
+
+    private static AccessibilityNodeInfo findViewerActionNode(
+        AccessibilityNodeInfo root, int topZone, int saveMaxBottom, boolean overflowOnly
+    ) {
+        if (root == null) return null;
+        java.util.ArrayDeque<AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+        q.add(AccessibilityNodeInfo.obtain(root));
+        int visited = 0;
+        try {
+            while (!q.isEmpty() && visited++ < 420) {
+                AccessibilityNodeInfo n = q.removeFirst();
+                try {
+                    if (n.isVisibleToUser() && n.isEnabled() && !n.isEditable()) {
+                        Rect b = new Rect();
+                        n.getBoundsInScreen(b);
+                        String idLow = n.getViewIdResourceName() != null ? n.getViewIdResourceName().toLowerCase(java.util.Locale.ROOT) : "";
+                        String txtLow = n.getText() != null ? n.getText().toString().replaceAll("\\s+", " ").trim().toLowerCase(java.util.Locale.ROOT) : "";
+                        String descLow = n.getContentDescription() != null ? n.getContentDescription().toString().replaceAll("\\s+", " ").trim().toLowerCase(java.util.Locale.ROOT) : "";
+                        boolean match = overflowOnly
+                            ? (b.bottom <= topZone && WhatsAppCloneChatNavigator.isOverflowMenuNode(idLow, txtLow, descLow))
+                            : ((b.bottom <= topZone && WhatsAppCloneChatNavigator.isDirectDownloadNode(idLow, txtLow, descLow))
+                                || (b.bottom <= saveMaxBottom && WhatsAppCloneChatNavigator.isOverflowSaveLabel(txtLow.isEmpty() ? descLow : txtLow)));
+                        if (match) {
+                            AccessibilityNodeInfo clickTarget = n.isClickable() ? AccessibilityNodeInfo.obtain(n) : null;
+                            if (clickTarget == null) {
+                                AccessibilityNodeInfo p = n.getParent();
+                                for (int d = 0; d < 3 && p != null; d++) {
+                                    if (p.isClickable() && p.isEnabled() && !p.isScrollable()) {
+                                        clickTarget = p;
+                                        p = null;
+                                        break;
+                                    }
+                                    AccessibilityNodeInfo next = p.getParent();
+                                    safeRecycle(p);
+                                    p = next;
+                                }
+                                safeRecycle(p);
+                            }
+                            return clickTarget != null ? clickTarget : AccessibilityNodeInfo.obtain(n);
+                        }
+                    }
+                    for (int i = 0; i < n.getChildCount() && q.size() < 420 - visited; i++) {
+                        AccessibilityNodeInfo ch = n.getChild(i);
+                        if (ch != null) q.addLast(ch);
+                    }
+                } finally {
+                    safeRecycle(n);
+                }
+            }
+        } finally {
+            while (!q.isEmpty()) safeRecycle(q.removeFirst());
+        }
+        return null;
     }
 
     Bitmap captureCloneViewerScreen(int windowId) {

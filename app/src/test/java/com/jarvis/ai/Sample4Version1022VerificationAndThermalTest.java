@@ -285,7 +285,7 @@ public class Sample4Version1022VerificationAndThermalTest {
         // Version, dashboard sync, V1021 render-part reuse compatibility, and selective recovery hooks.
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1547, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals(1548, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
         assertTrue(JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
         assertEquals(1024, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1024_1806000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1024_1806000000000.mp4"));

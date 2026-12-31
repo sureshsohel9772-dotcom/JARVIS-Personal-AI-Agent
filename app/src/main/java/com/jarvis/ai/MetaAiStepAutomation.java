@@ -409,11 +409,16 @@ public class MetaAiStepAutomation {
                 }
 
                 String stage = !r.stage.isEmpty() ? r.stage : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
+                String currentPromptHash = WhatsAppComposerVerifier.shortSha256(prompts.get(nextPromptIndex));
+                String effectiveCheckpoint = WhatsAppCloneImageRecovery.resolveEffectiveCheckpoint(
+                    currentSceneNumber, currentPromptHash, reportedVerified, refreshedArtifacts, stage);
+                boolean activeRecovery = r.active && WhatsAppCloneImageRecovery.isActiveRecoveryStage(stage)
+                    && r.failureReason.isEmpty() && !r.profileRestricted;
                 boolean stuckInJarvis = !r.foregroundPackage.isEmpty()
                     && UiCheckHelper.isWrongForegroundForMetaAi(r.foregroundPackage)
                     && !r.foregroundVerified;
-                // Never treat WHATSAPP_CLONE_AUTO_ACTIVE as a terminal waiting state if JARVIS stays foreground
-                // OR right after foreground verification while Chats discovery / composer handling is in progress.
+                // Never treat WHATSAPP_CLONE_AUTO_ACTIVE as a terminal waiting error if JARVIS stays foreground,
+                // right after foreground verification, OR while automatic image recovery is actively progressing.
                 boolean postLaunchPending = r.foregroundVerified
                     && (WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE.equals(stage)
                         || WhatsAppCloneLauncher.EVENT_FOREGROUND_VERIFIED.equals(stage)
@@ -427,6 +432,8 @@ public class MetaAiStepAutomation {
                     reason = WhatsAppCloneLauncher.REASON_PROFILE_RESTRICTED;
                 } else if (stuckInJarvis) {
                     reason = WhatsAppCloneLauncher.REASON_STAYED_BACKGROUND;
+                } else if (activeRecovery) {
+                    reason = WhatsAppCloneImageRecovery.REASON_IMAGE_RECOVERY_IN_PROGRESS;
                 } else if (postLaunchPending) {
                     reason = WhatsAppCloneChatNavigator.REASON_CHAT_DISCOVERY_PENDING;
                 } else {
@@ -455,6 +462,7 @@ public class MetaAiStepAutomation {
                 diag.lastSuccessfulUiTransition = combinedTrace;
                 diag.selectionEvidence = r.sendBounds;
                 String nextActionText = stage
+                    + " · ckpt=" + effectiveCheckpoint
                     + (r.resolvedPackage.isEmpty() ? "" : " · pkg=" + r.resolvedPackage)
                     + (r.foregroundPackage.isEmpty() ? "" : " · fg=" + r.foregroundPackage)
                     + (r.retryCount > 0 ? " · retry=" + r.retryCount : "")
@@ -464,18 +472,18 @@ public class MetaAiStepAutomation {
                     + (combinedTrace.isEmpty() ? "" : " · trace=" + combinedTrace);
                 boolean genuinelyActive = r.active && !stuckInJarvis && !r.profileRestricted && r.failureReason.isEmpty();
                 String statusLabel = r.status.isEmpty()
-                    ? (stuckInJarvis ? "LAUNCH_NOT_VERIFIED" : "WAITING_CHAT")
+                    ? (stuckInJarvis ? "LAUNCH_NOT_VERIFIED" : (activeRecovery ? "IMAGE_RECOVERY_ACTIVE" : "WAITING_CHAT"))
                     : r.status;
                 int reportedScene = Math.min(prompts.size(), Math.max(currentSceneNumber, refreshedSummary.verifiedCount + 1));
                 emitDiag(diagnosticsListener, diag,
                     reportedScene,
-                    CHECKPOINT_PROMPT_PENDING,
+                    effectiveCheckpoint,
                     stage, statusLabel,
                     genuinelyActive ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
-                    reportedVerified, reason, nextActionText);
+                    reportedVerified, activeRecovery ? "NONE" : reason, nextActionText);
                 return StepOutcome.waitingUser(
                     "WhatsApp Meta AI Auto · Scene " + currentSceneNumber + "/" + prompts.size()
-                        + " [" + stage + "]: " + detail,
+                        + " [" + stage + " | " + effectiveCheckpoint + "]: " + detail,
                     reason,
                     nextActionText
                 );

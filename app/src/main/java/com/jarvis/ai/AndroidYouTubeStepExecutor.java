@@ -125,9 +125,9 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     launchFailure = "ACCESSIBILITY_SERVICE_UNAVAILABLE";
                     launchDetail = "Accessibility Service unavailable or another Clone session is actively running. Enable JARVIS Accessibility and press Resume.";
                 } else {
-                    // V1545: Do not stop at mere foregroundVerified; keep observing post-launch
-                    // chat discovery -> Meta AI row click -> welcome/chat -> composer -> Send/error.
-                    long waitEnd = System.currentTimeMillis() + 10000L;
+                    // V1548: Keep observing through automatic image recovery, card tap, viewer verify,
+                    // download, and SHA-256 verification — do NOT break prematurely on SEND_SUBMISSION_VERIFIED!
+                    long waitEnd = System.currentTimeMillis() + 25000L;
                     while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
                         JSONObject cur = WhatsAppCloneSceneAssist.result();
                         String curStage = cur != null ? cur.optString("stage", "") : "";
@@ -137,11 +137,12 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                             || !curErr.isEmpty()
                             || WhatsAppCloneLauncher.EVENT_LAUNCH_FAILED.equals(curStage)
                             || WhatsAppCloneLauncher.EVENT_PROFILE_RESTRICTED.equals(curStage)
-                            || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(curStage)
-                            || WhatsAppCloneSceneAssist.STAGE_SEND_GESTURE_COMPLETED.equals(curStage)
-                            || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(curStage)
                             || WhatsAppCloneSceneAssist.STAGE_MANUAL_SEND_HANDOFF.equals(curStage)
-                            || "ALL_IMAGES_VERIFIED".equals(curStage)) {
+                            || "ALL_IMAGES_VERIFIED".equals(curStage)
+                            || "NEW_IMAGE_NOT_OPENED".equals(curStage)
+                            || "SEND_SUBMISSION_NOT_VERIFIED".equals(curStage)
+                            || WhatsAppCloneImageRecovery.REASON_IMAGE_VIEWER_NOT_OPENED.equals(curStage)
+                            || WhatsAppCloneImageRecovery.REASON_IMAGE_TAP_FAILED.equals(curStage)) {
                             break;
                         }
                         try {
@@ -194,6 +195,18 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     detail = detail + " [badgeMethod=" + bMethod
                         + ",failCond=" + fCond
                         + ",capture=" + capStatus + "]";
+                }
+                String ckpt = res.optString("sceneCheckpoint", "");
+                int winId = res.optInt("windowId", -1);
+                String tapC = res.optString("tapCoords", "");
+                String imgB = res.optString("imageBounds", "");
+                long elMs = res.optLong("elapsedMs", 0L);
+                if (!ckpt.isEmpty() || winId >= 0 || !tapC.isEmpty() || !imgB.isEmpty()) {
+                    detail = detail + " [ckpt=" + ckpt
+                        + ",win=" + winId
+                        + (imgB.isEmpty() ? "" : ",img=" + imgB)
+                        + (tapC.isEmpty() ? "" : ",tap=" + tapC)
+                        + ",elapsed=" + elMs + "ms]";
                 }
             }
             StringBuilder trace = new StringBuilder();

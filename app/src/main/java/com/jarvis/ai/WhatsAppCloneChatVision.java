@@ -132,6 +132,7 @@ final class WhatsAppCloneChatVision {
     static final class Candidate{
         final Rect bounds;final List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints;
         Candidate(Rect bounds,List<WhatsAppCloneVisualSaver.Fingerprint> fingerprints){this.bounds=bounds;this.fingerprints=fingerprints;}
+        boolean hasFingerprints(){ return fingerprints != null && !fingerprints.isEmpty(); }
         boolean matches(WhatsAppCloneVisualSaver.Fingerprint other,double threshold){
             for(WhatsAppCloneVisualSaver.Fingerprint f:fingerprints)if(f.matches(other,threshold))return true;
             return false;
@@ -190,6 +191,197 @@ final class WhatsAppCloneChatVision {
         if(fps.isEmpty())return null;
         return new Candidate(new Rect(left,first,right,last+1),fps);
     }
+    /**
+     * V1548 screenshot-assisted image-card detector:
+     * - Maps accessibility bounds via Android 16 inset-safe {@code mapScreenBoundsToBitmap}.
+     * - Supports colorful, dark-mode, warm-toned, AND white-background 16:9 artwork (rejects solid/blank shimmers).
+     * - Supports cross-viewport recovery when {@code promptBottom <= 0} and {@code crossViewportAllowed} is true.
+     */
+    static Candidate findFlexible(
+        Bitmap b,
+        int promptBottom,
+        int composerTop,
+        List<Rect> nodes,
+        Rect windowBounds,
+        boolean crossViewportAllowed
+    ) {
+        if (b == null) return null;
+        int w = b.getWidth();
+        int h = b.getHeight();
+        int headerLimit = Math.round(h * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
+        int minY;
+        if (promptBottom > 0) {
+            int mappedPromptB = promptBottom;
+            if (windowBounds != null && !windowBounds.isEmpty()) {
+                WhatsAppMetaAiIdentityVerifier.MappedBounds mp =
+                    WhatsAppMetaAiIdentityVerifier.mapScreenBoundsToBitmap(
+                        0, Math.max(0, promptBottom - 10), Math.max(10, windowBounds.width()), promptBottom,
+                        windowBounds.left, windowBounds.top, windowBounds.right, windowBounds.bottom, w, h);
+                if (!mp.bounds.isEmpty()) mappedPromptB = mp.bounds.bottom;
+            }
+            minY = Math.max(mappedPromptB + 3, headerLimit);
+        } else if (crossViewportAllowed) {
+            minY = headerLimit;
+        } else {
+            return null;
+        }
+        int mappedComposerTop = composerTop > 0 ? composerTop : (h - Math.round(h * 0.08f));
+        if (composerTop > 0 && windowBounds != null && !windowBounds.isEmpty()) {
+            WhatsAppMetaAiIdentityVerifier.MappedBounds mc =
+                WhatsAppMetaAiIdentityVerifier.mapScreenBoundsToBitmap(
+                    0, composerTop, Math.max(10, windowBounds.width()), composerTop + 10,
+                    windowBounds.left, windowBounds.top, windowBounds.right, windowBounds.bottom, w, h);
+            if (!mc.bounds.isEmpty()) mappedComposerTop = mc.bounds.top;
+        }
+        int maxY = Math.min(mappedComposerTop - 3, h - w / 18);
+        if (maxY - minY < w * 0.18) return null;
+
+        List<Rect> good = new ArrayList<>();
+        if (nodes != null) {
+            for (Rect raw : nodes) {
+                if (raw == null || raw.isEmpty()) continue;
+                Rect r = raw;
+                if (windowBounds != null && !windowBounds.isEmpty()) {
+                    WhatsAppMetaAiIdentityVerifier.MappedBounds mr =
+                        WhatsAppMetaAiIdentityVerifier.mapScreenBoundsToBitmap(
+                            raw.left, raw.top, raw.right, raw.bottom,
+                            windowBounds.left, windowBounds.top, windowBounds.right, windowBounds.bottom, w, h);
+                    if (!mr.bounds.isEmpty()) {
+                        r = new Rect(mr.bounds.left, mr.bounds.top, mr.bounds.right, mr.bounds.bottom);
+                    }
+                }
+                if (r.top < minY - 12 || r.bottom > maxY + 12 || r.left < 0 || r.right > w) continue;
+                if (r.width() < w * 0.40 || r.height() < w * 0.14 || r.left > w * 0.30) continue;
+                double ar = r.width() / (double) Math.max(1, r.height());
+                if (ar < 1.24 || ar > 2.28) continue;
+                if (!hasVisualContent(b, r)) continue;
+                boolean duplicate = false;
+                for (Rect old : good) {
+                    if (Rect.intersects(old, r)) { duplicate = true; break; }
+                }
+                if (!duplicate) good.add(new Rect(r));
+            }
+        }
+        if (good.size() == 1) {
+            Rect r = good.get(0);
+            ArrayList<WhatsAppCloneVisualSaver.Fingerprint> fp = new ArrayList<>();
+            WhatsAppCloneVisualSaver.Fingerprint f = WhatsAppCloneVisualSaver.Fingerprint.fromImage(b, r.left, r.top, r.right, r.bottom);
+            if (f != null) fp.add(f);
+            return new Candidate(r, fp);
+        }
+        if (good.size() > 1) return null;
+
+        // First try strict blue-on-white artwork band detector for classic Sample 4 scenes.
+        Candidate legacy = find(b, promptBottom, mappedComposerTop, new ArrayList<>());
+        if (legacy != null) return legacy;
+
+        // Fallback: detect a single high-contrast non-background landscape card band between minY and maxY
+        // (supports vibrant/dark/warm generated images when accessibility exposes zero image nodes).
+        return findContrastArtworkBand(b, minY, maxY, w, h);
+    }
+
+    private static Candidate findContrastArtworkBand(Bitmap b, int minY, int maxY, int w, int h) {
+        int left = Math.round(w * 0.04f);
+        int right = Math.round(w * 0.86f);
+        // Sample background color along the far-right strip inside the chat column.
+        int bgSampleX = Math.min(w - 4, Math.round(w * 0.94f));
+        long sumR = 0, sumG = 0, sumB = 0;
+        int bgCount = 0;
+        int step = Math.max(2, w / 270);
+        for (int y = minY; y < maxY; y += step * 2) {
+            int c = b.getPixel(bgSampleX, y);
+            sumR += (c >> 16) & 255;
+            sumG += (c >> 8) & 255;
+            sumB += c & 255;
+            bgCount++;
+        }
+        if (bgCount < 4) return null;
+        int bgR = (int) (sumR / bgCount);
+        int bgG = (int) (sumG / bgCount);
+        int bgB = (int) (sumB / bgCount);
+
+        int bandStart = -1;
+        int bandEnd = -1;
+        int bandCount = 0;
+        int bestStart = -1;
+        int bestEnd = -1;
+        for (int y = minY; y < maxY; y += step) {
+            int diffPixels = 0;
+            int rowTotal = 0;
+            for (int x = left; x < right; x += step * 2) {
+                int c = b.getPixel(x, y);
+                int r = (c >> 16) & 255;
+                int g = (c >> 8) & 255;
+                int bl = c & 255;
+                int diff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(bl - bgB);
+                if (diff > 75) diffPixels++;
+                rowTotal++;
+            }
+            boolean isCardRow = rowTotal > 0 && diffPixels >= rowTotal * 0.55;
+            if (isCardRow) {
+                if (bandStart < 0) bandStart = y;
+                bandEnd = y;
+            } else if (bandStart >= 0 && y - bandEnd > step * 4) {
+                int bh = bandEnd - bandStart;
+                if (bh >= w * 0.30 && bh <= w * 0.62) {
+                    bandCount++;
+                    bestStart = bandStart;
+                    bestEnd = bandEnd;
+                }
+                bandStart = -1;
+            }
+        }
+        if (bandStart >= 0) {
+            int bh = bandEnd - bandStart;
+            if (bh >= w * 0.30 && bh <= w * 0.62) {
+                bandCount++;
+                bestStart = bandStart;
+                bestEnd = bandEnd;
+            }
+        }
+        if (bandCount != 1 || bestStart < 0 || bestEnd <= bestStart) return null;
+        Rect rect = new Rect(left, bestStart, right, bestEnd + 1);
+        double ar = rect.width() / (double) Math.max(1, rect.height());
+        if (ar < 1.24 || ar > 2.28 || !hasVisualContent(b, rect)) return null;
+        ArrayList<WhatsAppCloneVisualSaver.Fingerprint> fps = new ArrayList<>();
+        WhatsAppCloneVisualSaver.Fingerprint fp = WhatsAppCloneVisualSaver.Fingerprint.fromImage(b, rect.left, rect.top, rect.right, rect.bottom);
+        if (fp == null) return null;
+        fps.add(fp);
+        return new Candidate(rect, fps);
+    }
+
+    /** True if a rectangle contains genuine varied artwork pixels (not a flat/solid loading box). */
+    static boolean hasVisualContent(Bitmap b, Rect r) {
+        if (b == null || r == null || r.width() < 20 || r.height() < 20) return false;
+        int n = 0;
+        long sumLuma = 0;
+        long sumLumaSq = 0;
+        int colorSpread = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 24; x++) {
+                int px = Math.min(b.getWidth() - 1, Math.max(0, r.left + (int) ((x + 0.5) * r.width() / 24)));
+                int py = Math.min(b.getHeight() - 1, Math.max(0, r.top + (int) ((y + 0.5) * r.height() / 16)));
+                int c = b.getPixel(px, py);
+                int red = (c >> 16) & 255;
+                int green = (c >> 8) & 255;
+                int blue = c & 255;
+                int lum = (red * 299 + green * 587 + blue * 114) / 1000;
+                sumLuma += lum;
+                sumLumaSq += (long) lum * lum;
+                int maxC = Math.max(red, Math.max(green, blue));
+                int minC = Math.min(red, Math.min(green, blue));
+                if (maxC - minC >= 24) colorSpread++;
+                n++;
+            }
+        }
+        if (n < 16) return false;
+        double mean = sumLuma / (double) n;
+        double var = (sumLumaSq / (double) n) - (mean * mean);
+        double stdDev = Math.sqrt(Math.max(0.0, var));
+        // Accept any genuine illustration with luminance texture OR clear color variety.
+        return stdDev >= 14.0 || (stdDev >= 8.0 && colorSpread >= n * 0.12);
+    }
+
     private static boolean blueInk(int c){
         int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
         return r<220&&b>r+18&&b>=g-4&&b>60;

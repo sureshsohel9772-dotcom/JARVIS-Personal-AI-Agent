@@ -46,7 +46,7 @@ final class WhatsAppCloneImageRecovery {
     static final String KEY_LAST_RECOVERY_ERROR = "whatsappCloneLastRecoveryError";
     static final String KEY_ATTEMPT_SCENE = "whatsappCloneAutoSendScene";
 
-    static final int MAX_SCROLL_ATTEMPTS = 4;
+    static final int MAX_SCROLL_ATTEMPTS = 6;
     static final int MAX_TAP_ATTEMPTS_PER_CARD = 3;
     static final int MAX_DOWNLOAD_RETRIES = 2;
 
@@ -61,6 +61,27 @@ final class WhatsAppCloneImageRecovery {
     static final String EVENT_CHAT_RETURN_VERIFIED = "CHAT_RETURN_VERIFIED";
     static final String REASON_RETURN_CHAT_NOT_VERIFIED = "RETURN_CHAT_NOT_VERIFIED";
     static final int MAX_AUTO_BACK_ATTEMPTS = 1;
+
+    // Explicit V1553 keyboard dismiss, scroll-to-bottom FAB, partial-image & chat-recovery constants.
+    static final String EVENT_KEYBOARD_OPEN_DETECTED = "KEYBOARD_OPEN_DETECTED";
+    static final String EVENT_KEYBOARD_DISMISS_ATTEMPTED = "KEYBOARD_DISMISS_ATTEMPTED";
+    static final String EVENT_KEYBOARD_DISMISSED = "KEYBOARD_DISMISSED";
+    static final String EVENT_SCROLL_TO_BOTTOM_FOUND = "SCROLL_TO_BOTTOM_FOUND";
+    static final String EVENT_SCROLL_TO_BOTTOM_CLICKED = "SCROLL_TO_BOTTOM_CLICKED";
+    static final String EVENT_PARTIAL_IMAGE_DETECTED = "PARTIAL_IMAGE_DETECTED";
+    static final String EVENT_CHAT_RECOVERED_FROM_CHATS = "CHAT_RECOVERED_FROM_CHATS";
+    static final String REASON_KEYBOARD_DISMISS_FAILED = "KEYBOARD_DISMISS_FAILED";
+    static final int MAX_KEYBOARD_DISMISS_ATTEMPTS = 2;
+    static final int MAX_SCROLL_BOTTOM_CLICKS = 2;
+    static final int MAX_CHAT_RECOVERY_ATTEMPTS = 2;
+
+    enum RecoveryNavAction {
+        NONE,
+        DISMISS_KEYBOARD,
+        TAP_SCROLL_TO_BOTTOM,
+        SCROLL_FORWARD,
+        EXHAUSTED
+    }
 
     static final class FillSendDecision {
         final boolean allowed;
@@ -873,6 +894,230 @@ final class WhatsAppCloneImageRecovery {
         if (scrollAttemptsDone >= maxScrollAttempts) return ScrollDecision.EXHAUSTED;
         // Scroll forward (down toward latest message) to reveal newly generated image below the prompt.
         return ScrollDecision.SCROLL_FORWARD;
+    }
+
+    /**
+     * V1553: Computes the true unobstructed chat bottom edge accounting for both the composer
+     * and an open soft keyboard (TYPE_INPUT_METHOD).
+     */
+    static int effectiveViewportBottom(int composerTop, int imeTop, int winBottom) {
+        int bottom = winBottom > 0 ? winBottom : 0;
+        if (composerTop > 0 && (bottom <= 0 || composerTop < bottom)) {
+            bottom = composerTop;
+        }
+        if (imeTop > 0 && imeTop < Integer.MAX_VALUE && (bottom <= 0 || imeTop < bottom)) {
+            bottom = imeTop;
+        }
+        return bottom;
+    }
+
+    /**
+     * V1553: Strictly separates soft-keyboard dismissal from fullscreen viewer Back and chat exit.
+     * Returns true ONLY when the prompt is submitted, a real IME window is open, we are NOT inside
+     * the fullscreen viewer, the genuine Meta AI chat is foreground, and bounded attempts remain.
+     */
+    static boolean shouldDismissKeyboardSafely(
+        boolean submissionVerified,
+        boolean keyboardOpen,
+        boolean viewerVisible,
+        boolean genuineMetaAiChatVisible,
+        int dismissAttemptsDone,
+        int maxDismissAttempts
+    ) {
+        return submissionVerified
+            && keyboardOpen
+            && !viewerVisible
+            && genuineMetaAiChatVisible
+            && dismissAttemptsDone >= 0
+            && dismissAttemptsDone < Math.max(0, maxDismissAttempts);
+    }
+
+    /**
+     * V1553: Detects WhatsApp's floating double-down scroll-to-bottom button above the composer
+     * on the bottom-right side of the chat while strictly rejecting Send/Mic/Attach/Menu controls.
+     */
+    static boolean isScrollToBottomButtonNode(
+        CardNode n,
+        int winLeft,
+        int winTop,
+        int winRight,
+        int winBottom,
+        int composerTop
+    ) {
+        if (n == null || !n.visible || !n.enabled || n.editable || n.scrollable) return false;
+        int winW = winRight - winLeft;
+        int winH = winBottom - winTop;
+        if (winW <= 0 || winH <= 0) return false;
+        int w = n.width();
+        int h = n.height();
+        if (w < 28 || h < 28 || w > Math.round(winW * 0.18f) || h > Math.round(winW * 0.18f)) return false;
+        double ar = w / (double) Math.max(1, h);
+        if (ar < 0.55 || ar > 1.85) return false;
+        // Must sit on the right edge above the composer in the lower portion of the chat.
+        int effectiveBottom = composerTop > winTop ? composerTop : winBottom;
+        if (n.centerX() < winLeft + Math.round(winW * 0.74f)) return false;
+        if (n.top < winTop + Math.round(winH * 0.35f)) return false;
+        if (n.bottom > effectiveBottom + 24) return false;
+
+        String idLow = n.viewId.toLowerCase(Locale.ROOT);
+        String descLow = n.contentDesc.toLowerCase(Locale.ROOT).trim();
+        String txtLow = n.text.toLowerCase(Locale.ROOT).trim();
+
+        // Strictly reject Send, Voice/Mic, Attach, Camera, Emoji, Menu, Search, Back, Close buttons.
+        if (idLow.contains("send") || idLow.contains("voice") || idLow.contains("mic")
+            || idLow.contains("attach") || idLow.contains("camera") || idLow.contains("emoji")
+            || idLow.contains("search") || idLow.contains("menu") || idLow.contains("back")
+            || idLow.contains("close") || idLow.contains("header")) {
+            return false;
+        }
+        if (descLow.contains("send") || descLow.contains("voice") || descLow.contains("mic")
+            || descLow.contains("record") || descLow.contains("attach") || descLow.contains("camera")
+            || descLow.contains("emoji") || descLow.contains("search") || descLow.contains("menu")
+            || descLow.contains("back") || descLow.contains("close") || descLow.contains("forward")) {
+            return false;
+        }
+
+        boolean idMatched = idLow.endsWith(":id/scroll_bottom")
+            || idLow.endsWith(":id/scroll_to_bottom")
+            || idLow.endsWith(":id/scroll_down")
+            || idLow.endsWith(":id/fab_scroll")
+            || idLow.endsWith(":id/down_button")
+            || idLow.endsWith(":id/go_to_bottom")
+            || idLow.endsWith(":id/bottom_button")
+            || idLow.endsWith(":id/jump_to_bottom")
+            || idLow.contains("scroll_bottom")
+            || idLow.contains("scroll_to_bottom")
+            || idLow.contains("jump_to_bottom")
+            || idLow.contains("scroll_down");
+        boolean descMatched = descLow.equals("scroll to bottom")
+            || descLow.equals("scroll down")
+            || descLow.equals("go to bottom")
+            || descLow.equals("jump to bottom")
+            || descLow.equals("bottom")
+            || descLow.contains("scroll to bottom")
+            || descLow.contains("scroll down")
+            || descLow.contains("jump to bottom")
+            || descLow.contains("latest message")
+            || descLow.contains("down arrow")
+            || descLow.contains("नीचे जाएं")
+            || descLow.contains("सबसे नीचे");
+        // Ignore nodes carrying unrelated multi-word chat text.
+        if (!txtLow.isEmpty() && txtLow.length() > 4 && !descMatched && !idMatched) return false;
+        return idMatched || descMatched;
+    }
+
+    /**
+     * V1553: Detects a newly generated image card that sits below the current outgoing prompt
+     * but is partially occluded/clipped by the open keyboard or composer. Never matches old cards
+     * above {@code promptAnchorBottom} or future cards below {@code nextPromptTop}.
+     */
+    static boolean isPartiallyVisibleImageCard(
+        CardNode n,
+        int promptAnchorBottom,
+        int nextPromptTop,
+        int headerBottom,
+        int composerTop,
+        int imeTop,
+        int winW,
+        int winH
+    ) {
+        if (n == null || !n.visible || n.editable || n.scrollable || winW <= 0 || winH <= 0) return false;
+        if (n.width() < Math.round(winW * 0.40f) || n.height() < Math.round(winW * 0.14f)) return false;
+        if (n.height() > Math.round(winH * 0.62f)) return false;
+        if (n.top < headerBottom - 8) return false;
+        if (promptAnchorBottom > 0 && n.top < promptAnchorBottom - 16) return false;
+        if (nextPromptTop > 0 && n.bottom > nextPromptTop + 16) return false;
+
+        int effBottom = effectiveViewportBottom(composerTop, imeTop, winH);
+        if (effBottom <= 0) return false;
+        // Must actually be clipped at the bottom edge (below keyboard/composer) OR have < 70% height visible.
+        int visibleBottom = Math.min(n.bottom, effBottom);
+        int visibleTop = Math.max(n.top, headerBottom);
+        int visibleH = visibleBottom - visibleTop;
+        if (visibleH <= 0) return false;
+        boolean clippedByBottom = n.bottom > effBottom + 8;
+        boolean lessThan70PctVisible = visibleH < Math.round(n.height() * 0.70f);
+        if (!clippedByBottom && !lessThan70PctVisible) return false;
+
+        String idLow = n.viewId.toLowerCase(Locale.ROOT);
+        String clsLow = n.className.toLowerCase(Locale.ROOT);
+        String descLow = n.contentDesc.toLowerCase(Locale.ROOT);
+        String txtLow = n.text.toLowerCase(Locale.ROOT);
+        if (txtLow.length() > 80) return false;
+        if (idLow.contains("message_text") || idLow.contains("header") || idLow.contains("toolbar")
+            || idLow.contains("composer") || idLow.contains("entry") || idLow.contains("footer")) {
+            return false;
+        }
+        boolean mediaHint = idLow.contains("image") || idLow.contains("media") || idLow.contains("thumb")
+            || idLow.contains("photo") || idLow.contains("picture")
+            || clsLow.endsWith("imageview") || clsLow.endsWith("appcompatimageview") || clsLow.endsWith("draweeview")
+            || descLow.contains("image") || descLow.contains("photo") || descLow.contains("generated");
+        double ar = n.width() / (double) Math.max(1, n.height());
+        return mediaHint || ((n.clickable || n.clickableTargetIndex >= 0) && txtLow.isEmpty() && ar >= 1.24 && ar <= 2.28);
+    }
+
+    /**
+     * V1553 deterministic priority planner after verified prompt submission:
+     * 1. Stop if full verified image card is visible (tap it!) or viewer is already open.
+     * 2. Dismiss open soft keyboard safely FIRST so obstructed/partial images expand into view.
+     * 3. Click WhatsApp's visible double-down scroll-to-bottom button when safe and available.
+     * 4. Perform bounded ACTION_SCROLL_FORWARD downward toward the current generated image.
+     * 5. Report EXHAUSTED once all bounded recovery actions are consumed.
+     */
+    static RecoveryNavAction decidePostSendRecoveryAction(
+        boolean submissionVerified,
+        boolean keyboardOpen,
+        boolean viewerVisible,
+        boolean genuineMetaAiChatVisible,
+        boolean fullCardVisible,
+        boolean partialCardVisible,
+        boolean hasScrollToBottomButton,
+        boolean hasScrollableContainer,
+        int dismissAttemptsDone,
+        int maxDismissAttempts,
+        int scrollBottomClicksDone,
+        int maxScrollBottomClicks,
+        int scrollAttemptsDone,
+        int maxScrollAttempts
+    ) {
+        if (!submissionVerified || viewerVisible || !genuineMetaAiChatVisible || fullCardVisible) {
+            return RecoveryNavAction.NONE;
+        }
+        if (shouldDismissKeyboardSafely(true, keyboardOpen, false, true, dismissAttemptsDone, maxDismissAttempts)) {
+            return RecoveryNavAction.DISMISS_KEYBOARD;
+        }
+        if (hasScrollToBottomButton && scrollBottomClicksDone >= 0
+            && scrollBottomClicksDone < Math.max(0, maxScrollBottomClicks)) {
+            return RecoveryNavAction.TAP_SCROLL_TO_BOTTOM;
+        }
+        if (hasScrollableContainer && scrollAttemptsDone >= 0
+            && scrollAttemptsDone < Math.max(0, maxScrollAttempts)) {
+            return RecoveryNavAction.SCROLL_FORWARD;
+        }
+        if ((partialCardVisible || hasScrollToBottomButton || hasScrollableContainer)
+            && (scrollAttemptsDone >= maxScrollAttempts && scrollBottomClicksDone >= maxScrollBottomClicks)) {
+            return RecoveryNavAction.EXHAUSTED;
+        }
+        return RecoveryNavAction.NONE;
+    }
+
+    /**
+     * V1553: Safely reconciles CHAT_LEFT_FOREGROUND / RETURN_CHAT_NOT_VERIFIED when WhatsApp Clone
+     * briefly lands on its Chats screen — allows re-opening ONLY the verified Meta AI row without
+     * opening private/group chats or duplicating the already-submitted prompt.
+     */
+    static boolean shouldAttemptSafeMetaAiChatRecovery(
+        boolean outgoingOrPersisted,
+        boolean viewerVisible,
+        boolean onWhatsAppCloneChatsScreen,
+        int recoveryAttemptsDone,
+        int maxRecoveryAttempts
+    ) {
+        return outgoingOrPersisted
+            && !viewerVisible
+            && onWhatsAppCloneChatsScreen
+            && recoveryAttemptsDone >= 0
+            && recoveryAttemptsDone < Math.max(0, maxRecoveryAttempts);
     }
 
     /**

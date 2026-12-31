@@ -1370,9 +1370,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         throws InterruptedException {
         if(!WhatsAppCloneSceneAssist.canAct(this,projectId,nextScene))return false;
         int window=WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this);
-        if(window<0){
-            // Already back in chat — verify genuine Meta AI chat + composer without pressing Back!
-            return isGenuineMetaAiChatWithComposerVisible();
+        if (window < 0) {
+            // Already exiting viewer — allow brief transition settle to verify genuine Meta AI chat + composer without pressing Back!
+            return awaitReturnToMetaAiChat(projectId, nextScene, 2200L);
         }
         WhatsAppCloneChatNavigator.ViewerControlPlan plan = WhatsAppCloneChatNavigator.inspectLiveViewer(this, window);
         boolean accessibilityViewer = plan.strategy == WhatsAppCloneChatNavigator.ViewerControlStrategy.DIRECT_DOWNLOAD_NODE
@@ -1398,7 +1398,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
             backed = tapViewerCloseNodeOnce(window, plan.closeNode, projectId, nextScene);
         }
         if (!backed) return false;
-        return awaitReturnToMetaAiChat(projectId, nextScene, 4500L);
+        return awaitReturnToMetaAiChat(projectId, nextScene, 6500L);
     }
 
     /**
@@ -1417,7 +1417,130 @@ public class JarvisAccessibilityService extends AccessibilityService {
             backed = tapViewerCloseNodeOnce(viewerWin, plan.closeNode, projectId, scene);
         }
         if (!backed) return false;
-        return awaitReturnToMetaAiChat(projectId, scene, 4500L);
+        return awaitReturnToMetaAiChat(projectId, scene, 6500L);
+    }
+
+    /** V1553: Returns true when a real Android soft-keyboard (TYPE_INPUT_METHOD) window is open. */
+    boolean isCloneSoftKeyboardOpen() {
+        return isInputMethodWindowVisible(this);
+    }
+
+    /** V1553: Screen Y top edge of open soft keyboard, or Integer.MAX_VALUE when closed. */
+    int getCloneImeTopOnScreen() {
+        return inputMethodTopOnScreen();
+    }
+
+    /**
+     * V1553: Dismisses ONLY an open soft keyboard inside the verified Meta AI chat window.
+     * Strictly refuses to press Back when a fullscreen viewer is open, when no real IME window
+     * is visible, or when the foreground window is not the expected genuine Meta AI chat.
+     * Returns "DISMISSED", "NOT_OPEN", "VIEWER_ACTIVE", "CHAT_MISMATCH", "BACK_FAILED",
+     * "STILL_OPEN", or "CHAT_EXITED".
+     */
+    String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene)
+        throws InterruptedException {
+        if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
+        if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) >= 0) return "VIEWER_ACTIVE";
+        if (!isCloneSoftKeyboardOpen()) return "NOT_OPEN";
+        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_MISMATCH";
+
+        // Press Back AT MOST ONCE strictly to dismiss the visible IME window.
+        boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
+        if (!backed) return "BACK_FAILED";
+
+        long end = android.os.SystemClock.elapsedRealtime() + 2400L;
+        while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
+            Thread.sleep(220L);
+            if (!isCloneSoftKeyboardOpen()) {
+                // Allow layout settle after keyboard collapse and confirm the SAME Meta AI chat stayed active.
+                Thread.sleep(320L);
+                return isExpectedGenuineMetaAiChatForeground(expectedChatWindowId) ? "DISMISSED" : "CHAT_EXITED";
+            }
+        }
+        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
+        return isCloneSoftKeyboardOpen() ? "STILL_OPEN" : "DISMISSED";
+    }
+
+    /**
+     * V1553: Safe single gesture tap fallback for WhatsApp's visible double-down scroll-to-bottom
+     * button when Accessibility ACTION_CLICK is unsupported or returns false.
+     */
+    boolean tapCloneScrollToBottomButton(
+        int windowId,
+        int x,
+        int y,
+        int sourceWidth,
+        int sourceHeight,
+        String projectId,
+        int scene
+    ) {
+        if (x <= 0 || y <= 0 || sourceWidth <= 0 || sourceHeight <= 0) return false;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+        getMainHandler().post(() -> {
+            try {
+                if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+                    || !WhatsAppCloneSceneAssist.sameForeground(this, windowId)) {
+                    latch.countDown();
+                    return;
+                }
+                int imeTop = inputMethodTopOnScreen();
+                android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
+                android.view.Display disp = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+                android.graphics.Point sz = new android.graphics.Point();
+                if (disp != null) disp.getRealSize(sz);
+                int dispW = sz.x > 0 ? sz.x : sourceWidth;
+                int dispH = sz.y > 0 ? sz.y : sourceHeight;
+                float tapX = (x / (float) sourceWidth) * dispW;
+                float tapY = (y / (float) sourceHeight) * dispH;
+                if (tapX <= 0f || tapY <= 0f || tapX >= dispW || tapY >= dispH
+                    || (imeTop > 0 && imeTop < Integer.MAX_VALUE && tapY >= imeTop)) {
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(tapX, tapY);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 65))
+                    .build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        ok.set(true);
+                        latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) {
+                        latch.countDown();
+                    }
+                }, getMainHandler());
+                if (!dispatched) latch.countDown();
+            } catch (RuntimeException ignored) {
+                latch.countDown();
+            }
+        });
+        try {
+            return latch.await(2000L, TimeUnit.MILLISECONDS) && ok.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private boolean isExpectedGenuineMetaAiChatForeground(int expectedChatWindowId) {
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return false;
+        try {
+            if (expectedChatWindowId >= 0 && root.getWindowId() != expectedChatWindowId) return false;
+            Rect wb = new Rect();
+            root.getBoundsInScreen(wb);
+            if (wb.width() <= 0 || wb.height() <= 0) return false;
+            int topLimit = wb.top + Math.round(wb.height() * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
+            WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, topLimit);
+            return header.meta && !header.personalOrGroupConflict && !header.fakeTitleVariant;
+        } catch (RuntimeException ignored) {
+            return false;
+        } finally {
+            safeRecycle(root);
+        }
     }
 
     private boolean tapViewerCloseNodeOnce(
@@ -1487,7 +1610,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
             root.getBoundsInScreen(wb);
             if (wb.width() <= 0 || wb.height() <= 0) return false;
             int topLimit = wb.top + Math.round(wb.height() * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
-            int bottomStart = wb.top + Math.round(wb.height() * 0.45f);
+            // Allow composer lifted upward when the soft keyboard is still open (0.35f matches inspect()).
+            int bottomStart = wb.top + Math.round(wb.height() * 0.35f);
             WhatsAppCloneAccessProbe.Header header = WhatsAppCloneAccessProbe.inspectHeader(root, topLimit);
             if (!header.meta || header.personalOrGroupConflict || header.fakeTitleVariant) return false;
             List<WhatsAppCloneChatNavigator.NodeSnapshot> nodes = WhatsAppCloneChatNavigator.captureSnapshot(root);

@@ -300,10 +300,32 @@ final class WhatsAppCloneSceneAssist {
                         "Scene " + scene + " verified on disk. Pressing Back once to exit fullscreen viewer.", "", "", "");
                 }
                 if (!service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
-                    recordStage(WhatsAppCloneImageRecovery.REASON_RETURN_CHAT_NOT_VERIFIED, "RETURN_CHAT_NOT_VERIFIED", scene,
-                        WhatsAppCloneImageRecovery.REASON_RETURN_CHAT_NOT_VERIFIED,
-                        "Image saved and verified; unable to safely return from the same viewer to Meta AI chat. Open official chat and press Resume.", "", "", "");
-                    return;
+                    // V1553: Reconcile RETURN_CHAT_NOT_VERIFIED if viewer exited directly onto the WhatsApp Clone Chats screen.
+                    boolean recoveredFromChats = false;
+                    if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) < 0) {
+                        String navRes = WhatsAppCloneChatNavigator.tryOpenMetaAiFromChatsScreen(
+                            service, projectId, next.scene,
+                            (ev, detail) -> {
+                                touchHeartbeat();
+                                recordStage(ev, ev, next.scene, "", detail, "", "", "");
+                            });
+                        if ("ROW_CLICKED".equals(navRes)) {
+                            awaitUiTransition(950L);
+                            if (service.returnFromCloneVerifiedViewer(projectId, next.scene, saved[0])) {
+                                recoveredFromChats = true;
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_CHAT_RECOVERED_FROM_CHATS,
+                                    "CHAT_RECOVERED_FROM_CHATS", scene, "",
+                                    "Recovered verified Meta AI chat from Chats list after exiting Scene " + scene + " viewer.",
+                                    "", "", "");
+                            }
+                        }
+                    }
+                    if (!recoveredFromChats) {
+                        recordStage(WhatsAppCloneImageRecovery.REASON_RETURN_CHAT_NOT_VERIFIED, "RETURN_CHAT_NOT_VERIFIED", scene,
+                            WhatsAppCloneImageRecovery.REASON_RETURN_CHAT_NOT_VERIFIED,
+                            "Image saved and verified; unable to safely return from the same viewer to Meta AI chat. Open official chat and press Resume.", "", "", "");
+                        return;
+                    }
                 }
                 recordStage(WhatsAppCloneImageRecovery.EVENT_CHAT_RETURN_VERIFIED, "CHAT_RETURN_VERIFIED", scene, "",
                     "Genuine Meta AI chat and composer confirmed after exiting Scene " + scene + " viewer.", "", "", "");
@@ -1100,15 +1122,21 @@ final class WhatsAppCloneSceneAssist {
         }
         } // end if (!skipStage2Submission)
 
-        // Stage 3 (V1548): Complete automatic image recovery state machine:
-        // PROMPT_SUBMISSION_VERIFIED -> IMAGE_SEARCH -> IMAGE_CARD_VERIFIED -> IMAGE_TAP
-        // -> VIEWER_VERIFIED -> DOWNLOAD -> FILE_VERIFIED -> SCENE_COMPLETED -> NEXT_SCENE.
-        deadline = SystemClock.elapsedRealtime() + (manualSendHandoffActive ? 180000L : 120000L);
+        // Stage 3 (V1548-V1553): Complete automatic image recovery state machine:
+        // PROMPT_SUBMISSION_VERIFIED -> KEYBOARD_DISMISS (safe) -> SCROLL_TO_BOTTOM / SCROLL_FORWARD
+        // -> IMAGE_SEARCH -> IMAGE_CARD_VERIFIED -> IMAGE_TAP -> VIEWER_VERIFIED -> DOWNLOAD
+        // -> FILE_VERIFIED -> SCENE_COMPLETED -> NEXT_SCENE.
+        deadline = SystemClock.elapsedRealtime() + (manualSendHandoffActive ? 180000L : 150000L);
         boolean outgoing = alreadyOutgoing;
         boolean recoveryStartedEmitted = false;
         boolean anchorVerifiedEmitted = false;
+        boolean keyboardOpenLogged = false;
+        boolean partialImageLogged = false;
+        int keyboardDismissAttempts = 0;
+        int scrollBottomClicks = 0;
         int scrollAttempts = 0;
         int tapAttempts = 0;
+        int chatRecoveryAttempts = 0;
         int lastPromptBottomSeen = 0;
         long missingSince = 0L;
         String lastCardDiag = "";
@@ -1127,13 +1155,26 @@ final class WhatsAppCloneSceneAssist {
 
         while (canAct(service, projectId, scene) && SystemClock.elapsedRealtime() < deadline) {
             touchHeartbeat();
-            try (Chat c = inspect(service, prompt)) {
+            // V1553: Pass prevPrompt and nextPrompt so long collapsed outgoing prompts (70-139 char prefix)
+            // still anchor accurately without colliding with neighboring scenes!
+            try (Chat c = inspect(service, prompt, prevPrompt, nextPrompt)) {
                 if (c != null) {
                     if (c.window != window) {
-                        recordStage("CHAT_CHANGED", "CHAT_CHANGED", scene, "CHAT_WINDOW_CHANGED",
-                            "Chat window changed (expected=" + window + ", actual=" + c.window + "). No further action.",
-                            sendBoundsStr, sendMethod, gestureStatus);
-                        return;
+                        if (chatRecoveryAttempts > 0 && c.header != null && c.header.meta
+                            && !c.header.personalOrGroupConflict && !c.header.fakeTitleVariant) {
+                            // Re-entered the verified Meta AI chat window after safe Chats-list recovery.
+                            window = c.window;
+                            lastWindowId = c.window;
+                            recordStage(WhatsAppCloneImageRecovery.EVENT_CHAT_RECOVERED_FROM_CHATS,
+                                "CHAT_RECOVERED_FROM_CHATS", scene, "",
+                                "Verified Meta AI chat re-attached cleanly on window=" + window + " without resending Scene " + scene + ".",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                        } else {
+                            recordStage("CHAT_CHANGED", "CHAT_CHANGED", scene, "CHAT_WINDOW_CHANGED",
+                                "Chat window changed (expected=" + window + ", actual=" + c.window + "). No further action.",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            return;
+                        }
                     }
                     missingSince = 0L;
                     lastWindowId = c.window;
@@ -1170,12 +1211,54 @@ final class WhatsAppCloneSceneAssist {
                         }
                     }
                     if (outgoing && !c.ambiguous) {
+                        if (c.keyboardOpen && !keyboardOpenLogged) {
+                            keyboardOpenLogged = true;
+                            recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED, "IMAGE_SEARCH", scene, "",
+                                "Soft keyboard remains open after Scene " + scene + " submission (imeTop=" + c.imeTop
+                                    + ", composerTop=" + c.composerTop() + ", win=" + c.window + ").",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                        }
+
+                        // V1553: Safely dismiss ONLY the open soft keyboard BEFORE trying to tap a partially obstructed image.
+                        if (WhatsAppCloneImageRecovery.shouldDismissKeyboardSafely(
+                            outgoing, c.keyboardOpen, false, true,
+                            keyboardDismissAttempts, WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS)) {
+                            keyboardDismissAttempts++;
+                            recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED, "IMAGE_SEARCH", scene, "",
+                                "Dismissing open soft keyboard safely inside verified Meta AI chat ("
+                                    + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
+                                    + ", imeTop=" + c.imeTop + ", win=" + c.window + ").",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene);
+                            if ("DISMISSED".equals(kbRes)) {
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED, "IMAGE_SEARCH", scene, "",
+                                    "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                Thread.sleep(550L);
+                                continue;
+                            } else if ("CHAT_EXITED".equals(kbRes)) {
+                                recordStage("CHAT_RECOVERY_PENDING", "IMAGE_SEARCH", scene, "",
+                                    "Keyboard dismiss left chat window; attempting safe verified Meta AI row recovery without resending.",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                missingSince = 0L;
+                                Thread.sleep(450L);
+                                continue;
+                            } else {
+                                recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene, "",
+                                    "Keyboard dismiss returned " + kbRes + "; continuing bounded scroll recovery safely.",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                            }
+                        }
+
                         // Allow cross-viewport recovery when submission was already durably verified for this scene.
                         boolean crossViewportAllowed = (c.count == 0) && (anchorVerifiedEmitted || persistedSubmission || alreadyOutgoing);
                         recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_SEARCH_STARTED, "IMAGE_SEARCH", scene, "",
                             "Searching current-scene image card (promptBottom=" + c.promptBottom
                                 + ", cards=" + c.cardNodes.size()
                                 + ", images=" + c.images.size()
+                                + ", imeOpen=" + c.keyboardOpen
+                                + ", imeTop=" + c.imeTop
+                                + ", scrollBottomFab=" + (c.scrollToBottomNode != null)
                                 + ", crossViewport=" + crossViewportAllowed
                                 + ", scroll=" + scrollAttempts + "/" + WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS
                                 + ", win=" + c.window + ").",
@@ -1204,15 +1287,69 @@ final class WhatsAppCloneSceneAssist {
                                 return;
                             }
                         } else {
-                            // Image card not visible in current viewport -> bounded automatic scroll!
+                            if (openRes.partialImageDetected && !partialImageLogged) {
+                                partialImageLogged = true;
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_PARTIAL_IMAGE_DETECTED, "IMAGE_SEARCH", scene, "",
+                                    "Detected partially visible Scene " + scene + " image below long prompt ("
+                                        + openRes.detail + ", imeTop=" + c.imeTop + "). Scrolling to reveal full card.",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                            }
                             recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_NOT_VISIBLE, "IMAGE_SEARCH", scene, "",
-                                "Scene " + scene + " image card not visible yet (" + openRes.detail + ").",
+                                "Scene " + scene + " image card not fully visible yet (" + openRes.detail + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
-                            WhatsAppCloneImageRecovery.ScrollDecision scroll =
-                                WhatsAppCloneImageRecovery.decideScrollAction(
-                                    outgoing, c.count > 0, false, c.scrollable != null,
-                                    scrollAttempts, WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS);
-                            if (scroll == WhatsAppCloneImageRecovery.ScrollDecision.SCROLL_FORWARD && c.scrollable != null) {
+
+                            WhatsAppCloneImageRecovery.RecoveryNavAction nav =
+                                WhatsAppCloneImageRecovery.decidePostSendRecoveryAction(
+                                    outgoing,
+                                    c.keyboardOpen,
+                                    false,
+                                    true,
+                                    false,
+                                    openRes.partialImageDetected,
+                                    c.scrollToBottomNode != null && c.scrollToBottomCard != null,
+                                    c.scrollable != null,
+                                    keyboardDismissAttempts,
+                                    WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS,
+                                    scrollBottomClicks,
+                                    WhatsAppCloneImageRecovery.MAX_SCROLL_BOTTOM_CLICKS,
+                                    scrollAttempts,
+                                    WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS
+                                );
+                            if (nav == WhatsAppCloneImageRecovery.RecoveryNavAction.TAP_SCROLL_TO_BOTTOM
+                                && c.scrollToBottomNode != null && c.scrollToBottomCard != null) {
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_FOUND, "IMAGE_SEARCH", scene, "",
+                                    "Found WhatsApp scroll-to-bottom button at " + c.scrollToBottomCard.boundsString()
+                                        + " (win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                boolean clicked = false;
+                                try {
+                                    c.scrollToBottomNode.refresh();
+                                    if (c.scrollToBottomNode.isEnabled() && c.scrollToBottomNode.isClickable()) {
+                                        clicked = c.scrollToBottomNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                    }
+                                } catch (RuntimeException ignored) {}
+                                if (!clicked && sameForeground(service, c.window)) {
+                                    clicked = service.tapCloneScrollToBottomButton(
+                                        c.window,
+                                        c.scrollToBottomCard.centerX(),
+                                        c.scrollToBottomCard.centerY(),
+                                        c.screenBounds.width(),
+                                        c.screenBounds.height(),
+                                        projectId,
+                                        scene
+                                    );
+                                }
+                                scrollBottomClicks++;
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_CLICKED, "IMAGE_SEARCH", scene, "",
+                                    "Scroll-to-bottom click " + scrollBottomClicks + "/"
+                                        + WhatsAppCloneImageRecovery.MAX_SCROLL_BOTTOM_CLICKS
+                                        + " (clicked=" + clicked + ", bounds=" + c.scrollToBottomCard.boundsString()
+                                        + ", win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                Thread.sleep(clicked ? 750L : 450L);
+                                continue;
+                            } else if (nav == WhatsAppCloneImageRecovery.RecoveryNavAction.SCROLL_FORWARD
+                                && c.scrollable != null) {
                                 boolean scrolled = false;
                                 try {
                                     scrolled = c.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
@@ -1222,7 +1359,7 @@ final class WhatsAppCloneSceneAssist {
                                     "Auto-scroll " + scrollAttempts + "/" + WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS
                                         + " (ACTION_SCROLL_FORWARD=" + scrolled + ", win=" + c.window + ").",
                                     sendBoundsStr, sendMethod, gestureStatus);
-                                Thread.sleep(scrolled ? 650L : 400L);
+                                Thread.sleep(scrolled ? 650L : 450L);
                                 continue;
                             }
                         }
@@ -1240,8 +1377,38 @@ final class WhatsAppCloneSceneAssist {
                     );
                     return;
                 } else {
+                    // V1553: Safely reconcile CHAT_LEFT_FOREGROUND when sitting on the WhatsApp Clone Chats screen.
+                    boolean viewerNow = WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0;
+                    if (WhatsAppCloneImageRecovery.shouldAttemptSafeMetaAiChatRecovery(
+                        outgoing || persistedSubmission,
+                        viewerNow,
+                        WhatsAppCloneAccessProbe.activeWhatsAppVisible(service),
+                        chatRecoveryAttempts,
+                        WhatsAppCloneImageRecovery.MAX_CHAT_RECOVERY_ATTEMPTS)) {
+                        final String fSendBounds = sendBoundsStr;
+                        final String fSendMethod = sendMethod;
+                        final String fGesture = gestureStatus;
+                        String navResult = WhatsAppCloneChatNavigator.tryOpenMetaAiFromChatsScreen(
+                            service, projectId, scene,
+                            (ev, detail) -> {
+                                touchHeartbeat();
+                                recordStage(ev, ev, scene, "", detail, fSendBounds, fSendMethod, fGesture);
+                            });
+                        if ("ROW_CLICKED".equals(navResult)) {
+                            chatRecoveryAttempts++;
+                            missingSince = 0L;
+                            recordStage(WhatsAppCloneImageRecovery.EVENT_CHAT_RECOVERED_FROM_CHATS,
+                                "CHAT_RECOVERED_FROM_CHATS", scene, "",
+                                "Re-opened verified Meta AI row from Chats screen (" + chatRecoveryAttempts + "/"
+                                    + WhatsAppCloneImageRecovery.MAX_CHAT_RECOVERY_ATTEMPTS
+                                    + ") to continue Scene " + scene + " image recovery without duplicating prompt.",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            awaitUiTransition(900L);
+                            continue;
+                        }
+                    }
                     if (missingSince == 0L) missingSince = SystemClock.elapsedRealtime();
-                    if (SystemClock.elapsedRealtime() - missingSince > 5000L) {
+                    if (SystemClock.elapsedRealtime() - missingSince > 7000L) {
                         recordStage("CHAT_LEFT", "CHAT_LEFT", scene, "CHAT_LEFT_FOREGROUND",
                             "Verified chat no longer visible. Stopped without further action; keep Meta AI chat open and press Resume.",
                             sendBoundsStr, sendMethod, gestureStatus);
@@ -1583,14 +1750,21 @@ final class WhatsAppCloneSceneAssist {
         final WhatsAppCloneChatVision.Candidate candidate;
         final String failureReason;
         final String detail;
+        final boolean partialImageDetected;
 
         OpenArtworkResult(boolean opened, boolean tapAttempted, WhatsAppCloneChatVision.Candidate candidate,
                           String failureReason, String detail) {
+            this(opened, tapAttempted, candidate, failureReason, detail, false);
+        }
+
+        OpenArtworkResult(boolean opened, boolean tapAttempted, WhatsAppCloneChatVision.Candidate candidate,
+                          String failureReason, String detail, boolean partialImageDetected) {
             this.opened = opened;
             this.tapAttempted = tapAttempted;
             this.candidate = candidate;
             this.failureReason = failureReason != null ? failureReason : "";
             this.detail = detail != null ? detail : "";
+            this.partialImageDetected = partialImageDetected;
         }
     }
 
@@ -1645,7 +1819,7 @@ final class WhatsAppCloneSceneAssist {
         }
 
         int headerBottom = c.screenBounds.top + Math.round(c.screenBounds.height() * WhatsAppCloneAccessProbe.HEADER_TOP_FRACTION);
-        int composerTop = c.composerTop();
+        int composerTop = WhatsAppCloneImageRecovery.effectiveViewportBottom(c.composerTop(), c.imeTop, c.screenBounds.bottom);
         int bmpW = c.screenBounds.width();
         int bmpH = c.screenBounds.height();
 
@@ -1656,6 +1830,22 @@ final class WhatsAppCloneSceneAssist {
             c.screenBounds.left, c.screenBounds.top, c.screenBounds.right, c.screenBounds.bottom,
             bmpW, bmpH
         );
+
+        // V1553: Detect if a newly generated image card sits below the current prompt but is partially
+        // obstructed/clipped by the open keyboard or composer so Stage 3 dismisses keyboard / scrolls cleanly!
+        boolean partialImageDetected = false;
+        String partialBounds = "";
+        if (!sel.found) {
+            for (WhatsAppCloneImageRecovery.CardNode cn : c.cardNodes) {
+                if (WhatsAppCloneImageRecovery.isPartiallyVisibleImageCard(
+                    cn, c.promptBottom, c.nextPromptTop, headerBottom, c.composerTop(), c.imeTop,
+                    c.screenBounds.width(), c.screenBounds.height())) {
+                    partialImageDetected = true;
+                    partialBounds = cn.boundsString();
+                    break;
+                }
+            }
+        }
 
         // Capture AT MOST ONE reusable screenshot if we need either visual candidate detection OR viewer fingerprint!
         JarvisAccessibilityService.ScreenshotCaptureResult shot = null;
@@ -1734,7 +1924,8 @@ final class WhatsAppCloneSceneAssist {
         if (candidate == null) {
             return new OpenArtworkResult(false, false, null,
                 sel.ambiguous ? WhatsAppCloneImageRecovery.REASON_AMBIGUOUS_IMAGE_CARDS : WhatsAppCloneImageRecovery.REASON_IMAGE_CARD_NOT_VISIBLE,
-                "a11y=" + sel.summary() + ",capture=" + capSummary);
+                "a11y=" + sel.summary() + (partialImageDetected ? ",partial=" + partialBounds : "") + ",capture=" + capSummary,
+                partialImageDetected);
         }
 
         lastImageBounds = boundsStr;
@@ -1966,6 +2157,14 @@ final class WhatsAppCloneSceneAssist {
             || WhatsAppCloneImageRecovery.EVENT_IMAGE_SHA256_VERIFIED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_VIEWER_BACK_PRESSED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_CHAT_RETURN_VERIFIED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_FOUND.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_CLICKED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_PARTIAL_IMAGE_DETECTED.equals(stage)
+            || WhatsAppCloneImageRecovery.EVENT_CHAT_RECOVERED_FROM_CHATS.equals(stage)
+            || WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_NEXT_SCENE_STARTED.equals(stage)) {
             return stage;
         }
@@ -2082,6 +2281,8 @@ final class WhatsAppCloneSceneAssist {
             if (!header.meta) return null;
             String rootPkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
             out = new Chat(root.getWindowId(), header, rootPkg, r);
+            out.keyboardOpen = service.isCloneSoftKeyboardOpen();
+            out.imeTop = service.getCloneImeTopOnScreen();
             boolean sawWelcomeSuggestion = false;
             boolean sawHistoryBubble = false;
             q.add(AccessibilityNodeInfo.obtain(root));
@@ -2200,6 +2401,25 @@ final class WhatsAppCloneSceneAssist {
                                 }
                                 if (n.isClickable() && isVoiceControl(vid, cd)) {
                                     out.mics.add(new Rect(b));
+                                }
+                            }
+                            // V1553: Detect WhatsApp's floating double-down scroll-to-bottom button above composer.
+                            if (out.scrollToBottomNode == null) {
+                                WhatsAppCloneImageRecovery.CardNode fabCand = new WhatsAppCloneImageRecovery.CardNode(
+                                    -1, cls, vidAll,
+                                    n.getContentDescription() == null ? "" : n.getContentDescription().toString(),
+                                    value == null ? "" : value.toString(),
+                                    n.isClickable(), n.isEnabled(), n.isVisibleToUser(),
+                                    n.isEditable(), n.isScrollable(),
+                                    b.left, b.top, b.right, b.bottom, -1
+                                );
+                                int estComposerTop = out.imeTop > 0 && out.imeTop < Integer.MAX_VALUE
+                                    ? out.imeTop : r.bottom;
+                                if (WhatsAppCloneImageRecovery.isScrollToBottomButtonNode(
+                                    fabCand, r.left, r.top, r.right, r.bottom, estComposerTop)) {
+                                    AccessibilityNodeInfo fabClick = resolveClickableAncestor(n);
+                                    out.scrollToBottomNode = fabClick != null ? fabClick : AccessibilityNodeInfo.obtain(n);
+                                    out.scrollToBottomCard = fabCand;
                                 }
                             }
                         }
@@ -2379,8 +2599,10 @@ final class WhatsAppCloneSceneAssist {
         final boolean badge;
         final Rect screenBounds;
         final WhatsAppComposerVerifier.ComposerDiagnostics composerDiag = new WhatsAppComposerVerifier.ComposerDiagnostics();
-        AccessibilityNodeInfo composer, send, scrollable;
-        boolean ambiguous, limit, mic, visualMic, isWelcomeScreen;
+        AccessibilityNodeInfo composer, send, scrollable, scrollToBottomNode;
+        WhatsAppCloneImageRecovery.CardNode scrollToBottomCard;
+        boolean ambiguous, limit, mic, visualMic, isWelcomeScreen, keyboardOpen;
+        int imeTop = Integer.MAX_VALUE;
         String visualEmptySnapshot;
         Bitmap screen;
         int count, promptBottom, nextPromptTop;
@@ -2510,11 +2732,14 @@ final class WhatsAppCloneSceneAssist {
             JarvisAccessibilityService.safeRecycle(composer);
             JarvisAccessibilityService.safeRecycle(send);
             JarvisAccessibilityService.safeRecycle(scrollable);
+            JarvisAccessibilityService.safeRecycle(scrollToBottomNode);
             for (AccessibilityNodeInfo ref : cardNodeRefs) JarvisAccessibilityService.safeRecycle(ref);
             cardNodeRefs.clear();
             composer = null;
             send = null;
             scrollable = null;
+            scrollToBottomNode = null;
+            scrollToBottomCard = null;
         }
     }
 }

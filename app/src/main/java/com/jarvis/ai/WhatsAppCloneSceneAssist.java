@@ -1211,7 +1211,11 @@ final class WhatsAppCloneSceneAssist {
                         }
                     }
                     if (outgoing && !c.ambiguous) {
-                        if (c.keyboardOpen && !keyboardOpenLogged) {
+                        // Only after verified submission: a raised compact Message box can
+                        // reveal the docked keyboard even when Android omits its IME window.
+                        boolean keyboardLifted = service.isCloneKeyboardComposerLifted(c.composer);
+                        boolean keyboardNeedsDismiss = c.keyboardOpen || keyboardLifted;
+                        if (keyboardNeedsDismiss && !keyboardOpenLogged) {
                             keyboardOpenLogged = true;
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED, "IMAGE_SEARCH", scene, "",
                                 "Soft keyboard remains open after Scene " + scene + " submission (imeTop=" + c.imeTop
@@ -1219,9 +1223,17 @@ final class WhatsAppCloneSceneAssist {
                                 sendBoundsStr, sendMethod, gestureStatus);
                         }
 
-                        // V1553: Safely dismiss ONLY the open soft keyboard BEFORE trying to tap a partially obstructed image.
+                        // While the composer is visibly lifted, never substitute a chat scroll or
+                        // viewer action for the keyboard dismissal, even after bounded retries.
+                        if (keyboardLifted && keyboardDismissAttempts >= WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS) {
+                            recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene,
+                                WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED,
+                                "Keyboard remains visible after safe down-chevron attempts. No scroll or Back performed.",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            return;
+                        }
                         if (WhatsAppCloneImageRecovery.shouldDismissKeyboardSafely(
-                            outgoing, c.keyboardOpen, false, true,
+                            outgoing, keyboardNeedsDismiss, false, true,
                             keyboardDismissAttempts, WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS)) {
                             keyboardDismissAttempts++;
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED, "IMAGE_SEARCH", scene, "",
@@ -1229,7 +1241,7 @@ final class WhatsAppCloneSceneAssist {
                                     + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
                                     + ", imeTop=" + c.imeTop + ", win=" + c.window + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
-                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene);
+                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer);
                             if ("DISMISSED".equals(kbRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED, "IMAGE_SEARCH", scene, "",
                                     "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + ").",
@@ -1243,10 +1255,12 @@ final class WhatsAppCloneSceneAssist {
                                 missingSince = 0L;
                                 Thread.sleep(450L);
                                 continue;
-                            } else {
+                            } else if (!"NOT_OPEN".equals(kbRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene, "",
-                                    "Keyboard dismiss returned " + kbRes + "; continuing bounded scroll recovery safely.",
+                                    "Keyboard dismiss returned " + kbRes + "; re-inspecting keyboard before image recovery.",
                                     sendBoundsStr, sendMethod, gestureStatus);
+                                Thread.sleep(450L);
+                                continue;
                             }
                         }
 

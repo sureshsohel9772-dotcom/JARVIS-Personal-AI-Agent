@@ -88,6 +88,59 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
     }
 
     @Test
+    public void motoG96NavigationChevronIsDistinguishedFromNormalBack() {
+        int w = 1080, h = 2400, stripTop = 2280;
+        int[] pixels = new int[w * (h - stripTop)];
+        int bg = 0xffe8efed, ink = 0xff8c8e8e;
+        java.util.Arrays.fill(pixels, bg);
+        // Video evidence: down arrow centered near (785,2335), 38px wide and 25px tall.
+        for (int dx = -17; dx <= 17; dx++) {
+            int y = 2325 + Math.round((17 - Math.abs(dx)) * 1.0f);
+            for (int dy = -2; dy <= 2; dy++) for (int x = -2; x <= 2; x++) {
+                pixels[(y + dy - stripTop) * w + 785 + dx + x] = ink;
+            }
+        }
+        int[] hit = WhatsAppCloneKeyboardChevron.find(pixels, w, h, stripTop);
+        assertTrue(hit != null);
+        assertTrue(Math.abs(hit[0] - 785) <= 2);
+        assertTrue(Math.abs(hit[1] - 2335) <= 3);
+
+        // Closed IME: normal Android Back points left, not down. Never tap it.
+        java.util.Arrays.fill(pixels, bg);
+        for (int dy = -17; dy <= 17; dy++) {
+            int x = 771 + Math.abs(dy);
+            for (int dx = -2; dx <= 2; dx++) {
+                pixels[(2340 + dy - stripTop) * w + x + dx] = ink;
+            }
+        }
+        assertTrue(WhatsAppCloneKeyboardChevron.find(pixels, w, h, stripTop) == null);
+        java.util.Arrays.fill(pixels, bg);
+        assertTrue(WhatsAppCloneKeyboardChevron.find(pixels, w, h, stripTop) == null);
+    }
+
+    @Test
+    public void keyboardDismissalUsesLiveComposerAndNeverGlobalBackOrViewerHeuristic() throws Exception {
+        File svc = resolveProjectFile(
+            "app/src/main/java/com/jarvis/ai/JarvisAccessibilityService.java",
+            "src/main/java/com/jarvis/ai/JarvisAccessibilityService.java");
+        String src = new String(Files.readAllBytes(svc.toPath()), StandardCharsets.UTF_8);
+        int begin = src.indexOf("String dismissCloneSoftKeyboardSafely(");
+        int end = src.indexOf("boolean tapCloneScrollToBottomButton(", begin);
+        assertTrue(begin >= 0 && end > begin);
+        String keyboard = src.substring(begin, end);
+        assertTrue(keyboard.contains("isCloneKeyboardComposerLifted(composer)"));
+        assertTrue(keyboard.contains("captureCloneKeyboardChevron(expectedChatWindowId)"));
+        assertFalse(keyboard.contains("GLOBAL_ACTION_BACK"));
+        assertFalse(keyboard.contains("visibleWhatsAppViewerCandidateWindow"));
+        File assist = resolveProjectFile(
+            "app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java",
+            "src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        String stage = new String(Files.readAllBytes(assist.toPath()), StandardCharsets.UTF_8);
+        assertTrue(stage.contains("dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer)"));
+        assertTrue(stage.contains("keyboardLifted && keyboardDismissAttempts >="));
+    }
+
+    @Test
     public void scrollToBottomButtonDetectorMatchesWhatsAppFabAndRejectsOtherControls() {
         // Real Moto G96 5G 1080x2400 double-down FAB right above composer/IME.
         WhatsAppCloneImageRecovery.CardNode fabId = new WhatsAppCloneImageRecovery.CardNode(

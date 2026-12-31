@@ -1430,35 +1430,108 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return inputMethodTopOnScreen();
     }
 
+    // Keyboard-only geometry. The old viewer heuristic requires an editable at >=65% of
+    // the chat height and incorrectly calls the lifted Message composer a fullscreen viewer.
+    private android.graphics.Point cloneKeyboardDisplaySize() {
+        android.graphics.Point size = new android.graphics.Point();
+        try {
+            android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
+            android.view.Display display = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+            if (display != null) display.getRealSize(size);
+        } catch (RuntimeException ignored) {}
+        return size;
+    }
+
+    boolean isCloneKeyboardComposerLifted(AccessibilityNodeInfo composer) {
+        if (composer == null) return false;
+        try {
+            if (!composer.refresh() || !composer.isVisibleToUser() || !composer.isEditable()
+                || composer.isPassword() || composer.getPackageName() == null
+                || !UiCheckHelper.isWhatsAppPackage(composer.getPackageName().toString())) return false;
+            Rect b = new Rect();
+            composer.getBoundsInScreen(b);
+            android.graphics.Point size = cloneKeyboardDisplaySize();
+            // A compact sent-message composer lifted by a docked keyboard, not a tall draft.
+            return size.x > 0 && size.y > 0 && !b.isEmpty()
+                && b.width() >= size.x * 0.35f && b.height() <= size.y * 0.12f
+                && b.top >= size.y * 0.35f && b.bottom < size.y * 0.82f;
+        } catch (RuntimeException ignored) { return false; }
+    }
+
+    // Null = capture/coordinate failure; empty array = screenshot captured, no down chevron.
+    private int[] captureCloneKeyboardChevron(int windowId) {
+        Bitmap frame = captureCloneChatScreen(windowId);
+        if (frame == null) return null;
+        try {
+            android.graphics.Point size = cloneKeyboardDisplaySize();
+            int w = frame.getWidth(), h = frame.getHeight();
+            // Use only full-display coordinates; never scale an app-window-only screenshot.
+            if (w != size.x || h != size.y || w < 320 || h < w) return null;
+            int stripTop = (int) (h * 0.95f);
+            int[] pixels = new int[w * (h - stripTop)];
+            frame.getPixels(pixels, 0, w, 0, stripTop, w, h - stripTop);
+            int[] hit = WhatsAppCloneKeyboardChevron.find(pixels, w, h, stripTop);
+            return hit == null ? new int[0] : new int[]{hit[0], hit[1], w, h};
+        } catch (RuntimeException ignored) { return null; }
+        finally { frame.recycle(); }
+    }
+
     /**
-     * V1553: Dismisses ONLY an open soft keyboard inside the verified Meta AI chat window.
-     * Strictly refuses to press Back when a fullscreen viewer is open, when no real IME window
-     * is visible, or when the foreground window is not the expected genuine Meta AI chat.
-     * Returns "DISMISSED", "NOT_OPEN", "VIEWER_ACTIVE", "CHAT_MISMATCH", "BACK_FAILED",
-     * "STILL_OPEN", or "CHAT_EXITED".
+     * Keyboard-only dismissal after verified submission. A live lifted Message composer and
+     * the actual visible navigation-bar down chevron are required. No global Back or scrolling.
      */
-    String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene)
-        throws InterruptedException {
+    String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene,
+        AccessibilityNodeInfo composer) throws InterruptedException {
         if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
-        if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) >= 0) return "VIEWER_ACTIVE";
-        if (!isCloneSoftKeyboardOpen()) return "NOT_OPEN";
-        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_MISMATCH";
+        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)
+            || composer == null || composer.getWindowId() != expectedChatWindowId) return "CHAT_MISMATCH";
+        if (!isCloneKeyboardComposerLifted(composer)) return "NOT_OPEN";
 
-        // Press Back AT MOST ONCE strictly to dismiss the visible IME window.
-        boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
-        if (!backed) return "BACK_FAILED";
+        int[] arrow = captureCloneKeyboardChevron(expectedChatWindowId);
+        if (arrow == null) return "KEYBOARD_CAPTURE_FAILED";
+        if (arrow.length == 0) return isCloneKeyboardComposerLifted(composer) ? "NO_SAFE_ARROW" : "NOT_OPEN";
 
-        long end = android.os.SystemClock.elapsedRealtime() + 2400L;
-        while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
-            Thread.sleep(220L);
-            if (!isCloneSoftKeyboardOpen()) {
-                // Allow layout settle after keyboard collapse and confirm the SAME Meta AI chat stayed active.
-                Thread.sleep(320L);
-                return isExpectedGenuineMetaAiChatForeground(expectedChatWindowId) ? "DISMISSED" : "CHAT_EXITED";
-            }
-        }
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final long expires = android.os.SystemClock.elapsedRealtime() + 900L;
+        getMainHandler().post(() -> {
+            try {
+                android.graphics.Point size = cloneKeyboardDisplaySize();
+                if (android.os.SystemClock.elapsedRealtime() > expires
+                    || size.x != arrow[2] || size.y != arrow[3]
+                    || !WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+                    || !isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)
+                    || !isCloneKeyboardComposerLifted(composer)) {
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(arrow[0], arrow[1]);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 65)).build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        ok.set(true); latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) { latch.countDown(); }
+                }, getMainHandler());
+                if (!dispatched) latch.countDown();
+            } catch (RuntimeException ignored) { latch.countDown(); }
+        });
+        if (!latch.await(2000L, TimeUnit.MILLISECONDS) || !ok.get()) return "TAP_FAILED";
+
+        // Require the same genuine chat after the tap; verify the arrow disappeared, including
+        // Android versions where TYPE_INPUT_METHOD lingers or is missing in getWindows().
+        Thread.sleep(550L);
+        if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
         if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
-        return isCloneSoftKeyboardOpen() ? "STILL_OPEN" : "DISMISSED";
+        int[] after = captureCloneKeyboardChevron(expectedChatWindowId);
+        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
+        if (!isCloneKeyboardComposerLifted(composer) && isGenuineMetaAiChatWithComposerVisible()
+            && ((after != null && after.length == 0) || (after == null && !isCloneSoftKeyboardOpen()))) {
+            return "DISMISSED";
+        }
+        return "STILL_OPEN";
     }
 
     /**

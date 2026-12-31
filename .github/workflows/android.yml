@@ -72,6 +72,7 @@ jobs:
             --tests "com.jarvis.ai.WhatsAppCloneV1545ChatsNavigationTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1546BadgeVerificationTest" \
             --tests "com.jarvis.ai.WhatsAppCloneV1547BadgeCoordsAndHandoffTest" \
+            --tests "com.jarvis.ai.WhatsAppCloneV1548CombinedHeaderBoundsTest" \
             --no-daemon --stacktrace
           python3 -c '
           import glob, sys, xml.etree.ElementTree as ET
@@ -91,6 +92,7 @@ jobs:
               "WhatsAppCloneV1545ChatsNavigationTest",
               "WhatsAppCloneV1546BadgeVerificationTest",
               "WhatsAppCloneV1547BadgeCoordsAndHandoffTest",
+              "WhatsAppCloneV1548CombinedHeaderBoundsTest",
           ]
           found = {}
           for p in glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"):

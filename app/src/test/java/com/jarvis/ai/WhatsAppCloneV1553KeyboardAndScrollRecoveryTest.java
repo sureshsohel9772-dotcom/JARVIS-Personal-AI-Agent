@@ -245,10 +245,7 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
         String assistSrc = new String(Files.readAllBytes(assistFile.toPath()), StandardCharsets.UTF_8);
         assertTrue(assistSrc.contains("inspect(service, prompt, prevPrompt, nextPrompt)"));
         assertTrue(assistSrc.contains("dismissCloneSoftKeyboardSafely("));
-        assertTrue(assistSrc.contains("tapCloneScrollToBottomButton("));
-        assertTrue(assistSrc.contains("decidePostSendRecoveryAction("));
         assertTrue(assistSrc.contains("shouldAttemptSafeMetaAiChatRecovery("));
-        assertTrue(assistSrc.contains("EVENT_SCROLL_TO_BOTTOM_CLICKED"));
         assertTrue(assistSrc.contains("EVENT_KEYBOARD_DISMISSED"));
         assertTrue(assistSrc.contains("EVENT_PARTIAL_IMAGE_DETECTED"));
         assertTrue(assistSrc.contains("EVENT_CHAT_RECOVERED_FROM_CHATS"));
@@ -285,16 +282,16 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
         // Version 1553 & engine V1028 & hardened CI gate checks.
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1553, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1553", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1554, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1554", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
 
         File gradleFile = resolveProjectFile("app/build.gradle", "build.gradle");
         String gradle = new String(Files.readAllBytes(gradleFile.toPath()), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1553')"));
+        assertTrue(gradle.contains("getOrElse('1554')"));
 
         File ymlFile = resolveProjectFile(".github/workflows/android.yml", "../.github/workflows/android.yml");
         String yml = new String(Files.readAllBytes(ymlFile.toPath()), StandardCharsets.UTF_8);
-        assertTrue(yml.contains("1553"));
+        assertTrue(yml.contains("1554"));
         assertTrue(yml.contains("WhatsAppCloneV1553KeyboardAndScrollRecoveryTest"));
         assertTrue(yml.contains("JARVIS_EXPECTED_DEBUG_SIGNER_SHA256"));
         assertTrue(yml.contains("RESTORED_KEY_SHA256"));

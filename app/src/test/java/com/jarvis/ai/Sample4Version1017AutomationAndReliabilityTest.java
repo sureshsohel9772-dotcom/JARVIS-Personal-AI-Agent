@@ -272,8 +272,8 @@ public class Sample4Version1017AutomationAndReliabilityTest {
             Collections.emptyMap()
         );
         JSONObject qrJson = qr.toJson();
-        assertEquals("1.0.1553", qrJson.getString("apkVersion"));
-        assertEquals(1553, qrJson.getInt("apkVersionCode"));
+        assertEquals("1.0.1554", qrJson.getString("apkVersion"));
+        assertEquals(1554, qrJson.getInt("apkVersionCode"));
         assertEquals(Sample4PagePlan.MODE, qrJson.getString("rendererVersion"));
     }
 }

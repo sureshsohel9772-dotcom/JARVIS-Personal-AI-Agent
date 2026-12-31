@@ -1420,45 +1420,302 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return awaitReturnToMetaAiChat(projectId, scene, 6500L);
     }
 
-    /** V1553: Returns true when a real Android soft-keyboard (TYPE_INPUT_METHOD) window is open. */
+    /** V1553/V1554: Returns true when a real Android soft-keyboard (TYPE_INPUT_METHOD) window is open. */
     boolean isCloneSoftKeyboardOpen() {
         return isInputMethodWindowVisible(this);
     }
 
-    /** V1553: Screen Y top edge of open soft keyboard, or Integer.MAX_VALUE when closed. */
+    /** V1553/V1554: Screen Y top edge of open soft keyboard, or Integer.MAX_VALUE when closed. */
     int getCloneImeTopOnScreen() {
         return inputMethodTopOnScreen();
     }
 
-    /**
-     * V1553: Dismisses ONLY an open soft keyboard inside the verified Meta AI chat window.
-     * Strictly refuses to press Back when a fullscreen viewer is open, when no real IME window
-     * is visible, or when the foreground window is not the expected genuine Meta AI chat.
-     * Returns "DISMISSED", "NOT_OPEN", "VIEWER_ACTIVE", "CHAT_MISMATCH", "BACK_FAILED",
-     * "STILL_OPEN", or "CHAT_EXITED".
-     */
-    String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene)
-        throws InterruptedException {
-        if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
-        if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) >= 0) return "VIEWER_ACTIVE";
-        if (!isCloneSoftKeyboardOpen()) return "NOT_OPEN";
-        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_MISMATCH";
+    private static final class KeyboardUiSnapshot {
+        boolean imeVisible;
+        int imeTop = Integer.MAX_VALUE;
+        Rect navBarBounds = new Rect();
+        Rect hideArrowBounds = new Rect();
+        AccessibilityNodeInfo hideArrowNode;
+        int dispW;
+        int dispH;
 
-        // Press Back AT MOST ONCE strictly to dismiss the visible IME window.
-        boolean backed = performGlobalAction(GLOBAL_ACTION_BACK);
-        if (!backed) return "BACK_FAILED";
+        void recycle() {
+            safeRecycle(hideArrowNode);
+            hideArrowNode = null;
+        }
+    }
 
-        long end = android.os.SystemClock.elapsedRealtime() + 2400L;
-        while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
-            Thread.sleep(220L);
-            if (!isCloneSoftKeyboardOpen()) {
-                // Allow layout settle after keyboard collapse and confirm the SAME Meta AI chat stayed active.
-                Thread.sleep(320L);
-                return isExpectedGenuineMetaAiChatForeground(expectedChatWindowId) ? "DISMISSED" : "CHAT_EXITED";
+    private android.graphics.Point getRealDisplaySizeSafe() {
+        android.graphics.Point sz = new android.graphics.Point();
+        try {
+            android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
+            android.view.Display disp = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+            if (disp != null) disp.getRealSize(sz);
+        } catch (RuntimeException ignored) {}
+        if (sz.x <= 0 || sz.y <= 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            if (dm != null) {
+                sz.x = dm.widthPixels;
+                sz.y = dm.heightPixels;
             }
         }
-        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
-        return isCloneSoftKeyboardOpen() ? "STILL_OPEN" : "DISMISSED";
+        return sz;
+    }
+
+    private KeyboardUiSnapshot captureKeyboardUiSnapshot() {
+        KeyboardUiSnapshot snap = new KeyboardUiSnapshot();
+        android.graphics.Point sz = getRealDisplaySizeSafe();
+        snap.dispW = sz.x;
+        snap.dispH = sz.y;
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) continue;
+                    AccessibilityNodeInfo wRoot = null;
+                    try {
+                        int type = w.getType();
+                        Rect wb = new Rect();
+                        w.getBoundsInScreen(wb);
+                        if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && !wb.isEmpty()) {
+                            snap.imeVisible = true;
+                            if (wb.top > 0) snap.imeTop = Math.min(snap.imeTop, wb.top);
+                        }
+                        if (type == AccessibilityWindowInfo.TYPE_SYSTEM && !wb.isEmpty()
+                            && wb.top >= Math.round(snap.dispH * 0.86f)
+                            && wb.bottom >= Math.round(snap.dispH * 0.96f)) {
+                            snap.navBarBounds = new Rect(wb);
+                        }
+                        if (snap.hideArrowNode == null
+                            && (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                                || type == AccessibilityWindowInfo.TYPE_SYSTEM)) {
+                            wRoot = w.getRoot();
+                            if (wRoot != null) {
+                                AccessibilityNodeInfo found = findNavKeyboardHideArrowNode(wRoot, snap.dispW, snap.dispH);
+                                if (found != null) {
+                                    Rect fb = new Rect();
+                                    found.getBoundsInScreen(fb);
+                                    snap.hideArrowNode = found;
+                                    snap.hideArrowBounds = fb;
+                                }
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                    } finally {
+                        safeRecycle(wRoot);
+                        w.recycle();
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return snap;
+    }
+
+    private AccessibilityNodeInfo findNavKeyboardHideArrowNode(AccessibilityNodeInfo root, int dispW, int dispH) {
+        if (root == null || dispW <= 0 || dispH <= 0) return null;
+        java.util.ArrayDeque<AccessibilityNodeInfo> q = new java.util.ArrayDeque<>();
+        q.add(AccessibilityNodeInfo.obtain(root));
+        int visited = 0;
+        try {
+            while (!q.isEmpty() && visited++ < 180) {
+                AccessibilityNodeInfo n = q.removeFirst();
+                try {
+                    Rect b = new Rect();
+                    n.getBoundsInScreen(b);
+                    String pkg = n.getPackageName() == null ? "" : n.getPackageName().toString();
+                    String id = n.getViewIdResourceName() == null ? "" : n.getViewIdResourceName();
+                    String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString();
+                    if (WhatsAppCloneImageRecovery.isNavBarKeyboardHideArrowNode(
+                        pkg, id, desc, b.left, b.top, b.right, b.bottom, dispW, dispH,
+                        n.isVisibleToUser(), n.isEnabled())) {
+                        return AccessibilityNodeInfo.obtain(n);
+                    }
+                    for (int i = 0; i < n.getChildCount() && q.size() < 180 - visited; i++) {
+                        AccessibilityNodeInfo ch = n.getChild(i);
+                        if (ch != null) q.addLast(ch);
+                    }
+                } finally {
+                    safeRecycle(n);
+                }
+            }
+        } finally {
+            while (!q.isEmpty()) safeRecycle(q.removeFirst());
+        }
+        return null;
+    }
+
+    private int[] measureActiveChatBottoms(int expectedChatWindowId) {
+        int composerBottom = 0;
+        int appBottom = 0;
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return new int[]{0, 0};
+        try {
+            if (expectedChatWindowId >= 0 && root.getWindowId() != expectedChatWindowId) {
+                return new int[]{0, 0};
+            }
+            Rect wb = new Rect();
+            root.getBoundsInScreen(wb);
+            appBottom = wb.bottom;
+            List<WhatsAppCloneChatNavigator.NodeSnapshot> nodes = WhatsAppCloneChatNavigator.captureSnapshot(root);
+            for (WhatsAppCloneChatNavigator.NodeSnapshot n : nodes) {
+                if (n != null && n.visible && n.editable && n.bottom > composerBottom) {
+                    composerBottom = n.bottom;
+                }
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            safeRecycle(root);
+        }
+        return new int[]{composerBottom, appBottom};
+    }
+
+    /**
+     * V1554: Multi-signal keyboard detection (TYPE_INPUT_METHOD + nav-bar hide arrow node
+     * + lifted composer Y-position + shrunk app window height).
+     */
+    WhatsAppCloneImageRecovery.KeyboardState detectCloneKeyboardState(int composerBottom, int appWindowBottom) {
+        KeyboardUiSnapshot snap = captureKeyboardUiSnapshot();
+        try {
+            return WhatsAppCloneImageRecovery.detectKeyboardOpenMultiSignal(
+                snap.imeVisible, !snap.hideArrowBounds.isEmpty(), composerBottom, appWindowBottom, snap.dispH);
+        } finally {
+            snap.recycle();
+        }
+    }
+
+    /** Backward-compatible 3-arg overload delegating to V1554 down-arrow keyboard dismissal. */
+    String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene)
+        throws InterruptedException {
+        int[] bottoms = measureActiveChatBottoms(expectedChatWindowId);
+        return dismissCloneSoftKeyboardSafely(expectedChatWindowId, projectId, scene, bottoms[0], bottoms[1]);
+    }
+
+    /**
+     * V1554: Dismisses the open soft keyboard strictly by tapping the keyboard-hide down arrow
+     * at the bottom-right of the Android navigation bar (verified Accessibility node click first,
+     * then verified nav-bar / Android 16 bottom-right coordinates gesture tap).
+     *
+     * NEVER calls GLOBAL_ACTION_BACK so the verified Meta AI chat cannot accidentally exit!
+     */
+    String dismissCloneSoftKeyboardSafely(
+        int expectedChatWindowId,
+        String projectId,
+        int scene,
+        int composerBottom,
+        int appWindowBottom
+    ) throws InterruptedException {
+        if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
+        if (WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) >= 0) return "VIEWER_ACTIVE";
+        if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_MISMATCH";
+
+        KeyboardUiSnapshot snap = captureKeyboardUiSnapshot();
+        boolean clicked = false;
+        String method = "NONE";
+        String tapDetail = "";
+        try {
+            WhatsAppCloneImageRecovery.KeyboardState before =
+                WhatsAppCloneImageRecovery.detectKeyboardOpenMultiSignal(
+                    snap.imeVisible, !snap.hideArrowBounds.isEmpty(), composerBottom, appWindowBottom, snap.dispH);
+            if (!before.open) return "NOT_OPEN";
+
+            // Pass 1: Direct Accessibility ACTION_CLICK on verified bottom-right keyboard-hide down-arrow node.
+            if (snap.hideArrowNode != null) {
+                try {
+                    snap.hideArrowNode.refresh();
+                    if (snap.hideArrowNode.isEnabled() && snap.hideArrowNode.isClickable()) {
+                        clicked = snap.hideArrowNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        if (clicked) {
+                            method = "NAV_ARROW_ACTION_CLICK";
+                            tapDetail = snap.hideArrowBounds.toShortString();
+                        }
+                    }
+                } catch (RuntimeException ignored) {}
+            }
+
+            // Pass 2: Verified single gesture tap on bottom-right navigation-bar keyboard-hide down arrow.
+            if (!clicked) {
+                WhatsAppCloneImageRecovery.SafeTapPoint tap =
+                    WhatsAppCloneImageRecovery.computeNavBarKeyboardHideTapPoint(
+                        snap.hideArrowBounds.left, snap.hideArrowBounds.top,
+                        snap.hideArrowBounds.right, snap.hideArrowBounds.bottom,
+                        snap.navBarBounds.left, snap.navBarBounds.top,
+                        snap.navBarBounds.right, snap.navBarBounds.bottom,
+                        snap.dispW, snap.dispH, true);
+                if (!tap.valid) return "NO_SAFE_COORDS";
+                clicked = dispatchVerifiedNavBarTap(tap.x, tap.y, snap.dispW, snap.dispH, projectId, scene, expectedChatWindowId);
+                method = tap.coordMode;
+                tapDetail = "(" + tap.x + "," + tap.y + ",disp=" + snap.dispW + "x" + snap.dispH + ")";
+            }
+        } finally {
+            snap.recycle();
+        }
+
+        if (!clicked) return "TAP_FAILED";
+
+        // Verify ALL keyboard signals cleared AND the exact same genuine Meta AI chat stayed active.
+        long end = android.os.SystemClock.elapsedRealtime() + 2600L;
+        while (android.os.SystemClock.elapsedRealtime() < end && WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) {
+            Thread.sleep(240L);
+            boolean sameChat = isExpectedGenuineMetaAiChatForeground(expectedChatWindowId);
+            if (!sameChat) return "CHAT_EXITED";
+            int[] freshBottoms = measureActiveChatBottoms(expectedChatWindowId);
+            WhatsAppCloneImageRecovery.KeyboardState after = detectCloneKeyboardState(freshBottoms[0], freshBottoms[1]);
+            if (WhatsAppCloneImageRecovery.isKeyboardConfirmedClosed(after, true)) {
+                return "DISMISSED|" + method + "|" + tapDetail;
+            }
+        }
+        boolean sameChat = isExpectedGenuineMetaAiChatForeground(expectedChatWindowId);
+        if (!sameChat) return "CHAT_EXITED";
+        return "STILL_OPEN|" + method + "|" + tapDetail;
+    }
+
+    private boolean dispatchVerifiedNavBarTap(
+        int tapX,
+        int tapY,
+        int dispW,
+        int dispH,
+        String projectId,
+        int scene,
+        int expectedChatWindowId
+    ) {
+        if (tapX <= 0 || tapY <= 0 || tapX >= dispW || tapY >= dispH) return false;
+        // Hard safety guard: tap MUST be inside bottom-right navigation bar corner!
+        if (tapX < Math.round(dispW * 0.70f) || tapY < Math.round(dispH * 0.88f)) return false;
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+        getMainHandler().post(() -> {
+            try {
+                if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+                    || WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(this) >= 0
+                    || !isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) {
+                    latch.countDown();
+                    return;
+                }
+                Path path = new Path();
+                path.moveTo(tapX, tapY);
+                GestureDescription gesture = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
+                    .build();
+                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription g) {
+                        ok.set(true);
+                        latch.countDown();
+                    }
+                    @Override public void onCancelled(GestureDescription g) {
+                        latch.countDown();
+                    }
+                }, getMainHandler());
+                if (!dispatched) latch.countDown();
+            } catch (RuntimeException ignored) {
+                latch.countDown();
+            }
+        });
+        try {
+            return latch.await(2000L, TimeUnit.MILLISECONDS) && ok.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**

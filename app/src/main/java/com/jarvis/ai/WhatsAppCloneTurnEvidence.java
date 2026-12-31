@@ -16,6 +16,12 @@ final class WhatsAppCloneTurnEvidence {
         int cy(){return (top+bottom)/2;}
         boolean containsCenter(Box b){return b!=null && b.cx()>=left && b.cx()<right
             && b.cy()>=top && b.cy()<bottom;}
+        boolean containsTextAnchor(Box b){
+            if(containsCenter(b))return true;
+            if(b==null||b.width()<=0||b.height()<=0||b.cx()<left||b.cx()>=right)return false;
+            int x=Math.min(right,b.right)-Math.max(left,b.left),y=Math.min(bottom,b.bottom)-Math.max(top,b.top);
+            return x>=Math.min(width(),b.width())*.65&&y>=Math.min(height(),b.height())*.65;
+        }
     }
     private WhatsAppCloneTurnEvidence(){}
     static String normalized(String text){
@@ -87,6 +93,19 @@ final class WhatsAppCloneTurnEvidence {
         return out;
     }
 
+    /** Locate the SAME previously verified outgoing bubble, without re-running expensive OCR. */
+    static Box sameAnchor(Box original,List<Box> current,int width){
+        if(original==null||current==null)return null;
+        int tol=Math.max(4,width/90);
+        Box match=null;
+        for(Box b:current){
+            if(b==null||Math.abs(original.left-b.left)>tol||Math.abs(original.right-b.right)>tol
+                ||Math.abs(original.top-b.top)>tol||Math.abs(original.bottom-b.bottom)>tol)continue;
+            if(match!=null)return null;
+            match=b;
+        }
+        return match;
+    }
     static boolean blueInk(int c){
         int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
         return r<220 && b>r+18 && b>=g-4 && b>60;

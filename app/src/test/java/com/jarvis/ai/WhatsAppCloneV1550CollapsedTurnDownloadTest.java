@@ -44,6 +44,17 @@ public class WhatsAppCloneV1550CollapsedTurnDownloadTest {
         assertTrue(Math.abs(b.left-40)<5&&Math.abs(b.top-668)<5&&Math.abs(b.right-1040)<5);
         assertNull(WhatsAppCloneTurnEvidence.viewerArtworkFrame((x,y)->0xffffffff,1080,2400));
     }
+    @Test public void sameSubmittedBubbleMustBeStableAndUnique(){
+        var original=new WhatsAppCloneTurnEvidence.Box(138,234,1035,1101);
+        var stable=new WhatsAppCloneTurnEvidence.Box(138,234,1035,1101);
+        var moved=new WhatsAppCloneTurnEvidence.Box(138,334,1035,1201);
+        var unrelated=new WhatsAppCloneTurnEvidence.Box(100,1300,900,1500);
+        assertSame(stable,WhatsAppCloneTurnEvidence.sameAnchor(original,Arrays.asList(stable,unrelated),1080));
+        assertTrue(original.containsTextAnchor(new WhatsAppCloneTurnEvidence.Box(160,234,1000,2150)));
+        assertFalse(original.containsTextAnchor(new WhatsAppCloneTurnEvidence.Box(160,1127,1000,2140)));
+        assertNull(WhatsAppCloneTurnEvidence.sameAnchor(original,Arrays.asList(moved,unrelated),1080));
+        assertNull(WhatsAppCloneTurnEvidence.sameAnchor(original,Arrays.asList(stable,stable),1080));
+    }
     private static WhatsAppCloneChatNavigator.NodeSnapshot download(int l,int r) {
         return new WhatsAppCloneChatNavigator.NodeSnapshot("com.whatsapp:id/download","ImageButton","","Download",
             true,false,true,true,false,l,135,r,235);

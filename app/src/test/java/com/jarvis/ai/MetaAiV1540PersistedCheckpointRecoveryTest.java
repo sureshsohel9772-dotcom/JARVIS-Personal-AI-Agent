@@ -522,8 +522,8 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
 
     @Test
     public void verifiesVersion1540EngineV1028AndMandatoryCiGateIncludesV1540Suite() throws Exception {
-        assertEquals(1548, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1548", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1549, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1549", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -531,9 +531,73 @@ public class MetaAiV1540PersistedCheckpointRecoveryTest {
         String yml = new String(Files.readAllBytes(new File(root, ".github/workflows/android.yml").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(yml.contains("MetaAiV1540PersistedCheckpointRecoveryTest"));
-        assertTrue(yml.contains("1548"));
+        assertTrue(yml.contains("1549"));
         assertTrue(new String(Files.readAllBytes(new File(root, "app/build.gradle").toPath()),
-            StandardCharsets.UTF_8).contains("getOrElse('1548')"));
+            StandardCharsets.UTF_8).contains("getOrElse('1549')"));
+    }
+
+    @Test
+    public void expiredDeadlineAfterVerifiedCardTapStillInspectsViewerAndCompletesScene() throws Exception {
+        String projectId = "v1549_expired_deadline_post_tap";
+        List<String> prompts = Arrays.asList(
+            SHARED_PREFIX + " scene one courtyard arch",
+            SHARED_PREFIX + " scene two brass lantern hall",
+            SHARED_PREFIX + " scene three lotus stone bridge"
+        );
+        String scene2 = prompts.get(1);
+        File root = tempFolder.newFolder("v1549_zero_deadline_repo");
+        ProjectRepository repo = new ProjectRepository(root);
+        seedProjectWithScene1Verified(root, repo, projectId, prompts);
+        repo.updateWorkflowArtifacts(projectId, art -> art.put("metaAiSendAttempt",
+            new JSONObject().put("sceneIndex", 1).put("prompt", scene2)));
+
+        UiElementInfo replyClosed = emptyReplyClosed();
+        UiElementInfo expanded = nativeReadback(scene2, 180, 300, 930, 680);
+        UiElementInfo scene2Card = new UiElementInfo(
+            "img_s2", "android.widget.ImageView", "Generated image", "", "",
+            true, false, false, true, 40, 720, 1040, 1280
+        );
+        List<UiElementInfo> viewer = Arrays.asList(
+            new UiElementInfo("viewer_img", "android.widget.ImageView", "Generated image", "", "",
+                true, false, false, true, 40, 460, 1040, 1080),
+            new UiElementInfo("dl", "android.widget.ImageButton", "Download image", "Download", "",
+                true, false, false, true, 820, 110, 920, 210),
+            new UiElementInfo("edit", "android.widget.EditText", "", "", "Describe your changes...",
+                true, true, false, true, 40, 1900, 1000, 2060)
+        );
+        final boolean[] inViewer = new boolean[] { false };
+        StubDriver driver = new StubDriver("com.facebook.stella") {
+            @Override
+            public ActionOutcome tapAt(float x, float y, String targetAlias) {
+                super.tapAt(x, y, targetAlias);
+                if (y >= 720f && y <= 1280f) inViewer[0] = true;
+                return ActionOutcome.success("opened_viewer", pkg);
+            }
+
+            @Override
+            public ActionOutcome inspectScreen(String targetAlias) {
+                if (inViewer[0]) return ActionOutcome.inspection("viewer", pkg, viewer);
+                return ActionOutcome.inspection("expanded_with_card", pkg,
+                    Arrays.asList(expanded, scene2Card, replyClosed));
+            }
+        };
+
+        ArtifactVerifier verifier = validImageVerifier();
+        // generationWaitMs = 0L deterministically simulates CI wall-clock deadline expiry before viewer inspect.
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(909L, "scene2_v1549.png", "v1549-verified-scene-2".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null, repo, verifier), 40L, 0L, 40L, 0L
+        );
+
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals("Expected CONTINUE even when generationWaitMs expires immediately after card tap (got "
+            + outcome.waitingReason + ": " + outcome.detail + ")",
+            StepOutcome.Type.CONTINUE, outcome.type);
+        assertTrue(driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"), driver.clickedLabels);
+        assertEquals(2, repo.loadWorkflowArtifacts(projectId).getInt("metaAiNextPromptIndex"));
+        assertFalse(repo.loadWorkflowArtifacts(projectId).has("metaAiSendAttempt"));
     }
 
     private static List<String> build132Prompts() {

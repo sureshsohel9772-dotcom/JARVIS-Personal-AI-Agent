@@ -148,8 +148,8 @@ public class Sample4Version1019VerificationTest {
                 "vosk-model-small-hi-0.22", true, "VALID", 0.93, 1.0, 600L, "NONE");
 
         JSONObject j = verified.toJson();
-        assertEquals("1.0.1548", j.getString("apkVersion"));
-        assertEquals(1548, j.getInt("apkVersionCode"));
+        assertEquals("1.0.1549", j.getString("apkVersion"));
+        assertEquals(1549, j.getInt("apkVersionCode"));
         assertEquals(Sample4QualityReport.TIMING_BASIS_RENDERED, j.getString("timingBasis"));
         assertTrue(j.getBoolean("withinTenMsSync"));
         assertTrue(j.getBoolean("withinOneFrameSync"));
@@ -170,7 +170,7 @@ public class Sample4Version1019VerificationTest {
         assertTrue(evs.getJSONObject(0).getBoolean("verifiedFromRenderedFrames"));
 
         String copyable = j.getString("copyableReport");
-        assertTrue(copyable.contains("JARVIS Quality Verification Report (V1028 | Package 1.0.1548 / versionCode=1548)"));
+        assertTrue(copyable.contains("JARVIS Quality Verification Report (V1028 | Package 1.0.1549 / versionCode=1549)"));
         assertTrue(copyable.contains("RENDERED_CALLBACK_VERIFIED"));
         assertTrue(copyable.contains("S1_G1"));
         assertTrue(copyable.contains("FINAL_HOLD"));

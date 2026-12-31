@@ -116,11 +116,49 @@ jobs:
 
       - name: Build Debug APK with increasing version code
         run: |
-          # Keep CI version codes strictly >= 1548 (V1548 baseline) and monotonically increasing.
+          # Keep CI version codes strictly >= 1549 (V1549 baseline) and monotonically increasing.
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1548 ]; then VERSION_CODE=1548; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1549 ]; then VERSION_CODE=1549; else VERSION_CODE="$RUN_CODE"; fi
           echo "Using VERSION_CODE=$VERSION_CODE"
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
+
+      - name: Verify Debug APK version and signature
+        run: |
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          META_JSON="app/build/outputs/apk/debug/output-metadata.json"
+          test -f "$DEBUG_APK"
+          test -f "$META_JSON"
+          python3 -c '
+          import json, sys
+          meta = json.load(open("app/build/outputs/apk/debug/output-metadata.json", encoding="utf-8"))
+          el = meta["elements"][0]
+          app_id = meta.get("applicationId", "")
+          vc = int(el.get("versionCode", 0))
+          vn = el.get("versionName", "")
+          print(f"DEBUG_APK_META: appId={app_id} versionCode={vc} versionName={vn}")
+          if app_id != "com.jarvis.ai" or vc < 1549 or vn != f"1.0.{vc}":
+              sys.exit(1)
+          '
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "Error: apksigner tool not found under $SDK_DIR/build-tools"
+            exit 1
+          fi
+          VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$DEBUG_APK" 2>&1)"
+          echo "$VERIFY_OUT"
+          APK_SHA256="$(printf '%s\n' "$VERIFY_OUT" \
+            | grep -iv 'SourceStamp' \
+            | grep -iE -m 1 'SHA-?256([[:space:]]+digest)?:' \
+            | sed -E 's/.*SHA-?256([[:space:]]+digest)?[[:space:]]*:[[:space:]]*//I' \
+            | tr -d '[:space:]:' \
+            | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_SHA256="76e178b475161d566342fdf97ed352cb06cfe7d98f32d11e5aa9547985dec3c3"
+          if [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "Error: Debug APK signer SHA-256 mismatch: got $APK_SHA256 expected $EXPECTED_SHA256"
+            exit 1
+          fi
+          echo "Verified Debug APK signer SHA-256: $APK_SHA256"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -155,7 +193,7 @@ jobs:
 
           echo "$KEYSTORE_BASE64" | base64 --decode > "$JARVIS_KEYSTORE_PATH"
           RUN_CODE=$((1005 + GITHUB_RUN_NUMBER))
-          if [ "$RUN_CODE" -lt 1548 ]; then VERSION_CODE=1548; else VERSION_CODE="$RUN_CODE"; fi
+          if [ "$RUN_CODE" -lt 1549 ]; then VERSION_CODE=1549; else VERSION_CODE="$RUN_CODE"; fi
           ./gradlew :app:assembleRelease -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"

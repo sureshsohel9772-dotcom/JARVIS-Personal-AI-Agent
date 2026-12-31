@@ -3356,6 +3356,7 @@ public class MetaAiStepAutomation {
         long deadline = System.currentTimeMillis() + Math.max(0L, generationWaitMs);
         int imageOpenAttempts = 0;
         boolean openedVerifiedCard = false;
+        int postCardTapInspectionsLeft = 0;
         int nativeToggleAttempts = 0;
         boolean nativeSeekAttempted = initialSeekExhausted;
         int overflowAttempts = 0;
@@ -3505,6 +3506,7 @@ public class MetaAiStepAutomation {
                             imageOpenAttempts++;
                             lastImageOpenAt = System.currentTimeMillis();
                             if (opened.ok) {
+                                postCardTapInspectionsLeft = 2;
                                 activeTurn.lastState = MetaAiTurnRecoveryStateMachine.STATE_IMAGE_VIEWER_OPENED;
                                 saveVerifiedTurnIdentity(projectId, activeTurn);
                                 lastRecoveryDetail = "Verified cross-viewport card tapped; waiting for viewer.";
@@ -3515,6 +3517,10 @@ public class MetaAiStepAutomation {
                             } else {
                                 lastRecoveryDetail = "Verified card tap failed: " + opened.code;
                             }
+                        }
+                        if (postCardTapInspectionsLeft > 0) {
+                            postCardTapInspectionsLeft--;
+                            continue;
                         }
                         if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 12)) {
                             return DownloadDiscoveryResult.empty(lastRecoveryDetail);
@@ -3649,6 +3655,7 @@ public class MetaAiStepAutomation {
                     imageOpenAttempts++;
                     lastImageOpenAt = System.currentTimeMillis();
                     if(opened.ok) {
+                        postCardTapInspectionsLeft = 2;
                         lastRecoveryDetail="Scene-qualified card tapped; waiting for viewer.";
                         emitEvent(diagnosticsListener, diag, EVENT_IMAGE_VIEWER_OPENED, currentSceneNumber,
                             CHECKPOINT_IMAGE_READY, "IMAGE_READY", "WAITING_VIEWER", verifiedCount, "",
@@ -3665,6 +3672,10 @@ public class MetaAiStepAutomation {
                     && UiCheckHelper.hasAnyScrollForwardContainer(inspect.elements)) {
                     driver.scroll("forward", "meta_ai");
                     scrollAttempts++;
+                }
+                if (postCardTapInspectionsLeft > 0) {
+                    postCardTapInspectionsLeft--;
+                    continue;
                 }
                 if (System.currentTimeMillis() >= deadline || (pollIntervalMs <= 0L && loopCount >= 8)) {
                     return DownloadDiscoveryResult.empty(lastRecoveryDetail);

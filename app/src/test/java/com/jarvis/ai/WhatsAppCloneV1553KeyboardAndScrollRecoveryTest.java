@@ -170,6 +170,51 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
     }
 
     @Test
+    public void everySceneArmsKeyboardHideFromItsOwnSendWithoutUsingImageAnchorAsAGate() {
+        for (int scene = 1; scene <= 132; scene++) {
+            WhatsAppCloneKeyboardChevron.PostSendTrigger trigger =
+                new WhatsAppCloneKeyboardChevron.PostSendTrigger();
+            // The previous scene's Send cannot arm this scene.
+            assertFalse(trigger.wasDispatchAccepted());
+            assertFalse(trigger.ready(false, true, true));
+            trigger.onSendDispatchAccepted();
+            assertTrue(trigger.wasDispatchAccepted());
+            // An accepted tap alone is not enough while the draft is still in the box.
+            assertFalse(trigger.ready(false, false, true));
+            assertFalse(trigger.ready(false, true, false));
+            // Current scene Send cleared Message; history/card matcher is still pending.
+            assertTrue(trigger.ready(false, true, true));
+            // Already-confirmed outgoing (Resume / manual send) retains the old route.
+            assertTrue(trigger.ready(true, false, true));
+        }
+    }
+
+    @Test
+    public void bothSendMethodsArmPerSceneKeyboardGateBeforeImageSearch() throws Exception {
+        File f = resolveProjectFile("app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java",
+            "src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        String src = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        int execute = src.indexOf("private static void execute(");
+        int stage3 = src.indexOf("// Stage 3 (V1548-V1553)", execute);
+        int search = src.indexOf("recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_SEARCH_STARTED", stage3);
+        assertTrue(execute >= 0 && stage3 > execute && search > stage3);
+        String send = src.substring(execute, stage3);
+        assertTrue(send.contains("new WhatsAppCloneKeyboardChevron.PostSendTrigger()"));
+        assertTrue(send.contains("if (nodeClicked) keyboardAfterSend.onSendDispatchAccepted();"));
+        assertTrue(send.contains("if (\"GESTURE_COMPLETED\".equals(gestureStatus))"));
+        assertEquals(2, send.split("keyboardAfterSend.onSendDispatchAccepted\\(", -1).length - 1);
+        String keyboard = src.substring(stage3, search);
+        assertTrue(keyboard.contains("boolean postSendKeyboardReady = keyboardAfterSend.ready("));
+        assertTrue(keyboard.contains("c.postSendComposerCleared()"));
+        assertTrue(keyboard.contains("if (postSendKeyboardReady && !c.ambiguous)"));
+        assertTrue(keyboard.contains("postSendKeyboardReady, keyboardNeedsDismiss, false, true,"));
+        // An accepted Send + empty composer hides keyboard but is NOT sufficient for image recovery.
+        assertTrue(keyboard.contains("if (!outgoing && c.count > 0 && !c.ambiguous)"));
+        assertTrue(keyboard.contains("if (outgoing && !c.ambiguous && postSendKeyboardReady)"));
+        assertTrue(src.contains("&& service.isCloneReturnChatVerified()) {"));
+    }
+
+    @Test
     public void postSendKeyboardRequiresStableReturnedComposerAndAllowsReopen() {
         WhatsAppCloneKeyboardChevron.ComposerPosition open =
             WhatsAppCloneKeyboardChevron.composerPosition(140, 1342, 699, 1462, 1080, 2400);

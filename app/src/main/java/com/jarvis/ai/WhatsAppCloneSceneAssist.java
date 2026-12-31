@@ -644,6 +644,9 @@ final class WhatsAppCloneSceneAssist {
         // Stage 2: Refresh snapshot, run non-mutating Send detection FIRST (so diagnostics always show it),
         // then verify exact prompt via refreshed accessibility node OR safe clipboard read-back.
         boolean alreadyOutgoing = skipStage2Submission;
+        // One fresh trigger per execute() / Scene, not per batch or app launch.
+        WhatsAppCloneKeyboardChevron.PostSendTrigger keyboardAfterSend =
+            new WhatsAppCloneKeyboardChevron.PostSendTrigger();
         boolean autoAttempt = false;
         boolean manualSendHandoffActive = false;
         String sendMethod = "";
@@ -1018,6 +1021,7 @@ final class WhatsAppCloneSceneAssist {
                         fresh.send.getBoundsInScreen(freshSendRect);
                         sendBoundsStr = freshSendRect.toShortString();
                         nodeClicked = fresh.send.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        if (nodeClicked) keyboardAfterSend.onSendDispatchAccepted();
                         gestureFallbackBounds = freshSendRect;
                         gestureSrcW = fresh.screenBounds.width();
                         gestureSrcH = fresh.screenBounds.height();
@@ -1095,6 +1099,7 @@ final class WhatsAppCloneSceneAssist {
                                     window, tapX, tapY, gestureSrcW, gestureSrcH, gestureCaptureMs, projectId, scene
                                 );
                                 if ("GESTURE_COMPLETED".equals(gestureStatus)) {
+                                    keyboardAfterSend.onSendDispatchAccepted();
                                     recordStage(STAGE_SEND_GESTURE_COMPLETED, "SEND_GESTURE_COMPLETED", scene, "",
                                         "Dynamic dispatchGesture completed at (" + tapX + "," + tapY
                                             + ") inside " + sendBoundsStr + " (source=" + gestureSrcW + "x" + gestureSrcH + ").",
@@ -1213,9 +1218,16 @@ final class WhatsAppCloneSceneAssist {
                                 sendBoundsStr, sendMethod, gestureStatus);
                         }
                     }
-                    if (outgoing && !c.ambiguous) {
-                        // Only after verified submission: a raised compact Message box can
-                        // reveal the docked keyboard even when Android omits its IME window.
+                    // The keyboard is a separate, per-Send UI step. Do not wait for a
+                    // long/collapsed outgoing bubble to be identified before hiding it.
+                    // This never sets outgoing, persists submission, or authorizes image recovery.
+                    boolean postSendKeyboardReady = keyboardAfterSend.ready(
+                        outgoing || (c.count > 0 && !c.ambiguous),
+                        c.postSendComposerCleared(),
+                        c.header.meta && !c.header.personalOrGroupConflict && !c.header.fakeTitleVariant);
+                    if (postSendKeyboardReady && !c.ambiguous) {
+                        // A raised compact Message box can reveal the docked keyboard even
+                        // when Android temporarily omits its IME window.
                         WhatsAppCloneKeyboardChevron.ComposerPosition keyboardPosition =
                             service.cloneKeyboardComposerPosition(c.composer);
                         boolean keyboardLifted = keyboardPosition == WhatsAppCloneKeyboardChevron.ComposerPosition.LIFTED;
@@ -1244,7 +1256,7 @@ final class WhatsAppCloneSceneAssist {
                         if (keyboardNeedsDismiss && !keyboardOpenLogged) {
                             keyboardOpenLogged = true;
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED, "IMAGE_SEARCH", scene, "",
-                                "Soft keyboard remains open after Scene " + scene + " submission (imeTop=" + c.imeTop
+                                "Soft keyboard remains open after Scene " + scene + " Send (outgoingVerified=" + outgoing + ", imeTop=" + c.imeTop
                                     + ", composerTop=" + c.composerTop() + ", win=" + c.window + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
                         }
@@ -1260,13 +1272,13 @@ final class WhatsAppCloneSceneAssist {
                             return;
                         }
                         if (WhatsAppCloneImageRecovery.shouldDismissKeyboardSafely(
-                            outgoing, keyboardNeedsDismiss, false, true,
+                            postSendKeyboardReady, keyboardNeedsDismiss, false, true,
                             keyboardDismissAttempts, WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS)) {
                             keyboardDismissAttempts++;
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED, "IMAGE_SEARCH", scene, "",
                                 "Dismissing open soft keyboard safely inside verified Meta AI chat ("
                                     + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
-                                    + ", imeTop=" + c.imeTop + ", win=" + c.window + ").",
+                                    + ", imeTop=" + c.imeTop + ", win=" + c.window + ", outgoingVerified=" + outgoing + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
                             String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer, keyboardDismissAttempts);
                             String keyboardDiag = service.getCloneKeyboardDismissDiagnostic();
@@ -1308,6 +1320,8 @@ final class WhatsAppCloneSceneAssist {
                             }
                         }
 
+                    }
+                    if (outgoing && !c.ambiguous && postSendKeyboardReady) {
                         // Allow cross-viewport recovery when submission was already durably verified for this scene.
                         boolean crossViewportAllowed = (c.count == 0) && (anchorVerifiedEmitted || persistedSubmission || alreadyOutgoing);
                         recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_SEARCH_STARTED, "IMAGE_SEARCH", scene, "",
@@ -1422,6 +1436,13 @@ final class WhatsAppCloneSceneAssist {
                             }
                         }
                     }
+                } else if ((outgoing || keyboardAfterSend.wasDispatchAccepted())
+                    && service.isCloneReturnChatVerified()) {
+                    // During IME transitions the full composer/card inspector may briefly return null.
+                    // A positively verified chat with a raised Message box is NOT the image viewer.
+                    missingSince = 0L;
+                    awaitUiTransition(200L);
+                    continue;
                 } else if (outgoing && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0) {
                     if (!canAct(service, projectId, scene)) { stop(scene); return; }
                     // V1552: NEVER fire-and-forget delegateSave() and drop out of runBatch with saved[0] == null!
@@ -2680,6 +2701,14 @@ final class WhatsAppCloneSceneAssist {
             return composer != null && !ambiguous && (emptyComposerText(composer.getText(),
                 android.os.Build.VERSION.SDK_INT >= 26 && composer.isShowingHintText(), mic, send != null)
                 || visualEmptyStillValid(composer.getText(), visualEmptySnapshot, visualMic, send != null));
+        }
+
+        boolean postSendComposerCleared() {
+            // Keyboard-only signal: after an accepted Send, the fresh Message box is
+            // empty/placeholder and the Send control is gone. Do not use it as an image anchor.
+            if (composer == null || ambiguous || send != null) return false;
+            CharSequence text = composer.getText();
+            return empty() || (text != null && isKnownPlaceholder(text));
         }
 
         WhatsAppComposerVerifier.MatchResult matchPrompt(String prompt) {

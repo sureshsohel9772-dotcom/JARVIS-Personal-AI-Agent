@@ -86,6 +86,20 @@ final class WhatsAppCloneKeyboardChevron {
             && top >= h * 0.35f && bottom < h * 0.82f;
     }
 
+    /**
+     * Per-prompt trigger: a verified Send dispatch followed by the same genuine chat's
+     * cleared composer is enough to hide the IME. It is deliberately NOT image/submission proof.
+     * A fresh instance is allocated for every scene, including automatic batch continuation.
+     */
+    static final class PostSendTrigger {
+        private boolean dispatchAccepted;
+        void onSendDispatchAccepted() { dispatchAccepted = true; }
+        boolean wasDispatchAccepted() { return dispatchAccepted; }
+        boolean ready(boolean verifiedOutgoing, boolean composerCleared, boolean genuineChat) {
+            return genuineChat && (verifiedOutgoing || (dispatchAccepted && composerCleared));
+        }
+    }
+
     enum ComposerPosition { LIFTED, RETURNED, UNKNOWN }
 
     /** Missing or mid-animation bounds must never be mistaken for keyboard closed. */

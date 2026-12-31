@@ -1228,7 +1228,8 @@ final class WhatsAppCloneSceneAssist {
                         if (keyboardLifted && keyboardDismissAttempts >= WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS) {
                             recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene,
                                 WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED,
-                                "Keyboard remains visible after safe down-chevron attempts. No scroll or Back performed.",
+                                "Keyboard remains visible after safe keyboard-hide attempts. No chat scroll or chat Back performed. "
+                                    + service.getCloneKeyboardDismissDiagnostic(),
                                 sendBoundsStr, sendMethod, gestureStatus);
                             return;
                         }
@@ -1241,10 +1242,11 @@ final class WhatsAppCloneSceneAssist {
                                     + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
                                     + ", imeTop=" + c.imeTop + ", win=" + c.window + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
-                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer);
+                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer, keyboardDismissAttempts);
+                            String keyboardDiag = service.getCloneKeyboardDismissDiagnostic();
                             if ("DISMISSED".equals(kbRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED, "IMAGE_SEARCH", scene, "",
-                                    "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + ").",
+                                    "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + "). " + keyboardDiag,
                                     sendBoundsStr, sendMethod, gestureStatus);
                                 Thread.sleep(550L);
                                 continue;
@@ -1257,7 +1259,7 @@ final class WhatsAppCloneSceneAssist {
                                 continue;
                             } else if (!"NOT_OPEN".equals(kbRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene, "",
-                                    "Keyboard dismiss returned " + kbRes + "; re-inspecting keyboard before image recovery.",
+                                    "Keyboard dismiss returned " + kbRes + "; re-inspecting keyboard before image recovery. " + keyboardDiag,
                                     sendBoundsStr, sendMethod, gestureStatus);
                                 Thread.sleep(450L);
                                 continue;

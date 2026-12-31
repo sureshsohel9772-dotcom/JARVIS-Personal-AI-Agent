@@ -119,7 +119,7 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
     }
 
     @Test
-    public void keyboardDismissalUsesLiveComposerAndNeverGlobalBackOrViewerHeuristic() throws Exception {
+    public void keyboardDismissalUsesLiveComposerAndOnlyGuardedImeActionNotViewerHeuristic() throws Exception {
         File svc = resolveProjectFile(
             "app/src/main/java/com/jarvis/ai/JarvisAccessibilityService.java",
             "src/main/java/com/jarvis/ai/JarvisAccessibilityService.java");
@@ -130,14 +130,58 @@ public class WhatsAppCloneV1553KeyboardAndScrollRecoveryTest {
         String keyboard = src.substring(begin, end);
         assertTrue(keyboard.contains("isCloneKeyboardComposerLifted(composer)"));
         assertTrue(keyboard.contains("captureCloneKeyboardChevron(expectedChatWindowId)"));
-        assertFalse(keyboard.contains("GLOBAL_ACTION_BACK"));
+        assertFalse(keyboard.contains("GLOBAL_ACTION_BACK")); // The dismiss method must use the gated helper only.
+        assertTrue(keyboard.contains("performVerifiedImeHideSystemAction("));
+        assertTrue(keyboard.contains("nav.performAction(AccessibilityNodeInfo.ACTION_CLICK)"));
+        assertTrue(keyboard.contains("MARKED_NAV_ARROW_GESTURE"));
         assertFalse(keyboard.contains("visibleWhatsAppViewerCandidateWindow"));
+        int sysBegin = src.indexOf("private boolean performVerifiedImeHideSystemAction(");
+        int sysEnd = src.indexOf("String dismissCloneSoftKeyboardSafely(", sysBegin);
+        assertTrue(sysBegin >= 0 && sysEnd > sysBegin);
+        String systemAction = src.substring(sysBegin, sysEnd);
+        assertTrue(systemAction.contains("if (!cloneKeyboardActionAllowed("));
+        assertTrue(systemAction.contains("performGlobalAction(GLOBAL_ACTION_BACK)"));
         File assist = resolveProjectFile(
             "app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java",
             "src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
         String stage = new String(Files.readAllBytes(assist.toPath()), StandardCharsets.UTF_8);
-        assertTrue(stage.contains("dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer)"));
+        assertTrue(stage.contains("dismissCloneSoftKeyboardSafely(c.window, projectId, scene, c.composer, keyboardDismissAttempts)"));
         assertTrue(stage.contains("keyboardLifted && keyboardDismissAttempts >="));
+    }
+
+    @Test
+    public void markedMotoNavigationButtonRequiresSystemUiAndCorrectBottomBounds() {
+        int[] arrow = {785, 2335, 1080, 2400};
+        assertTrue(WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(
+            "com.android.systemui", "com.android.systemui:id/back", "Back",
+            660, 2280, 900, 2400, 1080, 2400, arrow));
+        assertFalse(WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(
+            "com.whatsapp", "com.whatsapp:id/back", "Back",
+            660, 2280, 900, 2400, 1080, 2400, arrow));
+        assertFalse(WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(
+            "com.android.systemui", "com.android.systemui:id/back", "Back",
+            0, 100, 120, 230, 1080, 2400, arrow));
+        assertFalse(WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(
+            "com.android.systemui", "com.android.systemui:id/home", "Home",
+            420, 2280, 660, 2400, 1080, 2400, arrow));
+        assertFalse(WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(
+            "com.android.systemui", "com.android.systemui:id/ime_switcher", "Switch keyboard",
+            920, 2280, 1080, 2400, 1080, 2400, arrow));
+    }
+
+    @Test
+    public void systemKeyboardActionRequiresLiveComposerAndConfirmedKeyboardProof() {
+        // Real attached screenshot: Message box just above Gboard, display 1080x2400.
+        assertTrue(WhatsAppCloneKeyboardChevron.isLiftedComposer(140, 1342, 699, 1462, 1080, 2400));
+        assertTrue(WhatsAppCloneKeyboardChevron.imeAlignedWithComposer(1462, 1475, 2400));
+        assertFalse(WhatsAppCloneKeyboardChevron.isLiftedComposer(140, 2147, 699, 2267, 1080, 2400));
+        assertFalse(WhatsAppCloneKeyboardChevron.imeAlignedWithComposer(2267, 1475, 2400));
+        assertFalse(WhatsAppCloneKeyboardChevron.imeAlignedWithComposer(1462, Integer.MAX_VALUE, 2400));
+        assertTrue(WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(true, true, false, true));
+        assertTrue(WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(true, true, true, false));
+        assertFalse(WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(true, true, false, false));
+        assertFalse(WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(true, false, true, true));
+        assertFalse(WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(false, true, true, true));
     }
 
     @Test

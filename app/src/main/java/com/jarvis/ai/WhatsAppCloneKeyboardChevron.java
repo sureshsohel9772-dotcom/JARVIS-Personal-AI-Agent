@@ -54,6 +54,51 @@ final class WhatsAppCloneKeyboardChevron {
         return new int[]{(minX + maxX) / 2, (minY + maxY) / 2};
     }
 
+    /** Marked system navigation button, never the chat toolbar Back or scroll control. */
+    static boolean isKeyboardHideNavigationControl(String pkg, String id, String description,
+        int left, int top, int right, int bottom, int width, int height, int[] visualArrow) {
+        if (width <= 0 || height <= 0 || right <= left || bottom <= top) return false;
+        if (!"com.android.systemui".equals(pkg) && !"com.google.android.inputmethod.latin".equals(pkg)
+            && !"com.android.inputmethod.latin".equals(pkg)) return false;
+        int cx = (left + right) / 2, cy = (top + bottom) / 2;
+        if (cx < width * 0.62f || cx > width * 0.84f || cy < height * 0.92f
+            || bottom > height * 1.02f || right - left > width * 0.34f
+            || bottom - top > height * 0.12f) return false;
+        String name = id == null ? "" : id.toLowerCase(java.util.Locale.ROOT);
+        String label = description == null ? "" : description.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean knownId = name.endsWith(":id/back") || name.endsWith(":id/ime_back")
+            || name.endsWith(":id/ime_hide") || name.endsWith(":id/hide_keyboard")
+            || name.endsWith(":id/dismiss_keyboard") || name.endsWith(":id/keyboard_hide")
+            || name.endsWith(":id/input_method_nav_back");
+        boolean knownLabel = label.equals("back") || label.equals("hide keyboard")
+            || label.equals("dismiss keyboard") || label.equals("close keyboard")
+            || label.equals("कीबोर्ड छिपाएं") || label.equals("कीबोर्ड बंद करें");
+        if (!knownId && !knownLabel) return false;
+        if (visualArrow != null && visualArrow.length >= 2
+            && (visualArrow[0] < left || visualArrow[0] >= right
+                || visualArrow[1] < top || visualArrow[1] >= bottom)) return false;
+        return true;
+    }
+
+    static boolean isLiftedComposer(int left, int top, int right, int bottom, int w, int h) {
+        return w > 0 && h > 0 && right > left && bottom > top
+            && right - left >= w * 0.25f && bottom - top <= h * 0.15f
+            && top >= h * 0.35f && bottom < h * 0.82f;
+    }
+
+    /** Two independent live geometry signals for the actual docked IME. */
+    static boolean imeAlignedWithComposer(int composerBottom, int imeTop, int displayHeight) {
+        return displayHeight > 0 && imeTop >= displayHeight * 0.35f
+            && imeTop < displayHeight * 0.82f
+            && composerBottom >= imeTop - displayHeight * 0.13f
+            && composerBottom <= imeTop + displayHeight * 0.025f;
+    }
+
+    static boolean canInvokeImeHideAction(boolean sameGenuineChat, boolean liveLiftedComposer,
+        boolean visibleDownChevron, boolean alignedIme) {
+        return sameGenuineChat && liveLiftedComposer && (visibleDownChevron || alignedIme);
+    }
+
     private static int luma(int color) {
         return (77 * ((color >>> 16) & 255) + 150 * ((color >>> 8) & 255) + 29 * (color & 255)) >> 8;
     }

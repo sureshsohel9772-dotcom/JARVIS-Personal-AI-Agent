@@ -1430,32 +1430,80 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return inputMethodTopOnScreen();
     }
 
-    // Keyboard-only geometry. The old viewer heuristic requires an editable at >=65% of
-    // the chat height and incorrectly calls the lifted Message composer a fullscreen viewer.
+    // Keyboard-only geometry. A lifted Message composer is not a fullscreen image viewer.
+    private volatile String cloneKeyboardDismissDiagnostic = "";
+
+    String getCloneKeyboardDismissDiagnostic() {
+        return cloneKeyboardDismissDiagnostic;
+    }
+
     private android.graphics.Point cloneKeyboardDisplaySize() {
         android.graphics.Point size = new android.graphics.Point();
         try {
             android.hardware.display.DisplayManager dm = getSystemService(android.hardware.display.DisplayManager.class);
             android.view.Display display = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
-            if (display != null) display.getRealSize(size);
+            if (display != null) {
+                display.getRealSize(size);
+                // Some Android 16 window contexts exclude the navigation inset from getRealSize().
+                android.view.Display.Mode mode = display.getMode();
+                if (mode != null && (size.x <= 0 || size.y <= 0)) {
+                    size.set(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+                } else if (mode != null && mode.getPhysicalWidth() == size.x
+                    && mode.getPhysicalHeight() > size.y && mode.getPhysicalHeight() <= size.y * 1.15f) {
+                    size.y = mode.getPhysicalHeight();
+                }
+            }
         } catch (RuntimeException ignored) {}
         return size;
     }
 
-    boolean isCloneKeyboardComposerLifted(AccessibilityNodeInfo composer) {
-        if (composer == null) return false;
+    private Rect liveCloneKeyboardComposerBounds(AccessibilityNodeInfo composer) {
+        if (composer == null) return null;
+        int windowId;
         try {
-            if (!composer.refresh() || !composer.isVisibleToUser() || !composer.isEditable()
-                || composer.isPassword() || composer.getPackageName() == null
-                || !UiCheckHelper.isWhatsAppPackage(composer.getPackageName().toString())) return false;
-            Rect b = new Rect();
-            composer.getBoundsInScreen(b);
-            android.graphics.Point size = cloneKeyboardDisplaySize();
-            // A compact sent-message composer lifted by a docked keyboard, not a tall draft.
-            return size.x > 0 && size.y > 0 && !b.isEmpty()
-                && b.width() >= size.x * 0.35f && b.height() <= size.y * 0.12f
-                && b.top >= size.y * 0.35f && b.bottom < size.y * 0.82f;
-        } catch (RuntimeException ignored) { return false; }
+            windowId = composer.getWindowId();
+            if (composer.refresh() && composer.isVisibleToUser() && composer.isEditable()
+                && !composer.isPassword() && composer.getPackageName() != null
+                && UiCheckHelper.isWhatsAppPackage(composer.getPackageName().toString())) {
+                Rect b = new Rect();
+                composer.getBoundsInScreen(b);
+                if (!b.isEmpty()) return b;
+            }
+        } catch (RuntimeException ignored) { return null; }
+
+        // Sending can replace the old EditText node. Reacquire the live Message box in the
+        // same already-verified chat rather than treating a stale refresh as keyboard closed.
+        AccessibilityNodeInfo root = WhatsAppCloneAccessProbe.activeWhatsAppRoot(this);
+        if (root == null) return null;
+        try {
+            if (root.getWindowId() != windowId) return null;
+            Rect found = null;
+            for (WhatsAppCloneChatNavigator.NodeSnapshot n : WhatsAppCloneChatNavigator.captureSnapshot(root)) {
+                if (n == null || !n.visible || !n.enabled || !n.editable || n.width() <= 0 || n.height() <= 0) continue;
+                if (!n.viewId.endsWith(":id/entry") && !n.viewId.endsWith(":id/message")
+                    && !n.viewId.endsWith(":id/message_input") && !"Message".equalsIgnoreCase(n.text)
+                    && !"Message".equalsIgnoreCase(n.contentDesc)) continue;
+                Rect b = new Rect(n.left, n.top, n.right, n.bottom);
+                if (found != null && !found.equals(b)) return null;
+                found = b;
+            }
+            return found;
+        } catch (RuntimeException ignored) { return null; }
+        finally { safeRecycle(root); }
+    }
+
+    boolean isCloneKeyboardComposerLifted(AccessibilityNodeInfo composer) {
+        Rect b = liveCloneKeyboardComposerBounds(composer);
+        android.graphics.Point size = cloneKeyboardDisplaySize();
+        return b != null && WhatsAppCloneKeyboardChevron.isLiftedComposer(
+            b.left, b.top, b.right, b.bottom, size.x, size.y);
+    }
+
+    private boolean hasAlignedCloneIme(AccessibilityNodeInfo composer) {
+        Rect b = liveCloneKeyboardComposerBounds(composer);
+        android.graphics.Point size = cloneKeyboardDisplaySize();
+        return b != null && WhatsAppCloneKeyboardChevron.imeAlignedWithComposer(
+            b.bottom, getCloneImeTopOnScreen(), size.y);
     }
 
     // Null = capture/coordinate failure; empty array = screenshot captured, no down chevron.
@@ -1465,8 +1513,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
         try {
             android.graphics.Point size = cloneKeyboardDisplaySize();
             int w = frame.getWidth(), h = frame.getHeight();
-            // Use only full-display coordinates; never scale an app-window-only screenshot.
-            if (w != size.x || h != size.y || w < 320 || h < w) return null;
+            // takeScreenshot(DEFAULT_DISPLAY) supplies full-display screen coordinates.
+            // Do not reject a real nav bar simply because getRealSize omits the nav inset.
+            if (w < 320 || h < w || (size.x > 0 && Math.abs(w - size.x) > w * 0.05f)
+                || (size.y > 0 && Math.abs(h - size.y) > h * 0.15f)) return null;
             int stripTop = (int) (h * 0.95f);
             int[] pixels = new int[w * (h - stripTop)];
             frame.getPixels(pixels, 0, w, 0, stripTop, w, h - stripTop);
@@ -1476,58 +1526,155 @@ public class JarvisAccessibilityService extends AccessibilityService {
         finally { frame.recycle(); }
     }
 
+    private AccessibilityNodeInfo findCloneKeyboardHideNavNode(int[] visualArrow) {
+        android.graphics.Point size = cloneKeyboardDisplaySize();
+        int w = visualArrow != null && visualArrow.length == 4 ? visualArrow[2] : size.x;
+        int h = visualArrow != null && visualArrow.length == 4 ? visualArrow[3] : size.y;
+        List<AccessibilityWindowInfo> windows = null;
+        try {
+            windows = getWindows();
+            if (windows == null) return null;
+            for (AccessibilityWindowInfo window : windows) {
+                if (window == null || (window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM
+                    && window.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD)) continue;
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null) continue;
+                ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                queue.add(root);
+                int visited = 0;
+                try {
+                    while (!queue.isEmpty() && visited++ < 200) {
+                        AccessibilityNodeInfo n = queue.removeFirst();
+                        try {
+                            Rect b = new Rect();
+                            n.getBoundsInScreen(b);
+                            String pkg = n.getPackageName() == null ? "" : n.getPackageName().toString();
+                            String desc = n.getContentDescription() == null ? "" : n.getContentDescription().toString();
+                            if (n.isVisibleToUser() && n.isEnabled() && n.isClickable()
+                                && WhatsAppCloneKeyboardChevron.isKeyboardHideNavigationControl(pkg,
+                                    n.getViewIdResourceName(), desc, b.left, b.top, b.right, b.bottom, w, h, visualArrow)) {
+                                return AccessibilityNodeInfo.obtain(n);
+                            }
+                            // A huge unrelated window hierarchy is not a navigation target.
+                            for (int i = 0; i < n.getChildCount() && queue.size() < 200 - visited; i++) {
+                                AccessibilityNodeInfo child = n.getChild(i);
+                                if (child != null) queue.addLast(child);
+                            }
+                        } finally { safeRecycle(n); }
+                    }
+                } finally { while (!queue.isEmpty()) safeRecycle(queue.removeFirst()); }
+            }
+        } catch (RuntimeException ignored) {}
+        finally {
+            if (windows != null) for (AccessibilityWindowInfo wInfo : windows) {
+                if (wInfo != null) try { wInfo.recycle(); } catch (RuntimeException ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private boolean cloneKeyboardActionAllowed(int windowId, String projectId, int scene,
+        AccessibilityNodeInfo composer, boolean recentVisualArrow) {
+        return WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
+            && WhatsAppCloneKeyboardChevron.canInvokeImeHideAction(
+                isExpectedGenuineMetaAiChatForeground(windowId),
+                isCloneKeyboardComposerLifted(composer), recentVisualArrow, hasAlignedCloneIme(composer))
+            && isExpectedGenuineMetaAiChatForeground(windowId);
+    }
+
+    // The three-button Android navigation Back control becomes the marked down-arrow with
+    // the IME open. Its system action is used only when live IME/chevron + composer prove
+    // that it is currently the keyboard-hide control, never as a blind chat Back.
+    private boolean performVerifiedImeHideSystemAction(int windowId, String projectId, int scene,
+        AccessibilityNodeInfo composer, boolean recentVisualArrow) {
+        if (!cloneKeyboardActionAllowed(windowId, projectId, scene, composer, recentVisualArrow)) return false;
+        return performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
     /**
-     * Keyboard-only dismissal after verified submission. A live lifted Message composer and
-     * the actual visible navigation-bar down chevron are required. No global Back or scrolling.
+     * Keyboard-only dismissal after verified submission. First click the marked System UI
+     * navigation control (or its exact detected center). A verified IME system action is
+     * the fallback when synthetic navigation taps are ignored by Android.
      */
     String dismissCloneSoftKeyboardSafely(int expectedChatWindowId, String projectId, int scene,
-        AccessibilityNodeInfo composer) throws InterruptedException {
+        AccessibilityNodeInfo composer, int attempt) throws InterruptedException {
+        cloneKeyboardDismissDiagnostic = "attempt=" + attempt;
         if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
         if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)
             || composer == null || composer.getWindowId() != expectedChatWindowId) return "CHAT_MISMATCH";
-        if (!isCloneKeyboardComposerLifted(composer)) return "NOT_OPEN";
+        if (!isCloneKeyboardComposerLifted(composer)) {
+            cloneKeyboardDismissDiagnostic += " composerNotLifted";
+            return "NOT_OPEN";
+        }
 
         int[] arrow = captureCloneKeyboardChevron(expectedChatWindowId);
-        if (arrow == null) return "KEYBOARD_CAPTURE_FAILED";
-        if (arrow.length == 0) return isCloneKeyboardComposerLifted(composer) ? "NO_SAFE_ARROW" : "NOT_OPEN";
+        final boolean visual = arrow != null && arrow.length == 4;
+        final long observedAt = android.os.SystemClock.elapsedRealtime();
+        boolean aligned = hasAlignedCloneIme(composer);
+        cloneKeyboardDismissDiagnostic += " imeTop=" + getCloneImeTopOnScreen()
+            + " aligned=" + aligned + " capture=" + (arrow == null ? "FAILED" : visual
+                ? arrow[0] + "," + arrow[1] + "@" + arrow[2] + "x" + arrow[3] : "NO_CHEVRON");
+        if (!visual && !aligned) return "KEYBOARD_NOT_PROVEN";
 
-        final AtomicBoolean ok = new AtomicBoolean(false);
-        final CountDownLatch latch = new CountDownLatch(1);
-        final long expires = android.os.SystemClock.elapsedRealtime() + 900L;
-        getMainHandler().post(() -> {
+        boolean clicked = false;
+        String method = "NONE";
+        // Retry uses the OS action rather than repeatedly injecting an ignored touch.
+        if (attempt > 1) {
+            method = "SYSTEM_IME_HIDE_ACTION";
+            clicked = performVerifiedImeHideSystemAction(expectedChatWindowId, projectId, scene, composer,
+                visual && android.os.SystemClock.elapsedRealtime() - observedAt < 1200L);
+        } else {
+            AccessibilityNodeInfo nav = findCloneKeyboardHideNavNode(visual ? arrow : null);
             try {
-                android.graphics.Point size = cloneKeyboardDisplaySize();
-                if (android.os.SystemClock.elapsedRealtime() > expires
-                    || size.x != arrow[2] || size.y != arrow[3]
-                    || !WhatsAppCloneSceneAssist.canAct(this, projectId, scene)
-                    || !isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)
-                    || !isCloneKeyboardComposerLifted(composer)) {
-                    latch.countDown();
-                    return;
+                if (nav != null && nav.refresh() && nav.isVisibleToUser() && nav.isEnabled()
+                    && nav.isClickable() && cloneKeyboardActionAllowed(expectedChatWindowId, projectId, scene, composer,
+                        visual && android.os.SystemClock.elapsedRealtime() - observedAt < 1200L)) {
+                    method = "SYSTEM_UI_NODE_CLICK";
+                    clicked = nav.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                 }
-                Path path = new Path();
-                path.moveTo(arrow[0], arrow[1]);
-                GestureDescription gesture = new GestureDescription.Builder()
-                    .addStroke(new GestureDescription.StrokeDescription(path, 0, 65)).build();
-                boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
-                    @Override public void onCompleted(GestureDescription g) {
-                        ok.set(true); latch.countDown();
-                    }
-                    @Override public void onCancelled(GestureDescription g) { latch.countDown(); }
-                }, getMainHandler());
-                if (!dispatched) latch.countDown();
-            } catch (RuntimeException ignored) { latch.countDown(); }
-        });
-        if (!latch.await(2000L, TimeUnit.MILLISECONDS) || !ok.get()) return "TAP_FAILED";
+            } catch (RuntimeException ignored) {}
+            finally { safeRecycle(nav); }
 
-        // Require the same genuine chat after the tap; verify the arrow disappeared, including
-        // Android versions where TYPE_INPUT_METHOD lingers or is missing in getWindows().
-        Thread.sleep(550L);
+            if (!clicked && visual) {
+                method = "MARKED_NAV_ARROW_GESTURE";
+                final AtomicBoolean ok = new AtomicBoolean(false);
+                final CountDownLatch latch = new CountDownLatch(1);
+                getMainHandler().post(() -> {
+                    try {
+                        if (android.os.SystemClock.elapsedRealtime() - observedAt > 1800L
+                            || !cloneKeyboardActionAllowed(expectedChatWindowId, projectId, scene, composer, true)) {
+                            latch.countDown();
+                            return;
+                        }
+                        Path path = new Path();
+                        path.moveTo(arrow[0], arrow[1]);
+                        GestureDescription gesture = new GestureDescription.Builder()
+                            .addStroke(new GestureDescription.StrokeDescription(path, 0, 65)).build();
+                        boolean dispatched = dispatchGesture(gesture, new GestureResultCallback() {
+                            @Override public void onCompleted(GestureDescription g) { ok.set(true); latch.countDown(); }
+                            @Override public void onCancelled(GestureDescription g) { latch.countDown(); }
+                        }, getMainHandler());
+                        if (!dispatched) latch.countDown();
+                    } catch (RuntimeException ignored) { latch.countDown(); }
+                });
+                clicked = latch.await(2400L, TimeUnit.MILLISECONDS) && ok.get();
+            } else if (!clicked && aligned) {
+                method = "SYSTEM_IME_HIDE_ACTION";
+                clicked = performVerifiedImeHideSystemAction(expectedChatWindowId, projectId, scene, composer, false);
+            }
+        }
+        cloneKeyboardDismissDiagnostic += " method=" + method + " accepted=" + clicked;
+        if (!clicked) return "TAP_FAILED";
+
+        Thread.sleep(600L);
         if (!WhatsAppCloneSceneAssist.canAct(this, projectId, scene)) return "CANCELLED";
         if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
         int[] after = captureCloneKeyboardChevron(expectedChatWindowId);
         if (!isExpectedGenuineMetaAiChatForeground(expectedChatWindowId)) return "CHAT_EXITED";
-        if (!isCloneKeyboardComposerLifted(composer) && isGenuineMetaAiChatWithComposerVisible()
+        boolean liftedAfter = isCloneKeyboardComposerLifted(composer);
+        cloneKeyboardDismissDiagnostic += " liftedAfter=" + liftedAfter + " after="
+            + (after == null ? "CAPTURE_FAILED" : after.length == 0 ? "NO_CHEVRON" : "CHEVRON_STILL_VISIBLE");
+        if (!liftedAfter && isGenuineMetaAiChatWithComposerVisible()
             && ((after != null && after.length == 0) || (after == null && !isCloneSoftKeyboardOpen()))) {
             return "DISMISSED";
         }

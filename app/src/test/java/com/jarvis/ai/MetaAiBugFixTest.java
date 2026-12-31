@@ -1334,7 +1334,7 @@ public class MetaAiBugFixTest {
     }
 
     @Test
-    public void nativeCurrentPromptBoundaryDistinguishesHistoricalQuotaDuringGeneration() {
+    public void nativeCurrentPromptBoundaryDistinguishesHistoricalQuotaDuringGeneration() throws Exception {
         String expected = "Scene 107 exact current landscape illustration";
         List<String> prompts = Collections.singletonList(expected);
         List<UiElementInfo> nodes = nativeHistoricalQuotaScreen();

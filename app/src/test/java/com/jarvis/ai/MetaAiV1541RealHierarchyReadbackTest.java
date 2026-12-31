@@ -452,8 +452,8 @@ public class MetaAiV1541RealHierarchyReadbackTest {
 
     @Test
     public void verifiesVersion1541EngineV1028AndMandatoryCiGateIncludesV1541Suite() throws Exception {
-        assertEquals(1546, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1546", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1547, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1547", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -461,10 +461,10 @@ public class MetaAiV1541RealHierarchyReadbackTest {
         String yml = new String(Files.readAllBytes(new File(root, ".github/workflows/android.yml").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(yml.contains("MetaAiV1541RealHierarchyReadbackTest"));
-        assertTrue(yml.contains("1546"));
+        assertTrue(yml.contains("1547"));
         String gradle = new String(Files.readAllBytes(new File(root, "app/build.gradle").toPath()),
             StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1546')"));
+        assertTrue(gradle.contains("getOrElse('1547')"));
     }
 
     private static List<String> build132Prompts() {

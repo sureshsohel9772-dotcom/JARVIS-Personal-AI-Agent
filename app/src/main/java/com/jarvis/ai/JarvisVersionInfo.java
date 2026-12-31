@@ -9,13 +9,13 @@ import android.os.Build;
  *
  * GitHub Actions supplies monotonically increasing package codes via
  * `VERSION_CODE = 1000 + GITHUB_RUN_NUMBER` (V1022 Build #516 installed as 1.0.1516).
- * Local builds default to 1546 (> 1545) so in-place upgrades never downgrade.
+ * Local builds default to 1547 (> 1546) so in-place upgrades never downgrade.
  */
 final class JarvisVersionInfo {
     static final String ENGINE_VERSION = "V1028";
     static final int ENGINE_CODE = 1028;
-    static final int DEFAULT_PACKAGE_VERSION_CODE = 1546;
-    static final String DEFAULT_PACKAGE_VERSION_NAME = "1.0.1546";
+    static final int DEFAULT_PACKAGE_VERSION_CODE = 1547;
+    static final String DEFAULT_PACKAGE_VERSION_NAME = "1.0.1547";
     static final int MIN_DISTRIBUTED_VERSION_CODE = 1518;
 
     private JarvisVersionInfo() {}

@@ -140,6 +140,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                             || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(curStage)
                             || WhatsAppCloneSceneAssist.STAGE_SEND_GESTURE_COMPLETED.equals(curStage)
                             || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(curStage)
+                            || WhatsAppCloneSceneAssist.STAGE_MANUAL_SEND_HANDOFF.equals(curStage)
                             || "ALL_IMAGES_VERIFIED".equals(curStage)) {
                             break;
                         }
@@ -184,6 +185,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                     + ",exact=" + cd.optBoolean("promptExactMatch")
                     + ",sendNode=" + cd.optString("sendNodeStatus")
                     + ",sendVis=" + cd.optString("sendVisualStatus") + "]";
+            }
+            if (res != null && launchDetail.isEmpty()) {
+                String bMethod = res.optString("badgeMethod", "");
+                String fCond = res.optString("failedCondition", "");
+                String capStatus = res.optString("captureStatus", "");
+                if (!bMethod.isEmpty() || !fCond.isEmpty() || !capStatus.isEmpty()) {
+                    detail = detail + " [badgeMethod=" + bMethod
+                        + ",failCond=" + fCond
+                        + ",capture=" + capStatus + "]";
+                }
             }
             StringBuilder trace = new StringBuilder();
             JSONArray stages = res != null ? res.optJSONArray("stages") : null;

@@ -945,15 +945,54 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return started;
     }
 
+    static final class ScreenshotCaptureResult {
+        final Bitmap bitmap;
+        final String status;
+        final int errorCode;
+        final long elapsedMs;
+
+        ScreenshotCaptureResult(Bitmap bitmap, String status, int errorCode, long elapsedMs) {
+            this.bitmap = bitmap;
+            this.status = status != null ? status : "UNKNOWN";
+            this.errorCode = errorCode;
+            this.elapsedMs = elapsedMs;
+        }
+
+        boolean ok() { return bitmap != null; }
+
+        String summary() {
+            if (bitmap != null) {
+                return status + "(" + bitmap.getWidth() + "x" + bitmap.getHeight() + "," + elapsedMs + "ms)";
+            }
+            return status + "(err=" + errorCode + "," + elapsedMs + "ms)";
+        }
+    }
+
     // Scope screen capture to a live, user-selected Meta AI chat only.
     Bitmap captureCloneChatScreen(int windowId){
-        if(!WhatsAppCloneSceneAssist.isRunning()||serviceInterrupted
-            ||!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
-            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))return null;
-        Bitmap b=captureEphemeralScreen();
-        if(b!=null&&(!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
-            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))){b.recycle();return null;}
-        return b;
+        return captureCloneChatScreenWithStatus(windowId).bitmap;
+    }
+
+    ScreenshotCaptureResult captureCloneChatScreenWithStatus(int windowId){
+        long startMs = android.os.SystemClock.elapsedRealtime();
+        if(!WhatsAppCloneSceneAssist.isRunning()) return new ScreenshotCaptureResult(null,"ASSIST_NOT_RUNNING",-1,0L);
+        if(serviceInterrupted) return new ScreenshotCaptureResult(null,"SERVICE_INTERRUPTED",-2,0L);
+        if(!WhatsAppCloneSceneAssist.sameForeground(this,windowId)) return new ScreenshotCaptureResult(null,"WINDOW_NOT_FOREGROUND",-3,0L);
+        if(!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)) return new ScreenshotCaptureResult(null,"HEADER_CHECK_FAILED",-4,0L);
+        ScreenshotCaptureResult first = captureEphemeralScreenWithStatus();
+        // Android 11-16 throttles back-to-back takeScreenshot calls with ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT (3).
+        if(first.bitmap == null && first.errorCode == 3 && WhatsAppCloneSceneAssist.isRunning() && !serviceInterrupted){
+            try { Thread.sleep(1150L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return new ScreenshotCaptureResult(null,"INTERRUPTED_RETRY",-5,android.os.SystemClock.elapsedRealtime()-startMs); }
+            if(WhatsAppCloneSceneAssist.sameForeground(this,windowId) && WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId)){
+                first = captureEphemeralScreenWithStatus();
+            }
+        }
+        if(first.bitmap!=null&&(!WhatsAppCloneSceneAssist.sameForeground(this,windowId)
+            ||!WhatsAppCloneAccessProbe.hasMetaViewerHeader(this,windowId))){
+            first.bitmap.recycle();
+            return new ScreenshotCaptureResult(null,"WINDOW_CHANGED_AFTER_CAPTURE",-6,android.os.SystemClock.elapsedRealtime()-startMs);
+        }
+        return first;
     }
 
     boolean startCloneAutomaticSave(String projectId,int scene,WhatsAppCloneChatVision.Candidate expected){
@@ -2386,9 +2425,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     @TargetApi(30)
     private Bitmap captureEphemeralScreen() {
+        return captureEphemeralScreenWithStatus().bitmap;
+    }
+
+    @TargetApi(30)
+    private ScreenshotCaptureResult captureEphemeralScreenWithStatus() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return new ScreenshotCaptureResult(null, "UNSUPPORTED_API_" + Build.VERSION.SDK_INT, -10, 0L);
+        }
+        long startMs = android.os.SystemClock.elapsedRealtime();
         // Never save/transmit screenshots: process in memory, release the hardware buffer.
         CountDownLatch latch=new CountDownLatch(1);
         AtomicReference<Bitmap> bitmap=new AtomicReference<>();
+        AtomicReference<String> status=new AtomicReference<>("TIMEOUT");
+        java.util.concurrent.atomic.AtomicInteger errCode=new java.util.concurrent.atomic.AtomicInteger(-11);
         AtomicBoolean expired=new AtomicBoolean(false);
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback() {
@@ -2400,27 +2450,58 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         Bitmap copy=hardware==null?null:hardware.copy(Bitmap.Config.ARGB_8888,false);
                         if (copy!=null) {
                             bitmap.set(copy);
+                            status.set("OK");
+                            errCode.set(0);
                             if (expired.get()) {
                                 Bitmap stale=bitmap.getAndSet(null);
                                 if(stale!=null) stale.recycle();
                             }
+                        } else {
+                            status.set("HW_BUFFER_COPY_NULL");
+                            errCode.set(-12);
                         }
-                    } catch(RuntimeException ignored) {}
-                    finally {
+                    } catch(RuntimeException e) {
+                        status.set("BUFFER_COPY_EXCEPTION_" + e.getClass().getSimpleName());
+                        errCode.set(-13);
+                    } finally {
                         if(hardware!=null) hardware.recycle();
                         buffer.close(); latch.countDown();
                     }
                 }
-                @Override public void onFailure(int errorCode) { latch.countDown(); }
+                @Override public void onFailure(int errorCode) {
+                    errCode.set(errorCode);
+                    status.set(screenshotErrorName(errorCode));
+                    latch.countDown();
+                }
             });
-            if(latch.await(1800,TimeUnit.MILLISECONDS)) return bitmap.getAndSet(null);
+            if(latch.await(1800,TimeUnit.MILLISECONDS)) {
+                return new ScreenshotCaptureResult(bitmap.getAndSet(null), status.get(), errCode.get(),
+                    android.os.SystemClock.elapsedRealtime()-startMs);
+            }
         } catch(InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch(RuntimeException ignored) {}
+            status.set("INTERRUPTED");
+        } catch(RuntimeException e) {
+            status.set("TAKE_SCREENSHOT_EX_" + e.getClass().getSimpleName());
+            errCode.set(-14);
+        }
         expired.set(true);
         Bitmap stale=bitmap.getAndSet(null);
         if(stale!=null) stale.recycle();
-        return null;
+        return new ScreenshotCaptureResult(null, status.get(), errCode.get(),
+            android.os.SystemClock.elapsedRealtime()-startMs);
+    }
+
+    private static String screenshotErrorName(int errorCode) {
+        switch (errorCode) {
+            case 1: return "ERROR_INTERNAL";
+            case 2: return "ERROR_NO_ACCESS";
+            case 3: return "ERROR_INTERVAL_TIME_SHORT";
+            case 4: return "ERROR_INVALID_DISPLAY";
+            case 5: return "ERROR_INVALID_WINDOW";
+            case 6: return "ERROR_SECURE_WINDOW";
+            default: return "ERROR_CODE_" + errorCode;
+        }
     }
 
     /** Screen-local Latin OCR for Flow recovery. The screenshot never leaves this process. */

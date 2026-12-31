@@ -241,17 +241,17 @@ public class WhatsAppCloneV1545ChatsNavigationTest {
         assertTrue(diagRef.get().nextAction.contains("Sample 4"));
         assertFalse(diagRef.get().nextAction.toLowerCase().contains("google flow"));
 
-        assertEquals(1546, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1546", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1547, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1547", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
         String yml = new String(Files.readAllBytes(Paths.get("../.github/workflows/android.yml")), StandardCharsets.UTF_8);
         assertTrue(yml.contains("WhatsAppCloneV1545ChatsNavigationTest"));
-        assertTrue(yml.contains("1546"));
+        assertTrue(yml.contains("1547"));
 
         String gradle = new String(Files.readAllBytes(Paths.get("build.gradle")), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1546')"));
+        assertTrue(gradle.contains("getOrElse('1547')"));
     }
 
     private static NodeSnapshot node(

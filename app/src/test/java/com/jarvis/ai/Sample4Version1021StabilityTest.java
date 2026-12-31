@@ -396,8 +396,8 @@ public class Sample4Version1021StabilityTest {
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
         assertTrue("Local default package code must exceed distributed V1021 Build #515 (1515)",
             JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE > 1515);
-        assertEquals(1546, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1546", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1547, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1547", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals(1021, Sample4PreviewAccessService.extractPreviewVersionCode("JARVIS_Preview_V1021_1805000000000.mp4"));
         assertTrue(Sample4PreviewGalleryPublisher.isValidPreviewFileName("JARVIS_Preview_V1021_1805000000000.mp4"));

@@ -19,6 +19,7 @@ import org.json.JSONObject;
  */
 final class WhatsAppCloneAccessProbe {
     static final String PACKAGE = "com.whatsapp";
+    static final float HEADER_TOP_FRACTION = 0.18f;
     private static final long DURATION_MS = 45000L;
     private static final int MAX_NODES = 260;
     private static volatile boolean running;
@@ -157,7 +158,7 @@ final class WhatsAppCloneAccessProbe {
             if(root.getWindowId()!=windowId)return false;
             Rect bounds=new Rect();root.getBoundsInScreen(bounds);
             if(bounds.width()<=0||bounds.height()<=0)return false;
-            return inspectHeader(root,bounds.top+Math.round(bounds.height()*.15f)).meta;
+            return inspectHeader(root,bounds.top+Math.round(bounds.height()*HEADER_TOP_FRACTION)).meta;
         } catch(RuntimeException ignored){return false;}
         finally{JarvisAccessibilityService.safeRecycle(root);}
     }
@@ -176,7 +177,7 @@ final class WhatsAppCloneAccessProbe {
             if (bounds.width() <= 0 || bounds.height() <= 0) {
                 return new Snapshot("SAMPLE", true, false, false, false, false);
             }
-            int topLimit = bounds.top + Math.round(bounds.height() * 0.15f);
+            int topLimit = bounds.top + Math.round(bounds.height() * HEADER_TOP_FRACTION);
             int bottomStart = bounds.top + Math.round(bounds.height() * 0.65f);
             Header header = inspectHeader(root, topLimit);
             if (!header.meta) {

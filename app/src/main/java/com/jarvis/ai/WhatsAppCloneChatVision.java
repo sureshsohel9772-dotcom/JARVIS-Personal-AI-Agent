@@ -43,20 +43,35 @@ final class WhatsAppCloneChatVision {
         if(b==null)return WhatsAppMetaAiIdentityVerifier.BadgeScanResult.empty("SCREEN_CAPTURE_NULL");
         int bw=b.getWidth(),bh=b.getHeight();
         WhatsAppMetaAiIdentityVerifier.Bounds titleInBmp=null;
+        String coordMode="NO_TITLE";
         if(titleInScreen!=null&&!titleInScreen.isEmpty()){
             if(windowBounds!=null&&!windowBounds.isEmpty()){
-                WhatsAppComposerVerifier.IntRect mapped=WhatsAppComposerVerifier.mapBoundsToBitmap(
-                    titleInScreen.left,titleInScreen.top,titleInScreen.right,titleInScreen.bottom,
-                    windowBounds.left,windowBounds.top,windowBounds.right,windowBounds.bottom,bw,bh);
-                if(!mapped.isEmpty()){
-                    titleInBmp=new WhatsAppMetaAiIdentityVerifier.Bounds(mapped.left,mapped.top,mapped.right,mapped.bottom);
+                WhatsAppMetaAiIdentityVerifier.MappedBounds mapped=
+                    WhatsAppMetaAiIdentityVerifier.mapScreenBoundsToBitmap(
+                        titleInScreen.left,titleInScreen.top,titleInScreen.right,titleInScreen.bottom,
+                        windowBounds.left,windowBounds.top,windowBounds.right,windowBounds.bottom,bw,bh);
+                coordMode=mapped.coordMode;
+                if(!mapped.bounds.isEmpty()){
+                    titleInBmp=mapped.bounds;
                 }
             }else{
                 titleInBmp=new WhatsAppMetaAiIdentityVerifier.Bounds(
                     titleInScreen.left,titleInScreen.top,titleInScreen.right,titleInScreen.bottom);
+                coordMode="RAW_TITLE";
             }
         }
-        return WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(b::getPixel,bw,bh,titleInBmp);
+        WhatsAppMetaAiIdentityVerifier.BadgeScanResult scan=
+            WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(b::getPixel,bw,bh,titleInBmp);
+        String winStr=windowBounds!=null?windowBounds.toShortString():"none";
+        String titleStr=titleInScreen!=null?titleInScreen.toShortString():"none";
+        String mappedStr=titleInBmp!=null?titleInBmp.toCompact():"none";
+        return new WhatsAppMetaAiIdentityVerifier.BadgeScanResult(
+            scan.blueBadgeFound,scan.anchoredToTitle,scan.avatarRingFound,scan.lightHeaderBackground,
+            scan.rejectedSolidBlueNoCheck,scan.badgeLeft,scan.badgeTop,scan.badgeRight,scan.badgeBottom,
+            scan.bestBluePixels,scan.bestWhiteCheckPixels,scan.bestUniformRingPixels,scan.avatarAccentPixels,
+            scan.scanNote+",coord="+coordMode+",bmp="+bw+"x"+bh+",win="+winStr
+                +",titleScr="+titleStr+",titleBmp="+mappedStr
+        );
     }
     private static int pixel(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int x,int y){
         return p.color(Math.max(0,Math.min(w-1,Math.round(x*w/360f))),Math.max(0,Math.min(h-1,Math.round(y*w/360f))));

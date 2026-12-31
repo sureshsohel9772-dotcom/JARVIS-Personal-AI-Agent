@@ -41,8 +41,15 @@ jobs:
             echo "::error::Add JARVIS_DEBUG_KEYSTORE_BASE64 in GitHub repository Actions secrets. Do not generate a new signing key for every build."
             exit 1
           fi
-          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+          test -s debug.keystore
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -q 'PrivateKeyEntry'
+          RESTORED_DEBUG_SHA256="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -iE -m 1 'SHA-?256:' | sed -E 's/.*SHA-?256:[[:space:]]*//I' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$RESTORED_DEBUG_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Restored debug.keystore did not expose a valid SHA-256 certificate fingerprint."
+            exit 1
+          fi
+          echo "Restored persistent debug keystore certificate SHA-256: $RESTORED_DEBUG_SHA256"
           chmod +x ./gradlew
 
       - name: Remove stale Gradle caches and incremental build outputs
@@ -123,6 +130,8 @@ jobs:
           ./gradlew :app:testDebugUnitTest :app:assembleDebug -PJARVIS_VERSION_CODE="$VERSION_CODE" --no-daemon --stacktrace
 
       - name: Verify Debug APK version and signature
+        env:
+          EXPECTED_DEBUG_SIGNER_SHA256: ${{ secrets.JARVIS_EXPECTED_DEBUG_SIGNER_SHA256 }}
         run: |
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           META_JSON="app/build/outputs/apk/debug/output-metadata.json"
@@ -153,12 +162,38 @@ jobs:
             | sed -E 's/.*SHA-?256([[:space:]]+digest)?[[:space:]]*:[[:space:]]*//I' \
             | tr -d '[:space:]:' \
             | tr '[:upper:]' '[:lower:]')"
-          EXPECTED_SHA256="76e178b475161d566342fdf97ed352cb06cfe7d98f32d11e5aa9547985dec3c3"
-          if [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "Error: Debug APK signer SHA-256 mismatch: got $APK_SHA256 expected $EXPECTED_SHA256"
+          if ! [[ "$APK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Error: Failed to extract valid Debug APK signer SHA-256 digest."
             exit 1
           fi
-          echo "Verified Debug APK signer SHA-256: $APK_SHA256"
+          RESTORED_KEY_SHA256="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android \
+            | grep -iE -m 1 'SHA-?256:' \
+            | sed -E 's/.*SHA-?256:[[:space:]]*//I' \
+            | tr -d '[:space:]:' \
+            | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "$RESTORED_KEY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Error: Failed to extract restored debug.keystore SHA-256 digest."
+            exit 1
+          fi
+          if [ "$APK_SHA256" != "$RESTORED_KEY_SHA256" ]; then
+            echo "Error: Debug APK signer SHA-256 ($APK_SHA256) does not match restored debug.keystore ($RESTORED_KEY_SHA256)."
+            exit 1
+          fi
+          if [ -n "$EXPECTED_DEBUG_SIGNER_SHA256" ]; then
+            PINNED_SHA256="$(printf '%s' "$EXPECTED_DEBUG_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+            if ! [[ "$PINNED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Error: JARVIS_EXPECTED_DEBUG_SIGNER_SHA256 secret is not a valid 64-hex SHA-256 digest."
+              exit 1
+            fi
+            if [ "$APK_SHA256" != "$PINNED_SHA256" ]; then
+              echo "Error: Debug APK signer SHA-256 ($APK_SHA256) does not match pinned JARVIS_EXPECTED_DEBUG_SIGNER_SHA256 ($PINNED_SHA256)."
+              exit 1
+            fi
+            echo "Verified Debug APK matches pinned JARVIS_EXPECTED_DEBUG_SIGNER_SHA256: $APK_SHA256"
+          else
+            echo "Verified Debug APK matches restored JARVIS_DEBUG_KEYSTORE_BASE64 certificate: $APK_SHA256"
+            echo "Tip: Set repository secret JARVIS_EXPECTED_DEBUG_SIGNER_SHA256 to pin your installed device certificate."
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

@@ -363,21 +363,21 @@ public class WhatsAppCloneV1546BadgeVerificationTest {
         assertFalse(d.contains("secret"));
         assertFalse(d.contains("Rahul"));
 
-        assertEquals(1554, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1554", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1555, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1555", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
         File gradleFile = new File("build.gradle");
         if (!gradleFile.exists()) gradleFile = new File("app/build.gradle");
         String gradle = new String(Files.readAllBytes(gradleFile.toPath()), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1554')"));
+        assertTrue(gradle.contains("getOrElse('1555')"));
 
         File ymlFile = new File("../.github/workflows/android.yml");
         if (!ymlFile.exists()) ymlFile = new File(".github/workflows/android.yml");
         String yml = new String(Files.readAllBytes(ymlFile.toPath()), StandardCharsets.UTF_8);
         assertTrue(yml.contains("WhatsAppCloneV1546BadgeVerificationTest"));
-        assertTrue(yml.contains("1554"));
+        assertTrue(yml.contains("1555"));
     }
 
     private static File locateRepoFile(String relative) {

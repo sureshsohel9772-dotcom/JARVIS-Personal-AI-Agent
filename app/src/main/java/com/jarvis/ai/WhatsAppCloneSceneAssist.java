@@ -1213,43 +1213,26 @@ final class WhatsAppCloneSceneAssist {
                     if (outgoing && !c.ambiguous) {
                         if (c.keyboardOpen && !keyboardOpenLogged) {
                             keyboardOpenLogged = true;
-                            String kbSummary = c.keyboardState != null ? c.keyboardState.signalSummary : ("imeTop=" + c.imeTop);
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED, "IMAGE_SEARCH", scene, "",
-                                "Soft keyboard remains open after Scene " + scene + " submission (" + kbSummary
+                                "Soft keyboard remains open after Scene " + scene + " submission (imeTop=" + c.imeTop
                                     + ", composerTop=" + c.composerTop() + ", win=" + c.window + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
                         }
 
-                        // V1554: Dismiss open Gboard keyboard strictly by tapping the bottom-right navigation-bar
-                        // keyboard-hide down arrow using verified screen coordinates (never GLOBAL_ACTION_BACK,
-                        // never auto-scrolling, never swipe gestures, never WhatsApp scroll-to-bottom button).
+                        // V1553: Safely dismiss ONLY the open soft keyboard BEFORE trying to tap a partially obstructed image.
                         if (WhatsAppCloneImageRecovery.shouldDismissKeyboardSafely(
                             outgoing, c.keyboardOpen, false, true,
                             keyboardDismissAttempts, WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS)) {
                             keyboardDismissAttempts++;
-                            String kbSummary = c.keyboardState != null ? c.keyboardState.signalSummary : ("imeTop=" + c.imeTop);
-                            recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_HIDE_ARROW_FOUND, "IMAGE_SEARCH", scene, "",
-                                "Targeting Android navigation-bar bottom-right keyboard-hide down arrow ("
-                                    + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
-                                    + ", " + kbSummary + ", win=" + c.window + ").",
-                                sendBoundsStr, sendMethod, gestureStatus);
                             recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED, "IMAGE_SEARCH", scene, "",
-                                "Tapping navigation-bar keyboard-hide down arrow inside verified Meta AI chat ("
+                                "Dismissing open soft keyboard safely inside verified Meta AI chat ("
                                     + keyboardDismissAttempts + "/" + WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS
-                                    + ", win=" + c.window + ").",
+                                    + ", imeTop=" + c.imeTop + ", win=" + c.window + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
-                            int compBottom = c.composerBounds().bottom;
-                            String kbRes = service.dismissCloneSoftKeyboardSafely(
-                                c.window, projectId, scene, compBottom, c.screenBounds.bottom);
-                            if (kbRes.startsWith("DISMISSED")) {
-                                recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_HIDE_ARROW_TAPPED, "IMAGE_SEARCH", scene, "",
-                                    "Keyboard-hide down arrow tap result: " + kbRes + " (win=" + c.window + ").",
-                                    sendBoundsStr, sendMethod, gestureStatus);
+                            String kbRes = service.dismissCloneSoftKeyboardSafely(c.window, projectId, scene);
+                            if ("DISMISSED".equals(kbRes)) {
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED, "IMAGE_SEARCH", scene, "",
-                                    "Soft keyboard closed via navigation-bar down arrow; genuine Meta AI chat stayed open (win=" + c.window + ").",
-                                    sendBoundsStr, sendMethod, gestureStatus);
-                                recordStage(WhatsAppCloneImageRecovery.EVENT_KEYBOARD_VERIFIED_CLOSED, "IMAGE_SEARCH", scene, "",
-                                    "Verified keyboard closed across all signals (" + kbRes + ") inside Meta AI chat (win=" + c.window + ").",
+                                    "Soft keyboard dismissed safely; verified same Meta AI chat stayed active (win=" + c.window + ").",
                                     sendBoundsStr, sendMethod, gestureStatus);
                                 Thread.sleep(550L);
                                 continue;
@@ -1262,7 +1245,7 @@ final class WhatsAppCloneSceneAssist {
                                 continue;
                             } else {
                                 recordStage(WhatsAppCloneImageRecovery.REASON_KEYBOARD_DISMISS_FAILED, "IMAGE_SEARCH", scene, "",
-                                    "Keyboard-hide down arrow dismiss returned " + kbRes + "; continuing to wait for generated image without scrolling.",
+                                    "Keyboard dismiss returned " + kbRes + "; continuing bounded scroll recovery safely.",
                                     sendBoundsStr, sendMethod, gestureStatus);
                             }
                         }
@@ -1307,16 +1290,78 @@ final class WhatsAppCloneSceneAssist {
                             if (openRes.partialImageDetected && !partialImageLogged) {
                                 partialImageLogged = true;
                                 recordStage(WhatsAppCloneImageRecovery.EVENT_PARTIAL_IMAGE_DETECTED, "IMAGE_SEARCH", scene, "",
-                                    "Detected partially visible Scene " + scene + " image ("
-                                        + openRes.detail + ", imeTop=" + c.imeTop + "). Waiting without scrolling (V1554).",
+                                    "Detected partially visible Scene " + scene + " image below long prompt ("
+                                        + openRes.detail + ", imeTop=" + c.imeTop + "). Scrolling to reveal full card.",
                                     sendBoundsStr, sendMethod, gestureStatus);
                             }
                             recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_NOT_VISIBLE, "IMAGE_SEARCH", scene, "",
-                                "Scene " + scene + " image card not fully visible yet (" + openRes.detail + "). Waiting for generation without scrolling.",
+                                "Scene " + scene + " image card not fully visible yet (" + openRes.detail + ").",
                                 sendBoundsStr, sendMethod, gestureStatus);
-                            // V1554 STRICT RULE: Do NOT perform automatic scrolling, swipe gestures,
-                            // or click the WhatsApp scroll-to-bottom button. Keyboard dismissal alone
-                            // reveals the generated image; keep polling fresh nodes/screenshot.
+
+                            WhatsAppCloneImageRecovery.RecoveryNavAction nav =
+                                WhatsAppCloneImageRecovery.decidePostSendRecoveryAction(
+                                    outgoing,
+                                    c.keyboardOpen,
+                                    false,
+                                    true,
+                                    false,
+                                    openRes.partialImageDetected,
+                                    c.scrollToBottomNode != null && c.scrollToBottomCard != null,
+                                    c.scrollable != null,
+                                    keyboardDismissAttempts,
+                                    WhatsAppCloneImageRecovery.MAX_KEYBOARD_DISMISS_ATTEMPTS,
+                                    scrollBottomClicks,
+                                    WhatsAppCloneImageRecovery.MAX_SCROLL_BOTTOM_CLICKS,
+                                    scrollAttempts,
+                                    WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS
+                                );
+                            if (nav == WhatsAppCloneImageRecovery.RecoveryNavAction.TAP_SCROLL_TO_BOTTOM
+                                && c.scrollToBottomNode != null && c.scrollToBottomCard != null) {
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_FOUND, "IMAGE_SEARCH", scene, "",
+                                    "Found WhatsApp scroll-to-bottom button at " + c.scrollToBottomCard.boundsString()
+                                        + " (win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                boolean clicked = false;
+                                try {
+                                    c.scrollToBottomNode.refresh();
+                                    if (c.scrollToBottomNode.isEnabled() && c.scrollToBottomNode.isClickable()) {
+                                        clicked = c.scrollToBottomNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                    }
+                                } catch (RuntimeException ignored) {}
+                                if (!clicked && sameForeground(service, c.window)) {
+                                    clicked = service.tapCloneScrollToBottomButton(
+                                        c.window,
+                                        c.scrollToBottomCard.centerX(),
+                                        c.scrollToBottomCard.centerY(),
+                                        c.screenBounds.width(),
+                                        c.screenBounds.height(),
+                                        projectId,
+                                        scene
+                                    );
+                                }
+                                scrollBottomClicks++;
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_CLICKED, "IMAGE_SEARCH", scene, "",
+                                    "Scroll-to-bottom click " + scrollBottomClicks + "/"
+                                        + WhatsAppCloneImageRecovery.MAX_SCROLL_BOTTOM_CLICKS
+                                        + " (clicked=" + clicked + ", bounds=" + c.scrollToBottomCard.boundsString()
+                                        + ", win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                Thread.sleep(clicked ? 750L : 450L);
+                                continue;
+                            } else if (nav == WhatsAppCloneImageRecovery.RecoveryNavAction.SCROLL_FORWARD
+                                && c.scrollable != null) {
+                                boolean scrolled = false;
+                                try {
+                                    scrolled = c.scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                                } catch (RuntimeException ignored) {}
+                                scrollAttempts++;
+                                recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_AUTO_SCROLL, "IMAGE_SEARCH", scene, "",
+                                    "Auto-scroll " + scrollAttempts + "/" + WhatsAppCloneImageRecovery.MAX_SCROLL_ATTEMPTS
+                                        + " (ACTION_SCROLL_FORWARD=" + scrolled + ", win=" + c.window + ").",
+                                    sendBoundsStr, sendMethod, gestureStatus);
+                                Thread.sleep(scrolled ? 650L : 450L);
+                                continue;
+                            }
                         }
                     }
                 } else if (outgoing && WhatsAppCloneAccessProbe.visibleWhatsAppViewerCandidateWindow(service) >= 0) {
@@ -2115,9 +2160,6 @@ final class WhatsAppCloneSceneAssist {
             || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_OPEN_DETECTED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISS_ATTEMPTED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED.equals(stage)
-            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_HIDE_ARROW_FOUND.equals(stage)
-            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_HIDE_ARROW_TAPPED.equals(stage)
-            || WhatsAppCloneImageRecovery.EVENT_KEYBOARD_VERIFIED_CLOSED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_FOUND.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_SCROLL_TO_BOTTOM_CLICKED.equals(stage)
             || WhatsAppCloneImageRecovery.EVENT_PARTIAL_IMAGE_DETECTED.equals(stage)
@@ -2418,9 +2460,6 @@ final class WhatsAppCloneSceneAssist {
 
             Rect composerBounds = new Rect();
             out.composer.getBoundsInScreen(composerBounds);
-            // V1554: Multi-signal keyboard detection (never relies solely on TYPE_INPUT_METHOD).
-            out.keyboardState = service.detectCloneKeyboardState(composerBounds.bottom, r.bottom);
-            out.keyboardOpen = out.keyboardState.open;
             if (out.send != null && !out.safeSend()) {
                 JarvisAccessibilityService.safeRecycle(out.send);
                 out.send = null;
@@ -2563,7 +2602,6 @@ final class WhatsAppCloneSceneAssist {
         AccessibilityNodeInfo composer, send, scrollable, scrollToBottomNode;
         WhatsAppCloneImageRecovery.CardNode scrollToBottomCard;
         boolean ambiguous, limit, mic, visualMic, isWelcomeScreen, keyboardOpen;
-        WhatsAppCloneImageRecovery.KeyboardState keyboardState;
         int imeTop = Integer.MAX_VALUE;
         String visualEmptySnapshot;
         Bitmap screen;

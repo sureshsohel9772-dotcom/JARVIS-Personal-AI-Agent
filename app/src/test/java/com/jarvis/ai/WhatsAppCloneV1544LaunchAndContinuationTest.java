@@ -354,8 +354,8 @@ public class WhatsAppCloneV1544LaunchAndContinuationTest {
             assertFalse(ev.isEmpty());
         }
 
-        assertEquals(1554, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1554", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1555, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1555", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -365,10 +365,10 @@ public class WhatsAppCloneV1544LaunchAndContinuationTest {
 
         String yml = new String(Files.readAllBytes(Paths.get("../.github/workflows/android.yml")), StandardCharsets.UTF_8);
         assertTrue(yml.contains("WhatsAppCloneV1544LaunchAndContinuationTest"));
-        assertTrue(yml.contains("1554"));
+        assertTrue(yml.contains("1555"));
 
         String gradle = new String(Files.readAllBytes(Paths.get("build.gradle")), StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1554')"));
+        assertTrue(gradle.contains("getOrElse('1555')"));
     }
 
     private static WhatsAppCloneLauncher.ForegroundProbe fixedFg(String pkg, boolean waWindow) {

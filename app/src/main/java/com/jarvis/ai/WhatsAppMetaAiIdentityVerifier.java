@@ -438,15 +438,24 @@ final class WhatsAppMetaAiIdentityVerifier {
         int bmpH,
         Bounds titleInBitmap
     ) {
-        BadgeScanResult normal = scanHeaderVisualsInternal(pixels,bmpW,bmpH,titleInBitmap,false);
+        BadgeScanResult normal = scanHeaderVisualsInternal(pixels,bmpW,bmpH,titleInBitmap,false,false);
         if (normal.blueBadgeFound || titleInBitmap == null || titleInBitmap.isEmpty()
             || pixels == null || bmpW < 180 || bmpH < 240 || !normal.avatarRingFound) return normal;
         // Some WhatsApp builds expose a combined text + badge accessibility
         // rectangle, so the blue badge is INSIDE the trailing title bounds.
         // Only accept this second, tightly bounded scan with independent
         // Meta AI avatar corroboration and the same enclosed checkmark test.
-        BadgeScanResult overlap = scanHeaderVisualsInternal(pixels,bmpW,bmpH,titleInBitmap,true);
-        return overlap.blueBadgeFound && overlap.anchoredToTitle && overlap.avatarRingFound ? overlap : normal;
+        BadgeScanResult overlap = scanHeaderVisualsInternal(pixels,bmpW,bmpH,titleInBitmap,true,false);
+        if (overlap.blueBadgeFound && overlap.anchoredToTitle && overlap.avatarRingFound) return overlap;
+        // Android 16 may report the entire title container rather than the rendered title.
+        // Search INSIDE that container, not just its far-right edge. Still require an
+        // enclosed verified check and independent purple Meta AI avatar on the SAME row.
+        // Never scan content bubbles or accept a badge without an exact accessible title.
+        if (titleInBitmap.width() < bmpW * .20f || titleInBitmap.left < bmpW * .16f
+            || titleInBitmap.left > bmpW * .34f || titleInBitmap.height() > bmpW * .15f
+            || titleInBitmap.bottom > bmpH * .115f) return normal;
+        BadgeScanResult inside = scanHeaderVisualsInternal(pixels,bmpW,bmpH,titleInBitmap,false,true);
+        return inside.blueBadgeFound && inside.avatarRingFound ? inside : normal;
     }
 
     private static BadgeScanResult scanHeaderVisualsInternal(
@@ -454,7 +463,8 @@ final class WhatsAppMetaAiIdentityVerifier {
         int bmpW,
         int bmpH,
         Bounds titleInBitmap,
-        boolean trailingTitleOverlap
+        boolean trailingTitleOverlap,
+        boolean wideTitleInside
     ) {
         if (pixels == null || bmpW < 180 || bmpH < 240) {
             return BadgeScanResult.empty("BITMAP_TOO_SMALL");
@@ -466,7 +476,14 @@ final class WhatsAppMetaAiIdentityVerifier {
         // Compute search rectangle for the blue verified checkmark badge.
         int sLeft, sTop, sRight, sBottom;
         int minRadius, maxRadius;
-        if (anchored) {
+        if (anchored && wideTitleInside) {
+            sLeft = titleInBitmap.left + Math.round(bmpW * .075f);
+            sRight = Math.min(Math.round(bmpW * .62f), titleInBitmap.right + Math.round(bmpW * .035f));
+            sTop = Math.max(Math.round(bmpH * .02f), titleInBitmap.top - Math.round(bmpW * .020f));
+            sBottom = Math.min(Math.round(bmpH * .105f), titleInBitmap.bottom + Math.round(bmpW * .020f));
+            minRadius = Math.max(4, Math.round(bmpW * .009f));
+            maxRadius = Math.max(minRadius + 2, Math.round(bmpW * .023f));
+        } else if (anchored) {
             int th = Math.max(16, titleInBitmap.height());
             sLeft = trailingTitleOverlap
                 ? Math.max(titleInBitmap.left, titleInBitmap.right - Math.round(th * 1.55f))
@@ -610,6 +627,9 @@ final class WhatsAppMetaAiIdentityVerifier {
                         continue;
                     }
 
+                    if (wideTitleInside && !hasSameRowPurpleAvatar(pixels, bmpW, bmpH,
+                        titleInBitmap.left, cy, step)) continue;
+
                     // Valid graphical blue verified badge detected!
                     if (!bestFound || (innerWhite > bestWhite) || (innerWhite == bestWhite && blueCount > bestBlue)) {
                         bestFound = true;
@@ -645,7 +665,8 @@ final class WhatsAppMetaAiIdentityVerifier {
         boolean avatarFound = avatarAccent >= minAvatarThreshold;
 
         String note = bestFound
-            ? ((trailingTitleOverlap ? "ANCHORED_OVERLAPPING_TITLE_BLUE_BADGE"
+            ? ((wideTitleInside ? "ANCHORED_WIDE_TITLE_SAME_ROW_BADGE"
+                    : trailingTitleOverlap ? "ANCHORED_OVERLAPPING_TITLE_BLUE_BADGE"
                     : anchored ? "ANCHORED_BLUE_BADGE" : "GLOBAL_BLUE_BADGE")
                 + (bestLight ? "_LIGHT" : "_DARK"))
             : (sawSolidBlueNoCheck ? "REJECTED_SOLID_BLUE_NO_CHECK" : "NO_BLUE_BADGE_CLUSTER");
@@ -660,6 +681,20 @@ final class WhatsAppMetaAiIdentityVerifier {
             bestBlue, bestWhite, bestRing, avatarAccent,
             note
         );
+    }
+
+    private static boolean hasSameRowPurpleAvatar(WhatsAppViewerDownloadDetector.Pixels pixels,
+                                                   int w, int h, int titleLeft, int badgeY, int step) {
+        int left=Math.max(0,titleLeft-Math.round(w*.145f));
+        int right=Math.max(left,titleLeft-Math.round(w*.012f));
+        int top=Math.max(0,badgeY-Math.round(w*.048f));
+        int bottom=Math.min(h,badgeY+Math.round(w*.048f));
+        int count=0;
+        for(int y=top;y<bottom;y+=step) for(int x=left;x<right;x+=step) {
+            int c=pixels.color(x,y),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+            if(b>120 && r>85 && b>g+35 && r>g+25) count++;
+        }
+        return count>=Math.max(18,Math.round(28*(w/360f)));
     }
 
     static int countMetaAvatarRingPixels(

@@ -68,4 +68,44 @@ public class WhatsAppCloneV1550CollapsedTurnDownloadTest {
         var ambiguous=WhatsAppCloneChatNavigator.inspectViewerHierarchy(Arrays.asList(download(620,720),download(835,935)),1080,2400);
         assertNull(WhatsAppCloneVisualSaver.directDownloadHit(ambiguous,1080,2400));
     }
+
+    // Reproduce Android 16's full-width title accessibility container while
+    // the actual badge and purple avatar remain on a compact header row.
+    private static final WhatsAppMetaAiIdentityVerifier.Bounds WIDE_HEADER =
+        new WhatsAppMetaAiIdentityVerifier.Bounds(240,108,750,225);
+    private static WhatsAppMetaAiIdentityVerifier.HeaderSignals header(
+        boolean title, boolean personal, boolean fake) {
+        return new WhatsAppMetaAiIdentityVerifier.HeaderSignals(title,false,false,false,personal,
+            fake,WIDE_HEADER,null,15,0,"","");
+    }
+    private static int headerPixel(int x,int y,boolean avatar,boolean check,boolean shifted) {
+        int dx=x-424,dy=y-(shifted?350:162);
+        if(avatar && x>=141 && x<=220 && y>=125 && y<=200 && (x+y)%7<5)
+            return 0xffbc39f4;
+        if(dx*dx+dy*dy<=16*16) {
+            if(check && ((dx>=-7 && dx<=-1 && Math.abs(dy-dx-7)<=2)
+                || (dx>=-1 && dx<=8 && Math.abs(dy+dx-5)<=2))) return 0xffffffff;
+            return 0xff0085f4;
+        }
+        return 0xffffffff;
+    }
+    @Test public void wideAccessibleTitleStillVerifiesRealBadgeOnSameRow() {
+        var scan=WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(
+            (x,y)->headerPixel(x,y,true,true,false),1080,2400,WIDE_HEADER);
+        assertTrue(scan.blueBadgeFound);
+        assertTrue(scan.avatarRingFound);
+        assertTrue(scan.scanNote.startsWith("ANCHORED_WIDE_TITLE_SAME_ROW_BADGE"));
+        assertTrue(WhatsAppMetaAiIdentityVerifier.evaluate(header(true,false,false),scan,false).verified);
+        assertFalse(WhatsAppMetaAiIdentityVerifier.evaluate(header(false,false,false),scan,false).verified);
+        assertFalse(WhatsAppMetaAiIdentityVerifier.evaluate(header(true,true,false),scan,false).verified);
+        assertFalse(WhatsAppMetaAiIdentityVerifier.evaluate(header(true,false,true),scan,false).verified);
+    }
+    @Test public void wideTitleRecoveryRejectsMissingAvatarMissingCheckAndBodyBadge() {
+        for(int i=0;i<3;i++) {
+            final int kind=i;
+            var scan=WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(
+                (x,y)->headerPixel(x,y,kind!=0,kind!=1,kind==2),1080,2400,WIDE_HEADER);
+            assertFalse(WhatsAppMetaAiIdentityVerifier.evaluate(header(true,false,false),scan,false).verified);
+        }
+    }
 }

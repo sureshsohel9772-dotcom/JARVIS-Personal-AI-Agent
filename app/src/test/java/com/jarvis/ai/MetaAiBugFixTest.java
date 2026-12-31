@@ -1274,6 +1274,106 @@ public class MetaAiBugFixTest {
         assertEquals(1,repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").length());
     }
 
+    private static UiElementInfo nativeQuotaNotice(int top, int bottom) {
+        return new UiElementInfo("quota_title", "TextView", "", "Upgrade to create more images", "",
+            false, false, false, true, 90, top, 990, bottom);
+    }
+
+    private static UiElementInfo nativeQuotaCopyRow(int top) {
+        return new UiElementInfo("com.facebook.stella:id/response_toolbar_copy", "ImageButton", "Copy", "", "",
+            true, false, false, true, 240, top, 330, top + 80);
+    }
+
+    private static List<UiElementInfo> nativeHistoricalQuotaScreen() {
+        // Real 1080x2400 screenshot: historical quota card, two distinct response toolbars,
+        // newer response body, and the enabled Reply composer below both responses.
+        return new ArrayList<>(Arrays.asList(
+            new UiElementInfo("com.facebook.stella:id/conversation_history_list", "RecyclerView", "", "", "",
+                false, false, true, true, 0, 235, 1080, 1980),
+            nativeQuotaNotice(753, 810),
+            new UiElementInfo("quota_description", "TextView", "",
+                "You reached your limit. Get Meta One Premium for more media with AI, or wait until 5:13 PM.", "",
+                false, false, false, true, 90, 811, 756, 930),
+            nativeQuotaCopyRow(1040),
+            new UiElementInfo("response_text", "TextView", "",
+                "Teen sawalon wali series ka dusra scene abhi pending hai.", "",
+                false, false, false, true, 40, 1460, 1020, 1670),
+            nativeQuotaCopyRow(1730),
+            new UiElementInfo("reply", "EditText", "", "", "Reply...", true, true, false, true, 40, 1995, 1040, 2230)
+        ));
+    }
+
+    @Test
+    public void nativeHistoricalQuotaCardDoesNotBlockNextSceneButFreshQuotaDoes() {
+        final String scene = "Scene 107 exact current landscape illustration";
+        List<String> prompts = Collections.singletonList(scene);
+        List<UiElementInfo> old = nativeHistoricalQuotaScreen();
+        assertTrue(MetaAiSourcePolicy.isQuotaExhausted(old));
+        assertFalse(MetaAiStepAutomation.quotaBlocksCurrentTurn(
+            ActionOutcome.inspection("old quota with later response", "com.facebook.stella", old), prompts, 0));
+        assertTrue("Other app sources must retain existing strict quota handling",
+            MetaAiStepAutomation.quotaBlocksCurrentTurn(
+                ActionOutcome.inspection("old screenshot", "com.whatsapp", old), prompts, 0));
+
+        List<UiElementInfo> fresh = new ArrayList<>(old);
+        fresh.add(nativeQuotaNotice(1830, 1925));
+        assertTrue("A fresh quota in the latest response always blocks",
+            MetaAiStepAutomation.quotaBlocksCurrentTurn(
+                ActionOutcome.inspection("fresh quota", "com.facebook.stella", fresh), prompts, 0));
+
+        List<UiElementInfo> noLaterResponse = new ArrayList<>(old);
+        noLaterResponse.remove(5);
+        assertTrue("Without a second response toolbar the restriction remains blocking",
+            MetaAiStepAutomation.quotaBlocksCurrentTurn(
+                ActionOutcome.inspection("latest quota", "com.facebook.stella", noLaterResponse), prompts, 0));
+        noLaterResponse.add(new UiElementInfo("unrelated_copy", "Button", "Copy", "", "",
+            true, false, false, true, 240, 1730, 330, 1810));
+        assertTrue("An unrelated Copy control does not prove a later response",
+            MetaAiStepAutomation.quotaBlocksCurrentTurn(
+                ActionOutcome.inspection("unrelated copy", "com.facebook.stella", noLaterResponse), prompts, 0));
+    }
+
+    @Test
+    public void nativeCurrentPromptBoundaryDistinguishesHistoricalQuotaDuringGeneration() {
+        String expected = "Scene 107 exact current landscape illustration";
+        List<String> prompts = Collections.singletonList(expected);
+        List<UiElementInfo> nodes = nativeHistoricalQuotaScreen();
+        nodes.remove(5);
+        nodes.remove(4);
+        nodes.add(nativeReadbackNode(expected, 180, 1240, 950, 1510));
+        assertFalse(MetaAiStepAutomation.quotaBlocksCurrentTurn(
+            ActionOutcome.inspection("new outgoing scene below old card", "com.facebook.stella", nodes), prompts, 0));
+        nodes.add(nativeQuotaNotice(1570, 1660));
+        assertTrue(MetaAiStepAutomation.quotaBlocksCurrentTurn(
+            ActionOutcome.inspection("current scene received quota", "com.facebook.stella", nodes), prompts, 0));
+    }
+
+    @Test
+    public void nativeResumeReachesExactPromptEntryDespiteHistoryQuotaWithoutChangingVerifiedImage() throws Exception {
+        String projectId = "native_history_quota_resume";
+        ProjectRepository repo = setupTwoSceneProject(projectId, 1);
+        ArtifactVerifier verifier = validImageVerifier();
+        String before = repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").toString();
+        RecordingMetaDriver driver = new RecordingMetaDriver("com.facebook.stella") {
+            @Override public boolean supportsAdaptiveUiActions() { return true; }
+            @Override public ActionOutcome setText(String id, String desc, String text, String input, String target) {
+                super.setText(id, desc, text, input, target);
+                // Stop here to assert exact entry without manufacturing a send or generation response.
+                return ActionOutcome.error("TEST_STOP_AFTER_ENTRY", "fixture stops after entry", verifiedMetaPkg);
+            }
+        };
+        driver.waitForegroundResult = ActionOutcome.inspection(
+            "native history and empty Reply", "com.facebook.stella", nativeHistoricalQuotaScreen());
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(repo, driver, verifier, grantedController(),
+            emptyScanner(), new ImageArtifactImporter(null, repo, verifier), 40L, 40L, 40L, 0L);
+        StepOutcome outcome = auto.execute(projectId);
+        assertEquals("META_AI_PROMPT_INPUT_FAILED", outcome.waitingReason);
+        assertEquals(Collections.singletonList("Scene 2 misty forest sunset 16:9"), driver.setTextValues);
+        assertTrue(driver.clickedLabels.isEmpty());
+        assertEquals(before, repo.loadWorkflowArtifacts(projectId).getJSONArray("generatedImages").toString());
+        assertEquals(1, repo.loadWorkflowArtifacts(projectId).optInt("metaAiNextPromptIndex"));
+    }
+
     private ProjectRepository setupTwoSceneProject(String projectId, int existingVerifiedCount) throws Exception {
         ProjectRepository repo = new ProjectRepository(tempFolder.getRoot());
         repo.saveProject(

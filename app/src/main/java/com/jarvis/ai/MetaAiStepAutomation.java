@@ -409,16 +409,18 @@ public class MetaAiStepAutomation {
                 }
 
                 String stage = !r.stage.isEmpty() ? r.stage : WhatsAppCloneSceneAssist.STAGE_AUTO_MODE_ACTIVE;
-                String currentPromptHash = WhatsAppComposerVerifier.shortSha256(prompts.get(nextPromptIndex));
+                // Clone Auto may have completed several scenes during this invocation.
+                // Resolve the checkpoint against the next disk-verified scene, not the old launch scene.
+                int reportedScene = Math.min(prompts.size(), Math.max(currentSceneNumber, refreshedSummary.verifiedCount + 1));
+                String currentPromptHash = WhatsAppComposerVerifier.shortSha256(prompts.get(reportedScene - 1));
                 String effectiveCheckpoint = WhatsAppCloneImageRecovery.resolveEffectiveCheckpoint(
-                    currentSceneNumber, currentPromptHash, reportedVerified, refreshedArtifacts, stage);
-                boolean sceneAlreadyVerified = reportedVerified >= currentSceneNumber;
-                boolean prevFileOk = currentSceneNumber <= 1 || refreshedSummary.verifiedCount >= currentSceneNumber - 1;
-                boolean staleRecoveryCleared = sceneAlreadyVerified
+                    reportedScene, currentPromptHash, refreshedSummary.verifiedCount, refreshedArtifacts, stage);
+                boolean sceneAlreadyVerified = refreshedSummary.verifiedCount >= currentSceneNumber;
+                boolean prevFileOk = reportedScene <= 1 || refreshedSummary.verifiedCount >= reportedScene - 1;
+                boolean staleRecoveryCleared = !r.active && (sceneAlreadyVerified
                     || WhatsAppCloneImageRecovery.shouldClearStaleRecoveryStatus(
-                        currentSceneNumber, reportedVerified, prevFileOk, stage, r.active);
+                        reportedScene, refreshedSummary.verifiedCount, prevFileOk, stage, false));
                 boolean activeRecovery = r.active
-                    && !sceneAlreadyVerified
                     && !WhatsAppCloneImageRecovery.isCompletedRecoveryStage(stage)
                     && WhatsAppCloneImageRecovery.isActiveRecoveryStage(stage)
                     && r.failureReason.isEmpty() && !r.profileRestricted;
@@ -455,7 +457,7 @@ public class MetaAiStepAutomation {
                     : (stuckInJarvis
                         ? ("WhatsApp Clone did not enter foreground (actualForeground=" + r.foregroundPackage
                             + "). Stale WAITING_CHAT state was NOT treated as active.")
-                        : ("Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + currentSceneNumber + "."));
+                        : ("Open the official verified Meta AI chat in Clone WhatsApp to continue Scene " + reportedScene + "."));
 
                 diag.resolvedTargetPackage = r.resolvedPackage;
                 diag.actualForegroundApp = r.foregroundPackage;
@@ -484,7 +486,6 @@ public class MetaAiStepAutomation {
                 String statusLabel = r.status.isEmpty()
                     ? (stuckInJarvis ? "LAUNCH_NOT_VERIFIED" : (activeRecovery ? "IMAGE_RECOVERY_ACTIVE" : "WAITING_CHAT"))
                     : r.status;
-                int reportedScene = Math.min(prompts.size(), Math.max(currentSceneNumber, refreshedSummary.verifiedCount + 1));
                 emitDiag(diagnosticsListener, diag,
                     reportedScene,
                     effectiveCheckpoint,
@@ -492,7 +493,7 @@ public class MetaAiStepAutomation {
                     genuinelyActive ? "CLONE_AUTO_ACTIVE" : "CLONE_AUTO_ATTENTION",
                     reportedVerified, activeRecovery ? "NONE" : reason, nextActionText);
                 return StepOutcome.waitingUser(
-                    "WhatsApp Meta AI Auto · Scene " + currentSceneNumber + "/" + prompts.size()
+                    "WhatsApp Meta AI Auto · Scene " + reportedScene + "/" + prompts.size()
                         + " [" + stage + " | " + effectiveCheckpoint + "]: " + detail,
                     reason,
                     nextActionText

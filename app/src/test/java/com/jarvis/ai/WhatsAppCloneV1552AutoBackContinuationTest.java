@@ -353,4 +353,37 @@ public class WhatsAppCloneV1552AutoBackContinuationTest {
         assertTrue(yml.contains("JARVIS_EXPECTED_DEBUG_SIGNER_SHA256"));
         assertTrue(yml.contains("RESTORED_KEY_SHA256"));
     }
+    @Test
+    public void continuousScenes81To84RenewObserverWithoutMaskingStall() {
+        WhatsAppCloneImageRecovery.CloneObserverBudget budget =
+            new WhatsAppCloneImageRecovery.CloneObserverBudget(0L, 180000L, 81);
+        budget.observe(1000L, 81, 80, WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED);
+        budget.observe(60000L, 82, 81, WhatsAppCloneImageRecovery.EVENT_NEXT_SCENE_STARTED);
+        budget.observe(120000L, 83, 82, WhatsAppCloneImageRecovery.EVENT_NEXT_SCENE_STARTED);
+        budget.observe(165706L, 84, 83, WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED);
+        assertFalse("Old batch deadline must not interrupt Scene 84",
+            budget.expired(182000L));
+        budget.observe(200000L, 84, 83, WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED);
+        budget.observe(250000L, 84, 83, WhatsAppCloneImageRecovery.EVENT_IMAGE_VIEWER_VERIFIED);
+        budget.observe(260000L, 84, 83, WhatsAppCloneImageRecovery.EVENT_IMAGE_DOWNLOAD_CONFIRMED);
+        budget.observe(400000L, 84, 83, WhatsAppCloneImageRecovery.EVENT_IMAGE_DOWNLOAD_CONFIRMED);
+        assertFalse(budget.expired(439999L));
+        assertTrue("Repeated same-stage polling cannot keep a stalled worker alive indefinitely",
+            budget.expired(440000L));
+        assertTrue(WhatsAppCloneImageRecovery.isActiveRecoveryStage(
+            WhatsAppCloneImageRecovery.EVENT_KEYBOARD_DISMISSED));
+        assertTrue(WhatsAppCloneImageRecovery.isActiveRecoveryStage("WAITING_FOR_CURRENT_PROMPT_ANCHOR"));
+    }
+
+    @Test
+    public void cloneObserverUsesCurrentPendingSceneForCheckpointAndDoesNotReturnStaleNextScene() throws Exception {
+        File file = resolveProjectFile(
+            "app/src/main/java/com/jarvis/ai/MetaAiStepAutomation.java",
+            "src/main/java/com/jarvis/ai/MetaAiStepAutomation.java");
+        String src = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        assertTrue(src.contains("prompts.get(reportedScene - 1)"));
+        assertTrue(src.contains("reportedScene, currentPromptHash, refreshedSummary.verifiedCount"));
+        assertTrue(src.contains("boolean staleRecoveryCleared = !r.active &&"));
+    }
+
 }

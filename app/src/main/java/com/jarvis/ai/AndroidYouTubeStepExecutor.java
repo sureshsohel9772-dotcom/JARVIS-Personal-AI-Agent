@@ -130,10 +130,16 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                 // V1548/V1552: Keep observing whether newly started OR already running through
                 // automatic image recovery, card tap, viewer verify, download, SHA-256 verification,
                 // automatic Back, and next-scene continuation!
-                long waitEnd = System.currentTimeMillis() + 180000L;
-                while (WhatsAppCloneSceneAssist.isRunning() && System.currentTimeMillis() < waitEnd) {
+                WhatsAppCloneImageRecovery.CloneObserverBudget observer =
+                    new WhatsAppCloneImageRecovery.CloneObserverBudget(
+                        android.os.SystemClock.elapsedRealtime(), 180000L, sceneNumber);
+                while (WhatsAppCloneSceneAssist.isRunning()) {
                     JSONObject cur = WhatsAppCloneSceneAssist.result();
                     String curStage = cur != null ? cur.optString("stage", "") : "";
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (cur != null) observer.observe(now, cur.optInt("scene", sceneNumber),
+                        cur.optInt("verifiedCount", sceneNumber - 1), curStage);
+                    if (observer.expired(now)) break;
                     String curErr = cur != null ? cur.optString("failureReason", "") : "";
                     boolean restricted = cur != null && cur.optBoolean("profileRestricted", false);
                     if (restricted

@@ -498,11 +498,10 @@ final class WhatsAppCloneImageRecovery {
         String prevPrompt,
         String nextPrompt
     ) {
-        if (visible == null || prompt == null) return false;
-        if (WhatsAppCloneSceneAssist.isSubmittedPrompt(prompt, visible)) return true;
-        String p = prompt.trim().replaceAll("\\s+", " ");
-        String v = visible.toString().trim().replaceAll("\\s+", " ");
+        String p = WhatsAppComposerVerifier.normalizePromptText(prompt);
+        String v = WhatsAppComposerVerifier.normalizePromptText(visible);
         if (p.isEmpty() || v.isEmpty()) return false;
+        if (p.equals(v)) return true;
         String suffix = v.toLowerCase(Locale.ROOT);
         String prefix = "";
         if (suffix.endsWith("read more")) {
@@ -512,12 +511,64 @@ final class WhatsAppCloneImageRecovery {
         } else if (v.endsWith("…") || v.endsWith("...")) {
             prefix = v.replaceFirst("(?:\\.\\.\\.|…)$", "").trim();
         }
-        if (prefix.length() < 70 || !p.startsWith(prefix)) return false;
-        String prev = prevPrompt == null ? "" : prevPrompt.trim().replaceAll("\\s+", " ");
-        String next = nextPrompt == null ? "" : nextPrompt.trim().replaceAll("\\s+", " ");
+        String prev = WhatsAppComposerVerifier.normalizePromptText(prevPrompt);
+        String next = WhatsAppComposerVerifier.normalizePromptText(nextPrompt);
         if (!prev.isEmpty() && prev.startsWith(prefix)) return false;
         if (!next.isEmpty() && next.startsWith(prefix)) return false;
-        return !prev.isEmpty() || !next.isEmpty();
+        if (prev.isEmpty() && next.isEmpty()) {
+            return WhatsAppCloneSceneAssist.isSubmittedPrompt(prompt, visible);
+        }
+        return prefix.length() >= 70 && p.startsWith(prefix);
+    }
+
+    /**
+     * The enlarged 18% header scan is for identity/badge discovery, NOT the chat's
+     * content top. On Moto Android 16 a long collapsed prompt starts just below
+     * the real title (~y=190), e.g. y=248, and extends past the header scan band.
+     * Recover only positively matched prompt text, never arbitrary header nodes.
+     */
+    static boolean isTopEdgePromptAnchor(
+        int nodeTop, int nodeBottom, int headerScanBottom, int verifiedTitleBottom,
+        String prompt, CharSequence visible, String prevPrompt, String nextPrompt
+    ) {
+        return verifiedTitleBottom > 0 && nodeTop >= verifiedTitleBottom
+            && nodeTop < headerScanBottom && nodeBottom > headerScanBottom
+            && isSubmittedPromptWithNeighbors(prompt, visible, prevPrompt, nextPrompt);
+    }
+
+    /** Bounded observation per advancing scene, not a single timeout for the whole batch. */
+    static final class CloneObserverBudget {
+        private final long timeoutMs;
+        private long deadline;
+        private int scene, verified, milestone;
+
+        CloneObserverBudget(long now, long timeoutMs, int initialScene) {
+            this.timeoutMs = timeoutMs;
+            this.scene = initialScene;
+            this.verified = Math.max(0, initialScene - 1);
+            this.deadline = now + timeoutMs;
+        }
+
+        void observe(long now, int currentScene, int verifiedCount, String stage) {
+            boolean advanced = currentScene > scene || verifiedCount > verified;
+            if (advanced) {
+                scene = Math.max(scene, currentScene);
+                verified = Math.max(verified, verifiedCount);
+                milestone = 0;
+            }
+            int phase = 0;
+            if (WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(stage)) phase = 1;
+            else if (EVENT_IMAGE_VIEWER_VERIFIED.equals(stage)) phase = 2;
+            else if (EVENT_IMAGE_DOWNLOAD_CONFIRMED.equals(stage)) phase = 3;
+            // Only forward, meaningful transitions renew the wait; repeated polling or taps do not.
+            if (currentScene == scene && phase > milestone) {
+                milestone = phase;
+                advanced = true;
+            }
+            if (advanced) deadline = now + timeoutMs;
+        }
+
+        boolean expired(long now) { return now >= deadline; }
     }
 
     /**
@@ -538,6 +589,11 @@ final class WhatsAppCloneImageRecovery {
             || EVENT_IMAGE_GESTURE_TAP_RESULT.equals(stage)
             || EVENT_IMAGE_VIEWER_VERIFIED.equals(stage)
             || EVENT_IMAGE_DOWNLOAD_CONFIRMED.equals(stage)
+            || EVENT_KEYBOARD_OPEN_DETECTED.equals(stage)
+            || EVENT_KEYBOARD_DISMISS_ATTEMPTED.equals(stage)
+            || EVENT_KEYBOARD_DISMISSED.equals(stage)
+            || "WAITING_FOR_CURRENT_PROMPT_ANCHOR".equals(stage)
+            || WhatsAppCloneSceneAssist.STAGE_SEND_GESTURE_COMPLETED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_IMAGE_DOWNLOADED.equals(stage);

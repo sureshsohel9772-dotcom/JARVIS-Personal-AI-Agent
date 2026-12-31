@@ -275,4 +275,31 @@ public class WhatsAppCloneV1550StrictSaveSequenceTest {
         assertTrue(yml.contains("JARVIS_EXPECTED_DEBUG_SIGNER_SHA256"));
         assertTrue(yml.contains("RESTORED_KEY_SHA256"));
     }
+    @Test
+    public void currentCollapsedPromptAtTopEdgeIsNotDiscardedAsHeader() {
+        // Screenshot: 1080x2400; header identity scan ends at 432; real title ends at 190;
+        // current outgoing prompt starts at 248, bottom 1144, ready artwork starts at 1261.
+        String intro = "Create a professional text-free editorial infographic illustration in 16:9 landscape, 4K resolution, on an absolutely pure flat white background. ";
+        String p83 = intro + "Illustrate the clear speaker communicating with an attentive partner.";
+        String p84 = intro + "Illustrate the learner attempting to recall verbal advice heard earlier while seated at a compact study desk. Show a thoughtful expression and a closed notebook.";
+        String p85 = intro + "Illustrate a different learner remembering a practical demonstration.";
+        String prefix = p84.substring(0, p84.indexOf("Show")).trim();
+        String collapsed = prefix.replace("pure flat", "pure\u00a0flat") + "… Read\nmore";
+        assertTrue(WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+            248, 1144, 432, 190, p84, collapsed, p83, p85));
+        assertTrue(WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+            248, 1144, 432, 190, p84, prefix + "…", p83, p85));
+        assertFalse("Common template must not identify the wrong scene",
+            WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+                248, 1144, 432, 190, p84, intro.trim() + "… Read more", p83, p85));
+        assertFalse(WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+            248, 1144, 432, 190, p84, p83, p83, p85));
+        assertFalse("Header content cannot become an anchor",
+            WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+                132, 380, 432, 190, p84, collapsed, p83, p85));
+        assertFalse("Unrelated response must not count as submitted prompt",
+            WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+                248, 1144, 432, 190, p84, "Ho gaya — Single cell, text-free, 16:9 ready hai:", p83, p85));
+    }
+
 }

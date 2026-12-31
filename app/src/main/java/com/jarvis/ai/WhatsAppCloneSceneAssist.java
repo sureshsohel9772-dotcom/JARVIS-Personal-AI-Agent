@@ -1136,6 +1136,7 @@ final class WhatsAppCloneSceneAssist {
         boolean outgoing = alreadyOutgoing;
         boolean recoveryStartedEmitted = false;
         boolean anchorVerifiedEmitted = false;
+        boolean waitingAnchorLogged = false;
         boolean keyboardOpenLogged = false;
         boolean partialImageLogged = false;
         int keyboardDismissAttempts = 0;
@@ -1321,6 +1322,15 @@ final class WhatsAppCloneSceneAssist {
                             }
                         }
 
+                    }
+                    if (!outgoing && !waitingAnchorLogged && !c.ambiguous
+                        && keyboardAfterSend.wasDispatchAccepted() && c.postSendComposerCleared()
+                        && postSendKeyboardReady) {
+                        waitingAnchorLogged = true;
+                        recordStage("WAITING_FOR_CURRENT_PROMPT_ANCHOR", "IMAGE_SEARCH", scene, "",
+                            "Scene " + scene + " Send accepted and composer cleared; waiting for exact outgoing prompt anchor"
+                                + " (matches=" + c.count + ", promptBottom=" + c.promptBottom + ", win=" + c.window + ").",
+                            sendBoundsStr, sendMethod, gestureStatus);
                     }
                     if (outgoing && !c.ambiguous && postSendKeyboardReady) {
                         // Allow cross-viewport recovery when submission was already durably verified for this scene.
@@ -2200,8 +2210,8 @@ final class WhatsAppCloneSceneAssist {
     static boolean isSubmittedPrompt(String prompt, CharSequence visible) {
         if (visible == null || prompt == null) return false;
         if (prompt.contentEquals(visible)) return true;
-        String p = prompt.trim().replaceAll("\\s+", " ");
-        String v = visible.toString().trim().replaceAll("\\s+", " ");
+        String p = WhatsAppComposerVerifier.normalizePromptText(prompt);
+        String v = WhatsAppComposerVerifier.normalizePromptText(visible);
         if (p.equals(v)) return true;
         // Explicitly truncated outgoing bubble ("Read more" / "और पढ़ें"), not an approximate match.
         String suffix = v.toLowerCase(Locale.ROOT);
@@ -2500,6 +2510,14 @@ final class WhatsAppCloneSceneAssist {
                                 out.window, parentClass, parentId, n.getChildCount(),
                                 r.left, r.top, r.right, r.bottom, prompt
                             ));
+                        } else if (WhatsAppCloneImageRecovery.isTopEdgePromptAnchor(
+                            b.top, b.bottom, top,
+                            header.metaTitleBounds == null ? 0 : header.metaTitleBounds.bottom,
+                            prompt, n.getText(), prevPrompt, nextPrompt)) {
+                            // Long outgoing bubble straddles the identity scan band. It is
+                            // real chat content, not part of the header; retain its anchor.
+                            out.count++;
+                            out.promptBottom = Math.max(out.promptBottom, b.bottom);
                         } else if (b.top >= top) {
                             CharSequence value = n.getText();
                             if (WhatsAppCloneImageRecovery.isSubmittedPromptWithNeighbors(prompt, value, prevPrompt, nextPrompt)) {

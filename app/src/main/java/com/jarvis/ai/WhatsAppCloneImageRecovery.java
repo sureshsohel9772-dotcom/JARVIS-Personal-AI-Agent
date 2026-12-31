@@ -593,7 +593,6 @@ final class WhatsAppCloneImageRecovery {
             || EVENT_KEYBOARD_DISMISS_ATTEMPTED.equals(stage)
             || EVENT_KEYBOARD_DISMISSED.equals(stage)
             || "WAITING_FOR_CURRENT_PROMPT_ANCHOR".equals(stage)
-            || WhatsAppCloneSceneAssist.STAGE_SEND_GESTURE_COMPLETED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_SEND_SUBMISSION_VERIFIED.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_IMAGE_GENERATING.equals(stage)
             || WhatsAppCloneSceneAssist.STAGE_IMAGE_DOWNLOADED.equals(stage);

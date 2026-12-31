@@ -43,6 +43,83 @@ public class WhatsAppCloneV1548ImageRecoveryAndTapTest {
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
 
+    @Test
+    public void renderedArtworkPixelsRejectBlankShimmerAndSmallCenteredLoadingGlyph() {
+        // Actual Moto G96 screenshot geometry: image [56,1261][1024,1806].
+        int l = 56, top = 1261, r = 1024, bot = 1806;
+        assertFalse(WhatsAppCloneChatVision.hasReadyArtworkPixels(
+            (x,y) -> 0xfffafafa, 1080, 2400, l, top, r, bot));
+        assertFalse(WhatsAppCloneChatVision.hasReadyArtworkPixels(
+            (x,y) -> { int g = 225 + (x - l) * 25 / (r - l); return 0xff000000 | g * 0x010101; },
+            1080, 2400, l, top, r, bot));
+        assertFalse(WhatsAppCloneChatVision.hasReadyArtworkPixels(
+            (x,y) -> {
+                double d = Math.hypot(x - 540, y - 1533);
+                return d >= 25 && d <= 33 ? 0xff6b7280 : 0xfffafafa;
+            }, 1080, 2400, l, top, r, bot));
+        // Text/line-free loading background plus a narrow horizontal indicator is not art.
+        assertFalse(WhatsAppCloneChatVision.hasReadyArtworkPixels(
+            (x,y) -> y >= 1528 && y <= 1538 && x >= 390 && x <= 680 ? 0xff64748b : 0xfffafafa,
+            1080, 2400, l, top, r, bot));
+        // Ready white-background navy/light-blue illustration with spatial detail in both cells.
+        assertTrue(WhatsAppCloneChatVision.hasReadyArtworkPixels(
+            (x,y) -> {
+                int dx = x - l, dy = y - top;
+                boolean leftFigure = dx >= 110 && dx <= 330 && dy >= 100 && dy <= 390;
+                boolean rightFigure = dx >= 570 && dx <= 810 && dy >= 120 && dy <= 405;
+                if (!leftFigure && !rightFigure) return 0xfffafafa;
+                return ((dx / 35 + dy / 30) % 3 == 0) ? 0xff17345c : 0xff9bc7e6;
+            }, 1080, 2400, l, top, r, bot));
+    }
+
+    @Test
+    public void readyImageMustStayStableAndLoadingFramesNeverArmTap() {
+        WhatsAppCloneImageRecovery.ReadyArtworkFrames frames =
+            new WhatsAppCloneImageRecovery.ReadyArtworkFrames();
+        for (int i = 0; i < 20; i++) assertFalse(frames.observe(false, true, i * 650L));
+        assertFalse(frames.observe(true, false, 15000L));
+        assertFalse(frames.observe(true, true, 15100L));
+        assertTrue(frames.observe(true, true, 15250L));
+        // Progressive content changed; wait for a new stable pair.
+        assertFalse(frames.observe(true, false, 15300L));
+        assertTrue(frames.observe(true, true, 15550L));
+        // Capture unavailable resets the observation even if the last card was ready.
+        assertFalse(frames.observe(false, true, 15600L));
+        assertFalse(frames.observe(true, false, 15800L));
+        assertTrue(frames.observe(true, true, 16050L));
+        int[] sparse = new int[432];
+        Arrays.fill(sparse, 255);
+        int[] same = sparse.clone();
+        assertTrue(WhatsAppCloneImageRecovery.sameReadyArtworkPixels(sparse, same));
+        Arrays.fill(same, 0, 100, 80);
+        assertFalse(WhatsAppCloneImageRecovery.sameReadyArtworkPixels(sparse, same));
+    }
+
+    @Test
+    public void readinessGuardPrecedesTapAndDoesNotConsumeRetriesOrScrollWhileLoading() throws Exception {
+        File f = new File("src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        if (!f.exists()) f = new File("app/src/main/java/com/jarvis/ai/WhatsAppCloneSceneAssist.java");
+        String src = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        int method = src.indexOf("private static OpenArtworkResult tryRecoverAndOpenArtwork(");
+        int tap = src.indexOf("EVENT_IMAGE_TAP_ATTEMPTED", method);
+        assertTrue(method >= 0 && tap > method);
+        String preparation = src.substring(method, tap);
+        assertTrue(preparation.contains("hasReadyArtworkPixels(bmp, mappedRect)"));
+        assertTrue(preparation.contains("hasReadyArtworkPixels(bmp, candidate.bounds)"));
+        assertTrue(preparation.contains("imageTapReadiness.observe(candidate, capturedMs)"));
+        assertTrue(preparation.contains("OpenArtworkResult.waitingForPixels"));
+        assertTrue(preparation.indexOf("imageTapReadiness.observe(candidate, capturedMs)")
+            < preparation.indexOf("CHECKPOINT_IMAGE_READY"));
+        int waiting = src.indexOf("else if (openRes.waitingForReadyArtwork)");
+        int attempts = src.indexOf("else if (openRes.tapAttempted)", waiting);
+        assertTrue(waiting > 0 && attempts > waiting);
+        String waitBranch = src.substring(waiting, attempts);
+        assertTrue(waitBranch.contains("continue;"));
+        assertFalse(waitBranch.contains("recordFailedTap("));
+        assertFalse(waitBranch.contains("tapCloneScrollToBottomButton("));
+        assertTrue(src.contains("if (!a11yClicked && !gestureOk)"));
+    }
+
     // Scenario 1: Existing submitted prompt with generated image visible (ImageView, generic View, media container).
     @Test
     public void selectsCurrentSceneImageCardAcrossImageViewGenericViewAndMediaContainer() {

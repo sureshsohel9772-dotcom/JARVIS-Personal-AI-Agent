@@ -1144,6 +1144,7 @@ final class WhatsAppCloneSceneAssist {
         int scrollBottomClicks = 0;
         int scrollAttempts = 0;
         int tapAttempts = 0;
+        ImageTapReadiness imageTapReadiness = new ImageTapReadiness();
         int chatRecoveryAttempts = 0;
         int lastPromptBottomSeen = 0;
         long missingSince = 0L;
@@ -1337,7 +1338,8 @@ final class WhatsAppCloneSceneAssist {
                             sendBoundsStr, sendMethod, gestureStatus);
 
                         OpenArtworkResult openRes = tryRecoverAndOpenArtwork(
-                            service, projectId, scene, prompt, c, crossViewportAllowed, sendBoundsStr, sendMethod, gestureStatus
+                            service, projectId, scene, prompt, c, crossViewportAllowed, imageTapReadiness,
+                            sendBoundsStr, sendMethod, gestureStatus
                         );
                         lastCardDiag = openRes.detail;
                         if (openRes.opened && openRes.candidate != null) {
@@ -1346,8 +1348,16 @@ final class WhatsAppCloneSceneAssist {
                                 sendBoundsStr, sendMethod, gestureStatus, saved
                             );
                             return;
+                        } else if (openRes.waitingForReadyArtwork) {
+                            // Placeholder, missing screenshot or changing pixels: no tap budget
+                            // consumed and no scroll away from a generating card.
+                            recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_CARD_NOT_VISIBLE, "WAITING_IMAGE_READY", scene, "",
+                                "Waiting for Scene " + scene + " artwork to finish (" + openRes.detail + ").",
+                                sendBoundsStr, sendMethod, gestureStatus);
+                            Thread.sleep(250L);
+                            continue;
                         } else if (openRes.tapAttempted) {
-                            tapAttempts++;
+                            tapAttempts = imageTapReadiness.recordFailedTap(openRes.candidate);
                             lastFailedCondition = openRes.failureReason;
                             if (tapAttempts >= WhatsAppCloneImageRecovery.MAX_TAP_ATTEMPTS_PER_CARD) {
                                 persistRecoveryCheckpoint(service, projectId, scene,
@@ -1823,6 +1833,36 @@ final class WhatsAppCloneSceneAssist {
         finally { b.recycle(); }
     }
 
+    /** Short-lived per-scene observation; no bitmap is retained across polls. */
+    private static final class ImageTapReadiness {
+        private final WhatsAppCloneImageRecovery.ReadyArtworkFrames frames =
+            new WhatsAppCloneImageRecovery.ReadyArtworkFrames();
+        private WhatsAppCloneChatVision.Candidate previous;
+        private WhatsAppCloneChatVision.Candidate lastFailedArtwork;
+        private int failures;
+
+        boolean observe(WhatsAppCloneChatVision.Candidate candidate, long nowMs) {
+            boolean hasPixels = candidate != null && candidate.hasFingerprints();
+            boolean same = hasPixels && previous != null && previous.sameReadyFrame(candidate);
+            boolean ready = frames.observe(hasPixels, same, nowMs);
+            previous = hasPixels ? candidate : null;
+            return ready;
+        }
+
+        void resetObservation() { previous = null; frames.reset(); }
+
+        int recordFailedTap(WhatsAppCloneChatVision.Candidate candidate) {
+            // The bounded retry limit belongs to the actual rendered artwork, not a
+            // previous loading frame or a different image which just replaced it.
+            if (candidate != null && candidate.hasFingerprints()) {
+                if (!candidate.sameReadyArtwork(lastFailedArtwork)) failures = 0;
+                lastFailedArtwork = candidate;
+            }
+            resetObservation();
+            return ++failures;
+        }
+    }
+
     private static final class OpenArtworkResult {
         final boolean opened;
         final boolean tapAttempted;
@@ -1830,6 +1870,7 @@ final class WhatsAppCloneSceneAssist {
         final String failureReason;
         final String detail;
         final boolean partialImageDetected;
+        final boolean waitingForReadyArtwork;
 
         OpenArtworkResult(boolean opened, boolean tapAttempted, WhatsAppCloneChatVision.Candidate candidate,
                           String failureReason, String detail) {
@@ -1838,12 +1879,23 @@ final class WhatsAppCloneSceneAssist {
 
         OpenArtworkResult(boolean opened, boolean tapAttempted, WhatsAppCloneChatVision.Candidate candidate,
                           String failureReason, String detail, boolean partialImageDetected) {
+            this(opened, tapAttempted, candidate, failureReason, detail, partialImageDetected, false);
+        }
+
+        OpenArtworkResult(boolean opened, boolean tapAttempted, WhatsAppCloneChatVision.Candidate candidate,
+                          String failureReason, String detail, boolean partialImageDetected,
+                          boolean waitingForReadyArtwork) {
             this.opened = opened;
             this.tapAttempted = tapAttempted;
             this.candidate = candidate;
             this.failureReason = failureReason != null ? failureReason : "";
             this.detail = detail != null ? detail : "";
             this.partialImageDetected = partialImageDetected;
+            this.waitingForReadyArtwork = waitingForReadyArtwork;
+        }
+
+        static OpenArtworkResult waitingForPixels(String detail) {
+            return new OpenArtworkResult(false, false, null, "", detail, false, true);
         }
     }
 
@@ -1883,6 +1935,7 @@ final class WhatsAppCloneSceneAssist {
         String prompt,
         Chat c,
         boolean crossViewportAllowed,
+        ImageTapReadiness imageTapReadiness,
         String sendBoundsStr,
         String sendMethod,
         String gestureStatus
@@ -1926,6 +1979,13 @@ final class WhatsAppCloneSceneAssist {
             }
         }
 
+        // A loading thumbnail may expose the very same media node as a finished image.
+        // Metadata is only a hint; never tap until real pixels are present.
+        if (sel.found && WhatsAppCloneImageRecovery.isLoadingImageCard(sel.card)) {
+            imageTapReadiness.resetObservation();
+            return OpenArtworkResult.waitingForPixels("loading_metadata:" + sel.card.boundsString());
+        }
+
         // Capture AT MOST ONE reusable screenshot if we need either visual candidate detection OR viewer fingerprint!
         JarvisAccessibilityService.ScreenshotCaptureResult shot = null;
         Bitmap bmp = c.takeScreen();
@@ -1947,6 +2007,7 @@ final class WhatsAppCloneSceneAssist {
         int srcW = bmpW;
         int srcH = bmpH;
         long capturedMs = SystemClock.elapsedRealtime();
+        boolean visuallyLocatedNotReady = false;
 
         try {
             if (bmp != null) {
@@ -1965,19 +2026,25 @@ final class WhatsAppCloneSceneAssist {
                             c.screenBounds.left, c.screenBounds.top, c.screenBounds.right, c.screenBounds.bottom,
                             bmp.getWidth(), bmp.getHeight());
                     Rect mappedRect = new Rect(mr.bounds.left, mr.bounds.top, mr.bounds.right, mr.bounds.bottom);
-                    if (mappedRect.width() >= 20 && mappedRect.height() >= 20) {
+                    if (WhatsAppCloneChatVision.hasReadyArtworkPixels(bmp, mappedRect)) {
                         ArrayList<WhatsAppCloneVisualSaver.Fingerprint> fps = new ArrayList<>();
                         WhatsAppCloneVisualSaver.Fingerprint fp = WhatsAppCloneVisualSaver.Fingerprint.fromImage(
                             bmp, mappedRect.left, mappedRect.top, mappedRect.right, mappedRect.bottom);
-                        if (fp != null) fps.add(fp);
-                        candidate = new WhatsAppCloneChatVision.Candidate(mappedRect, fps);
+                        if (fp != null) {
+                            fps.add(fp);
+                            candidate = new WhatsAppCloneChatVision.Candidate(mappedRect, fps);
+                            WhatsAppCloneImageRecovery.SafeTapPoint actualTap =
+                                WhatsAppCloneImageRecovery.computeSafeVisibleTapPoint(
+                                    sel.card.left, sel.card.top, sel.card.right, sel.card.bottom,
+                                    headerBottom, composerTop,
+                                    c.screenBounds.left, c.screenBounds.top,
+                                    c.screenBounds.right, c.screenBounds.bottom, srcW, srcH);
+                            if (actualTap.valid) { tapX = actualTap.x; tapY = actualTap.y; }
+                            else candidate = null;
+                        }
                     }
                 }
-                if (candidate == null) {
-                    candidate = new WhatsAppCloneChatVision.Candidate(
-                        new Rect(sel.card.left, sel.card.top, sel.card.right, sel.card.bottom),
-                        new ArrayList<>());
-                }
+                // Do NOT synthesize an empty-fingerprint candidate from a blank node.
             } else if (bmp != null) {
                 // Pass 2: Screenshot-assisted flexible detection when accessibility metadata is insufficient.
                 List<Rect> nodeRects = new ArrayList<>(c.images);
@@ -1986,6 +2053,10 @@ final class WhatsAppCloneSceneAssist {
                 }
                 candidate = WhatsAppCloneChatVision.findFlexible(
                     bmp, c.promptBottom, composerTop, nodeRects, c.screenBounds, crossViewportAllowed);
+                if (candidate != null && !WhatsAppCloneChatVision.hasReadyArtworkPixels(bmp, candidate.bounds)) {
+                    visuallyLocatedNotReady = true;
+                    candidate = null;
+                }
                 if (candidate != null) {
                     matchSource = WhatsAppCloneImageRecovery.MatchSource.SCREENSHOT_ASSISTED.name();
                     boundsStr = candidate.bounds.toShortString();
@@ -2001,10 +2072,21 @@ final class WhatsAppCloneSceneAssist {
         }
 
         if (candidate == null) {
+            imageTapReadiness.resetObservation();
+            if (sel.found || visuallyLocatedNotReady || !ownsBmp) {
+                return OpenArtworkResult.waitingForPixels("a11y=" + sel.summary()
+                    + ",capture=" + capSummary + ",artwork_pixels_not_ready");
+            }
             return new OpenArtworkResult(false, false, null,
                 sel.ambiguous ? WhatsAppCloneImageRecovery.REASON_AMBIGUOUS_IMAGE_CARDS : WhatsAppCloneImageRecovery.REASON_IMAGE_CARD_NOT_VISIBLE,
                 "a11y=" + sel.summary() + (partialImageDetected ? ",partial=" + partialBounds : "") + ",capture=" + capSummary,
                 partialImageDetected);
+        }
+
+        // Two independently captured, matching rendered frames. The first image-ready
+        // screenshot alone is not enough (a progressive render may still be changing).
+        if (!imageTapReadiness.observe(candidate, capturedMs)) {
+            return OpenArtworkResult.waitingForPixels("awaiting_stable_artwork:" + boundsStr + ",capture=" + capSummary);
         }
 
         lastImageBounds = boundsStr;
@@ -2021,6 +2103,10 @@ final class WhatsAppCloneSceneAssist {
         if (!canAct(service, projectId, scene)) {
             return new OpenArtworkResult(false, false, null, "STOPPED", "cancelled_before_tap");
         }
+        if (!sameForeground(service, c.window)) {
+            imageTapReadiness.resetObservation();
+            return OpenArtworkResult.waitingForPixels("chat_changed_before_tap");
+        }
 
         recordStage(WhatsAppCloneImageRecovery.EVENT_IMAGE_TAP_ATTEMPTED, "IMAGE_TAP", scene, "",
             "Attempting to open Scene " + scene + " image card (bounds=" + boundsStr
@@ -2035,9 +2121,13 @@ final class WhatsAppCloneSceneAssist {
                 AccessibilityNodeInfo target = c.cardNodeRefs.get(clickIdx);
                 if (target != null) {
                     try {
-                        target.refresh();
-                        if (target.isEnabled() && target.isClickable()) {
-                            a11yClicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        if (target.refresh() && target.isVisibleToUser()
+                            && target.isEnabled() && target.isClickable()) {
+                            Rect liveTarget = new Rect();
+                            target.getBoundsInScreen(liveTarget);
+                            if (liveTarget.contains(sel.card.centerX(), sel.card.centerY())) {
+                                a11yClicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                            }
                         }
                     } catch (RuntimeException ignored) {}
                 }
@@ -2067,7 +2157,13 @@ final class WhatsAppCloneSceneAssist {
                 "openedVia=GESTURE,tap=" + tapX + "," + tapY + ",bounds=" + boundsStr + ",win=" + c.window);
         }
 
-        return new OpenArtworkResult(false, true, null,
+        if (!a11yClicked && !gestureOk) {
+            // No actual tap was accepted; a stale/temporarily unavailable target must
+            // not exhaust the image's three real opening attempts.
+            imageTapReadiness.resetObservation();
+            return OpenArtworkResult.waitingForPixels("tap_not_dispatched; refresh_ready_card");
+        }
+        return new OpenArtworkResult(false, true, candidate,
             gestureOk ? WhatsAppCloneImageRecovery.REASON_IMAGE_VIEWER_NOT_OPENED : WhatsAppCloneImageRecovery.REASON_IMAGE_TAP_FAILED,
             "a11yClick=" + a11yClicked + ",gestureOk=" + gestureOk + ",tap=" + tapX + "," + tapY
                 + ",bounds=" + boundsStr + ",win=" + c.window + ",capture=" + capSummary);

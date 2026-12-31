@@ -137,6 +137,22 @@ final class WhatsAppCloneChatVision {
             for(WhatsAppCloneVisualSaver.Fingerprint f:fingerprints)if(f.matches(other,threshold))return true;
             return false;
         }
+        // Readiness has already excluded blank/shimmer pixels. Unlike the download
+        // fingerprint comparator, this must also work with very sparse white line art.
+        boolean sameReadyArtwork(Candidate other) {
+            if (other == null || !hasFingerprints() || !other.hasFingerprints()) return false;
+            for (WhatsAppCloneVisualSaver.Fingerprint a : fingerprints)
+                for (WhatsAppCloneVisualSaver.Fingerprint b : other.fingerprints)
+                    if (WhatsAppCloneImageRecovery.sameReadyArtworkPixels(a.rgb, b.rgb)) return true;
+            return false;
+        }
+        boolean sameReadyFrame(Candidate other) {
+            return other != null && Math.abs(bounds.centerX() - other.bounds.centerX()) <= 8
+                && Math.abs(bounds.centerY() - other.bounds.centerY()) <= 8
+                && Math.abs(bounds.width() - other.bounds.width()) <= 12
+                && Math.abs(bounds.height() - other.bounds.height()) <= 12
+                && sameReadyArtwork(other);
+        }
         boolean stable(Candidate other){
             if(other==null||Math.abs(bounds.centerX()-other.bounds.centerX())>8||Math.abs(bounds.centerY()-other.bounds.centerY())>8)return false;
             for(WhatsAppCloneVisualSaver.Fingerprint f:other.fingerprints)if(matches(f,4.5))return true;
@@ -348,6 +364,55 @@ final class WhatsAppCloneChatVision {
         if (fp == null) return null;
         fps.add(fp);
         return new Candidate(rect, fps);
+    }
+
+    /**
+     * A real rendered artwork has spatially distributed detail in both directions.
+     * A blank thumbnail, a flat/gradient shimmer, or a small centered loading
+     * glyph can have a landscape-sized node but cannot satisfy this pixel gate.
+     * Sample only the interior of the matched card, not neighboring chat text.
+     */
+    static boolean hasReadyArtworkPixels(Bitmap b, Rect r) {
+        return b != null && r != null && hasReadyArtworkPixels(
+            b::getPixel, b.getWidth(), b.getHeight(), r.left, r.top, r.right, r.bottom);
+    }
+
+    static boolean hasReadyArtworkPixels(WhatsAppViewerDownloadDetector.Pixels pixels,
+        int screenW, int screenH, int left, int top, int right, int bottom) {
+        if (pixels == null || left < 0 || top < 0 || right > screenW || bottom > screenH
+            || right - left < 40 || bottom - top < 32) return false;
+        final int cols = 48, rows = 28;
+        int[] samples = new int[cols * rows];
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            int px = left + (int) ((0.03 + 0.94 * x / (cols - 1)) * (right - left));
+            int py = top + (int) ((0.03 + 0.94 * y / (rows - 1)) * (bottom - top));
+            samples[y * cols + x] = pixels.color(px, py);
+        }
+        boolean[] occupied = new boolean[24]; // six by four image regions
+        int edges = 0, horizontal = 0, vertical = 0, tiles = 0, interiorEdges = 0;
+        int minX = cols, maxX = -1, minY = rows, maxY = -1;
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            int i = y * cols + x;
+            boolean dx = x > 0 && artworkColorDistance(samples[i], samples[i - 1]) >= 72;
+            boolean dy = y > 0 && artworkColorDistance(samples[i], samples[i - cols]) >= 72;
+            if (dx) horizontal++;
+            if (dy) vertical++;
+            if (!dx && !dy) continue;
+            edges++;
+            if (y >= 7 && y < 21 && x >= 4 && x < 44) interiorEdges++;
+            minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+            int tile = (y / 7) * 6 + x / 8;
+            if (!occupied[tile]) { occupied[tile] = true; tiles++; }
+        }
+        return edges >= 20 && horizontal >= 5 && vertical >= 5 && tiles >= 5 && interiorEdges >= 8
+            && maxX - minX >= 7 && maxY - minY >= 5;
+    }
+
+    private static int artworkColorDistance(int a, int b) {
+        return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255))
+            + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255))
+            + Math.abs((a & 255) - (b & 255));
     }
 
     /** True if a rectangle contains genuine varied artwork pixels (not a flat/solid loading box). */

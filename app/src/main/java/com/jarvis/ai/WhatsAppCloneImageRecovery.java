@@ -618,6 +618,51 @@ final class WhatsAppCloneImageRecovery {
     }
 
     /** True if a node looks like a WhatsApp Meta AI generated-image card (generic View, ImageView, or media container). */
+    /** Known in-progress thumbnail metadata is never proof of an openable image. */
+    static boolean isLoadingImageCard(CardNode card) {
+        if (card == null) return false;
+        String id = card.viewId.toLowerCase(Locale.ROOT);
+        String label = (card.contentDesc + " " + card.text).toLowerCase(Locale.ROOT);
+        return id.contains("shimmer") || id.contains("progress")
+            || card.className.toLowerCase(Locale.ROOT).endsWith("progressbar")
+            || label.contains("generating image") || label.contains("creating image")
+            || label.contains("loading image") || label.contains("image is loading")
+            || label.contains("image generation in progress") || label.contains("please wait")
+            || label.contains("इमेज बन रही") || label.contains("चित्र बन रहा");
+    }
+
+    /** Compare already pixel-verified thumbnails, including very sparse white artwork. */
+    static boolean sameReadyArtworkPixels(int[] a, int[] b) {
+        if (a == null || b == null || a.length == 0 || a.length != b.length) return false;
+        long diff = 0;
+        int changed = 0;
+        for (int i = 0; i < a.length; i++) {
+            int d = Math.abs(a[i] - b[i]);
+            diff += d;
+            if (d > 18) changed++;
+        }
+        return diff <= a.length * 3L && changed <= a.length * 0.04;
+    }
+
+    /**
+     * Per-scene, consecutive-ready-frame guard. A blank/unavailable/changed frame
+     * clears the observation; image taps are armed only after fresh stable pixels.
+     */
+    static final class ReadyArtworkFrames {
+        private boolean seen;
+        private long readySince;
+        boolean observe(boolean pixelsReady, boolean sameAsPrevious, long nowMs) {
+            if (!pixelsReady) { reset(); return false; }
+            if (!seen || !sameAsPrevious || nowMs < readySince) {
+                seen = true;
+                readySince = nowMs;
+                return false;
+            }
+            return nowMs - readySince >= 200L;
+        }
+        void reset() { seen = false; readySince = 0L; }
+    }
+
     static boolean isPotentialImageCardNode(CardNode n, int winW, int winH, int headerBottom, int composerTop) {
         if (n == null || !n.visible || n.editable || n.scrollable) return false;
         if (winW <= 0 || winH <= 0) return false;

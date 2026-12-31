@@ -14,8 +14,10 @@ final class WhatsAppCloneChatVision {
     }
     static boolean badge(WhatsAppViewerDownloadDetector.Pixels pixels,int w,int h){
         if(pixels==null||w<240||h<w*1.3)return false;
-        // Reference device normalized to 360 wide: purple Meta AI ring and
-        // adjacent blue verified check in the white chat header.
+        WhatsAppMetaAiIdentityVerifier.BadgeScanResult scan =
+            WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(pixels,w,h,null);
+        if(scan.blueBadgeFound && scan.avatarRingFound)return true;
+        // Legacy fallback for tightly-packed 360px reference fixtures.
         int purple=0;
         for(int y=39;y<=69;y++)for(int x=43;x<=77;x++){
             int c=pixel(pixels,w,h,x,y),r=(c>>16)&255,g=(c>>8)&255,b=c&255;
@@ -34,6 +36,27 @@ final class WhatsAppCloneChatVision {
             if(blue>=53&&blue<=115&&white>=1&&around>=22)hits++;
         }
         return hits>=2;
+    }
+    static WhatsAppMetaAiIdentityVerifier.BadgeScanResult scanHeaderBadge(
+        Bitmap b, Rect titleInScreen, Rect windowBounds
+    ){
+        if(b==null)return WhatsAppMetaAiIdentityVerifier.BadgeScanResult.empty("SCREEN_CAPTURE_NULL");
+        int bw=b.getWidth(),bh=b.getHeight();
+        WhatsAppMetaAiIdentityVerifier.Bounds titleInBmp=null;
+        if(titleInScreen!=null&&!titleInScreen.isEmpty()){
+            if(windowBounds!=null&&!windowBounds.isEmpty()){
+                WhatsAppComposerVerifier.IntRect mapped=WhatsAppComposerVerifier.mapBoundsToBitmap(
+                    titleInScreen.left,titleInScreen.top,titleInScreen.right,titleInScreen.bottom,
+                    windowBounds.left,windowBounds.top,windowBounds.right,windowBounds.bottom,bw,bh);
+                if(!mapped.isEmpty()){
+                    titleInBmp=new WhatsAppMetaAiIdentityVerifier.Bounds(mapped.left,mapped.top,mapped.right,mapped.bottom);
+                }
+            }else{
+                titleInBmp=new WhatsAppMetaAiIdentityVerifier.Bounds(
+                    titleInScreen.left,titleInScreen.top,titleInScreen.right,titleInScreen.bottom);
+            }
+        }
+        return WhatsAppMetaAiIdentityVerifier.scanHeaderVisuals(b::getPixel,bw,bh,titleInBmp);
     }
     private static int pixel(WhatsAppViewerDownloadDetector.Pixels p,int w,int h,int x,int y){
         return p.color(Math.max(0,Math.min(w-1,Math.round(x*w/360f))),Math.max(0,Math.min(h-1,Math.round(y*w/360f))));

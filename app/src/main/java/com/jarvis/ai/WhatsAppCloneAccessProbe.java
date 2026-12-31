@@ -196,6 +196,7 @@ final class WhatsAppCloneAccessProbe {
     static Header inspectHeader(AccessibilityNodeInfo root, int topLimit) {
         Header out = new Header();
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        java.util.ArrayList<GraphicCandidate> graphics = new java.util.ArrayList<>();
         queue.add(AccessibilityNodeInfo.obtain(root));
         int visited = 0;
         try {
@@ -205,10 +206,43 @@ final class WhatsAppCloneAccessProbe {
                     Rect r = new Rect();
                     node.getBoundsInScreen(r);
                     if (!r.isEmpty() && r.top >= topLimit) continue;
-                    // Only compare fixed labels on nodes entirely in the header.
                     if (!r.isEmpty() && r.bottom <= topLimit && node.isVisibleToUser() && !node.isEditable() && !node.isPassword()) {
-                        out.meta |= isMetaLabel(node.getText()) || isMetaLabel(node.getContentDescription());
-                        out.badge |= isVerifiedLabel(node.getContentDescription()) || isVerifiedLabel(node.getText());
+                        out.headerNodesInspected++;
+                        CharSequence txt = node.getText();
+                        CharSequence desc = node.getContentDescription();
+                        String vid = node.getViewIdResourceName();
+                        boolean exactMeta = isMetaLabel(txt) || isMetaLabel(desc);
+                        if (exactMeta) {
+                            out.meta = true;
+                            if (out.metaTitleBounds == null || (txt != null && isMetaLabel(txt))) {
+                                out.metaTitleBounds = new Rect(r);
+                            }
+                        }
+                        if (isVerifiedLabel(desc) || isVerifiedLabel(txt)) {
+                            out.badge = true;
+                        }
+                        if (WhatsAppMetaAiIdentityVerifier.isVerifiedBadgeResourceId(vid)) {
+                            out.badgeResourceId = true;
+                            if (out.matchedResourceId.isEmpty()) out.matchedResourceId = vid;
+                            if (out.badgeNodeBounds == null) out.badgeNodeBounds = new Rect(r);
+                        }
+                        if (WhatsAppMetaAiIdentityVerifier.isPersonalOrGroupConflictLabel(txt)
+                            || WhatsAppMetaAiIdentityVerifier.isPersonalOrGroupConflictLabel(desc)) {
+                            out.personalOrGroupConflict = true;
+                            if (out.conflictNote.isEmpty()) out.conflictNote = "PERSONAL_OR_GROUP_HEADER";
+                        }
+                        if (!exactMeta && (WhatsAppMetaAiIdentityVerifier.isFakeMetaTitleVariant(txt)
+                            || WhatsAppMetaAiIdentityVerifier.isFakeMetaTitleVariant(desc))) {
+                            out.fakeTitleVariant = true;
+                            if (out.conflictNote.isEmpty()) out.conflictNote = "FAKE_META_TITLE_VARIANT";
+                        }
+                        boolean emptyLabel = (txt == null || txt.length() == 0) && (desc == null || desc.length() == 0);
+                        String cls = node.getClassName() != null ? node.getClassName().toString() : "";
+                        boolean graphicClass = cls.endsWith("ImageView") || cls.endsWith("Image")
+                            || cls.endsWith("View") || cls.endsWith("AppCompatImageView");
+                        if (emptyLabel && graphicClass && r.width() >= 10 && r.height() >= 10 && r.width() <= 180 && r.height() <= 180) {
+                            graphics.add(new GraphicCandidate(new Rect(r), vid == null ? "" : vid));
+                        }
                     }
                     addChildren(node, queue, MAX_NODES - visited);
                 } finally {
@@ -218,7 +252,31 @@ final class WhatsAppCloneAccessProbe {
         } finally {
             while (!queue.isEmpty()) JarvisAccessibilityService.safeRecycle(queue.removeFirst());
         }
+        out.unlabeledGraphicCandidates = graphics.size();
+        if (out.metaTitleBounds != null && !out.metaTitleBounds.isEmpty()) {
+            WhatsAppMetaAiIdentityVerifier.Bounds titleB = new WhatsAppMetaAiIdentityVerifier.Bounds(
+                out.metaTitleBounds.left, out.metaTitleBounds.top,
+                out.metaTitleBounds.right, out.metaTitleBounds.bottom);
+            for (GraphicCandidate g : graphics) {
+                WhatsAppMetaAiIdentityVerifier.Bounds gb = new WhatsAppMetaAiIdentityVerifier.Bounds(
+                    g.bounds.left, g.bounds.top, g.bounds.right, g.bounds.bottom);
+                if (WhatsAppMetaAiIdentityVerifier.isAdjacentUnlabeledBadgeGeometry(titleB, gb)) {
+                    out.adjacentBadgeNode = true;
+                    if (out.badgeNodeBounds == null) out.badgeNodeBounds = new Rect(g.bounds);
+                    break;
+                }
+            }
+        }
         return out;
+    }
+
+    private static final class GraphicCandidate {
+        final Rect bounds;
+        final String viewId;
+        GraphicCandidate(Rect bounds, String viewId) {
+            this.bounds = bounds;
+            this.viewId = viewId;
+        }
     }
 
     private static Controls inspectControls(AccessibilityNodeInfo root, int topLimit, int bottomStart) {
@@ -286,7 +344,35 @@ final class WhatsAppCloneAccessProbe {
         return v == null ? "" : v.toString().trim().toLowerCase(Locale.ROOT);
     }
 
-    static final class Header { boolean meta, badge; }
+    static final class Header {
+        boolean meta;
+        boolean badge;
+        boolean badgeResourceId;
+        boolean adjacentBadgeNode;
+        boolean personalOrGroupConflict;
+        boolean fakeTitleVariant;
+        int headerNodesInspected;
+        int unlabeledGraphicCandidates;
+        Rect metaTitleBounds;
+        Rect badgeNodeBounds;
+        String matchedResourceId = "";
+        String conflictNote = "";
+
+        WhatsAppMetaAiIdentityVerifier.HeaderSignals toHeaderSignals() {
+            WhatsAppMetaAiIdentityVerifier.Bounds tb = metaTitleBounds != null
+                ? new WhatsAppMetaAiIdentityVerifier.Bounds(metaTitleBounds.left, metaTitleBounds.top, metaTitleBounds.right, metaTitleBounds.bottom)
+                : new WhatsAppMetaAiIdentityVerifier.Bounds(0, 0, 0, 0);
+            WhatsAppMetaAiIdentityVerifier.Bounds bb = badgeNodeBounds != null
+                ? new WhatsAppMetaAiIdentityVerifier.Bounds(badgeNodeBounds.left, badgeNodeBounds.top, badgeNodeBounds.right, badgeNodeBounds.bottom)
+                : new WhatsAppMetaAiIdentityVerifier.Bounds(0, 0, 0, 0);
+            return new WhatsAppMetaAiIdentityVerifier.HeaderSignals(
+                meta, badge, badgeResourceId, adjacentBadgeNode,
+                personalOrGroupConflict, fakeTitleVariant,
+                tb, bb, headerNodesInspected, unlabeledGraphicCandidates,
+                matchedResourceId, conflictNote
+            );
+        }
+    }
     private static final class Controls { boolean composer, download; }
     private static final class Snapshot {
         final String status;

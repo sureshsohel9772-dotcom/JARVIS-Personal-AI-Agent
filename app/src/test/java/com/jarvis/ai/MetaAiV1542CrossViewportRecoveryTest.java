@@ -480,8 +480,8 @@ public class MetaAiV1542CrossViewportRecoveryTest {
 
     @Test
     public void verifiesVersion1542EngineV1028AndMandatoryCiGateIncludesV1542Suite() throws Exception {
-        assertEquals(1545, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1545", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1546, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1546", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
 
@@ -489,10 +489,10 @@ public class MetaAiV1542CrossViewportRecoveryTest {
         String yml = new String(Files.readAllBytes(new File(root, ".github/workflows/android.yml").toPath()),
             StandardCharsets.UTF_8);
         assertTrue(yml.contains("MetaAiV1542CrossViewportRecoveryTest"));
-        assertTrue(yml.contains("1545"));
+        assertTrue(yml.contains("1546"));
         String gradle = new String(Files.readAllBytes(new File(root, "app/build.gradle").toPath()),
             StandardCharsets.UTF_8);
-        assertTrue(gradle.contains("getOrElse('1545')"));
+        assertTrue(gradle.contains("getOrElse('1546')"));
     }
 
     private static List<String> build132Prompts() {

@@ -635,6 +635,10 @@ final class WhatsAppCloneChatNavigator {
                 clicked = "GESTURE_COMPLETED".equals(g);
             }
             if (clicked) {
+                String pkg = root.getPackageName() != null ? root.getPackageName().toString() : WhatsAppCloneAccessProbe.PACKAGE;
+                WhatsAppCloneSceneAssist.recordVerifiedRowClick(
+                    projectId, pkg, windowId, android.os.SystemClock.elapsedRealtime(), true
+                );
                 if (sink != null) {
                     sink.emit(EVENT_META_AI_ROW_CLICKED, "scene=" + scene + ",bounds=" + match.row.boundsString());
                 }

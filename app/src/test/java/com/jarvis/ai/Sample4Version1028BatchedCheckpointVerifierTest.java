@@ -287,8 +287,8 @@ public class Sample4Version1028BatchedCheckpointVerifierTest {
     public void versionConstantsDecoderCleanupBatchingHtmlSyncAndGalleryPublisherMatchV1028() throws Exception {
         assertEquals("V1028", JarvisVersionInfo.ENGINE_VERSION);
         assertEquals(1028, JarvisVersionInfo.ENGINE_CODE);
-        assertEquals(1545, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
-        assertEquals("1.0.1545", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
+        assertEquals(1546, JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_CODE);
+        assertEquals("1.0.1546", JarvisVersionInfo.DEFAULT_PACKAGE_VERSION_NAME);
         assertEquals(1518, JarvisVersionInfo.MIN_DISTRIBUTED_VERSION_CODE);
         assertEquals("Movies/JARVIS/", LocalFinalVideoPublisher.FOLDER);
 

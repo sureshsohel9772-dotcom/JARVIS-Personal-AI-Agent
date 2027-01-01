@@ -309,6 +309,14 @@ public class MetaAiStepAutomation {
     }
 
     public StepOutcome execute(String projectId, int retryCount, DiagnosticsListener diagnosticsListener) {
+        try (MetaAiViewerControls.PreSendPromptScan preSendScan = new MetaAiViewerControls.PreSendPromptScan()) {
+            return executeWithPreSendScan(projectId, retryCount, diagnosticsListener, preSendScan);
+        }
+    }
+
+    private StepOutcome executeWithPreSendScan(String projectId, int retryCount,
+                                               DiagnosticsListener diagnosticsListener,
+                                               MetaAiViewerControls.PreSendPromptScan preSendScan) {
         JSONObject artifacts = projectRepository.loadWorkflowArtifacts(projectId);
         List<String> promptsForDiag = readSavedImagePrompts(artifacts);
         LiveDiagnostics diag = new LiveDiagnostics();
@@ -713,6 +721,7 @@ public class MetaAiStepAutomation {
         String currentPrompt = prompts.get(nextPromptIndex).trim();
         final boolean nativeRecovery = driver.supportsAdaptiveUiActions()
             && "com.facebook.stella".equals(fg.targetPackage);
+        if (nativeRecovery) preSendScan.start();
         CheckpointAudit audit = auditPersistedCheckpoints(artifacts, nextPromptIndex, currentPrompt, nativeRecovery);
         boolean pending = audit.pendingMatchesCurrent;
         boolean unresolvedSend = audit.unresolvedSendMatchesCurrent;
@@ -1321,6 +1330,7 @@ public class MetaAiStepAutomation {
             long sendDeadline = System.currentTimeMillis() + 12000L;
             while (submitBtn == null && System.currentTimeMillis() < sendDeadline
                 && !Thread.currentThread().isInterrupted()) {
+                boolean nativeDraftReadyThisPoll = false;
                 ActionOutcome postType = driver.inspectScreen("meta_ai");
                 if (postType.ok) {
                     lastSendScreenElements = postType.elements;
@@ -1364,6 +1374,7 @@ public class MetaAiStepAutomation {
                     }
                     if (nativeRecovery) {
                         UiElementInfo draft=MetaAiViewerControls.verifiedComposerDraft(postType.elements,currentPrompt,false);
+                        nativeDraftReadyThisPoll = draft != null;
                         if (safeNativeScreen(postType, prompts, nextPromptIndex) && draft!=null
                             && !UiCheckHelper.isGenerationStillInProgress(postType.elements)) {
                             emitEvent(diagnosticsListener, diag, EVENT_EXACT_PROMPT_VERIFIED, currentSceneNumber,
@@ -1401,7 +1412,10 @@ public class MetaAiStepAutomation {
                     }
                 }
                 try {
-                    Thread.sleep(pollIntervalMs <= 0L ? 20L : 350L);
+                    // Poll sooner while waiting for native text readback, but keep
+                    // the existing interval when visual Send screenshots are being taken.
+                    Thread.sleep(pollIntervalMs <= 0L ? 20L
+                        : nativeRecovery && !nativeDraftReadyThisPoll ? 120L : 350L);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return StepOutcome.waitingUser(
@@ -1562,6 +1576,9 @@ public class MetaAiStepAutomation {
                 "Meta AI में image जनरेट करके Download/Save बटन दबाएँ या '🖼 Import Images' से फ़ाइल चुनें।"
             );
         }
+
+        // Image recovery keeps its original path; release the prompt-entry memo before searching the image.
+        preSendScan.close();
 
         // If a resumed prompt already shows the verified Download button on foreground, use it directly.
         // Never treat a pre-Send Download button as success when a fresh prompt was submitted in this run.

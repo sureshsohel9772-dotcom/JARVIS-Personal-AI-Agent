@@ -46,6 +46,47 @@ public class MetaAiV1541RealHierarchyReadbackTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
+    public void nativePreSendMemoPreservesFullAndCollapsedMatchingAcross132LongPrompts() {
+        List<String> prompts = build132Prompts();
+        StringBuilder suffix = new StringBuilder();
+        for (int i = 0; i < 100; i++) suffix.append(" balanced navy\u00a0lines,  white canvas, subtle cyan. ");
+        for (int i = 0; i < prompts.size(); i++) prompts.set(i, prompts.get(i) + suffix);
+        String expected = prompts.get(106);
+        String prefix = expected.substring(0, 60) + "...";
+        UiElementInfo prior = new UiElementInfo("", "android.view.View", prefix, "", "",
+            false, false, false, true, 160, 180, 1040, 420, false, null, false, false, "",
+            MetaAiMessageReadback.capture(null, prompts.get(105)), false);
+        UiElementInfo current = new UiElementInfo("", "android.view.View", prefix, "", "",
+            false, false, false, true, 160, 480, 1040, 760, false, null, false, false, "",
+            MetaAiMessageReadback.capture(null, expected), false);
+        UiElementInfo collapsed = new UiElementInfo("", "android.view.View", prefix, "", "",
+            false, false, false, true, 160, 480, 1040, 760, false, null, false, false, "",
+            MetaAiMessageReadback.capture(null, prefix), false);
+        List<UiElementInfo> exactScreen = Arrays.asList(prior, current, realReplyComposer());
+        List<UiElementInfo> collapsedScreen = Arrays.asList(prior, collapsed, realReplyComposer());
+        assertSame(current, MetaAiViewerControls.exactCurrentPromptAnchor(exactScreen, prompts, 106));
+        assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(collapsedScreen, prompts, 106));
+        try (MetaAiViewerControls.PreSendPromptScan scan = new MetaAiViewerControls.PreSendPromptScan()) {
+            scan.start();
+            MetaAiMessageReadback.PreparedExpected prepared = scan.prepare(expected);
+            assertSame(prepared, scan.prepare(expected));
+            assertTrue(current.metaAiMessageReadback.matchesPreparedExact(prepared));
+            assertFalse(prior.metaAiMessageReadback.matchesPreparedExact(prepared));
+            assertTrue(collapsed.metaAiMessageReadback.matchesPreparedPrefix(prepared));
+            assertFalse(collapsed.metaAiMessageReadback.matchesPreparedExact(prepared));
+            for (int repeat = 0; repeat < 3; repeat++) {
+                assertSame(current, MetaAiViewerControls.exactCurrentPromptAnchor(exactScreen, prompts, 106));
+                // A fresh, truncated UI node must not inherit the previous verified result.
+                assertNull(MetaAiViewerControls.exactCurrentPromptAnchor(collapsedScreen, prompts, 106));
+                assertFalse(MetaAiStepAutomation.nativeSubmissionEvidence(collapsedScreen, prompts, 106));
+            }
+            scan.close();
+            assertNotSame(prepared, scan.prepare(expected));
+        }
+        assertSame(current, MetaAiViewerControls.exactCurrentPromptAnchor(exactScreen, prompts, 106));
+    }
+
+    @Test
     public void realMotoG96HierarchyReconcilesSendAttemptedWithoutResendOrCollapseToggleAndAdvancesToScene3()
             throws Exception {
         String projectId = "v1541_real_motog96_hierarchy";

@@ -39,6 +39,52 @@ final class MetaAiMessageReadback {
             || (description!=null && description.prefix(normalized));
     }
 
+    /** Prepared, immutable normalized value for a single pre-Send scan. Hashes are
+     * derived lazily from the same text as the original exact/prefix checks. */
+    static final class PreparedExpected {
+        final String normalized;
+        private String fullHash;
+        private java.util.Map<Integer, String> prefixHashes;
+
+        PreparedExpected(String expected) {
+            normalized = normalize(expected);
+        }
+
+        String fullHash() {
+            if (fullHash == null) fullHash = sha256(normalized);
+            return fullHash;
+        }
+
+        String prefixHash(int length) {
+            if (prefixHashes == null) prefixHashes = new java.util.HashMap<>();
+            String hash = prefixHashes.get(length);
+            if (hash == null) {
+                hash = sha256(normalized.substring(0, length));
+                if (prefixHashes.size() < 128) prefixHashes.put(length, hash);
+            }
+            return hash;
+        }
+    }
+
+    boolean matchesPreparedExact(PreparedExpected expected) {
+        int len = expected.normalized.length();
+        if (len < 18 || len > MAX_CHARS) return false;
+        if ((text == null || text.length != len) && (description == null || description.length != len)) return false;
+        String hash = expected.fullHash();
+        return (text != null && text.exact(len, hash))
+            || (description != null && description.exact(len, hash));
+    }
+
+    boolean matchesPreparedPrefix(PreparedExpected expected) {
+        return (text != null && preparedPrefix(text, expected))
+            || (description != null && preparedPrefix(description, expected));
+    }
+
+    private static boolean preparedPrefix(Entry entry, PreparedExpected expected) {
+        return entry.prefixLength >= 40 && entry.prefixLength < expected.normalized.length()
+            && entry.prefixSha.equals(expected.prefixHash(entry.prefixLength));
+    }
+
     boolean hasActualEllipsis() {
         return (text!=null && text.ellipsis) || (description!=null && description.ellipsis);
     }

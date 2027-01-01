@@ -7,6 +7,42 @@ import com.jarvis.ai.AutomationDriver.UiElementInfo;
 /** Conservative recognition of the Meta AI native image viewer and generated cards. */
 final class MetaAiViewerControls {
     private MetaAiViewerControls() {}
+    // Only native prompt entry / Send uses this bounded, thread-local memo.
+    // Cache text-derived values, never a UI node, match verdict, or foreground proof.
+    private static final ThreadLocal<PreSendPromptScan> PRE_SEND_SCAN = new ThreadLocal<>();
+
+    static final class PreSendPromptScan implements AutoCloseable {
+        private static final int MAX_ENTRIES = 1024;
+        private final java.util.Map<String, MetaAiMessageReadback.PreparedExpected> values = new java.util.HashMap<>();
+        private PreSendPromptScan previous;
+        private boolean active;
+
+        void start() {
+            if (active) return;
+            previous = PRE_SEND_SCAN.get();
+            PRE_SEND_SCAN.set(this);
+            active = true;
+        }
+
+        MetaAiMessageReadback.PreparedExpected prepare(String text) {
+            MetaAiMessageReadback.PreparedExpected value = values.get(text);
+            if (value == null) {
+                value = new MetaAiMessageReadback.PreparedExpected(text);
+                if (active && values.size() < MAX_ENTRIES && (text == null || text.length() <= 32768)) values.put(text, value);
+            }
+            return value;
+        }
+
+        @Override public void close() {
+            if (!active) return;
+            values.clear();
+            if (previous == null) PRE_SEND_SCAN.remove();
+            else PRE_SEND_SCAN.set(previous);
+            previous = null;
+            active = false;
+        }
+    }
+
     static String label(UiElementInfo e) {
         return (e.text + " " + e.contentDesc + " " + e.hintText + " " + e.viewId)
             .trim().toLowerCase(Locale.ROOT);
@@ -518,6 +554,8 @@ final class MetaAiViewerControls {
     }
 
     private static String normalized(String text) {
+        PreSendPromptScan scan = PRE_SEND_SCAN.get();
+        if (scan != null) return scan.prepare(text).normalized;
         return text == null ? "" : text
             .replace('\u00a0', ' ')
             .replace('\u202f', ' ')
@@ -550,14 +588,22 @@ final class MetaAiViewerControls {
 
     private static boolean exactPrompt(UiElementInfo node,String expected) {
         if (node==null) return false;
-        if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesExact(expected);
+        if (node.metaAiMessageReadback!=null) {
+            PreSendPromptScan scan = PRE_SEND_SCAN.get();
+            return scan == null ? node.metaAiMessageReadback.matchesExact(expected)
+                : node.metaAiMessageReadback.matchesPreparedExact(scan.prepare(expected));
+        }
         String value=normalized(expected);
         return value.length()>=18 && !isCollapsedPrompt(node) && value.equals(promptText(node));
     }
 
     private static boolean partialPrompt(UiElementInfo node,String expected) {
         if (node==null) return false;
-        if (node.metaAiMessageReadback!=null) return node.metaAiMessageReadback.matchesPrefix(expected);
+        if (node.metaAiMessageReadback!=null) {
+            PreSendPromptScan scan = PRE_SEND_SCAN.get();
+            return scan == null ? node.metaAiMessageReadback.matchesPrefix(expected)
+                : node.metaAiMessageReadback.matchesPreparedPrefix(scan.prepare(expected));
+        }
         String prefix=visiblePrefix(promptText(node)),target=normalized(expected);
         return prefix.length()>=40 && prefix.length()<target.length() && target.startsWith(prefix);
     }

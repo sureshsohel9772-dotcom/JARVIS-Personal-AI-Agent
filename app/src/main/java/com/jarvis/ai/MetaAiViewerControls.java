@@ -7,7 +7,7 @@ import com.jarvis.ai.AutomationDriver.UiElementInfo;
 /** Conservative recognition of the Meta AI native image viewer and generated cards. */
 final class MetaAiViewerControls {
     private MetaAiViewerControls() {}
-    // Native prompt entry / Send and pre-tap image search use independent bounded, thread-local memos.
+    // Only native prompt entry / Send uses this bounded, thread-local memo.
     // Cache text-derived values, never a UI node, match verdict, or foreground proof.
     private static final ThreadLocal<PreSendPromptScan> PRE_SEND_SCAN = new ThreadLocal<>();
 

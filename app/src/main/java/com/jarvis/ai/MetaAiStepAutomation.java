@@ -3452,6 +3452,17 @@ public class MetaAiStepAutomation {
         }
     }
 
+    /** Native current-scene card discovery starts immediately. Only pre-tap
+     * polling is accelerated; the viewer/download polling cadence is unchanged. */
+    static long imageSearchPollDelayMs(long configuredPollMs, boolean requireCurrentCard,
+                                      int loopCount, int imageOpenAttempts) {
+        if (configuredPollMs <= 0L) return 0L;
+        if (requireCurrentCard && imageOpenAttempts == 0) {
+            return loopCount == 1 ? 0L : Math.min(350L, Math.max(200L, configuredPollMs));
+        }
+        return Math.max(400L, configuredPollMs);
+    }
+
     private DownloadDiscoveryResult waitForGenerationAndFindDownloadButton(
         String projectId,
         String expectedPrompt,
@@ -3462,6 +3473,26 @@ public class MetaAiStepAutomation {
         boolean skipShareNeighbor, boolean requireCurrentCard, List<String> prompts, int promptIndex,
         boolean initialSeekExhausted,
         MetaAiTurnRecoveryStateMachine.VerifiedTurnIdentity initialVerifiedTurn
+    ) {
+        try (MetaAiViewerControls.PreSendPromptScan imageSearchScan = new MetaAiViewerControls.PreSendPromptScan()) {
+            return waitForGenerationAndFindDownloadButtonScoped(
+                projectId, expectedPrompt, currentSceneNumber, verifiedCount,
+                diagnosticsListener, diag, skipShareNeighbor, requireCurrentCard, prompts, promptIndex,
+                initialSeekExhausted, initialVerifiedTurn, imageSearchScan);
+        }
+    }
+
+    private DownloadDiscoveryResult waitForGenerationAndFindDownloadButtonScoped(
+        String projectId,
+        String expectedPrompt,
+        int currentSceneNumber,
+        int verifiedCount,
+        DiagnosticsListener diagnosticsListener,
+        LiveDiagnostics diag,
+        boolean skipShareNeighbor, boolean requireCurrentCard, List<String> prompts, int promptIndex,
+        boolean initialSeekExhausted,
+        MetaAiTurnRecoveryStateMachine.VerifiedTurnIdentity initialVerifiedTurn,
+        MetaAiViewerControls.PreSendPromptScan imageSearchScan
     ) {
         // Meta AI reveals the Download/Share toolbar via direct node, visual glyph,
         // overflow ("More options" -> "Save image"), preview card tap, or Share-neighbor anchor.
@@ -3480,11 +3511,15 @@ public class MetaAiStepAutomation {
         int loopCount = 0;
         MetaAiTurnRecoveryStateMachine.VerifiedTurnIdentity activeTurn = initialVerifiedTurn;
         String lastRecoveryDetail="Awaiting current scene image";
+        // Reuse text-derived normalized prompts and hashes before a verified card tap.
+        // Each live UI snapshot, generation check and scene association is still evaluated.
+        if (requireCurrentCard) imageSearchScan.start();
         while (true) {
             loopCount++;
-            if (pollIntervalMs > 0L) {
+            long pollDelay = imageSearchPollDelayMs(pollIntervalMs, requireCurrentCard, loopCount, imageOpenAttempts);
+            if (pollDelay > 0L) {
                 try {
-                    Thread.sleep(Math.max(400L, pollIntervalMs));
+                    Thread.sleep(pollDelay);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return DownloadDiscoveryResult.empty(lastRecoveryDetail);
@@ -3541,6 +3576,8 @@ public class MetaAiStepAutomation {
             }
 
             if (requireCurrentCard && (!openedVerifiedCard || MetaAiViewerControls.chatComposer(inspect.elements) != null)) {
+                // A failed or ineffective tap can return to chat; scope a fresh memo to card search again.
+                imageSearchScan.start();
                 // V1542 sequential cross-viewport recovery: once the exact outgoing prompt is verified
                 // and persisted, NEVER discard it when scrolling forward pushes it off the top edge.
                 if (activeTurn == null) {
@@ -3666,6 +3703,7 @@ public class MetaAiStepAutomation {
                                 || System.currentTimeMillis() - lastImageOpenAt >= 2000L)) {
                             float tapX = (eval.mediaCard.left + eval.mediaCard.right) / 2f;
                             float tapY = (eval.mediaCard.top + eval.mediaCard.bottom) / 2f;
+                            imageSearchScan.close();
                             ActionOutcome opened = driver.tapAt(tapX, tapY, "meta_ai");
                             openedVerifiedCard = opened.ok;
                             imageOpenAttempts++;
@@ -3814,6 +3852,7 @@ public class MetaAiStepAutomation {
                 if (card != null && imageOpenAttempts < 3
                     && (lastImageOpenAt == 0L || pollIntervalMs <= 0L
                         || System.currentTimeMillis() - lastImageOpenAt >= 2000L)) {
+                    imageSearchScan.close();
                     ActionOutcome opened = driver.tapAt((card.left + card.right) / 2f,
                         (card.top + card.bottom) / 2f, "meta_ai");
                     openedVerifiedCard = opened.ok;
@@ -3847,6 +3886,8 @@ public class MetaAiStepAutomation {
                 }
                 continue;
             }
+            // Do not retain the image-search memo in the existing viewer/download path.
+            imageSearchScan.close();
             boolean isImageEdit = MetaAiViewerControls.isImageEditScreen(inspect.elements);
             boolean overflowPopupOpen = MetaAiViewerControls.isImageEditOverflowMenuOpen(inspect.elements);
             if (isImageEdit) {

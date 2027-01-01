@@ -43,6 +43,17 @@ public class MetaAiV1542CrossViewportRecoveryTest {
     public TemporaryFolder tempFolder = new TemporaryFolder();
 
     @Test
+    public void nativeImageSearchPollsImmediatelyAndOnlyBeforeFirstCardTapUsesShorterDelay() {
+        assertEquals(0L, MetaAiStepAutomation.imageSearchPollDelayMs(800L, true, 1, 0));
+        assertEquals(350L, MetaAiStepAutomation.imageSearchPollDelayMs(800L, true, 2, 0));
+        assertEquals(350L, MetaAiStepAutomation.imageSearchPollDelayMs(800L, true, 20, 0));
+        assertEquals(800L, MetaAiStepAutomation.imageSearchPollDelayMs(800L, true, 2, 1));
+        assertEquals(800L, MetaAiStepAutomation.imageSearchPollDelayMs(800L, false, 1, 0));
+        assertEquals(400L, MetaAiStepAutomation.imageSearchPollDelayMs(100L, true, 3, 1));
+        assertEquals(0L, MetaAiStepAutomation.imageSearchPollDelayMs(0L, true, 2, 0));
+    }
+
+    @Test
     public void fullPromptAndImageNeverFitTogetherAndPromptDisappearsAfterForwardScrollStillRecoversScene2()
             throws Exception {
         String projectId = "v1542_disjoint_viewports";

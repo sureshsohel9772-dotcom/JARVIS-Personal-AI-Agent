@@ -3557,6 +3557,59 @@ public class MetaAiStepAutomation {
                     MetaAiTurnRecoveryStateMachine.ForwardEvaluation eval =
                         MetaAiTurnRecoveryStateMachine.evaluateForwardResponse(
                             activeTurn, inspect.elements, inspect.targetPackage, prompts, activeTurn.lastScrollStep);
+                    // A completed native image can be visible while the accessibility tree
+                    // has no media node (or exposes only the collapsed outgoing prompt).
+                    // Try the existing same-turn visual/reconciliation path BEFORE scrolling
+                    // away from that viewport. Never authorize a card using a shared prefix.
+                    if (eval.type == MetaAiTurnRecoveryStateMachine.ForwardDecisionType.NEED_SCROLL_FORWARD
+                        && !driver.isKeyboardVisible()) {
+                        UiElementInfo visibleAnchor = eval.visiblePrompt;
+                        UiElementInfo recoveredCard = null;
+                        if (MetaAiViewerControls.hasBounds(visibleAnchor)
+                            && visibleAnchor.bottom + 150 <= eval.turnEndY) {
+                            ActionOutcome visual = driver.findMetaAiVisualImage(expectedPrompt);
+                            if (visual.ok && "com.facebook.stella".equals(visual.targetPackage)
+                                && visual.elements.size() == 1) {
+                                UiElementInfo hit = visual.elements.get(0);
+                                if (MetaAiViewerControls.isMediaCardFullyVisible(hit, inspect.elements)
+                                    && hit.top >= visibleAnchor.bottom && hit.bottom <= eval.turnEndY
+                                    && hit.bottom <= MetaAiViewerControls.responseBottom(inspect.elements, prompts, visibleAnchor)) {
+                                    recoveredCard = hit;
+                                }
+                            }
+                        } else if (!eval.promptStillVisible && nativeToggleAttempts < 2
+                            && MetaAiViewerControls.collapsedCurrentCandidate(inspect.elements, prompts, promptIndex) != null) {
+                            // Reuse the established expand/exact-readback/collapse transaction,
+                            // with no backward seek and no new Send.
+                            NativeTurnRecovery visibleRecovery = recoverVisibleNativeTurn(
+                                inspect, prompts, promptIndex, true, true,
+                                diagnosticsListener, diag, currentSceneNumber, verifiedCount, CHECKPOINT_DOWNLOAD_PENDING);
+                            if (visibleRecovery.toggleAttempted) nativeToggleAttempts++;
+                            inspect = visibleRecovery.screen;
+                            if (!safeNativeScreen(inspect, prompts, promptIndex)) {
+                                return DownloadDiscoveryResult.blocked("META_AI_PAGE_NOT_VERIFIED",
+                                    "Meta AI screen changed during visible image recovery. Scene checkpoint preserved.");
+                            }
+                            eval = MetaAiTurnRecoveryStateMachine.evaluateForwardResponse(
+                                activeTurn, inspect.elements, inspect.targetPackage, prompts, activeTurn.lastScrollStep);
+                            if (visibleRecovery.confirmed
+                                && MetaAiViewerControls.sameConversation(activeTurn.conversationIdentity, eval.conversationIdentity)
+                                && eval.type != MetaAiTurnRecoveryStateMachine.ForwardDecisionType.BLOCKED_UNEXPECTED_EARLIER_SCENE
+                                && eval.type != MetaAiTurnRecoveryStateMachine.ForwardDecisionType.BLOCKED_LATER_SCENE_BOUNDARY_CROSSED
+                                && eval.type != MetaAiTurnRecoveryStateMachine.ForwardDecisionType.BOUNDARY_REACHED_NO_IMAGE
+                                && MetaAiViewerControls.isMediaCardFullyVisible(visibleRecovery.card, inspect.elements)) {
+                                recoveredCard = visibleRecovery.card;
+                            }
+                        }
+                        if (recoveredCard != null) {
+                            eval = new MetaAiTurnRecoveryStateMachine.ForwardEvaluation(
+                                MetaAiTurnRecoveryStateMachine.ForwardDecisionType.ASSOCIATED_FULL_MEDIA_CARD,
+                                recoveredCard, eval.visiblePrompt, eval.promptStillVisible,
+                                eval.turnStartY, eval.turnEndY, eval.conversationIdentity,
+                                "MATCHED_VISIBLE_VERIFIED_TURN_BEFORE_SCROLL", "",
+                                MetaAiTurnRecoveryStateMachine.formatBounds(recoveredCard), false);
+                        }
+                    }
                     emitEvent(diagnosticsListener, diag, EVENT_RESPONSE_SEARCH_STARTED, currentSceneNumber,
                         CHECKPOINT_PROMPT_SUBMITTED, "READY", "SEARCHING_CARD", verifiedCount, "",
                         "dir=forward attempt=" + forwardScrollAttempts

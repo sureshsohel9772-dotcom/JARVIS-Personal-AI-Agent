@@ -433,6 +433,70 @@ public class MetaAiV1542CrossViewportRecoveryTest {
     }
 
     @Test
+    public void visibleNativeImageWithoutMediaNodeIsOpenedBeforeForwardScroll() throws Exception {
+        String projectId = "native_visible_visual_before_scroll";
+        List<String> prompts = build132Prompts();
+        String s2 = prompts.get(1);
+        ProjectRepository repo = new ProjectRepository(tempFolder.newFolder("native_visual_before_scroll"));
+        seedProjectWithScene1Verified(repo, projectId, prompts);
+        UiElementInfo exact = promptView(s2.substring(0, 60) + "...", s2, 160, 274, 1040, 494);
+        List<UiElementInfo> chat = Arrays.asList(headerNode(CHAT_HEADER), historyList(), exact, replyComposer());
+        String convId = MetaAiViewerControls.conversationIdentity(chat, "com.facebook.stella");
+        MetaAiTurnRecoveryStateMachine.VerifiedTurnIdentity turn =
+            MetaAiTurnRecoveryStateMachine.createVerifiedIdentity(1, s2, exact, convId, 1_700_000_000_000L);
+        repo.updateWorkflowArtifacts(projectId, art -> {
+            art.put("metaAiPendingPromptIndex", 1);
+            art.put("metaAiPendingPromptText", s2);
+            art.put("metaAiSendAttempt", new JSONObject()
+                .put("sceneIndex", 1).put("promptText", s2).put("createdAtMs", 1_700_000_000_000L));
+            art.put(MetaAiTurnRecoveryStateMachine.ARTIFACT_KEY_VERIFIED_TURN, turn.toJson());
+        });
+        UiElementInfo visualCard = new UiElementInfo("", "MetaAiVisualImage", "", "", "",
+            true, false, false, true, 40, 730, 1040, 1290);
+        final boolean[] inViewer = { false };
+        final int[] visualProbes = { 0 };
+        final int[] mediaTaps = { 0 };
+        StubDriver driver = new StubDriver("com.facebook.stella") {
+            @Override public ActionOutcome inspectScreen(String targetAlias) {
+                return ActionOutcome.inspection("native", pkg, inViewer[0] ? viewerScreen() : chat);
+            }
+            @Override public ActionOutcome findMetaAiVisualImage(String expectedPrompt) {
+                assertEquals(s2, expectedPrompt);
+                visualProbes[0]++;
+                return ActionOutcome.inspection("visual image", pkg, Collections.singletonList(visualCard));
+            }
+            @Override public ActionOutcome scrollMetaAiContainerForward(UiElementInfo container, UiElementInfo reply) {
+                fail("Already visible image must be opened before scrolling");
+                return ActionOutcome.success("unexpected scroll", pkg);
+            }
+            @Override public ActionOutcome scroll(String direction, String targetAlias) {
+                fail("Already visible image must not require scrolling");
+                return ActionOutcome.success("unexpected scroll", pkg);
+            }
+            @Override public ActionOutcome tapAt(float x, float y, String targetAlias) {
+                assertEquals(540f, x, 0f);
+                assertEquals(1010f, y, 0f);
+                mediaTaps[0]++;
+                inViewer[0] = true;
+                return ActionOutcome.success("tap", pkg);
+            }
+        };
+        ArtifactVerifier verifier = validImageVerifier();
+        MetaAiStepAutomation auto = new MetaAiStepAutomation(
+            repo, driver, verifier, grantedController(),
+            singleFreshScanner(976L, "visible_scene2.png", "native-visible-scene2".getBytes(StandardCharsets.UTF_8)),
+            new ImageArtifactImporter(null, repo, verifier), 40L, 4000L, 40L, 0L
+        );
+        StepOutcome outcome = auto.execute(projectId, 1, d -> {});
+        assertEquals(outcome.detail, StepOutcome.Type.CONTINUE, outcome.type);
+        assertEquals(1, visualProbes[0]);
+        assertEquals(1, mediaTaps[0]);
+        assertTrue("Never resend the verified existing prompt", driver.setTextValues.isEmpty());
+        assertEquals(Collections.singletonList("Download image"), driver.clickedLabels);
+        assertEquals(2, repo.loadWorkflowArtifacts(projectId).getInt("metaAiNextPromptIndex"));
+    }
+
+    @Test
     public void sendNotConfirmedReportsAllMandatoryObservedDiagnosticFields() throws Exception {
         String projectId = "v1542_rich_failure_diag";
         List<String> prompts = build132Prompts();

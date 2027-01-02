@@ -66,6 +66,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
     private final List<Sample4WordSyncPlan> wordPlans = new ArrayList<>();
     private WordBlock headingBlock;
     private Sample4WordSyncPlan headingSync;
+    // Recomputed on each scene load, including seeks and checkpointed part boundaries.
+    private int introSourceIndex = -1;
+    private int introSketchIndex = -1;
+    private long introSceneStart;
+    private long introScrollStart;
     private int loaded = -1;
     private long peakBitmapBytes = 0L;
     private final Map<Integer, SceneTrace> renderedTraces = new java.util.TreeMap<>();
@@ -76,6 +81,8 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         final long[] iconFirstVisibleMs;
         final long[] iconLastVisibleMs;
         final long[] textFirstVisibleMs;
+        // Decorative lead-in is separate from the narration-scheduled semantic reveal.
+        long introArtworkFirstVisibleMs = -1L;
         long transitionStartMs = -1L;
         long transitionEndMs = -1L;
         long lastRenderedMs = -1L;
@@ -90,6 +97,11 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             java.util.Arrays.fill(this.iconFirstVisibleMs, -1L);
             java.util.Arrays.fill(this.iconLastVisibleMs, -1L);
             java.util.Arrays.fill(this.textFirstVisibleMs, -1L);
+        }
+
+        void recordIntroArtwork(long ms) {
+            if (introArtworkFirstVisibleMs < 0L || ms < introArtworkFirstVisibleMs)
+                introArtworkFirstVisibleMs = ms;
         }
 
         void recordIcon(int beatIdx, long ms) {
@@ -489,6 +501,38 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             }
         }
         if (sourcePage != null) layoutSourceLabels(page);
+        introSourceIndex = -1;
+        introSketchIndex = -1;
+        introSceneStart = scene.start;
+        introScrollStart = scroll;
+        long earliest = Long.MAX_VALUE;
+        if (sourcePage != null) {
+            // Only a genuine source illustration, never a supplemental symbol or a neighboring scene.
+            for (int i = 0; i < sourcePage.illustrations.size(); i++) {
+                if (sourcePage.illustrations.get(i) == null) continue;
+                long at = sourceTimeline.reveals.get(i).start;
+                if (at < earliest) {
+                    earliest = at;
+                    introSourceIndex = i;
+                }
+            }
+        } else {
+            for (int i = 0; i < sketches.size(); i++) {
+                if (sketches.get(i) != null && page.beats.get(i).start < earliest) {
+                    earliest = page.beats.get(i).start;
+                    introSketchIndex = i;
+                }
+            }
+        }
+        // Keep already-timely artwork animations exactly as they were.
+        long probe = Math.min(scroll - 1L, scene.start + 400L);
+        if (introSourceIndex >= 0 && sourceTimeline.reveals.get(introSourceIndex).progress(probe) >= 0.55f)
+            introSourceIndex = -1;
+        if (introSketchIndex >= 0) {
+            Sample4MotionPlan.Beat first = page.beats.get(introSketchIndex);
+            if (probe >= first.start && (probe - first.start) / (float) Math.max(1L, first.fillEnd - first.start) >= 0.55f)
+                introSketchIndex = -1;
+        }
         recordBitmapFootprint();
     }
 
@@ -644,9 +688,15 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         List<Sample4ArtworkSlots.Part> parts = sourcePage.layout.parts;
         for (int i = 0; i < parts.size(); i++) {
             Sample4ArtworkSlots.Part part = parts.get(i);
-            float progress = sourceTimeline.reveals.get(i).progress(ms);
+            float semantic = sourceTimeline.reveals.get(i).progress(ms);
+            float progress = i == introSourceIndex
+                ? Sample4IntroArtwork.progress(introSceneStart, introScrollStart, ms, semantic)
+                : semantic;
             if (progress <= 0) continue;
-            if (trace != null) trace.recordIcon(part.beat, ms);
+            if (trace != null) {
+                if (semantic > 0f) trace.recordIcon(part.beat, ms);
+                if (progress > semantic && progress >= 0.55f) trace.recordIntroArtwork(ms);
+            }
             Sample4ArtworkSlots.Bounds q = part.bounds;
             RectF d = new RectF(
                 artLeft + (q.l - root.l) * artScale,
@@ -738,8 +788,14 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
         for (int i = 0; i < n; i++) {
             Sample4MotionPlan.Beat beat = page.beats.get(i);
-            if (ms < beat.start) continue;
-            trace.recordIcon(i, ms);
+            float semantic = ms < beat.start ? 0f :
+                Math.max(0.02f, Math.min(1f, (ms - beat.start) / (float) Math.max(1, beat.fillEnd - beat.start)));
+            float progress = i == introSketchIndex
+                ? Sample4IntroArtwork.progress(introSceneStart, introScrollStart, ms, semantic)
+                : semantic;
+            if (progress <= 0f) continue;
+            if (ms >= beat.start) trace.recordIcon(i, ms);
+            if (progress > semantic && progress >= 0.55f) trace.recordIntroArtwork(ms);
             int row = i / columns, col = i % columns;
             int count = Math.min(columns, n - row * columns);
             float cx = W / 2f + (col - (count - 1) / 2f) * cell;
@@ -753,8 +809,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
             if (aspect > 0) {
                 float iconW = Math.min(maxW, maxH * aspect);
                 float iconH = iconW / aspect;
-                float progress = Math.max(0.02f, Math.min(1f, (ms - beat.start) / (float) Math.max(1, beat.fillEnd - beat.start)));
-                if (col > 0 && aspect(i - 1) > 0) {
+                if (ms >= beat.start && col > 0 && aspect(i - 1) > 0) {
                     float previousW = Math.min(maxW, maxH * aspect(i - 1));
                     float left = cx - cell + previousW / 2 + 9;
                     float right = cx - iconW / 2 - 9;
@@ -764,7 +819,7 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
                 RectF dest = new RectF(cx - iconW / 2, baseline - iconH, cx + iconW / 2, baseline);
                 sketch.draw(c, dest, progress);
             }
-            if (!wb.isEmpty()) {
+            if (ms >= beat.start && !wb.isEmpty()) {
                 Sample4WordSyncPlan wp = wordPlans.get(i);
                 if (wp != null && !wp.isEmpty() && wp.words.get(0).isVisible(ms)) {
                     trace.recordText(i, ms);
@@ -789,3 +844,4 @@ final class Sample4ArtworkOverlay extends BitmapOverlay {
         }
     }
 }
+

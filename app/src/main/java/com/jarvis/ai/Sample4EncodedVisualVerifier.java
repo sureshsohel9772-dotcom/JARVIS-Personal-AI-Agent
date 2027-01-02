@@ -1084,6 +1084,28 @@ final class Sample4EncodedVisualVerifier {
      * - Every decoded sample has exact PTS confirmed, acceptable PTS, and calibrated color metadata, AND
      * - Zero samples failed PTS/background checks.
      */
+    /**
+     * Early art is an additional requirement, not an edge-transient exemption.
+     * Later visible frames cannot excuse an actually blank intro in a newly rendered movie.
+     */
+    static SceneVerificationResult requireIntroArtwork(SceneVerificationResult result,long introMs) {
+        if(introMs<0L || !result.passed()) return result;
+        for(FrameSampleResult s:result.samples) {
+            if(s.requestedGlobalMs!=introMs)continue;
+            if(s.decoded && s.ptsAcceptable && s.metrics!=null && s.metrics.isGenuinelyBlank()) {
+                return new SceneVerificationResult(result.sceneNumber,result.partNumber,
+                    result.firstSettledMs,result.scrollStartMs,STATUS_FAIL_MISSING_REVEAL,false,
+                    result.samples,"INTRO_ARTWORK_BLANK@"+introMs+": "+result.diagnostic,
+                    result.requestedSamples,result.decodedSamples,result.exactPtsConfirmedSamples,
+                    result.acceptedPtsSamples,result.colorCalibratedSamples,result.visibleContentSamples,
+                    result.failedSamples+1,FAIL_CLASS_GENUINE_CONTENT,result.colorMetadataSummary,
+                    result.plannedOnsetMs,result.actualOnsetMs,result.onsetDelayMs,
+                    result.usedAuthoritativeTimeline,result.onsetProbeCount);
+            }
+        }
+        return result;
+    }
+
     static SceneVerificationResult evaluateSceneSamples(int sceneNumber, int partNumber,
                                                         long firstSettledMs, long scrollStartMs,
                                                         List<FrameSampleResult> samples) {
@@ -1278,3 +1300,4 @@ final class Sample4EncodedVisualVerifier {
         return SystemicFailureDiagnosis.none(total);
     }
 }
+

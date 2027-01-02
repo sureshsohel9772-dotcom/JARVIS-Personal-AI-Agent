@@ -637,6 +637,13 @@ final class Sample4QualityReport {
             long scErrSum = 0L, scErrCnt = 0L;
             boolean scPassed = sc.passed;
             List<String> scWarnings = new ArrayList<>(sc.warnings);
+            // The lead-in is decorative, not an earlier semantic word cue.
+            long actualBlankIntro = sc.blankIntroMs;
+            if (tr.introArtworkFirstVisibleMs >= 0L) {
+                actualBlankIntro = Math.min(actualBlankIntro,
+                    Math.max(0L, tr.introArtworkFirstVisibleMs - sc.sceneStartMs));
+                scWarnings.add("INTRO_ARTWORK_PREVIEW_AT_MS:" + tr.introArtworkFirstVisibleMs);
+            }
             for (int k = 0; k < sc.revealEvents.size(); k++) {
                 RevealEvent ev = sc.revealEvents.get(k);
                 long actIcon = (k < tr.iconFirstVisibleMs.length && tr.iconFirstVisibleMs[k] >= 0L)
@@ -673,7 +680,7 @@ final class Sample4QualityReport {
                 sc.embeddedTextAction, sc.labelCount, sc.maxWordsUsed, scPassed, sc.originalsPreserved,
                 scWarnings, sc.selectedLabels, sc.sceneStartMs, sc.sceneEndMs, sc.speechStartMs, sc.speechEndMs,
                 sc.spokenPhraseStartMs, sc.spokenPhraseEndMs, trStart, trEnd, sc.transitionDirection,
-                icons, texts, sc.exactWordAligned, sc.blankIntroMs,
+                icons, texts, sc.exactWordAligned, actualBlankIntro,
                 sc.exactWordsInScene, sc.estimatedWordsInScene, scAvgErr, sc.isFinalSceneHeld,
                 evList, true, scHold
             ));
@@ -1208,3 +1215,4 @@ final class Sample4QualityReport {
             + (suppressedDuplicateScenes > 0 ? (" · " + suppressedDuplicateScenes + " embedded-text preserved") : "");
     }
 }
+

@@ -2739,7 +2739,7 @@ function renderWorkflowArtifactsSummary(artifacts, statusNote, okFlag, flowRepor
         const audioText = finalVid.hasAudioTrack ? "Audio OK" : "No Audio";
         const shaShort = finalVid.sha256 ? finalVid.sha256.slice(0, 12) + "…" : "";
         const s4Badge = finalVid.sample4Profile
-          ? (" | Sample 4, " + escapeHtmlSafe(finalVid.aspectRatio || "16:9") + ", SFX " + escapeHtmlSafe(String(finalVid.sfxVolumePercent != null ? finalVid.sfxVolumePercent : 15)) + "%, No BGM")
+          ? (" | Sample 4, " + escapeHtmlSafe(finalVid.aspectRatio || "16:9") + ", SFX " + escapeHtmlSafe(String(finalVid.sfxVolumePercent != null ? finalVid.sfxVolumePercent : 15)) + "%, " + (finalVid.backgroundMusicAllowed && finalVid.sceneBackgroundMusic && finalVid.sceneBackgroundMusic.applied ? ("Scene BGM " + escapeHtmlSafe(String(finalVid.sceneBackgroundMusic.volumePercent)) + "%") : (finalVid.sceneBackgroundMusic && finalVid.sceneBackgroundMusic.status === "ASSET_UNAVAILABLE" ? "BGM unavailable (export preserved)" : "No BGM")))
           : "";
         finalLine = "✅ " + escapeHtmlSafe(finalVid.fileName || "final.mp4") + " (" + resText + ", " + durSec + ", " + audioText + ", " + shaShort + s4Badge + ")";
       } else if (isRenderingStep8 && finalVid && finalVid.verified) {

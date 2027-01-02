@@ -52,6 +52,11 @@ final class LocalFinalVideoService {
                                    LocalFinalEditPlan plan,File output,File checkpoints,File normalizedDir,Cancellation cancel,Progress progress)throws Exception {
             exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
+        // Optional for production exporter; legacy/test exporters retain the old audio path.
+        default boolean supportsSceneBackgroundMusic(){return false;}
+        default boolean supportsSceneIntroArtwork(){return false;}
+        default void setSceneBackgroundMusicEnabled(boolean enabled){}
+        default JSONObject sceneBackgroundMusicReport(){return null;}
         default int verifiedRenderParts(){return 0;}
         default void setAuthoritativeTimeline(Sample4AuthoritativeTimeline.LoadedTimeline timeline){}
         default JSONObject authoritativeTimelineJson(){return null;}
@@ -390,9 +395,15 @@ final class LocalFinalVideoService {
         boolean committed=false;
         try{
             progress.report("SELECTIVE_REPAIR_PARTS_"+affectedParts);
+            final boolean preserveBgm=finalVid!=null&&finalVid.optBoolean("backgroundMusicAllowed",false);
+            exporter.setSceneBackgroundMusicEnabled(preserveBgm);
             Sample4EncodedVisualVerifier.VerificationReport report=exporter.repairAffectedParts(
                 existingMp4,artwork,scripts,voice,info,plan,affectedParts,temp,checkpoints,normalizedDir,cancel,progress);
             JSONObject reportJson=report.toJson();
+            final JSONObject repairedBgm=exporter.sceneBackgroundMusicReport();
+            if(preserveBgm && (repairedBgm==null || !repairedBgm.optBoolean("applied",false))){
+                throw new IOException("Existing BGM could not be preserved; original MP4 retained");
+            }
             if(!report.finalMp4Verified){
                 return reportJson;
             }
@@ -461,6 +472,11 @@ final class LocalFinalVideoService {
                     authJson.put("originalVoiceOverSha256",p.project.voiceOverSha256);
                     authJson.put("originalScriptSha256",p.project.scriptSha256);
                     meta.put("authoritativeTimeline",authJson);
+                }
+                if(preserveBgm){
+                    if(!AndroidSceneBackgroundMusic.validReport(repairedBgm,timeline))
+                        throw new JSONException("Repaired BGM timeline is invalid");
+                    meta.put("sceneBackgroundMusic",repairedBgm).put("backgroundMusicAllowed",true);
                 }
                 Sample4FinalVerificationContract.applyVerifiedContractMigration(meta,reportJson,meta.optString("renderMode"));
                 data.put("finalExportedVideo",meta);
@@ -631,6 +647,15 @@ final class LocalFinalVideoService {
         if(ts>=scroll)return;
         cues.add(new SoundEffectSynthesizer.SfxCue(type,ts,Sample4StyleProfile.SFX_VOLUME_RATIO,reason));
     }
+    /** Native BGM rendering must not silently return a pre-BGM final with the same visual inputs. */
+    static boolean canReuseFinalForAudioMode(JSONObject old,boolean bgmRequired){
+        return !bgmRequired || (old!=null && old.optBoolean("backgroundMusicAllowed",false)
+            && AndroidSceneBackgroundMusic.validReport(old.optJSONObject("sceneBackgroundMusic"),old.optJSONArray("sceneTimeline")));
+    }
+    // A final encoded before this visual policy must not satisfy a new Sample 4 render request.
+    static boolean canReuseFinalForIntroPolicy(JSONObject old,boolean required){
+        return !required || (old!=null && Sample4IntroArtwork.POLICY.equals(old.optString("sceneIntroPolicy")));
+    }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
         check(cancel);
         ProjectRepository.ProjectResult p=repo.loadProject(id);
@@ -692,7 +717,9 @@ final class LocalFinalVideoService {
         List<File> artwork=direct?verifiedArtwork(id,art,cancel):Collections.emptyList();
         if(sig.isEmpty())throw new IOException("Missing input signature");
         JSONObject old=art.optJSONObject("finalExportedVideo");
-        if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
+        if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64
+                &&canReuseFinalForAudioMode(old,pages&&exporter.supportsSceneBackgroundMusic())
+                &&canReuseFinalForIntroPolicy(old,pages&&exporter.supportsSceneIntroArtwork())){
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
         }
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
@@ -719,6 +746,7 @@ final class LocalFinalVideoService {
         }
         try{
             progress.report("EDITING_1080P_0_PERCENT");
+            exporter.setSceneBackgroundMusicEnabled(pages);
             if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,normalizedDir,cancel,progress);
             else exporter.export(files,voice,info,plan,temp,cancel,progress);
             check(cancel);
@@ -842,6 +870,20 @@ final class LocalFinalVideoService {
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
+            if(pages&&exporter.supportsSceneIntroArtwork())
+                meta.put("sceneIntroPolicy",Sample4IntroArtwork.POLICY);
+            JSONObject bgmReport=exporter.sceneBackgroundMusicReport();
+            if(bgmReport!=null){
+                boolean mixed=bgmReport.optBoolean("applied",false);
+                if(mixed&&!AndroidSceneBackgroundMusic.validReport(bgmReport,timeline))
+                    throw new IOException("Scene background music timeline verification failed");
+                meta.put("sceneBackgroundMusic",bgmReport).put("backgroundMusicAllowed",mixed);
+                JSONObject productionProfile=meta.optJSONObject("sample4ProductionProfile");
+                if(productionProfile!=null){
+                    productionProfile.put("backgroundMusicAllowed",mixed);
+                    if(mixed)productionProfile.put("summary",productionProfile.optString("summary").replace("No BGM","Scene BGM 8%"));
+                }
+            }
             if(pages){
                 JSONObject authJson=exporter.authoritativeTimelineJson();
                 if(authJson!=null&&authJson.length()>0)meta.put("authoritativeTimeline",authJson);
@@ -917,6 +959,7 @@ final class LocalFinalVideoService {
     }
 
 }
+
 
 
 

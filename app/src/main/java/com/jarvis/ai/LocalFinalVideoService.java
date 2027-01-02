@@ -53,6 +53,7 @@ final class LocalFinalVideoService {
             exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
         // Optional for production exporter; legacy/test exporters retain the old audio path.
+        default boolean supportsSceneBackgroundMusic(){return false;}
         default void setSceneBackgroundMusicEnabled(boolean enabled){}
         default JSONObject sceneBackgroundMusicReport(){return null;}
         default int verifiedRenderParts(){return 0;}
@@ -645,6 +646,11 @@ final class LocalFinalVideoService {
         if(ts>=scroll)return;
         cues.add(new SoundEffectSynthesizer.SfxCue(type,ts,Sample4StyleProfile.SFX_VOLUME_RATIO,reason));
     }
+    /** Native BGM rendering must not silently return a pre-BGM final with the same visual inputs. */
+    static boolean canReuseFinalForAudioMode(JSONObject old,boolean bgmRequired){
+        return !bgmRequired || (old!=null && old.optBoolean("backgroundMusicAllowed",false)
+            && AndroidSceneBackgroundMusic.validReport(old.optJSONObject("sceneBackgroundMusic"),old.optJSONArray("sceneTimeline")));
+    }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
         check(cancel);
         ProjectRepository.ProjectResult p=repo.loadProject(id);
@@ -706,7 +712,8 @@ final class LocalFinalVideoService {
         List<File> artwork=direct?verifiedArtwork(id,art,cancel):Collections.emptyList();
         if(sig.isEmpty())throw new IOException("Missing input signature");
         JSONObject old=art.optJSONObject("finalExportedVideo");
-        if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64){
+        if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64
+                &&canReuseFinalForAudioMode(old,pages&&exporter.supportsSceneBackgroundMusic())){
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
         }
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");

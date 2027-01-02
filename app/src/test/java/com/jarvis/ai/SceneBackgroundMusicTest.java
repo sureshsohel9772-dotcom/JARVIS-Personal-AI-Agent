@@ -104,12 +104,22 @@ public class SceneBackgroundMusicTest {
         for (LocalFinalEditPlan.Scene scene : p.scenes) {
             timeline.put(new JSONObject().put("sceneNumber", scene.number).put("startMs", scene.start).put("endMs", scene.end));
         }
+        JSONObject legacy = new JSONObject().put("backgroundMusicAllowed", false).put("sceneTimeline", timeline);
+        assertFalse(LocalFinalVideoService.canReuseFinalForAudioMode(legacy, true));
+        assertTrue(LocalFinalVideoService.canReuseFinalForAudioMode(legacy, false));
         assertFalse(AndroidSceneBackgroundMusic.validReport(AndroidSceneBackgroundMusic.report(mix), timeline));
+        JSONObject notMixed = new JSONObject().put("backgroundMusicAllowed", true)
+            .put("sceneTimeline", timeline).put("sceneBackgroundMusic", AndroidSceneBackgroundMusic.report(mix));
+        assertFalse(LocalFinalVideoService.canReuseFinalForAudioMode(notMixed, true));
         mix.addTo(0, mix.sample(1000));
         JSONObject report = AndroidSceneBackgroundMusic.report(mix);
         assertTrue(AndroidSceneBackgroundMusic.validReport(report, timeline));
+        JSONObject bgmFinal = new JSONObject().put("backgroundMusicAllowed", true)
+            .put("sceneTimeline", timeline).put("sceneBackgroundMusic", report);
+        assertTrue(LocalFinalVideoService.canReuseFinalForAudioMode(bgmFinal, true));
         assertFalse(AndroidSceneBackgroundMusic.validReport(report, new JSONArray()));
         report.optJSONArray("scenes").getJSONObject(1).put("startMs", 2001L);
         assertFalse(AndroidSceneBackgroundMusic.validReport(report, timeline));
+        assertFalse(LocalFinalVideoService.canReuseFinalForAudioMode(bgmFinal, true));
     }
 }

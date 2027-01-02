@@ -24,6 +24,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private final Context ctx;
     private boolean sceneBackgroundMusicEnabled = true;
     private org.json.JSONObject lastSceneBackgroundMusic;
+    @Override public boolean supportsSceneBackgroundMusic() { return true; }
     @Override public void setSceneBackgroundMusicEnabled(boolean enabled) {
         sceneBackgroundMusicEnabled = enabled;
         lastSceneBackgroundMusic = null;

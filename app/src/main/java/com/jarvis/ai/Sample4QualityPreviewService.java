@@ -465,7 +465,7 @@ final class Sample4QualityPreviewService {
             List<File> effectiveArt = prepared.effectiveImages.size() == previewImages.size()
                 ? prepared.effectiveImages : previewImages;
 
-            // Pre-mix original narration (100%) + Sample 4 SFX (15%, zero BGM) into ONE sample-accurate master WAV.
+            // Same audio-only layer as final render, using the complete script for topic fallback.
             List<SoundEffectSynthesizer.SfxCue> sfxCues = LocalFinalVideoService.nativePageSfxCues(
                 previewPlan, previewScripts, prepared.accepted, prepared.timelines
             );
@@ -475,8 +475,13 @@ final class Sample4QualityPreviewService {
                 master.masterDurationMs, mixRate, mixChannels
             );
             AndroidLocalFinalExporter.writeSfxWav(previewSfx, previewPlan, masterInfo, neverCancel, sfxCues);
+            int musicRate = Math.max(8000, mixRate);
+            SceneBackgroundMusic.Mix previewMusic = AndroidSceneBackgroundMusic.prepare(
+                context, tempDir, previewPlan, previewScripts, allScripts, musicRate,
+                master.exactSampleCount(musicRate), neverCancel, true
+            );
             MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(
-                previewAudio, previewSfx, previewMasterAudio, masterInfo, master, neverCancel
+                previewAudio, previewSfx, previewMasterAudio, masterInfo, master, neverCancel, previewMusic
             );
 
             Bitmap blank = Bitmap.createBitmap(Sample4PagePlan.WIDTH, Sample4PagePlan.HEIGHT, Bitmap.Config.ARGB_8888);
@@ -563,7 +568,7 @@ final class Sample4QualityPreviewService {
             String detail = String.format(Locale.ROOT,
                 "Non-destructive Sample 3D Quality Preview ready: %d scenes (%.1fs, 1920×1080, 30 FPS)%s. Main project & previous MP4 untouched.",
                 chosen.size(), reportedDurationMs / 1000.0,
-                galleryVerified ? (" · Saved to " + galleryPath) : "");
+                (previewMusic.applied() ? " · Scene BGM 8%" : " · No BGM") + (galleryVerified ? (" · Saved to " + galleryPath) : ""));
             PreviewResult res = new PreviewResult(true, name, relPath, sha, reportedDurationMs, chosen, qReport, detail,
                 projectId, sizeBytes, galleryUri, galleryPath, galleryVerified, galleryErr, jobId);
             Sample4PreviewAccessService.persistPreviewMetadata(repo, projectId, res.toJson());

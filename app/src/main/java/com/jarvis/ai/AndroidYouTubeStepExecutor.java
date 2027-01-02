@@ -1265,10 +1265,14 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
         if (finalVid.has("sample4Profile") || finalVid.optBoolean("autoRendered", false)) {
             int sfxPct = finalVid.optInt("sfxVolumePercent", -1);
             boolean bgmAllowed = finalVid.optBoolean("backgroundMusicAllowed", true);
+            JSONObject bgmReport = finalVid.optJSONObject("sceneBackgroundMusic");
+            boolean bgmValid = bgmAllowed
+                ? AndroidSceneBackgroundMusic.validReport(bgmReport, finalVid.optJSONArray("sceneTimeline"))
+                : bgmReport == null || !bgmReport.optBoolean("applied", false);
             boolean voUnchanged = finalVid.optBoolean("voiceOverUnchanged", false);
             boolean orderOk = finalVid.optBoolean("sceneOrderVerified", false);
             if (sfxPct != Math.round(Sample4StyleProfile.SFX_VOLUME_RATIO * 100f)
-                || bgmAllowed
+                || !bgmValid
                 || !voUnchanged
                 || !orderOk) {
                 return new FinalVerificationResult(
@@ -1276,7 +1280,7 @@ public class AndroidYouTubeStepExecutor implements StepExecutor {
                         "Sample 4 Verification विफल: sfx=" + sfxPct + "%, bgm=" + bgmAllowed
                             + ", voUnchanged=" + voUnchanged + ", orderOk=" + orderOk,
                         Sample4FinalVerificationContract.CODE_METADATA_INVALID,
-                        "कृपया Sample 4 profile (15% SFX, नो BGM, मूल Hindi VO सुरक्षित, सही scene order) के साथ final MP4 दोबारा render करें।"
+                        "कृपया Sample 4 profile (15% SFX, सत्यापित BGM या बिना BGM, मूल Hindi VO सुरक्षित, सही scene order) के साथ final MP4 दोबारा render करें।"
                     ),
                     Sample4FinalVerificationContract.CODE_METADATA_INVALID, false, false, resolved
                 );

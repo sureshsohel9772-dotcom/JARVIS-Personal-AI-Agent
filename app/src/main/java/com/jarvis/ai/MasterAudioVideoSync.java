@@ -21,7 +21,7 @@ import java.util.List;
  * Solves the exact V1015 physical-device 86ms A/V drift bug (18219ms audio vs 18133ms video):
  * 1. Computes one shared 30 FPS master timeline INCLUDING configurable final-scene readable hold
  *    (extending BOTH the video clock AND trailing digital silence — never truncating or stretching speech).
- * 2. Pre-mixes original narration (100% untouched samples) + Sample 4 SFX (15%, zero BGM) into ONE
+ * 2. Pre-mixes original narration (100%) + Sample 4 SFX (15%) + optional scene BGM into ONE
  *    master 16-bit PCM WAV sized to the exact master frame duration (bounded 64 KB streaming buffers).
  * 3. Inspects actual encoded AAC packet PTS, encoder delay, and encoder padding after Transformer completes.
  * 4. If encoded AAC container duration exceeds video by > 33ms ONLY due to trailing encoder-padding
@@ -131,6 +131,15 @@ final class MasterAudioVideoSync {
         MasterTimeline master,
         LocalFinalVideoService.Cancellation cancel
     ) throws IOException, InterruptedException {
+        mixNarrationAndSfxToMasterWav(narrationSource, sfxWav, outMasterWav, narrationInfo, master, cancel, null);
+    }
+
+    /** Optional independent background layer; null preserves the original no-BGM path. */
+    static void mixNarrationAndSfxToMasterWav(
+        File narrationSource, File sfxWav, File outMasterWav,
+        LocalFinalVideoService.AudioInfo narrationInfo, MasterTimeline master,
+        LocalFinalVideoService.Cancellation cancel, SceneBackgroundMusic.Mix music
+    ) throws IOException, InterruptedException {
         int rate = Math.max(8000, narrationInfo.rate);
         int channels = Math.max(1, Math.min(2, narrationInfo.channels));
         long targetFrames = master.exactSampleCount(rate);
@@ -180,7 +189,12 @@ final class MasterAudioVideoSync {
                     int voRead = readFullyOrEof(voStream, voBuf, wantBytes);
                     int sfxRead = sfxStream != null ? readFullyOrEof(sfxStream, sfxBuf, wantBytes) : 0;
 
+                    long musicFrame = targetFrames - remainingFrames;
+                    int musicSample = 0;
                     for (int off = 0; off < wantBytes; off += 2) {
+                        if (music != null && off % (2 * channels) == 0) {
+                            musicSample = music.sample(musicFrame++);
+                        }
                         int voSample = (off + 1 < voRead)
                             ? (short) ((voBuf[off] & 0xFF) | (voBuf[off + 1] << 8))
                             : 0;
@@ -190,6 +204,7 @@ final class MasterAudioVideoSync {
                         int mixed = voSample + sfxSample;
                         if (mixed > 32767) mixed = 32767;
                         else if (mixed < -32768) mixed = -32768;
+                        if (music != null && musicSample != 0) mixed = music.addTo(mixed, musicSample);
                         outBuf[off] = (byte) (mixed & 0xFF);
                         outBuf[off + 1] = (byte) ((mixed >>> 8) & 0xFF);
                     }
@@ -382,7 +397,7 @@ final class MasterAudioVideoSync {
         }
     }
 
-    private static void decodeAudioToPcm16(
+    static void decodeAudioToPcm16(
         File input, File outPcm, int targetRate, int targetChannels,
         LocalFinalVideoService.Cancellation cancel
     ) throws IOException, InterruptedException {

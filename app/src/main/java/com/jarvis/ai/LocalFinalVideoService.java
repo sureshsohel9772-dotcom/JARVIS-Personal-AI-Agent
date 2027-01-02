@@ -52,6 +52,9 @@ final class LocalFinalVideoService {
                                    LocalFinalEditPlan plan,File output,File checkpoints,File normalizedDir,Cancellation cancel,Progress progress)throws Exception {
             exportArtworkCheckpointed(clips,artwork,scripts,audio,info,plan,output,checkpoints,cancel,progress);
         }
+        // Optional for production exporter; legacy/test exporters retain the old audio path.
+        default void setSceneBackgroundMusicEnabled(boolean enabled){}
+        default JSONObject sceneBackgroundMusicReport(){return null;}
         default int verifiedRenderParts(){return 0;}
         default void setAuthoritativeTimeline(Sample4AuthoritativeTimeline.LoadedTimeline timeline){}
         default JSONObject authoritativeTimelineJson(){return null;}
@@ -390,9 +393,15 @@ final class LocalFinalVideoService {
         boolean committed=false;
         try{
             progress.report("SELECTIVE_REPAIR_PARTS_"+affectedParts);
+            final boolean preserveBgm=finalVid!=null&&finalVid.optBoolean("backgroundMusicAllowed",false);
+            exporter.setSceneBackgroundMusicEnabled(preserveBgm);
             Sample4EncodedVisualVerifier.VerificationReport report=exporter.repairAffectedParts(
                 existingMp4,artwork,scripts,voice,info,plan,affectedParts,temp,checkpoints,normalizedDir,cancel,progress);
             JSONObject reportJson=report.toJson();
+            final JSONObject repairedBgm=exporter.sceneBackgroundMusicReport();
+            if(preserveBgm && (repairedBgm==null || !repairedBgm.optBoolean("applied",false))){
+                throw new IOException("Existing BGM could not be preserved; original MP4 retained");
+            }
             if(!report.finalMp4Verified){
                 return reportJson;
             }
@@ -461,6 +470,11 @@ final class LocalFinalVideoService {
                     authJson.put("originalVoiceOverSha256",p.project.voiceOverSha256);
                     authJson.put("originalScriptSha256",p.project.scriptSha256);
                     meta.put("authoritativeTimeline",authJson);
+                }
+                if(preserveBgm){
+                    if(!AndroidSceneBackgroundMusic.validReport(repairedBgm,timeline))
+                        throw new JSONException("Repaired BGM timeline is invalid");
+                    meta.put("sceneBackgroundMusic",repairedBgm).put("backgroundMusicAllowed",true);
                 }
                 Sample4FinalVerificationContract.applyVerifiedContractMigration(meta,reportJson,meta.optString("renderMode"));
                 data.put("finalExportedVideo",meta);
@@ -719,6 +733,7 @@ final class LocalFinalVideoService {
         }
         try{
             progress.report("EDITING_1080P_0_PERCENT");
+            exporter.setSceneBackgroundMusicEnabled(pages);
             if(pages)exporter.exportArtworkCheckpointed(files,artwork,scripts,voice,info,plan,temp,checkpoints,normalizedDir,cancel,progress);
             else exporter.export(files,voice,info,plan,temp,cancel,progress);
             check(cancel);
@@ -842,6 +857,18 @@ final class LocalFinalVideoService {
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
+            JSONObject bgmReport=exporter.sceneBackgroundMusicReport();
+            if(bgmReport!=null){
+                boolean mixed=bgmReport.optBoolean("applied",false);
+                if(mixed&&!AndroidSceneBackgroundMusic.validReport(bgmReport,timeline))
+                    throw new IOException("Scene background music timeline verification failed");
+                meta.put("sceneBackgroundMusic",bgmReport).put("backgroundMusicAllowed",mixed);
+                JSONObject productionProfile=meta.optJSONObject("sample4ProductionProfile");
+                if(productionProfile!=null){
+                    productionProfile.put("backgroundMusicAllowed",mixed);
+                    if(mixed)productionProfile.put("summary",productionProfile.optString("summary").replace("No BGM","Scene BGM 8%"));
+                }
+            }
             if(pages){
                 JSONObject authJson=exporter.authoritativeTimelineJson();
                 if(authJson!=null&&authJson.length()>0)meta.put("authoritativeTimeline",authJson);

@@ -22,6 +22,24 @@ import com.jarvis.ai.LocalFinalVideoService.*;
 @UnstableApi
 final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter {
     private final Context ctx;
+    private boolean sceneBackgroundMusicEnabled = true;
+    private org.json.JSONObject lastSceneBackgroundMusic;
+    @Override public void setSceneBackgroundMusicEnabled(boolean enabled) {
+        sceneBackgroundMusicEnabled = enabled;
+        lastSceneBackgroundMusic = null;
+    }
+    @Override public org.json.JSONObject sceneBackgroundMusicReport() { return lastSceneBackgroundMusic; }
+
+    private void mixMasterWithSceneMusic(File voice, File sound, File masterAudio, AudioInfo info,
+            MasterAudioVideoSync.MasterTimeline master, LocalFinalEditPlan plan,
+            List<String> scripts, Cancellation cancel) throws Exception {
+        int rate = Math.max(8000, info.rate);
+        SceneBackgroundMusic.Mix music = AndroidSceneBackgroundMusic.prepare(
+            ctx, masterAudio.getParentFile(), plan, scripts, scripts, rate,
+            master.exactSampleCount(rate), cancel, sceneBackgroundMusicEnabled);
+        MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice, sound, masterAudio, info, master, cancel, music);
+        lastSceneBackgroundMusic = AndroidSceneBackgroundMusic.report(music);
+    }
     private int verifiedParts;
     @Override public int verifiedRenderParts(){return verifiedParts;}
     private Sample4AuthoritativeTimeline.LoadedTimeline loadedAuthTimeline=Sample4AuthoritativeTimeline.LoadedTimeline.empty();
@@ -232,7 +250,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             AudioInfo sfxInfo=new AudioInfo(Math.max(info.duration,master.masterDurationMs),info.rate,info.channels);
             try{
                 sfx(sound,plan,sfxInfo,cancel,cues);
-                MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,sfxInfo,master,cancel);
+                mixMasterWithSceneMusic(voice,sound,masterAudio,sfxInfo,master,plan,scripts,cancel);
                 MediaItem masterMedia=new MediaItem.Builder()
                     .setUri(Uri.fromFile(masterAudio))
                     .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
@@ -839,7 +857,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             AudioInfo sfxInfo=new AudioInfo(Math.max(info.duration,longMaster.masterDurationMs),info.rate,info.channels);
             try{
                 sfx(sound,plan,sfxInfo,cancel,cues);
-                MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,sfxInfo,longMaster,cancel);
+                mixMasterWithSceneMusic(voice,sound,masterAudio,sfxInfo,longMaster,plan,scripts,cancel);
                 MediaItem masterMedia=new MediaItem.Builder()
                     .setUri(Uri.fromFile(masterAudio))
                     .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
@@ -847,7 +865,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                     .build();
                 EditedMediaItem masterItem=new EditedMediaItem.Builder(masterMedia)
                     .setRemoveVideo(true).setDurationUs(longMaster.masterDurationUs).build();
-                // Single sample-accurate pre-mixed master audio (VO 100% + SFX 15%, zero BGM).
+                // Single sample-accurate pre-mixed master audio (VO 100% + SFX 15% + optional scene BGM).
                 // Video chunks are copied in order without re-encoding or artificial gaps.
                 Composition merge=new Composition.Builder(new EditedMediaItemSequence.Builder(video).build(),
                     new EditedMediaItemSequence.Builder(masterItem).build())
@@ -917,7 +935,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             MasterAudioVideoSync.MasterTimeline master=new MasterAudioVideoSync.MasterTimeline(plan.duration,0L);
             AudioInfo mixInfo=new AudioInfo(Math.max(info.duration,master.masterDurationMs),info.rate,info.channels);
             sfx(sound,plan,mixInfo,cancel,cues);
-            MasterAudioVideoSync.mixNarrationAndSfxToMasterWav(voice,sound,masterAudio,mixInfo,master,cancel);
+            mixMasterWithSceneMusic(voice,sound,masterAudio,mixInfo,master,plan,scripts,cancel);
             List<EditedMediaItem> items=new ArrayList<>();
             if(overlay instanceof Sample4ArtworkOverlay){
                 // A single image clock yields a stable 30 fps timeline, independent of Flow cadence.

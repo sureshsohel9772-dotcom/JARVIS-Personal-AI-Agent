@@ -54,6 +54,7 @@ final class LocalFinalVideoService {
         }
         // Optional for production exporter; legacy/test exporters retain the old audio path.
         default boolean supportsSceneBackgroundMusic(){return false;}
+        default boolean supportsSceneIntroArtwork(){return false;}
         default void setSceneBackgroundMusicEnabled(boolean enabled){}
         default JSONObject sceneBackgroundMusicReport(){return null;}
         default int verifiedRenderParts(){return 0;}
@@ -651,6 +652,10 @@ final class LocalFinalVideoService {
         return !bgmRequired || (old!=null && old.optBoolean("backgroundMusicAllowed",false)
             && AndroidSceneBackgroundMusic.validReport(old.optJSONObject("sceneBackgroundMusic"),old.optJSONArray("sceneTimeline")));
     }
+    // A final encoded before this visual policy must not satisfy a new Sample 4 render request.
+    static boolean canReuseFinalForIntroPolicy(JSONObject old,boolean required){
+        return !required || (old!=null && Sample4IntroArtwork.POLICY.equals(old.optString("sceneIntroPolicy")));
+    }
     ArtifactVerifier.ArtifactCheckResult render(String id,Cancellation cancel,Progress progress)throws Exception{
         check(cancel);
         ProjectRepository.ProjectResult p=repo.loadProject(id);
@@ -713,7 +718,8 @@ final class LocalFinalVideoService {
         if(sig.isEmpty())throw new IOException("Missing input signature");
         JSONObject old=art.optJSONObject("finalExportedVideo");
         if(old!=null&&SOURCE.equals(old.optString("source"))&&sig.equals(old.optString("inputSignature"))&&old.optString("sha256").length()==64
-                &&canReuseFinalForAudioMode(old,pages&&exporter.supportsSceneBackgroundMusic())){
+                &&canReuseFinalForAudioMode(old,pages&&exporter.supportsSceneBackgroundMusic())
+                &&canReuseFinalForIntroPolicy(old,pages&&exporter.supportsSceneIntroArtwork())){
             try{return verify(verifier,repo.resolveArtifactFile(id,old.optString("relativePath")),old.optString("sha256"),info.duration);}catch(IOException ignored){}
         }
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("Cache unavailable");
@@ -864,6 +870,8 @@ final class LocalFinalVideoService {
             JSONArray timeline=new JSONArray();
             for(LocalFinalEditPlan.Scene scene:plan.scenes)timeline.put(new JSONObject().put("sceneNumber",scene.number).put("startMs",scene.start).put("endMs",scene.end).put("sourceDurationMs",scene.source).put("estimatedSpeechStartMs",scene.speechStart()).put("estimatedSpeechEndMs",scene.speechEnd()));
             meta.put("sceneTimeline",timeline);
+            if(pages&&exporter.supportsSceneIntroArtwork())
+                meta.put("sceneIntroPolicy",Sample4IntroArtwork.POLICY);
             JSONObject bgmReport=exporter.sceneBackgroundMusicReport();
             if(bgmReport!=null){
                 boolean mixed=bgmReport.optBoolean("applied",false);
@@ -951,6 +959,7 @@ final class LocalFinalVideoService {
     }
 
 }
+
 
 
 

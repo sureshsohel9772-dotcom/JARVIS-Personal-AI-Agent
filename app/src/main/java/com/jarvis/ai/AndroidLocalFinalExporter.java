@@ -25,6 +25,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private boolean sceneBackgroundMusicEnabled = true;
     private org.json.JSONObject lastSceneBackgroundMusic;
     @Override public boolean supportsSceneBackgroundMusic() { return true; }
+    @Override public boolean supportsSceneIntroArtwork() { return true; }
+    private boolean verifyIntroArtwork;
     @Override public void setSceneBackgroundMusicEnabled(boolean enabled) {
         sceneBackgroundMusicEnabled = enabled;
         lastSceneBackgroundMusic = null;
@@ -54,6 +56,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         File diagnosticsDir,Cancellation cancel,Progress progress
     )throws Exception{
         LocalFinalVideoService.check(cancel);
+        verifyIntroArtwork=false; // Existing legacy MP4s are inspected without imposing a new render policy.
         File calDir=diagnosticsDir!=null?diagnosticsDir:(mp4!=null?mp4.getParentFile():ctx.getFilesDir());
         if(progress!=null)progress.report("STEP9_REVERIFYING_EXISTING_MP4_NO_RERENDER");
         AndroidDecoderCalibrator.CalibrationResult calRes=
@@ -105,6 +108,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         File normalizedDir,Cancellation cancel,Progress progress
     )throws Exception{
         LocalFinalVideoService.check(cancel);
+        verifyIntroArtwork=false;
         Set<Integer> affectedSet=new TreeSet<>(affectedParts!=null?affectedParts:Collections.emptyList());
         if(affectedSet.isEmpty())throw new IOException("No affected parts specified for selective repair");
         File normDir=normalizedDir!=null?normalizedDir
@@ -448,6 +452,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     }
     @Override public void exportArtworkCheckpointed(List<File> clips,List<File> artwork,List<String> scripts,File voice,AudioInfo info,
                                       LocalFinalEditPlan plan,File output,File checkpoints,File normalizedDir,Cancellation cancel,Progress progress)throws Exception{
+        verifyIntroArtwork=true;
         verifiedParts=0;
         progress.report("SAMPLE4_PREPARING_SCRIPT_SKETCH_BEATS");
         fallbackScenes=Collections.emptyList();adaptiveScenes=Collections.emptySet();ocrWarnings=Collections.emptyMap();timelines=Collections.emptyMap();normalizations=Collections.emptyList();embeddedResults=Collections.emptyMap();qualityReport=null;
@@ -578,6 +583,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         StringBuilder key=new StringBuilder("sample4-long-global-v7-1021|").append(Sample4PagePlan.MODE)
             .append('|').append(Sample4Typography.checkpointFingerprint())
             .append('|').append(lastAlignmentFingerprint)
+            .append('|').append(Sample4IntroArtwork.POLICY)
             .append('|').append(LongVideoExportPlan.VIDEO_BITRATE).append('|').append(plan.duration);
         for(LongVideoExportPlan.Part part:parts)key.append('|').append(part.start).append(':').append(part.end);
         for(int i=0;i<plan.scenes.size();i++){
@@ -1062,6 +1068,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 long[] persistedLabelAt=sched!=null?sched.sourceLabelAt:null;
                 List<Long> planned=Sample4EncodedVisualVerifier.sampleTimestampsForScene(
                     scene,page,clock,scroll,headingSuppressed,persistedLabelAt);
+                long firstSettled=planned.get(0);
+                long introCheck=introCheckMs(scene,page,clock,scroll);
+                planned=withIntroCheck(planned,introCheck);
                 List<Long> inPart=new ArrayList<>();
                 for(long t:planned){
                     if(t>=part.start&&t<part.end)inPart.add(t);
@@ -1069,11 +1078,27 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                 if(inPart.isEmpty())continue;
                 List<Sample4EncodedVisualVerifier.FrameSampleResult> samples=
                     reader.readAndAnalyzeBatch(inPart,scene.start,scroll,cancel);
-                results.add(Sample4EncodedVisualVerifier.evaluateSceneSamples(
-                    scene.number,part.number,planned.get(0),scroll,samples));
+                results.add(Sample4EncodedVisualVerifier.requireIntroArtwork(
+                    Sample4EncodedVisualVerifier.evaluateSceneSamples(
+                        scene.number,part.number,firstSettled,scroll,samples),
+                    inPart.contains(introCheck)?introCheck:-1L));
             }
         }
         return results;
+    }
+    private long introCheckMs(LocalFinalEditPlan.Scene scene,Sample4MotionPlan.Page page,
+                              Sample4SourceTimeline clock,long scroll){
+        if(!verifyIntroArtwork)return -1L;
+        boolean hasArt=clock!=null;
+        for(Sample4MotionPlan.Beat beat:page.beats)hasArt|=beat.icon!=null;
+        long at=hasArt?Sample4IntroArtwork.earlyCheckMs(scene.start,scroll):-1L;
+        return at<0L?-1L:Sample4PagePlan.frameAtOrAfter(at);
+    }
+    private static List<Long> withIntroCheck(List<Long> checks,long at){
+        if(at<0L||checks.contains(at))return checks;
+        TreeSet<Long> combined=new TreeSet<>(checks);
+        combined.add(at);
+        return new ArrayList<>(combined);
     }
     private static String computeFileSha256(File file){
         if(file==null||!file.isFile())return "";
@@ -1120,7 +1145,8 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         File ckptFile=Sample4VerificationCheckpointStore.checkpointFileFor(ckptDir,mp4Sha);
         Sample4VerificationCheckpointStore.Binding binding=new Sample4VerificationCheckpointStore.Binding(
             mp4Sha,output!=null?output.length():0L,timelineHash,
-            Sample4EncodedVisualVerifier.VERIFIER_VERSION,calIdentity,total);
+            Sample4EncodedVisualVerifier.VERIFIER_VERSION
+                +(verifyIntroArtwork?"|"+Sample4IntroArtwork.POLICY:""),calIdentity,total);
         Sample4VerificationCheckpointStore store=Sample4VerificationCheckpointStore.loadOrCreate(ckptFile,binding);
         if(store.wasInvalidatedOnLoad()){
             notes.add("CHECKPOINT_RESET: "+store.getInvalidationReason());
@@ -1134,6 +1160,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
         Map<Integer,Long> sceneToScroll=new HashMap<>(total);
         Map<Integer,Long> sceneToPlannedOnset=new HashMap<>(total);
         Map<Integer,List<Long>> sceneToChecks=new HashMap<>(total);
+        Map<Integer,Long> sceneToIntroCheck=new HashMap<>(total);
         Map<Integer,Boolean> sceneIsFinal=new HashMap<>(total);
         Map<Integer,Boolean> sceneCleanCut=new HashMap<>(total);
         for(int i=0;i<total;i++){
@@ -1158,6 +1185,9 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
             List<Long> checks=Sample4EncodedVisualVerifier.sampleTimestampsForScene(
                 scene,page,clock,scroll,headingSuppressed,persistedLabelAt);
             long first=checks.isEmpty()?scene.start:checks.get(0);
+            long introCheck=introCheckMs(scene,page,clock,scroll);
+            checks=withIntroCheck(checks,introCheck);
+            sceneToIntroCheck.put(scene.number,introCheck);
 
             orderedNums.add(scene.number);
             idxByScene.put(scene.number,i);
@@ -1293,6 +1323,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
                             sceneNum,partNum,first,plannedOnsetMs,scroll,samples,Collections.emptyList(),sceneAuth);
                     }
 
+                    res=Sample4EncodedVisualVerifier.requireIntroArtwork(res,sceneToIntroCheck.get(sceneNum));
                     store.putScene(res);
                     if(!res.pixelVerified||!res.passed()){
                         for(Sample4EncodedVisualVerifier.FrameSampleResult fsr:res.samples){
@@ -1631,6 +1662,7 @@ final class AndroidLocalFinalExporter implements LocalFinalVideoService.Exporter
     private static void le16(OutputStream o,int x)throws IOException{o.write(x&255);o.write(x>>>8&255);}
     private static void le32(OutputStream o,int x)throws IOException{le16(o,x);le16(o,x>>>16);}
 }
+
 
 
 
